@@ -45,11 +45,11 @@ private val Context.secretsStore: DataStore<Preferences> by preferencesDataStore
  *   decrypt that is auth-gated or not per the keystore's
  *   [KeySecurityPolicy])
  * - `privkeyrejectedtypes.<pubkeyHex>`: the key types (a set of key type
- *   numbers) for which Rust answered the stored private key is not the key's
- *   of that type and data, when the persist path checked it
- *   ([checkStoredPrivateKey]) or when signing with it
- *   ([recordSignTimeRefusal]); the ciphertext is kept, but no usability
- *   probe asking for one of those types reports it usable. Keys of different
+ *   numbers) for which Rust refused to sign with the stored private key as
+ *   the key's of that type and data ([recordSignTimeRefusal]); the
+ *   ciphertext is kept, but no usability probe asking for one of those types
+ *   reports it usable. Written only after the refusal records of the
+ *   identity keys of that type and data are, so it never stands alone. Keys of different
  *   types can hold the same data (an EdDSA and an `ECDSA_HASH160` key with
  *   the same 20 bytes) and so share the entry; a verdict for one type says
  *   nothing about another.
@@ -996,13 +996,12 @@ class WalletStorage(
 
         /**
          * The stored entry decrypts, but Rust answered it is not the key's
-         * private key. The ciphertext is kept, and the checked key type is
-         * recorded in the entry's rejected marker, so no usability probe
-         * asking for that type ([isPrivateKeyDecryptable],
-         * [probeIdentityKeyRecoverability]) reports it usable until a new
-         * entry is written for the key. Another key type with the same data
-         * is not affected. The one verdict on which the persist path asks for
-         * a repair of a key whose stored copy it found.
+         * private key. The ciphertext is kept and nothing is recorded next to
+         * it: the persist path records the refusal on the key's own row, which
+         * commits or rolls back with its round, and a marker written here
+         * would outlive a rolled-back round (see [checkStoredPrivateKey]). The
+         * one verdict on which the persist path asks for a repair of a key
+         * whose stored copy it found.
          */
         REFUSED,
 
@@ -1042,13 +1041,14 @@ class WalletStorage(
      *    [ownerWalletId]'s ownership is recorded and [keyType] leaves the
      *    entry's rejected marker.
      *  - [IdentityPrivateKeyMatch.DOES_NOT_MATCH]:
-     *    [StoredPrivateKeyCheck.REFUSED]; [keyType] is recorded in the
-     *    entry's rejected marker (`privkeyrejectedtypes.<pubkeyHex>`), so the
-     *    verdict on this copy outlives this process: [isPrivateKeyDecryptable]
-     *    for that type (the signer's capability probe) and
-     *    [probeIdentityKeyRecoverability] for it report the entry unusable
-     *    until a new entry is written. The identity key's own refusal record,
-     *    which the restart reconstruction reads, is the caller's to write.
+     *    [StoredPrivateKeyCheck.REFUSED]; nothing is recorded. The identity
+     *    key's own refusal record, which the restart reconstruction reads, is
+     *    the caller's to write, with its round. No rejected marker is written
+     *    here: a marker must never exist without the refusal records of the
+     *    rows of its key type and data, and this check's caller writes one
+     *    row, with a round that may still roll back. The signer keeps
+     *    offering the key until a sign Rust refuses records both
+     *    ([recordSignTimeRefusal]).
      *  - [IdentityPrivateKeyMatch.CANNOT_CHECK]:
      *    [StoredPrivateKeyCheck.UNCHECKED]; nothing is recorded.
      *
@@ -1128,8 +1128,9 @@ class WalletStorage(
                 plain.fill(0)
             }
             // Only the ownership claim resurrects wallet state, so only a
-            // match is refused for a deleted wallet. The markers are facts
-            // about the blob, written only while that blob is still stored.
+            // match is refused for a deleted wallet. A match clears the
+            // marker of the checked type, a fact about the blob, only while
+            // that blob is still stored.
             val recorded = when (verdict) {
                 IdentityPrivateKeyMatch.MATCHES ->
                     recordForCheckedBlob(pubkeyHex, checked, ownerWalletId) { current ->
@@ -1137,14 +1138,13 @@ class WalletStorage(
                         current[indexKey] = (current[indexKey] ?: emptySet()) + pubkeyHex.lowercase()
                         current.removeKeyType(rejectedKey, keyType)
                     }
-                IdentityPrivateKeyMatch.DOES_NOT_MATCH ->
-                    recordForCheckedBlob(pubkeyHex, checked) { current ->
-                        current.addKeyType(rejectedKey, keyType)
-                    }
-                // Nothing to record, but the outcome too stands only for the
-                // blob that was checked: an entry rewritten in between is
-                // checked again.
-                IdentityPrivateKeyMatch.CANNOT_CHECK ->
+                // Nothing to record (see REFUSED), and nothing to record when
+                // Rust cannot check; either outcome stands only for the blob
+                // that was checked: an entry rewritten in between is checked
+                // again.
+                IdentityPrivateKeyMatch.DOES_NOT_MATCH,
+                IdentityPrivateKeyMatch.CANNOT_CHECK,
+                ->
                     recordForCheckedBlob(pubkeyHex, checked) { }
             }
             if (recorded) {
@@ -1184,31 +1184,63 @@ class WalletStorage(
     /**
      * Records that Rust refused to sign with the private key read from the
      * entry holding [storedBlob] as the private key of the key of [keyType]
-     * whose data [pubkeyHex] names (the stored-key sign answered `NotFound`):
-     * [keyType] joins the entry's rejected marker, as a
-     * [StoredPrivateKeyCheck.REFUSED] check records it. From then on
-     * [isPrivateKeyDecryptable] for that type (the signer's capability probe)
-     * reports the entry unusable, until a new entry is written.
+     * whose data [pubkeyHex] names (the stored-key sign answered `NotFound`),
+     * when the entry still holds [storedBlob] ([PrivateKeyForSigning.storedBlob],
+     * which is the migrated blob when the read itself migrated a legacy blob
+     * forward); returns whether it did. An entry rewritten since the read (a
+     * new key stored for it) records nothing: the next check or sign reads it
+     * again.
      *
-     * Recorded only while the entry still holds [storedBlob]
-     * ([PrivateKeyForSigning.storedBlob], which is the migrated blob when the
-     * read itself migrated a legacy blob forward), in one DataStore edit under
-     * the private-key lock; returns whether it was. An entry rewritten since
-     * the read (a new key stored for it) is not marked: the next check or
-     * sign reads it again. Only a refusal recorded here (true) is a refusal
-     * of the copy the identity keys with this data use, which the signer
-     * then hands on for their own refusal records.
+     * Under one hold of the private-key lock, so no new entry for the key
+     * lands in between: the blob is checked, then [whileRecorded] runs (the
+     * identity keys' own refusal records, on their rows), then [keyType]
+     * joins the entry's rejected marker, so [isPrivateKeyDecryptable] for that
+     * type (the signer's capability probe) reports the entry unusable until a
+     * new entry is written. A marker never exists without those records: when
+     * [whileRecorded] throws, no marker is written and the throw propagates,
+     * so the key stays offered and the next refused sign records both. A
+     * marker the edit could not write (the entry migrated forward meanwhile,
+     * the same private key re-encrypted) leaves the rows recorded and the key
+     * offered, which the next refused sign settles too.
+     *
+     * [whileRecorded] must not call this storage's locking entry points or
+     * native code. Only the signer of a wallet's identity keys, which records
+     * the rows, and a bound signer for its own entry, which no identity key's
+     * row names, call this.
      */
-    internal suspend fun recordSignTimeRefusal(pubkeyHex: String, keyType: Int, storedBlob: String): Boolean =
-        recordForCheckedBlob(pubkeyHex, storedBlob) { current ->
-            current.addKeyType(privateKeyRejectedTypesKey(pubkeyHex), keyType)
+    internal suspend fun recordSignTimeRefusal(
+        pubkeyHex: String,
+        keyType: Int,
+        storedBlob: String,
+        whileRecorded: (suspend () -> Unit)? = null,
+    ): Boolean = privateKeyMutex.withLock {
+        if (store.data.first()[privateKeyKey(pubkeyHex)] != storedBlob) return@withLock false
+        whileRecorded?.invoke()
+        store.edit { current ->
+            if (current[privateKeyKey(pubkeyHex)] == storedBlob) {
+                current.addKeyType(privateKeyRejectedTypesKey(pubkeyHex), keyType)
+            }
         }
+        true
+    }
+
+    /**
+     * Whether [pubkeyHex]'s entry holds [storedBlob]
+     * ([PrivateKeyForSigning.storedBlob]) now: no new entry was written for
+     * the key since the read that returned it, so Rust's verdict on the
+     * private key that read decrypted is still a verdict on what is stored.
+     * The signer asks it after Rust signed with that private key, before the
+     * identity keys' own records take the signature as Rust verifying their
+     * copy. A read: nothing is recorded here.
+     */
+    internal suspend fun holdsStoredBlob(pubkeyHex: String, storedBlob: String): Boolean =
+        store.data.first()[privateKeyKey(pubkeyHex)] == storedBlob
 
     /**
      * Applies [record] in one DataStore edit, under the private-key lock, only
      * while [pubkeyHex]'s entry still holds [checked] (the encoded blob a
-     * check or a sign read); returns whether it did. With [claimingWalletId]
-     * the lock hold first refuses a deleted wallet ([WalletTombstonedException]).
+     * check read); returns whether it did. With [claimingWalletId] the lock
+     * hold first refuses a deleted wallet ([WalletTombstonedException]).
      */
     private suspend fun recordForCheckedBlob(
         pubkeyHex: String,
@@ -1248,9 +1280,9 @@ class WalletStorage(
 
     /**
      * Whether [pubkeyHex]'s entry carries the rejected marker for [keyType]:
-     * Rust answered its stored private key is not the private key of the key
-     * of that type ([checkStoredPrivateKey], [recordSignTimeRefusal]), and no
-     * entry has been written for the key since.
+     * Rust refused to sign with its stored private key as the private key of
+     * the key of that type ([recordSignTimeRefusal]), and no entry has been
+     * written for the key since.
      */
     internal suspend fun isPrivateKeyRejected(pubkeyHex: String, keyType: Int): Boolean =
         store.data.first()[privateKeyRejectedTypesKey(pubkeyHex)].namesKeyType(keyType)
@@ -1823,10 +1855,9 @@ class WalletStorage(
      * [isPrivateKeyDecryptable] for the key of [keyType] whose data
      * [pubkeyHex] names: an entry carrying the rejected marker for [keyType]
      * is never decryptable here, whatever its shape. Rust answered its
-     * private key is not the private key of that type's key
-     * ([checkStoredPrivateKey], [recordSignTimeRefusal]), and signing with it
-     * fails, so the signer ([KeystoreSigner.canSignWith]) must not claim it
-     * can sign. A refusal recorded for another key type with the same data
+     * private key is not the private key of that type's key when signing
+     * with it ([recordSignTimeRefusal]), and signing with it fails, so the
+     * signer ([KeystoreSigner.canSignWith]) must not claim it can sign. A refusal recorded for another key type with the same data
      * does not count: the entry may well hold this type's private key. An
      * entry the persist path could not check is still offered for signing,
      * where Rust checks it. The restart reconstruction does not ask this; it
@@ -1931,7 +1962,7 @@ class WalletStorage(
      *
      * An entry carrying the rejected marker is not recoverable, however well
      * it decrypts: what it holds is not the key's private key
-     * ([checkStoredPrivateKey]), so the key-health sheet offers the repair,
+     * ([recordSignTimeRefusal]), so the key-health sheet offers the repair,
      * whose forced store writes a new entry and clears the marker. This form
      * names no key type, so a refusal recorded for ANY key type counts; a
      * caller that knows the key's type asks [probeIdentityKeyRecoverability]

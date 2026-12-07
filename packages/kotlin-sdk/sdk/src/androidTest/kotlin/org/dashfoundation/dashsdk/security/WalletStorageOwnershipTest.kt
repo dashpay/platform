@@ -112,8 +112,15 @@ class WalletStorageOwnershipTest {
             },
         )
         assertFalse(deviceBound.ownedPrivateKeyAliases(walletA).contains("racealias"))
+        // A refusal at persist time records nothing next to the entry: the
+        // key's own row records it, with its round.
+        assertFalse(deviceBound.isPrivateKeyRejected("racealias", ECDSA_SECP256K1))
+        assertTrue(deviceBound.isPrivateKeyDecryptable("racealias", ECDSA_SECP256K1))
+        // A refusal at signing marks it, so the match below has a marker to clear.
+        val read = requireNotNull(deviceBound.retrievePrivateKeyForSigning("racealias"))
+        read.privateKey.fill(0)
+        assertTrue(deviceBound.recordSignTimeRefusal("racealias", ECDSA_SECP256K1, read.storedBlob))
         assertTrue(deviceBound.isPrivateKeyRejected("racealias", ECDSA_SECP256K1))
-        assertFalse(deviceBound.isPrivateKeyDecryptable("racealias", ECDSA_SECP256K1))
 
         assertEquals(
             WalletStorage.StoredPrivateKeyCheck.USABLE,

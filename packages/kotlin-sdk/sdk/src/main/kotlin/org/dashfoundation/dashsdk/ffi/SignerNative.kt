@@ -58,8 +58,9 @@ internal object SignerNative {
      * Whether [privateKey] is the private key of the identity key of the DPP
      * [keyType] whose data is [publicKey], answered without signing anything
      * (`dash_sdk_identity_private_key_match`, the wallet's one rule), for
-     * every key type a private key can belong to, EdDSA, BLS and ML-KEM
-     * included. Returns the code [IdentityPrivateKeyMatch.fromCode] reads:
+     * every key type a private key can belong to, EdDSA, BLS, ML-KEM,
+     * ECDSA_P384 and ML_DSA_65_ECDSA_P384 included, whatever the size of
+     * the type's private key (32 bytes, 48, 64 or 80). Returns the code [IdentityPrivateKeyMatch.fromCode] reads:
      * `0` matches, `1` does not match, `2` cannot be checked. Throws nothing.
      * Caller zeroes [privateKey] after the call.
      */

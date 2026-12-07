@@ -33,20 +33,37 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * public-key hex. Rust signs the stored key in the scheme of the key's type
  * (ECDSA secp256k1, ML-DSA-65, ML-DSA-44 or SLH-DSA-SHA2-128s), given the key type and
  * the requested public-key bytes, and first checks the private key is that
- * key's: a stored key that is not completes as key unavailable, and, when the
- * entry read is the requested key's own (not one a [registerAlias] mapping
- * leads to), the refusal is recorded next to it for the key's type
- * ([WalletStorage.recordSignTimeRefusal]), so [canSignWith] stops offering
- * the key as that type. A refusal kept of the entry stored under the
- * requested bytes is also handed to the refusal callback, which
- * `PlatformWalletManager` wires to record it on the identity keys' own rows,
- * so the restart reconstruction asks for their repair. A key of a
+ * key's: a stored key that is not completes as key unavailable, and what is
+ * recorded about it depends on how the signer was built (below). A key of a
  * type Rust does not sign with a stored private key (BLS, EdDSA, BIP13 script
  * hash, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384) is refused in
  * [canSignWith] and in signing, on Rust's verdict
  * ([SignerNative.identityPrivateKeySignsKeyType]) and before anything is
  * decrypted. Counterpart of `KeychainSigner` on iOS, which asks Rust the
- * same questions. Platform-payment addresses (`keyType == 0xFF`,
+ * same questions.
+ *
+ * ## What a signer records
+ *
+ * A rejected marker next to an entry ([WalletStorage.recordSignTimeRefusal]),
+ * which makes [canSignWith] stop offering it as that key type, is written only
+ * once the refusal is recorded on the rows of the identity keys it is about,
+ * so no marker hides a key no row lists. What a signer records depends on how
+ * it was built:
+ *  - The public constructor: nothing. Neither a marker nor the identity keys'
+ *    own repair records (their `public_keys` rows and the pending repair
+ *    state of `PlatformWalletPersistenceHandler`); its optional
+ *    `onSigningKeyInvalidated` callback is the host's own hook.
+ *  - [forIdentityKeys], the only way the SDK builds a signer of a wallet's
+ *    identity keys (`PlatformWalletManager` builds each of them, its own and
+ *    those it makes for one call, through one factory): what signing learns
+ *    about the entry stored under the requested bytes themselves goes to its
+ *    [IdentityKeySignBookkeeping], for the identity keys' own records: an
+ *    entry that can no longer be decrypted, Rust's refusal of it (the rows,
+ *    then the marker), and Rust signing with it, which ends an earlier
+ *    refusal of the key.
+ *  - [forBoundKey]: the marker of its own entry only; see there.
+ *
+ * Platform-payment addresses (`keyType == 0xFF`,
  * `Signer<PlatformAddress>`) are handled separately: their private keys are
  * NEVER persisted (the production wallet is external-signable and holds only
  * account XPUBs), so they are derived on demand from `(mnemonic,
@@ -56,7 +73,7 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * ([SignerNative.signWithMnemonicAndPathInto]). Direct port of
  * `KeychainSigner.signPlatformAddressOnDemand` on iOS.
  */
-class KeystoreSigner(
+class KeystoreSigner private constructor(
     private val storage: WalletStorage,
     private val network: Network,
     private val biometricGate: BiometricGate?,
@@ -64,21 +81,66 @@ class KeystoreSigner(
     /**
      * Invoked (on the signer's IO scope, best-effort) when a sign attempt
      * classifies a [KeyPermanentlyInvalidatedException] for the given
-     * storage-key pubkey hex — the wiring point for durable pending-repair
-     * bookkeeping. Load-bearing for LEGACY-alias-backed keys (#4060 round-2
-     * finding 3): the legacy aliases are read-only — there is no deletion
-     * boundary — so the cheap capability check (`hasLegacyKeysKey`) keeps
-     * reporting an invalidated legacy key signable forever and the restart
-     * reconstruction never seeds it; this hook is the only signal that
-     * makes the repair path reachable outside the health sheet.
-     * `PlatformWalletManager` wires it to record the invalidation on the
-     * Room rows and re-seed `pendingIdentityKeys`.
+     * storage-key pubkey hex: the host's hook, given to the public
+     * constructor. A signer built by [forIdentityKeys] reports the
+     * invalidation to its [bookkeeping] instead, which records it on the
+     * identity keys' rows and re-seeds their pending repairs. Load-bearing for
+     * LEGACY-alias-backed keys (dashpay/platform#4060): the legacy aliases
+     * are read-only (there is no deletion boundary), so the cheap capability
+     * check (`hasLegacyKeysKey`) keeps reporting an invalidated legacy key
+     * signable forever and the restart reconstruction never seeds it; this
+     * signal is what makes the repair path reachable outside the health
+     * sheet.
      */
-    private val onSigningKeyInvalidated: (suspend (pubkeyHex: String) -> Unit)? = null,
+    private val onSigningKeyInvalidated: (suspend (pubkeyHex: String) -> Unit)?,
+    /**
+     * Where a signer of a wallet's identity keys reports what signing learns
+     * about the entry stored under the requested bytes (see
+     * [IdentityKeySignBookkeeping]). Set only by [forIdentityKeys]; null for
+     * a signer of the public constructor and for a bound signer.
+     */
+    private val bookkeeping: IdentityKeySignBookkeeping?,
+    /** The one key a bound signer serves; set only by [forBoundKey]. */
+    private val boundKey: BoundKey?,
+    private val native: KeystoreSignerNative,
 ) : NativeSignerBridge(), AutoCloseable {
 
+    /**
+     * A signer over [storage] that records nothing about what signing learns:
+     * Rust's refusal of a stored entry is not kept, neither next to the entry
+     * (no rejected marker, so [canSignWith] keeps offering it, and each sign
+     * is refused again) nor on any identity key's `public_keys` row (it is not
+     * listed as pending repair, now or after a restart), and a signature Rust
+     * accepts ends no earlier refusal. A rejected marker is written only by a
+     * signer that records the refusal on the rows of the keys it is about
+     * first ([forIdentityKeys]), so no marker hides a key that no row lists.
+     * A host that signs a wallet's identity keys outside a
+     * `PlatformWalletManager` keeps such records itself; the manager's own
+     * signers keep them.
+     *
+     * @param onSigningKeyInvalidated invoked (on the signer's IO scope,
+     *   best-effort) with the storage-key pubkey hex when the entry read for
+     *   a sign can no longer be decrypted (`KeyPermanentlyInvalidatedException`).
+     */
+    constructor(
+        storage: WalletStorage,
+        network: Network,
+        biometricGate: BiometricGate?,
+        platformAddressDao: PlatformAddressDao,
+        onSigningKeyInvalidated: (suspend (pubkeyHex: String) -> Unit)? = null,
+    ) : this(
+        storage = storage,
+        network = network,
+        biometricGate = biometricGate,
+        platformAddressDao = platformAddressDao,
+        onSigningKeyInvalidated = onSigningKeyInvalidated,
+        bookkeeping = null,
+        boundKey = null,
+        native = KeystoreSignerNative.Jni,
+    )
+
     private val handleRef =
-        java.util.concurrent.atomic.AtomicLong(SignerNative.createSigner(this))
+        java.util.concurrent.atomic.AtomicLong(native.createSigner(this))
 
     val nativeHandle: Long
         get() = handleRef.get().also { check(it != 0L) { "KeystoreSigner has been closed" } }
@@ -106,57 +168,6 @@ class KeystoreSigner(
 
         fun matches(pubkeyBytes: ByteArray, keyType: Int): Boolean =
             keyType == this.keyType && pubkeyBytes.contentEquals(bytes)
-    }
-
-    /** Set only by the bound constructor, before the handle is handed to Rust. */
-    @Volatile
-    private var boundKey: BoundKey? = null
-
-    /**
-     * Invoked (on the signer's IO scope, best-effort) with the storage-key
-     * pubkey hex and the requested key type when Rust refused to sign with
-     * the private key read from the entry stored under the requested bytes
-     * themselves, and [WalletStorage.recordSignTimeRefusal] kept the refusal
-     * (the entry still held the blob that was refused): the wiring point for
-     * the identity keys' own refusal records. `PlatformWalletManager` wires
-     * it to record the refusal on every Room row of that key type and data
-     * and re-seed `pendingIdentityKeys`. Not invoked for a refusal through a
-     * [registerAlias] mapping (not kept) nor for a bound signer's entry,
-     * which is named for its own record and is no identity key's stored copy.
-     * Set only by the internal constructor, before the handle is used.
-     */
-    @Volatile
-    private var onSigningKeyRefused: (suspend (pubkeyHex: String, keyType: Int) -> Unit)? = null
-
-    /**
-     * A signer with both bookkeeping callbacks: [onSigningKeyInvalidated], as
-     * the public constructor takes it, and [onSigningKeyRefused] (see the
-     * property of that name). Internal, so Java source sees exactly the public
-     * constructors it always had.
-     */
-    internal constructor(
-        storage: WalletStorage,
-        network: Network,
-        biometricGate: BiometricGate?,
-        platformAddressDao: PlatformAddressDao,
-        onSigningKeyInvalidated: (suspend (pubkeyHex: String) -> Unit)?,
-        onSigningKeyRefused: (suspend (pubkeyHex: String, keyType: Int) -> Unit)?,
-    ) : this(storage, network, biometricGate, platformAddressDao, onSigningKeyInvalidated) {
-        this.onSigningKeyRefused = onSigningKeyRefused
-    }
-
-    /**
-     * A signer that serves only [onlyKey]; see [forBoundKey]. Private, so Java source sees
-     * exactly the public constructors it always had.
-     */
-    private constructor(
-        storage: WalletStorage,
-        network: Network,
-        biometricGate: BiometricGate?,
-        platformAddressDao: PlatformAddressDao,
-        onlyKey: BoundKey,
-    ) : this(storage, network, biometricGate, platformAddressDao) {
-        boundKey = onlyKey
     }
 
     /** Whether this signer may serve ([pubkeyBytes], [keyType]): always, unless bound. */
@@ -191,7 +202,7 @@ class KeystoreSigner(
             val completed = java.util.concurrent.atomic.AtomicBoolean(false)
             val complete: (ByteArray?, Int, String?) -> Unit = { sig, code, msg ->
                 if (completed.compareAndSet(false, true)) {
-                    SignerNative.completeSign(completionToken, sig, code, msg)
+                    native.completeSign(completionToken, sig, code, msg)
                 }
             }
             try {
@@ -244,7 +255,7 @@ class KeystoreSigner(
         }
         // A key of a type Rust does not sign with a stored private key must
         // fail here, before its entry is decrypted. Rust decides which types.
-        if (!SignerNative.identityPrivateKeySignsKeyType(keyType)) {
+        if (!native.identityPrivateKeySignsKeyType(keyType)) {
             complete(
                 null,
                 SignerNative.SIGNER_ERROR_CODE_GENERIC,
@@ -290,7 +301,12 @@ class KeystoreSigner(
                 // unchecked" record of every row naming this stored copy:
                 // a check left for later is moot once the copy is gone.
                 try {
-                    onSigningKeyInvalidated?.invoke(storageKey)
+                    val keeper = bookkeeping
+                    if (keeper != null) {
+                        keeper.signingKeyInvalidated(storageKey)
+                    } else {
+                        onSigningKeyInvalidated?.invoke(storageKey)
+                    }
                 } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
                     // The invalidation callback is suspend; runCatching would
                     // have swallowed its cancellation one layer too low and let
@@ -339,8 +355,10 @@ class KeystoreSigner(
                 )
                 return
             }
+            val storedBlob = decrypted.storedBlob
+            var refusal: DashSDKException? = null
             val signature = try {
-                SignerNative.signWithIdentityPrivateKey(
+                native.signWithIdentityPrivateKey(
                     keyType,
                     pubkeyBytes,
                     decrypted.privateKey,
@@ -348,6 +366,14 @@ class KeystoreSigner(
                     data,
                 )
             } catch (e: DashSDKException) {
+                refusal = e
+                null
+            } finally {
+                // Rust has answered: the private key is not needed for what
+                // follows, which may wait on storage and Room.
+                decrypted.privateKey.fill(0)
+            }
+            if (refusal != null) {
                 // Rust refused to sign: a private key that is not this key's
                 // (or not of its type's size) is Rust's `NotFound`, a key this
                 // signer cannot use, so it completes as key unavailable and key
@@ -355,20 +381,20 @@ class KeystoreSigner(
                 // anything else stay a generic failure. The refusal is kept
                 // next to the entry only when the entry is the requested key's
                 // own (see [isRequestedKeysOwnEntry]).
-                val code = storedKeySignErrorCodeFor(e)
+                val code = storedKeySignErrorCodeFor(refusal)
                 if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE &&
                     isRequestedKeysOwnEntry(pubkeyBytes, storageKey)
                 ) {
-                    recordRefusal(pubkeyBytes, storageKey, keyType, decrypted.storedBlob, complete, e)
+                    recordRefusal(pubkeyBytes, storageKey, keyType, storedBlob, complete, refusal)
                 }
                 complete(
                     null,
                     code,
                     if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE) {
                         "${DashSdkError.PlatformWallet.SigningKeyUnavailable.MESSAGE_MARKER} " +
-                            "${storageKey.take(16)}… that signs for it (${e.message})"
+                            "${storageKey.take(16)}… that signs for it (${refusal.message})"
                     } else {
-                        e.message ?: "signing failed"
+                        refusal.message ?: "signing failed"
                     },
                 )
                 return
@@ -379,6 +405,8 @@ class KeystoreSigner(
                     SignerNative.SIGNER_ERROR_CODE_GENERIC,
                     null,
                 )
+                // After the completion, so the caller never waits on it.
+                recordAcceptance(pubkeyBytes, storageKey, keyType, storedBlob)
             } else {
                 complete(
                     null,
@@ -406,16 +434,38 @@ class KeystoreSigner(
         boundKey != null || storageKey == pubkeyBytes.toLowerHex()
 
     /**
+     * Whether [storageKey], the entry a request for [pubkeyBytes] read, is the
+     * copy every identity key with those bytes as its data uses: the entry
+     * stored under the requested bytes themselves, read by a signer that is
+     * not bound. An entry a [registerAlias] mapping leads to is named for
+     * another key, and a bound signer's entry ([BoundKey]) is no identity
+     * key's stored copy, so what Rust answers for either says nothing about
+     * the requested identity key's own copy.
+     */
+    private fun isIdentityKeysOwnCopy(pubkeyBytes: ByteArray, storageKey: String): Boolean =
+        boundKey == null && storageKey == pubkeyBytes.toLowerHex()
+
+    /**
      * Records Rust's refusal [refusal] of the private key read from the entry
-     * holding [storedBlob] for the key of [keyType] next to the stored entry
-     * [storageKey] ([WalletStorage.recordSignTimeRefusal]), only while the
-     * entry still holds that blob. When it was recorded and [storageKey] is
-     * the entry stored under the requested bytes [pubkeyBytes] themselves
-     * (the copy every identity key of [keyType] with that data uses, not a
-     * bound signer's own entry), the refusal is then handed to
-     * [onSigningKeyRefused] for those keys' own records.
+     * [storageKey], then holding [storedBlob], as the private key of the key
+     * of [keyType], only while the entry still holds that blob, and only
+     * where every rejected marker has the refusal records of its rows next to
+     * it:
+     *  - the identity keys' own copy ([isIdentityKeysOwnCopy]) read by a
+     *    signer that keeps their records ([bookkeeping]):
+     *    [IdentityKeySignBookkeeping.signingKeyRefused] records the refusal on
+     *    the rows of every identity key of [keyType] with that data, then the
+     *    marker next to the entry ([WalletStorage.recordSignTimeRefusal]). When
+     *    that bookkeeping fails, no marker is written: the key stays offered,
+     *    and the next sign Rust refuses records both;
+     *  - a bound signer's own entry: the marker only. That entry
+     *    ([BoundKey.storageKey]) is named for one masternode voting key, no
+     *    identity key's copy, and no row records a verdict on it; writing a
+     *    new voting key for it clears the marker;
+     *  - anything else (a signer of the public constructor, which keeps no
+     *    identity key's records): nothing.
      *
-     * Best-effort: a failed record or callback must not eat the
+     * Best-effort: a failed record or bookkeeping must not eat the
      * key-unavailable completion. A cancellation completes the sign with that
      * result first, then propagates.
      */
@@ -428,9 +478,13 @@ class KeystoreSigner(
         refusal: DashSDKException,
     ) {
         try {
-            val recorded = storage.recordSignTimeRefusal(storageKey, keyType, storedBlob)
-            if (recorded && storageKey == pubkeyBytes.toLowerHex()) {
-                onSigningKeyRefused?.invoke(storageKey, keyType)
+            val keeper = bookkeeping
+            if (keeper != null && isIdentityKeysOwnCopy(pubkeyBytes, storageKey)) {
+                keeper.signingKeyRefused(storageKey, keyType) { whileRecorded ->
+                    storage.recordSignTimeRefusal(storageKey, keyType, storedBlob, whileRecorded)
+                }
+            } else if (boundKey != null) {
+                storage.recordSignTimeRefusal(storageKey, keyType, storedBlob)
             }
         } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
             complete(
@@ -442,6 +496,38 @@ class KeystoreSigner(
             throw cancellation
         } catch (_: Throwable) {
             // Best-effort: the next sign or check reads the entry again.
+        }
+    }
+
+    /**
+     * Rust signed as the key of [keyType] whose data is [pubkeyBytes] with
+     * the private key read from [storageKey], the entry then holding
+     * [storedBlob]: that private key is the key's. When [storageKey] is the
+     * identity keys' own copy ([isIdentityKeysOwnCopy]) and this signer keeps
+     * their records, [IdentityKeySignBookkeeping.signingKeyAccepted] ends an
+     * earlier refusal of the identity keys of [keyType] with that data, while
+     * the entry still holds [storedBlob] ([WalletStorage.holdsStoredBlob]).
+     *
+     * Called after the signature was completed. Best-effort: a failure is
+     * dropped (the refusal stays recorded, which asks for a repair the key
+     * does not need), and a cancellation propagates.
+     */
+    private suspend fun recordAcceptance(
+        pubkeyBytes: ByteArray,
+        storageKey: String,
+        keyType: Int,
+        storedBlob: String,
+    ) {
+        val keeper = bookkeeping ?: return
+        if (!isIdentityKeysOwnCopy(pubkeyBytes, storageKey)) return
+        try {
+            keeper.signingKeyAccepted(storageKey, keyType) {
+                storage.holdsStoredBlob(storageKey, storedBlob)
+            }
+        } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            // Best-effort: the refusal record stays, asking for a repair.
         }
     }
 
@@ -563,7 +649,7 @@ class KeystoreSigner(
                     row.derivationPath.isNotEmpty() && storage.hasMnemonic(row.walletId)
                 }
             }
-        } else if (!SignerNative.identityPrivateKeySignsKeyType(keyType)) {
+        } else if (!native.identityPrivateKeySignsKeyType(keyType)) {
             // An entry can sit under a key of a type Rust does not sign with
             // a stored private key (a scalar re-derived for a disabled key
             // another client added, an imported seed). Matches [dispatchSign].
@@ -572,11 +658,10 @@ class KeystoreSigner(
             // Ciphertext presence is not signing capability after Android
             // replaces KEYS_ALIAS: the stale blob remains in DataStore but
             // can never be decrypted by the replacement private key. Nor
-            // after Rust refused the stored private key as not the private
-            // key of a key of this type, when the persist path checked it or
-            // when signing with it: the probe honors WalletStorage's rejected
-            // marker for [keyType], so a key signing would refuse is not
-            // offered. A refusal recorded for another key type with the same
+            // after Rust refused to sign with the stored private key as the
+            // private key of a key of this type and the refusal was recorded
+            // on its rows: the probe honors WalletStorage's rejected marker
+            // for [keyType], so a key signing would refuse is not offered. A refusal recorded for another key type with the same
             // data (an EdDSA key sharing an ECDSA_HASH160 key's 20 bytes)
             // does not hide this one, and an entry the persist path could not
             // read or check is still offered: Rust checks it at sign time.
@@ -624,7 +709,7 @@ class KeystoreSigner(
 
     override fun close() {
         val h = handleRef.getAndSet(0)
-        if (h != 0L) SignerNative.destroySigner(h)
+        if (h != 0L) native.destroySigner(h)
     }
 
     companion object {
@@ -632,10 +717,50 @@ class KeystoreSigner(
         internal const val KEY_TYPE_ECDSA_HASH160: Int = 2
 
         /**
+         * A signer of a wallet's identity keys that keeps their own repair
+         * records: what signing learns about the entry stored under the
+         * requested bytes themselves goes to [bookkeeping] (see
+         * [IdentityKeySignBookkeeping]). [bookkeeping] is required, so a
+         * signer built here cannot drop a refusal; `PlatformWalletManager`
+         * builds every identity signer it signs with through one factory that
+         * calls this. Each call creates its own native handle, closed with the
+         * signer. Synthetic, so Java source cannot call it.
+         *
+         * @param native the Rust calls; JVM tests stand in for the library.
+         */
+        @JvmSynthetic
+        internal fun forIdentityKeys(
+            storage: WalletStorage,
+            network: Network,
+            biometricGate: BiometricGate?,
+            platformAddressDao: PlatformAddressDao,
+            bookkeeping: IdentityKeySignBookkeeping,
+            native: KeystoreSignerNative = KeystoreSignerNative.Jni,
+        ): KeystoreSigner = KeystoreSigner(
+            storage = storage,
+            network = network,
+            biometricGate = biometricGate,
+            platformAddressDao = platformAddressDao,
+            onSigningKeyInvalidated = null,
+            bookkeeping = bookkeeping,
+            boundKey = null,
+            native = native,
+        )
+
+        /**
          * A signer that serves only [onlyKey], such as the signer of one masternode vote
          * (`PlatformWalletManager.withStoredMasternodeVotingKey`): it never falls back to the
          * wallet's identity keys or derives platform address keys, so it holds no credential
          * beyond the one it was made for. Synthetic, so Java source cannot call it.
+         *
+         * It records nothing on any identity key's row, and takes no invalidation hook: the
+         * entry it reads ([BoundKey.storageKey], a `mnvoting.*` entry
+         * [MasternodeVotingKeyStore] names for one identity's voting key) is no identity key's
+         * stored copy, so neither an invalidation of it nor Rust's verdict on it says anything
+         * about a wallet identity key's repair state. Rust's refusal of it is recorded next to
+         * that entry ([WalletStorage.recordSignTimeRefusal]), where no row records a verdict:
+         * [MasternodeVotingKeyStore.isStored] then reports it unreadable, until a voting key
+         * is stored for it again, which clears the marker.
          */
         @JvmSynthetic
         internal fun forBoundKey(
@@ -644,7 +769,16 @@ class KeystoreSigner(
             biometricGate: BiometricGate?,
             platformAddressDao: PlatformAddressDao,
             onlyKey: BoundKey,
-        ): KeystoreSigner = KeystoreSigner(storage, network, biometricGate, platformAddressDao, onlyKey)
+        ): KeystoreSigner = KeystoreSigner(
+            storage = storage,
+            network = network,
+            biometricGate = biometricGate,
+            platformAddressDao = platformAddressDao,
+            onSigningKeyInvalidated = null,
+            bookkeeping = null,
+            boundKey = onlyKey,
+            native = KeystoreSignerNative.Jni,
+        )
 
         /**
          * FFI dispatch tag the Rust `Signer<PlatformAddress>` vtable ships
@@ -694,6 +828,108 @@ class KeystoreSigner(
             } else {
                 SignerNative.SIGNER_ERROR_CODE_GENERIC
             }
+    }
+}
+
+/**
+ * Where a signer of a wallet's identity keys ([KeystoreSigner.forIdentityKeys])
+ * reports what signing learned about the entry stored under the requested
+ * bytes themselves, the copy every identity key with those bytes as its data
+ * uses, so the identity keys' own repair records (their `public_keys` rows and
+ * `PlatformWalletPersistenceHandler`'s pending repairs) follow it. Never called
+ * for an entry a [KeystoreSigner.registerAlias] mapping leads to, nor by a
+ * bound signer ([KeystoreSigner.forBoundKey]). Called on the signer's IO
+ * scope.
+ */
+internal interface IdentityKeySignBookkeeping {
+    /**
+     * The entry stored under [pubkeyHex] can no longer be decrypted (a
+     * `KeyPermanentlyInvalidatedException`): every identity key with that data
+     * loses its stored copy. The sign completes after this returns.
+     */
+    suspend fun signingKeyInvalidated(pubkeyHex: String)
+
+    /**
+     * Rust refused to sign as the key of [keyType] whose data [pubkeyHex]
+     * names with the private key read from the entry stored under
+     * [pubkeyHex]. [recordInStorage] records the refusal next to the entry
+     * ([WalletStorage.recordSignTimeRefusal]) only while the entry still
+     * holds the blob that was refused, and returns whether it did; only a
+     * refusal it recorded is a verdict on the copy those keys use, to be
+     * recorded on their rows. Once it found the entry still holding the
+     * refused blob it runs the block it is given (the keys' own records),
+     * before any new entry for the key can be written and before it writes
+     * the rejected marker: when the block throws, no marker is written.
+     * Implementations call it once. Returns what it returned. The sign
+     * completes after this returns.
+     */
+    suspend fun signingKeyRefused(
+        pubkeyHex: String,
+        keyType: Int,
+        recordInStorage: suspend (whileRecorded: suspend () -> Unit) -> Boolean,
+    ): Boolean
+
+    /**
+     * Rust signed as the key of [keyType] whose data [pubkeyHex] names with
+     * the private key read from the entry stored under [pubkeyHex], so that
+     * private key is the key's. [isStillStored] answers whether the entry
+     * still holds the blob that signed (no other private key was written for
+     * the key since). Called after the signature was completed, so the
+     * signer's caller never waits on it.
+     */
+    suspend fun signingKeyAccepted(
+        pubkeyHex: String,
+        keyType: Int,
+        isStillStored: suspend () -> Boolean,
+    )
+}
+
+/**
+ * The Rust calls [KeystoreSigner] makes for an identity key's stored private
+ * key, and the native handle it owns, as a seam: JVM tests stand in for the
+ * native library, which they never load. [Jni] is the production binding.
+ */
+internal interface KeystoreSignerNative {
+    /** [SignerNative.createSigner]. */
+    fun createSigner(bridge: NativeSignerBridge): Long
+
+    /** [SignerNative.destroySigner]. */
+    fun destroySigner(handle: Long)
+
+    /** [SignerNative.completeSign]: exactly once per [token]. */
+    fun completeSign(token: Long, signature: ByteArray?, errorCode: Int, errorMessage: String?)
+
+    /** [SignerNative.identityPrivateKeySignsKeyType]. */
+    fun identityPrivateKeySignsKeyType(keyType: Int): Boolean
+
+    /** [SignerNative.signWithIdentityPrivateKey]; the caller zeroes [privateKey]. */
+    fun signWithIdentityPrivateKey(
+        keyType: Int,
+        publicKey: ByteArray,
+        privateKey: ByteArray,
+        network: Int,
+        data: ByteArray,
+    ): ByteArray?
+
+    /** The JNI bindings. */
+    object Jni : KeystoreSignerNative {
+        override fun createSigner(bridge: NativeSignerBridge): Long = SignerNative.createSigner(bridge)
+
+        override fun destroySigner(handle: Long) = SignerNative.destroySigner(handle)
+
+        override fun completeSign(token: Long, signature: ByteArray?, errorCode: Int, errorMessage: String?) =
+            SignerNative.completeSign(token, signature, errorCode, errorMessage)
+
+        override fun identityPrivateKeySignsKeyType(keyType: Int): Boolean =
+            SignerNative.identityPrivateKeySignsKeyType(keyType)
+
+        override fun signWithIdentityPrivateKey(
+            keyType: Int,
+            publicKey: ByteArray,
+            privateKey: ByteArray,
+            network: Int,
+            data: ByteArray,
+        ): ByteArray? = SignerNative.signWithIdentityPrivateKey(keyType, publicKey, privateKey, network, data)
     }
 }
 

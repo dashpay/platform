@@ -526,6 +526,26 @@ class PlatformWalletManager(
     )
 
     /**
+     * Builds every signer of this manager's identity keys: its own [signer],
+     * the drain's in [unlockWalletFromKeystore] and the one of
+     * [startWalletSubsystems]. Each records what signing learns about a
+     * stored copy on the identity keys' own rows and pending repairs, through
+     * [persistenceHandler] (read when a sign reports: the handler is built
+     * after the first signer). Declared before [coreChildren], which builds
+     * the first signer with it.
+     */
+    private val identityKeySigners = IdentityKeySigners(
+        storage = walletStorage,
+        network = network,
+        biometricGate = biometricGate,
+        platformAddressDao = database.platformAddressDao(),
+        bookkeeping = PersistedIdentityKeyBookkeeping(
+            handler = { persistenceHandler },
+            isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
+        ),
+    )
+
+    /**
      * Mnemonic resolver + signer, backed by [walletStorage]; persistence
      * handler (Room writer), constructed after the resolver so it can be
      * handed an [IdentityKeyPrivateKeyDeriver] backed by the resolver
@@ -551,83 +571,11 @@ class PlatformWalletManager(
         try {
             val resolver = MnemonicResolverAndPersister(walletStorage)
                 .also { mnemonicResolver = it }
-            val keySigner = KeystoreSigner(
-                walletStorage, network, biometricGate, database.platformAddressDao(),
-                // Durable invalidation bookkeeping (#4060 round-2 finding 3):
-                // a sign-time KeyPermanentlyInvalidatedException nulls the
-                // Room rows' keychain identifier and re-seeds
-                // pendingIdentityKeys, making repair reachable even for
-                // legacy-alias keys the cheap capability check can never see
-                // as broken. `persistenceHandler` resolves through
-                // coreChildren AFTER construction completes — the lambda only
-                // runs on later sign attempts, never during this block.
-                onSigningKeyInvalidated = { pubkeyHex ->
-                    try {
-                        persistenceHandler.recordSigningKeyInvalidated(
-                            pubkeyHex,
-                            isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
-                        )
-                    } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
-                        // NEVER swallow structured-concurrency cancellation —
-                        // rethrow so a teardown of the signer's IO scope
-                        // propagates instead of being masked as a benign
-                        // bookkeeping miss.
-                        throw cancellation
-                    } catch (t: Throwable) {
-                        // Do NOT fail open (dashpay/platform#4183 review): the
-                        // durable invalidation bookkeeping (null the row's
-                        // keychain identifier + re-seed pendingIdentityKeys)
-                        // did NOT complete, so the repair signal is not yet
-                        // persisted. The sign still fails with the typed code
-                        // 31, but swallowing this silently would leave the key
-                        // looking healthy on the next launch. Surface it loudly
-                        // and rethrow so the signer's own best-effort guard —
-                        // not this bookkeeping lambda — is the single place
-                        // that decides bookkeeping failure is non-fatal to the
-                        // completion; the repair stays retryable (the durable
-                        // rows were not cleared, and the next sign attempt / the
-                        // next loadPersistedWallets reconstruction re-runs it).
-                        android.util.Log.e(
-                            "PlatformWalletManager",
-                            "durable sign-time invalidation bookkeeping FAILED for key " +
-                                "${pubkeyHex.take(16)}… — the pending-repair signal is not yet " +
-                                "persisted; it will be retried on the next sign attempt or the " +
-                                "next launch's pending-key reconstruction",
-                            t,
-                        )
-                        throw t
-                    }
-                },
-                // Durable refusal bookkeeping: Rust refused to sign with the
-                // copy stored under the requested bytes, and WalletStorage
-                // kept the refusal (the copy still held the refused blob).
-                // Every Room row of that key type and data records it on its
-                // own row and pendingIdentityKeys re-seeds, so the key asks
-                // for a repair now and after a restart, however the shared
-                // copy is rewritten for another key meanwhile. Same
-                // failure handling as the invalidation hook above.
-                onSigningKeyRefused = { pubkeyHex, keyType ->
-                    try {
-                        persistenceHandler.recordSigningKeyRefused(
-                            pubkeyHex,
-                            keyType,
-                            isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
-                        )
-                    } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
-                        throw cancellation
-                    } catch (t: Throwable) {
-                        android.util.Log.e(
-                            "PlatformWalletManager",
-                            "durable sign-time refusal bookkeeping FAILED for key type $keyType " +
-                                "key ${pubkeyHex.take(16)}… — the keys' refusal records are not " +
-                                "yet persisted; the next sign attempt that Rust refuses records " +
-                                "them again",
-                            t,
-                        )
-                        throw t
-                    }
-                },
-            ).also { signer = it }
+            // Every identity signer, this one included, comes from the one
+            // factory that installs the identity keys' bookkeeping
+            // ([identityKeySigners]); its handler is read when a sign
+            // reports, after this block has built it.
+            val keySigner = identityKeySigners.newSigner().also { signer = it }
             val deriver = IdentityKeyPrivateKeyDeriver(
                 network = network,
                 mnemonicResolverHandle = resolver.nativeHandle,
@@ -840,13 +788,15 @@ class PlatformWalletManager(
             walletId = walletId,
             identityId = identityId,
             keyId = keyId,
-            verifyRecoverable = { pubkeyHex ->
+            verifyRecoverable = { pubkeyHex, keyType ->
                 // UserNotAuthenticatedException counts as verified inside the
                 // probe (key present, opens after auth — this manager holds no
                 // BiometricGate on this path, and the just-written fingerprint
                 // rules out the wrong-key-behind-locked-gate ambiguity because
-                // the blob was written under the captured public key).
-                walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                // the blob was written under the captured public key). Asked
+                // for the repaired key's type: a refusal recorded for another
+                // key type with the same data says nothing about this key.
+                walletStorage.probeIdentityKeyRecoverability(pubkeyHex, keyType)
             },
             // The identity this key was repaired for was removed meanwhile:
             // record the key, then settle it like an identity removal would
@@ -882,11 +832,12 @@ class PlatformWalletManager(
      * With [expectedPublicKeyData] (an existing identity key's data) Rust
      * returns the key only when it is that key and otherwise throws
      * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.NotFound].
-     * A key type the wallet does not derive (BLS, ML-KEM, a script hash)
-     * throws as an invalid parameter.
+     * A key type the wallet does not derive (BLS, a script hash) throws as an
+     * invalid parameter.
      *
-     * @return `privateKey to publicKeyData`: the private key in the form the
-     *   key's type signs with (its length depends on the type), and the
+     * @return `privateKey to publicKeyData`: the private key in the form dpp
+     *   takes it for the key's type (32 bytes, 48 for `ECDSA_P384`, 64 for the
+     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`), and the
      *   key's data as an identity holds it (the HASH160 for `ECDSA_HASH160`,
      *   the SHA-256 for `ML_DSA_65_HASH256`).
      */
@@ -4252,8 +4203,10 @@ class PlatformWalletManager(
         val walletHandle = managed.handle
         scope.launch(Dispatchers.IO) {
             val drainResolver = MnemonicResolverAndPersister(walletStorage)
-            val drainSigner =
-                KeystoreSigner(walletStorage, network, biometricGate, database.platformAddressDao())
+            // Its own handle, with the identity keys' bookkeeping: a key Rust
+            // refuses during the drain is recorded on its rows and listed as
+            // pending, as the manager's own signer records it.
+            val drainSigner = identityKeySigners.newSigner()
             try {
                 mapNativeErrors {
                     DashpayNative.drainPendingContactCrypto(
@@ -4374,13 +4327,10 @@ class PlatformWalletManager(
             // does. Closed in reverse construction order.
             val startupResolver = MnemonicResolverAndPersister(walletStorage)
             try {
-                val startupSigner =
-                    KeystoreSigner(
-                        walletStorage,
-                        network,
-                        biometricGate,
-                        database.platformAddressDao(),
-                    )
+                // Its own handle, with the identity keys' bookkeeping: a key
+                // Rust refuses during startup is recorded on its rows and
+                // listed as pending, as the manager's own signer records it.
+                val startupSigner = identityKeySigners.newSigner()
                 try {
                     val blob = mapNativeErrors {
                         WalletManagerNative.startWalletSubsystems(

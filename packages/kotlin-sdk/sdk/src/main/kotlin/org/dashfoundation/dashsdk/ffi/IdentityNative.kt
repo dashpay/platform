@@ -115,9 +115,9 @@ internal object IdentityNative {
     /**
      * Resolver-keyed derive of the identity key of [keyType] at
      * ([identityIndex], [keyIndex]), as the wallet derives that key type:
-     * the ECDSA identity path for `ECDSA_SECP256K1` / `ECDSA_HASH160`, the
-     * hardened tree for `ML_DSA_65`, `SLH_DSA_SHA2_128S` and
-     * `ML_DSA_65_HASH256`. Bridges
+     * the ECDSA identity path for `ECDSA_SECP256K1`, `ECDSA_HASH160` and
+     * `EDDSA_25519_HASH160`, the hardened tree for the post-quantum, ML-KEM
+     * and composite types, the P-384 tree for `ECDSA_P384`. Bridges
      * `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`.
      *
      * Safe from the **persistence callback**: that callback fires
@@ -134,13 +134,15 @@ internal object IdentityNative {
      * With [expectedPublicKeyData] (the identity key's data) Rust returns the
      * key only when it is that key; otherwise it throws [DashSDKException]
      * with [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND]. `null` skips
-     * the check. A key type the wallet does not derive (BLS, ML-KEM, a
-     * script hash, a value outside a byte) throws as an invalid parameter.
+     * the check. A key type the wallet does not derive (BLS, a script hash)
+     * or a value that names no key type throws as an invalid parameter.
      *
-     * @return `[privateKey, publicKeyData]`: the private key in the form the
-     *   key's type signs with (its length depends on the type), and the
-     *   key's data as an identity holds it. The caller zeroes the private
-     *   half; the native copy is wiped before return.
+     * @return `[privateKey, publicKeyData]`: the private key in the form dpp
+     *   takes it for the key's type (32 bytes for a secp256k1 scalar or an
+     *   ML-DSA or SLH-DSA seed, 48 for a P-384 scalar, 64 for an ML-KEM seed,
+     *   80 for the ML-DSA-65 + P-384 composite), and the key's data as an
+     *   identity holds it. The caller zeroes the private half; the native
+     *   copy is wiped before return.
      */
     external fun deriveIdentityKeyOfTypeWithResolver(
         networkOrd: Int,

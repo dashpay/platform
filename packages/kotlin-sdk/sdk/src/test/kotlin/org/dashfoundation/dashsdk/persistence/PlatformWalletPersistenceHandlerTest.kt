@@ -11,11 +11,15 @@ import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteStatement
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -2355,7 +2359,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityId,
             keyId = 0,
-            verifyRecoverable = { true },
+            verifyRecoverable = { _, _ -> true },
         )
         assertNull(handler.pendingWithData(pubkey.toHex()))
 
@@ -2376,12 +2380,12 @@ class PlatformWalletPersistenceHandlerTest {
      * the stored private key, and the key is pending; the row keeps naming
      * the ciphertext, which is kept. After a restart (a fresh handler and a
      * fresh WalletStorage over the same DataStore) the reconstruction must
-     * find the key pending again, and the signer's capability probe must say
-     * it cannot sign: the blob's shape and fingerprint alone would call it
-     * usable, while signing refuses it.
+     * find the key pending again, from its own row. Nothing is marked next to
+     * the copy at persist time, so the signer still offers it until a sign
+     * Rust refuses records the refusal on the rows and marks the copy.
      */
     @Test
-    fun refusedStoredKeyIsPendingAgainAfterRestartAndCannotSign() = runTest {
+    fun refusedStoredKeyIsPendingAgainAfterRestart() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val keystore = RoundTripKeystore()
         val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
@@ -2414,12 +2418,86 @@ class PlatformWalletPersistenceHandlerTest {
             "the refused key must be pending repair after restart",
             restartAndReconstruct(restartedStorage).pendingWithData(pubkeyHex),
         )
-        assertFalse(
-            "KeystoreSigner.canSignWith's probe must say it cannot sign",
-            restartedStorage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1),
-        )
-        assertFalse(restartedStorage.probeIdentityKeyRecoverability(pubkeyHex, ECDSA_SECP256K1))
+        assertFalse("no marker at persist time", restartedStorage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
         assertTrue(restartedStorage.hasPrivateKey(pubkeyHex))
+    }
+
+    /**
+     * A round that found a refusal and rolls back leaves nothing behind: no
+     * marker next to the copy (none is written at persist time), no refusal
+     * record on the row, and no pending entry. A round that commits records
+     * the refusal on the row only.
+     */
+    @Test
+    fun shouldLeaveNoMarkerWhenARoundThatFoundARefusalRollsBack() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, RoundTripKeystore())
+        storage.deleteAll()
+        val identityId = ByteArray(32) { -118 }
+        val pubkey = ByteArray(33) { -117 }
+        val pubkeyHex = pubkey.toHex()
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x6D }, ownerWalletId = walletId)
+        handler = newHandler(FakeDeriver(id = "privkey.$pubkeyHex"))
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+        handler = newHandler(storedCopyDeriver(storage, MATCH_REFUSED))
+
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, 0, 0, 0, 0, false, false, 0,
+            pubkey, ByteArray(20), true, walletId,
+            true, 3, 5, 0, ByteArray(32), null,
+        )
+        handler.onChangesetEnd(walletId, success = false)
+
+        assertFalse("no marker", storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
+        assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1))
+        assertFalse(keyRow(identityId, 0).privateKeyRefused)
+        assertNull(handler.pendingWithData(pubkeyHex))
+
+        upsertIdentityKey(pubkey, identityId)
+        assertTrue("a committed round records the refusal on the row", keyRow(identityId, 0).privateKeyRefused)
+        assertNotNull(handler.pendingWithData(pubkeyHex))
+        assertFalse("and still no marker", storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
+    }
+
+    /**
+     * A refusal at signing whose rows' flag fails in Room (here a trigger
+     * refuses the update, as a full disk or a locked database would) writes
+     * no marker: the key is still offered for signing, its row carries no
+     * refusal and nothing is listed. Once Room takes the write, the next
+     * refused sign records both.
+     */
+    @Test
+    fun shouldLeaveNoMarkerWhenASignTimeRefusalCannotFlagItsRows() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, RoundTripKeystore())
+        storage.deleteAll()
+        val identityId = ByteArray(32) { -116 }
+        val pubkey = ByteArray(33) { -115 }
+        val pubkeyHex = pubkey.toHex()
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x6E }, ownerWalletId = walletId)
+        handler = newHandler(FakeDeriver(id = "privkey.$pubkeyHex"))
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER refuse_flag BEFORE UPDATE OF privateKeyRefused ON public_keys " +
+                "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+        )
+
+        val failure = runCatching { refuseAtSigning(storage, pubkeyHex, ECDSA_SECP256K1) }.exceptionOrNull()
+
+        assertTrue("the Room failure propagates, got $failure", failure is SQLiteException)
+        assertFalse("no marker", storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
+        assertTrue("the key is still offered", storage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1))
+        assertFalse(keyRow(identityId, 0).privateKeyRefused)
+        assertNull(handler.pendingWithData(pubkeyHex))
+
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER refuse_flag")
+        refuseAtSigning(storage, pubkeyHex, ECDSA_SECP256K1)
+        assertTrue(storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
+        assertTrue(keyRow(identityId, 0).privateKeyRefused)
+        assertNotNull(handler.pendingWithData(pubkeyHex))
     }
 
     /**
@@ -2477,9 +2555,10 @@ class PlatformWalletPersistenceHandlerTest {
 
     /**
      * (c) A key already flagged stays flagged when a later update finds its
-     * copy unreadable. Rust refused the stored copy (rejected marker, pending
-     * entry); the next update cannot read the copy, removes no pending entry
-     * and leaves the marker, and the key is still pending after a restart.
+     * copy unreadable. Rust refused the stored copy (its row's refusal
+     * record, a pending entry); the next update cannot read the copy, removes
+     * no pending entry and keeps the record, and the key is still pending
+     * after a restart.
      */
     @Test
     fun aRefusedKeyStaysFlaggedWhenALaterUpdateCannotReadItsCopy() = runTest {
@@ -2506,7 +2585,6 @@ class PlatformWalletPersistenceHandlerTest {
             "the pending entry stays",
             handler.pendingWithData(pubkeyHex) === flagged,
         )
-        assertTrue(storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
         assertTrue(
             "the refusal record stays",
             keyRow(identityId, 0).privateKeyRefused,
@@ -2723,7 +2801,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertNull("B is not reported usable ($case)", rowB.privateKeyKeychainIdentifier)
         assertTrue("B's own record: its copy was left unchecked ($case)", rowB.privateKeyLeftUnchecked)
         assertFalse("B's copy was not refused ($case)", rowB.privateKeyRefused)
-        assertTrue(storage.isPrivateKeyRejected(keyHex, ECDSA_HASH160))
+        assertFalse("no marker at persist time ($case)", storage.isPrivateKeyRejected(keyHex, ECDSA_HASH160))
         assertFalse(storage.isPrivateKeyRejected(keyHex, EDDSA_25519_HASH160))
 
         val restarted = restartAndReconstruct(org.dashfoundation.dashsdk.security.WalletStorage(context, keystore))
@@ -2764,7 +2842,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityA,
             keyId = 1,
-            verifyRecoverable = { true },
+            verifyRecoverable = { _, _ -> true },
         )
 
         assertEquals("privkey." + keyData.toHex(), id)
@@ -2990,9 +3068,10 @@ class PlatformWalletPersistenceHandlerTest {
 
     /**
      * What a sign Rust refuses does, without the native signer:
-     * `KeystoreSigner` decrypts the copy stored under [pubkeyHex], records
-     * the refusal for [keyType] against the blob it read, and, kept, hands it
-     * to [handler] as `PlatformWalletManager` wires it.
+     * `KeystoreSigner` decrypts the copy stored under [pubkeyHex] and hands
+     * the refusal for [keyType] to [handler] as `PlatformWalletManager` wires
+     * it, which records it against the blob the sign read and, kept, on the
+     * keys' rows.
      */
     private suspend fun refuseAtSigning(
         storage: org.dashfoundation.dashsdk.security.WalletStorage,
@@ -3001,11 +3080,10 @@ class PlatformWalletPersistenceHandlerTest {
     ) {
         val signed = requireNotNull(storage.retrievePrivateKeyForSigning(pubkeyHex))
         signed.privateKey.fill(0)
-        assertTrue(storage.recordSignTimeRefusal(pubkeyHex, keyType, signed.storedBlob))
-        handler.recordSigningKeyRefused(
-            pubkeyHex,
-            keyType,
-            isStoredPrivateKeyUsable = { storage.isStoredCopyDecryptable(it) },
+        assertTrue(
+            handler.recordSigningKeyRefused(pubkeyHex, keyType) { whileRecorded ->
+                storage.recordSignTimeRefusal(pubkeyHex, keyType, signed.storedBlob, whileRecorded)
+            },
         )
     }
 
@@ -3062,15 +3140,17 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityId,
             keyId = 0,
-            verifyRecoverable = { true },
-            persistDurableIdentifier = { _, _, storageIdentifier ->
-                recordIdentifier(pubkey, storageIdentifier)
-                // After the verification: the open round's derive fails.
+            verifyRecoverable = { _, _ ->
+                // After the verification point: the open round's derive fails.
                 handler.onPersistIdentityKeyUpsert(
                     walletId, identityId, 0, 0, 0, 0, false, false, 0,
                     pubkey, ByteArray(20), true, walletId,
                     true, 3, 5, 0, ByteArray(32), null,
                 )
+                true
+            },
+            persistDurableIdentifier = { _, _, storageIdentifier ->
+                recordIdentifier(pubkey, storageIdentifier)
             },
         )
         assertNull(
@@ -3110,10 +3190,12 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityId,
             keyId = 0,
-            verifyRecoverable = { true },
+            verifyRecoverable = { _, _ ->
+                upsertIdentityKey(pubkey, identityId) // after the verification point: fails again, and commits
+                true
+            },
             persistDurableIdentifier = { _, _, storageIdentifier ->
                 recordIdentifier(pubkey, storageIdentifier)
-                upsertIdentityKey(pubkey, identityId) // fails again, and commits
             },
         )
 
@@ -3195,51 +3277,6 @@ class PlatformWalletPersistenceHandlerTest {
             privateKey: ByteArray,
             networkOrd: Int,
         ) = verdict
-    }
-
-    /**
-     * Identity-key "encryption" that round-trips: an RSA-shaped (256-byte,
-     * empty-IV) blob holding the plaintext, under the auth-gated policy alias
-     * with a fixed fingerprint, so [org.dashfoundation.dashsdk.security.WalletStorage]
-     * reads take the fingerprint fast path and the cheap capability probe
-     * accepts the blob on its shape and fingerprint.
-     */
-    private class RoundTripKeystore :
-        org.dashfoundation.dashsdk.security.KeystoreManager(
-            org.dashfoundation.dashsdk.security.KeySecurityPolicy.AUTH_GATED,
-        ) {
-        override val keysAlias: String get() = KEYS_ALIAS_AUTH_GATED
-
-        override fun effectiveKeySecurityPolicy() = keySecurityPolicy
-
-        override fun keysAliasFingerprintOrNull(alias: String): String? =
-            if (alias == KEYS_ALIAS_AUTH_GATED) FINGERPRINT else null
-
-        override fun hasIdentityKeysKey(alias: String): Boolean = alias == KEYS_ALIAS_AUTH_GATED
-
-        override fun encryptForIdentityKeys(plaintext: ByteArray): KeysAliasEncryptedBlob {
-            val ciphertext = ByteArray(BLOB_BYTES)
-            ciphertext[0] = plaintext.size.toByte()
-            plaintext.copyInto(ciphertext, 1)
-            return KeysAliasEncryptedBlob(
-                EncryptedBlob(iv = ByteArray(0), ciphertext = ciphertext),
-                keyFingerprint = FINGERPRINT,
-                alias = KEYS_ALIAS_AUTH_GATED,
-            )
-        }
-
-        /** Models a closed authentication window: every decrypt is refused. */
-        var throwAuthOnDecrypt = false
-
-        override fun decrypt(blob: EncryptedBlob, alias: String): ByteArray {
-            if (throwAuthOnDecrypt) throw android.security.keystore.UserNotAuthenticatedException()
-            return blob.ciphertext.copyOfRange(1, 1 + (blob.ciphertext[0].toInt() and 0xFF))
-        }
-
-        private companion object {
-            const val FINGERPRINT = "round-trip-test"
-            const val BLOB_BYTES = 2048 / 8
-        }
     }
 
     /**
@@ -3344,7 +3381,7 @@ class PlatformWalletPersistenceHandlerTest {
                 walletId = walletId,
                 identityId = identityId,
                 keyId = 0,
-                verifyRecoverable = { true },
+                verifyRecoverable = { _, _ -> true },
             )
         }.exceptionOrNull()
 
@@ -3373,7 +3410,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityId,
             keyId = 0,
-            verifyRecoverable = { probed = true; true },
+            verifyRecoverable = { _, _ -> probed = true; true },
         )
 
         assertEquals("privkey." + pubkey.toHex(), id)
@@ -3409,7 +3446,7 @@ class PlatformWalletPersistenceHandlerTest {
                 walletId = walletId,
                 identityId = identityId,
                 keyId = 0,
-                verifyRecoverable = { probed = true; true },
+                verifyRecoverable = { _, _ -> probed = true; true },
             )
         } catch (t: Throwable) {
             thrown = t
@@ -3453,7 +3490,7 @@ class PlatformWalletPersistenceHandlerTest {
                 walletId = walletId,
                 identityId = identityId,
                 keyId = 0,
-                verifyRecoverable = { true },
+                verifyRecoverable = { _, _ -> true },
             )
         } catch (t: Throwable) {
             thrown = t
@@ -3485,7 +3522,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityId,
             keyId = 0,
-            verifyRecoverable = { true },
+            verifyRecoverable = { _, _ -> true },
         )
 
         assertEquals(9, deriver.lastForceKeyType)
@@ -3513,7 +3550,7 @@ class PlatformWalletPersistenceHandlerTest {
                 walletId = walletId,
                 identityId = identityId,
                 keyId = 0,
-                verifyRecoverable = { true },
+                verifyRecoverable = { _, _ -> true },
             )
         }.exceptionOrNull()
 
@@ -3546,7 +3583,7 @@ class PlatformWalletPersistenceHandlerTest {
                 walletId = walletId,
                 identityId = identityId,
                 keyId = 0,
-                verifyRecoverable = { true },
+                verifyRecoverable = { _, _ -> true },
                 persistDurableIdentifier = { _, _, _ -> throw java.io.IOException("durable write failed") },
             )
         } catch (t: Throwable) {
@@ -3610,7 +3647,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityId,
             keyId = 0,
-            verifyRecoverable = { true },
+            verifyRecoverable = { _, _ -> true },
         )
 
         assertFalse("the limits update ran during the repair", raiseLimitsDuringRepair)
@@ -3628,7 +3665,9 @@ class PlatformWalletPersistenceHandlerTest {
      * A repair whose key was replaced under the same key id while it was
      * repaired (another key type with the same data, or the same type with
      * other data) records nothing on the replacement and fails as key
-     * unavailable; the repaired key's pending entry is left.
+     * unavailable. A replacement of the same type leaves the repaired key's
+     * pending entry; one of another type took it with it when its write
+     * committed (the repaired key is gone from the key id).
      */
     @Test
     fun shouldFailARepairWhoseKeyWasReplacedByAKeyOfAnotherTypeMeanwhile() = runTest {
@@ -3655,7 +3694,7 @@ class PlatformWalletPersistenceHandlerTest {
                 walletId = walletId,
                 identityId = identityId,
                 keyId = 0,
-                verifyRecoverable = {
+                verifyRecoverable = { _, _ ->
                     // Key 0 becomes another key after the repair stored and
                     // fenced the repaired one, before it records the repair.
                     upsertTypedKey(identityId, keyId = 0, keyType = replacementType, keyData = replacementData)
@@ -3666,7 +3705,11 @@ class PlatformWalletPersistenceHandlerTest {
 
         val case = "otherType=$otherType"
         assertTrue("expected SigningKeyUnavailable ($case), got $thrown", thrown is DashSdkError.PlatformWallet.SigningKeyUnavailable)
-        assertTrue("the repaired key's pending entry is left ($case)", ref in handler.pendingIdentityKeys.value)
+        assertEquals(
+            "the repaired key's pending entry is left only while the key id holds its type ($case)",
+            !otherType,
+            ref in handler.pendingIdentityKeys.value,
+        )
         val row = keyRow(identityId, 0)
         assertEquals(replacementType.toString(), row.keyType)
         assertTrue(replacementData.contentEquals(row.publicKeyData))
@@ -3818,7 +3861,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId = walletId,
             identityId = identityId,
             keyId = 0,
-            verifyRecoverable = { true },
+            verifyRecoverable = { _, _ -> true },
         )
 
         val repaired = keyRow(identityId, 0)
@@ -3844,7 +3887,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 116.toByte() }
         upsertIdentityKey(pubkey, identityId)
-        handler.recordSigningKeyRefused(pubkey.toHex(), ECDSA_SECP256K1, isStoredPrivateKeyUsable = { true })
+        handler.recordSigningKeyRefused(pubkey.toHex(), ECDSA_SECP256K1)
         assertTrue(keyRow(identityId, 0).privateKeyRefused)
 
         handler.recordSigningKeyInvalidated(pubkey.toHex(), isStoredPrivateKeyUsable = { true })
@@ -3869,7 +3912,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val keyData = ByteArray(20) { 118.toByte() }
         upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
-        handler.recordSigningKeyRefused(keyData.toHex(), ECDSA_HASH160, isStoredPrivateKeyUsable = { true })
+        handler.recordSigningKeyRefused(keyData.toHex(), ECDSA_HASH160)
         assertTrue(keyRow(identityId, 1).privateKeyRefused)
 
         upsertTypedKey(identityId, keyId = 1, keyType = EDDSA_25519_HASH160, keyData = keyData)
@@ -3877,6 +3920,602 @@ class PlatformWalletPersistenceHandlerTest {
         val row = keyRow(identityId, 1)
         assertEquals(EDDSA_25519_HASH160.toString(), row.keyType)
         assertFalse(row.privateKeyRefused)
+    }
+
+    /**
+     * A refusal at signing publishes a pending repair for the keys it
+     * flagged and for no other: an unrelated key that needs a repair (its
+     * derive failed in an earlier process, so it is not listed yet) is not
+     * listed as "refused at signing", and a row of the refused key type and
+     * data without derivation breadcrumbs is flagged but not listed, as the
+     * restart reconstruction would not list it. A refusal that matches no
+     * row lists nothing, and one its storage check does not keep (the copy
+     * holds another blob now) records nothing.
+     */
+    @Test
+    fun shouldPublishOnlyTheKeysARefusalAtSigningFlagged() = runTest {
+        handler = newHandler(ScriptedDeriver(STORED, DERIVE_FAILS))
+        val identityId = ByteArray(32) { 119 }
+        val withoutBreadcrumbs = ByteArray(32) { 122 }
+        seedIdentity(identityId)
+        seedIdentity(withoutBreadcrumbs)
+        val refusedData = ByteArray(20) { 120 }
+        val missingData = ByteArray(20) { 121 }
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = refusedData)
+        upsertTypedKey(identityId, keyId = 2, keyType = ECDSA_HASH160, keyData = missingData)
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, withoutBreadcrumbs, 3, 0, 0, ECDSA_HASH160.toByte(), false, false, 0,
+            refusedData, ByteArray(20), true, walletId,
+            false, 0, 0, 0, ByteArray(32), null,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+        // A restart without the reconstruction: key 2 is not listed yet.
+        handler = newHandler()
+
+        assertTrue(handler.recordSigningKeyRefused(ByteArray(20) { 99 }.toHex(), ECDSA_HASH160))
+        assertTrue("a refusal that matched no row lists nothing", handler.pendingIdentityKeys.value.isEmpty())
+
+        assertTrue(handler.recordSigningKeyRefused(refusedData.toHex(), ECDSA_HASH160))
+        val refused = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityId.toBase58String(), 1, ECDSA_HASH160,
+        )
+        assertEquals("only the refused key is listed", setOf(refused), handler.pendingIdentityKeys.value.keys)
+        assertEquals(
+            PlatformWalletPersistenceHandler.REASON_REFUSED_AT_SIGNING,
+            handler.pendingIdentityKeys.value.getValue(refused).reason,
+        )
+        assertTrue("the row without breadcrumbs is flagged", keyRow(withoutBreadcrumbs, 3).privateKeyRefused)
+        assertFalse(keyRow(identityId, 2).privateKeyRefused)
+
+        assertFalse(handler.recordSigningKeyRefused(missingData.toHex(), ECDSA_HASH160) { false })
+        assertFalse("a refusal its storage check did not keep records nothing", keyRow(identityId, 2).privateKeyRefused)
+        assertEquals(setOf(refused), handler.pendingIdentityKeys.value.keys)
+    }
+
+    /**
+     * The invalidation's rebuild labels the keys of the invalidated copy with
+     * the invalidation, and an unrelated key it finds needing a repair with
+     * the reconstruction's own reason.
+     */
+    @Test
+    fun shouldLabelOnlyTheInvalidatedCopysKeysWithTheInvalidation() = runTest {
+        handler = newHandler(ScriptedDeriver(STORED, DERIVE_FAILS))
+        val identityId = ByteArray(32) { 123 }
+        seedIdentity(identityId)
+        val invalidated = ByteArray(33) { 124 }
+        val missing = ByteArray(33) { 125 }
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_SECP256K1, keyData = invalidated)
+        upsertTypedKey(identityId, keyId = 2, keyType = ECDSA_SECP256K1, keyData = missing)
+        handler = newHandler()
+
+        handler.recordSigningKeyInvalidated(invalidated.toHex(), isStoredPrivateKeyUsable = { true })
+
+        assertEquals(
+            PlatformWalletPersistenceHandler.REASON_INVALIDATED_AT_SIGNING,
+            handler.pendingWithData(invalidated.toHex())?.reason,
+        )
+        assertEquals(
+            PlatformWalletPersistenceHandler.REASON_RECONSTRUCTED,
+            handler.pendingWithData(missing.toHex())?.reason,
+        )
+    }
+
+    /**
+     * A refusal's publication reads the rows it flagged as they are when it
+     * publishes. Here the refusal is recorded on the key's row; then a
+     * persist round verifies a private key for the key, which clears the
+     * row's record and publishes its clear; then the refusal is published.
+     * The key is not listed, now or after a restart.
+     */
+    @Test
+    fun shouldNotListAKeyWhoseRefusalAVerifiedUpsertClearedBeforeItsPublication() = runTest {
+        handler = newHandler(ScriptedDeriver(STORED, STORED))
+        val identityId = ByteArray(32) { 126 }
+        seedIdentity(identityId)
+        val keyData = ByteArray(20) { 127 }
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        val refusal = requireNotNull(handler.flagKeysRefusedAtSigning(keyData.toHex(), ECDSA_HASH160) { true })
+        assertTrue(keyRow(identityId, 1).privateKeyRefused)
+
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        assertFalse("the verified upsert cleared the record", keyRow(identityId, 1).privateKeyRefused)
+
+        handler.publishKeysRefusedAtSigning(refusal)
+
+        assertTrue("not listed again", handler.pendingIdentityKeys.value.isEmpty())
+        val restarted = newHandler()
+        restarted.reconstructPendingIdentityKeysFromPersistence(isStoredPrivateKeyUsable = { true })
+        assertTrue(restarted.pendingIdentityKeys.value.isEmpty())
+    }
+
+    /**
+     * The same while the verified upsert's round is still open when the
+     * refusal is published: the row still carries the refusal, so the key is
+     * listed, and the round's commit clears both the record and the entry.
+     */
+    @Test
+    fun shouldConvergeWhenARefusalIsPublishedWhileAVerifiedUpsertsRoundIsOpen() = runTest {
+        handler = newHandler(ScriptedDeriver(STORED, STORED))
+        val identityId = ByteArray(32) { -128 }
+        seedIdentity(identityId)
+        val keyData = ByteArray(20) { -127 }
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        val refusal = requireNotNull(handler.flagKeysRefusedAtSigning(keyData.toHex(), ECDSA_HASH160) { true })
+        val ref = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityId.toBase58String(), 1, ECDSA_HASH160,
+        )
+
+        handler.onChangesetBegin(walletId)
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData, inOpenRound = true)
+        handler.publishKeysRefusedAtSigning(refusal)
+        assertEquals("the committed row still carries the refusal", setOf(ref), handler.pendingIdentityKeys.value.keys)
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertTrue(handler.pendingIdentityKeys.value.isEmpty())
+        assertFalse(keyRow(identityId, 1).privateKeyRefused)
+    }
+
+    /**
+     * A repair supersedes a refusal recorded before it stored the repaired
+     * copy, even when the refusal is published while the repair verifies the
+     * copy, after its verification point: the refusal takes its place in the
+     * staging order before its copy is checked, so the repair's clear, from
+     * its later verification point, drops it. The key is not listed, now or
+     * after a restart.
+     */
+    @Test
+    fun shouldLetARepairClearARefusalPublishedWhileTheRepairVerifies() = runTest {
+        handler = newHandler(VerifyingRepairDeriver())
+        val identityId = ByteArray(32) { -126 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        upsertIdentityKey(pubkey, identityId)
+        // A restart without the reconstruction: nothing is listed.
+        handler = newHandler(VerifyingRepairDeriver())
+        val refusal = requireNotNull(handler.flagKeysRefusedAtSigning(pubkey.toHex(), ECDSA_SECP256K1) { true })
+
+        handler.repairIdentityKeyDurably(
+            walletId = walletId,
+            identityId = identityId,
+            keyId = 0,
+            verifyRecoverable = { _, _ ->
+                handler.publishKeysRefusedAtSigning(refusal)
+                assertNotNull("listed while the repair verifies", handler.pendingWithData(pubkey.toHex()))
+                true
+            },
+            persistDurableIdentifier = { ref, publicKeyData, storageIdentifier ->
+                db.publicKeyDao().recordRepairedPrivateKey(
+                    identityId = ref.identityIdBase58,
+                    keyId = ref.keyId,
+                    keyType = ref.keyType.toString(),
+                    publicKeyData = publicKeyData,
+                    walletId = walletId,
+                    storageIdentifier = storageIdentifier,
+                )
+            },
+        )
+
+        assertNull(handler.pendingWithData(pubkey.toHex()))
+        assertFalse(keyRow(identityId, 0).privateKeyRefused)
+        val restarted = newHandler()
+        restarted.reconstructPendingIdentityKeysFromPersistence(isStoredPrivateKeyUsable = { true })
+        assertNull(restarted.pendingWithData(pubkey.toHex()))
+    }
+
+    /**
+     * The keys' own record of a refusal at signing is written while
+     * WalletStorage still holds its private-key lock from recording the
+     * refusal next to the copy, so no new copy of the key (a repair's store,
+     * a host's write) lands between the check that the copy is the refused
+     * one and the rows' flag: a store started meanwhile waits for the flag,
+     * and a repair that stores a verified copy writes its own row after it.
+     */
+    @Test
+    fun shouldStoreNoNewCopyOfAKeyWhileItsRefusalIsRecordedOnItsRows() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, RoundTripKeystore())
+        storage.deleteAll()
+        val identityId = ByteArray(32) { -120 }
+        val keyData = ByteArray(20) { -119 }
+        val keyHex = keyData.toHex()
+        storage.storePrivateKey(keyHex, ByteArray(32) { 0x6B }, ownerWalletId = walletId)
+        handler = newHandler(FakeDeriver(id = "privkey.$keyHex"))
+        seedIdentity(identityId)
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        val signed = requireNotNull(storage.retrievePrivateKeyForSigning(keyHex))
+        signed.privateKey.fill(0)
+        val newCopyStored = CompletableDeferred<Unit>()
+        var storedBeforeTheFlag: Boolean? = null
+
+        handler.recordSigningKeyRefused(keyHex, ECDSA_HASH160) { whileRecorded ->
+            storage.recordSignTimeRefusal(keyHex, ECDSA_HASH160, signed.storedBlob) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    storage.storePrivateKey(keyHex, ByteArray(32) { 0x6C }, ownerWalletId = walletId)
+                    newCopyStored.complete(Unit)
+                }
+                withContext(Dispatchers.IO) { Thread.sleep(200) }
+                storedBeforeTheFlag = newCopyStored.isCompleted
+                whileRecorded()
+            }
+        }
+
+        withTimeout(5_000) { newCopyStored.await() }
+        assertEquals("the new copy waited for the flag", false, storedBeforeTheFlag)
+        assertTrue(keyRow(identityId, 1).privateKeyRefused)
+    }
+
+    /**
+     * Rust signing with a key's own stored copy ends the key's refusal. A
+     * key refused at signing keeps its refusal through a host's write of a
+     * new private key, which Rust has not checked: still listed, and listed
+     * after a restart. Once Rust signs with that copy, the key's row no
+     * longer carries the refusal and names the copy, its entry is cleared,
+     * and a restart lists nothing.
+     */
+    @Test
+    fun shouldClearARefusalWhenRustSignsWithTheKeysOwnStoredCopy() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityId = ByteArray(32) { -125 }
+        val keyData = ByteArray(20) { -124 }
+        val keyHex = keyData.toHex()
+        storage.storePrivateKey(keyHex, ByteArray(32) { 0x66 }, ownerWalletId = walletId)
+        // The persist path left the copy unchecked: the row names no copy.
+        handler = newHandler(ScriptedDeriver(COPY_LEFT_UNCHECKED))
+        seedIdentity(identityId)
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        refuseAtSigning(storage, keyHex, ECDSA_HASH160)
+        assertNotNull(handler.pendingWithData(keyHex))
+
+        storage.storePrivateKey(keyHex, ByteArray(32) { 0x67 }, ownerWalletId = walletId)
+        assertTrue("an unchecked write ends no refusal", keyRow(identityId, 1).privateKeyRefused)
+        assertNotNull(handler.pendingWithData(keyHex))
+        assertNotNull(
+            "listed after a restart",
+            restartAndReconstruct(org.dashfoundation.dashsdk.security.WalletStorage(context, keystore))
+                .pendingWithData(keyHex),
+        )
+
+        val signed = requireNotNull(storage.retrievePrivateKeyForSigning(keyHex))
+        signed.privateKey.fill(0)
+        handler.recordSigningKeyAccepted(keyHex, ECDSA_HASH160) {
+            storage.holdsStoredBlob(keyHex, signed.storedBlob)
+        }
+
+        val row = keyRow(identityId, 1)
+        assertFalse(row.privateKeyRefused)
+        assertEquals("the row names the copy Rust verified", "privkey.$keyHex", row.privateKeyKeychainIdentifier)
+        assertNull(handler.pendingWithData(keyHex))
+        assertNull(
+            "nothing is listed after a restart",
+            restartAndReconstruct(org.dashfoundation.dashsdk.security.WalletStorage(context, keystore))
+                .pendingWithData(keyHex),
+        )
+    }
+
+    /**
+     * A signature ends only the refusal of the key type Rust signed as, and
+     * only for the copy that signed. An `ECDSA_HASH160` key and an
+     * `EDDSA_25519_HASH160` key share 20 bytes and one stored copy, and both
+     * were refused at signing. A signature with a copy that was rewritten
+     * since ends nothing; one as the EdDSA key with the current copy ends the
+     * EdDSA key's refusal and leaves the other's, now and after a restart.
+     */
+    @Test
+    fun shouldEndOnlyTheRefusalOfTheKeyTypeRustSignedAsWithTheCopyThatSigned() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityA = ByteArray(32) { -123 }
+        val identityB = ByteArray(32) { -122 }
+        val keyData = ByteArray(20) { -121 }
+        val keyHex = keyData.toHex()
+        storage.storePrivateKey(keyHex, ByteArray(32) { 0x68 }, ownerWalletId = walletId)
+        handler = newHandler(FakeDeriver(id = "privkey.$keyHex"))
+        seedIdentity(identityA)
+        seedIdentity(identityB)
+        upsertTypedKey(identityA, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        upsertTypedKey(identityB, keyId = 2, keyType = EDDSA_25519_HASH160, keyData = keyData)
+        refuseAtSigning(storage, keyHex, ECDSA_HASH160)
+        refuseAtSigning(storage, keyHex, EDDSA_25519_HASH160)
+        val refA = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityA.toBase58String(), 1, ECDSA_HASH160,
+        )
+        val refB = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityB.toBase58String(), 2, EDDSA_25519_HASH160,
+        )
+        assertEquals(setOf(refA, refB), handler.pendingIdentityKeys.value.keys)
+
+        storage.storePrivateKey(keyHex, ByteArray(32) { 0x69 }, ownerWalletId = walletId)
+        val stale = requireNotNull(storage.retrievePrivateKeyForSigning(keyHex))
+        stale.privateKey.fill(0)
+        storage.storePrivateKey(keyHex, ByteArray(32) { 0x6A }, ownerWalletId = walletId)
+        handler.recordSigningKeyAccepted(keyHex, EDDSA_25519_HASH160) {
+            storage.holdsStoredBlob(keyHex, stale.storedBlob)
+        }
+        assertTrue("a copy rewritten since the signature ends nothing", keyRow(identityB, 2).privateKeyRefused)
+
+        val current = requireNotNull(storage.retrievePrivateKeyForSigning(keyHex))
+        current.privateKey.fill(0)
+        handler.recordSigningKeyAccepted(keyHex, EDDSA_25519_HASH160) {
+            storage.holdsStoredBlob(keyHex, current.storedBlob)
+        }
+
+        assertFalse(keyRow(identityB, 2).privateKeyRefused)
+        assertTrue("the other key type keeps its refusal", keyRow(identityA, 1).privateKeyRefused)
+        assertEquals(setOf(refA), handler.pendingIdentityKeys.value.keys)
+        assertEquals(
+            setOf(refA),
+            restartAndReconstruct(org.dashfoundation.dashsdk.security.WalletStorage(context, keystore))
+                .pendingIdentityKeys.value.keys,
+        )
+    }
+
+    /** A deriver outcome storing the copy named after [publicKeyData], as the production deriver names it. */
+    private fun storedAs(publicKeyData: ByteArray): () -> DerivedKeyStoreResult? = {
+        DerivedKeyStoreResult("privkey." + publicKeyData.toHex(), wasNewlyCreated = false)
+    }
+
+    /** A deriver outcome: Rust refuses the copy stored for the key. */
+    private val COPY_REFUSED: () -> DerivedKeyStoreResult? = {
+        throw org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryRefusedException("Rust refuses the stored copy")
+    }
+
+    /**
+     * A signature with the copy every key of its type and data uses verifies
+     * it for all of them. The same key is held by identities I1 and I2; an
+     * invalidation of the copy drops both identifiers, so both are pending.
+     * Repairing I1 writes I1's row only. A signature with the key's own,
+     * still-current copy then records I2's row as verified (it names the copy
+     * again) and clears its entry, though nothing refused it: nothing is
+     * pending, now or after a restart.
+     */
+    @Test
+    fun shouldClearEveryKeyOfTheTypeAndDataWhenRustSignsWithTheirCopy() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identity1 = ByteArray(32) { -114 }
+        val identity2 = ByteArray(32) { -113 }
+        val pubkey = ByteArray(33) { -112 }
+        val pubkeyHex = pubkey.toHex()
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x6F }, ownerWalletId = walletId)
+        handler = newHandler(ScriptedDeriver(storedAs(pubkey), storedAs(pubkey), storedAs(pubkey)))
+        seedIdentity(identity1)
+        seedIdentity(identity2)
+        upsertIdentityKey(pubkey, identity1)
+        upsertIdentityKey(pubkey, identity2)
+        handler.recordSigningKeyInvalidated(pubkeyHex, isStoredPrivateKeyUsable = { true })
+        val ref2 = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identity2.toBase58String(), 0, ECDSA_SECP256K1,
+        )
+        assertEquals(2, handler.pendingIdentityKeys.value.size)
+
+        handler.repairIdentityKeyDurably(walletId, identity1, 0, verifyRecoverable = { _, _ -> true })
+        assertEquals(setOf(ref2), handler.pendingIdentityKeys.value.keys)
+        assertNull(keyRow(identity2, 0).privateKeyKeychainIdentifier)
+
+        val signed = requireNotNull(storage.retrievePrivateKeyForSigning(pubkeyHex))
+        signed.privateKey.fill(0)
+        handler.recordSigningKeyAccepted(pubkeyHex, ECDSA_SECP256K1) {
+            storage.holdsStoredBlob(pubkeyHex, signed.storedBlob)
+        }
+
+        assertTrue(handler.pendingIdentityKeys.value.isEmpty())
+        assertEquals("privkey.$pubkeyHex", keyRow(identity2, 0).privateKeyKeychainIdentifier)
+        assertTrue(
+            "nothing is pending after a restart",
+            restartAndReconstruct(org.dashfoundation.dashsdk.security.WalletStorage(context, keystore))
+                .pendingIdentityKeys.value.isEmpty(),
+        )
+    }
+
+    /**
+     * A key whose identity another wallet also holds is named by its own
+     * wallet, the one whose slot derives it. Wallet W1 persists the key; W2
+     * persists the identity afterwards, so the identity's row names W2. A
+     * failed derive in W1's round, a refusal at signing, and the restart all
+     * name the key (W1, identity, key id, type): one entry, and its repair
+     * through W1 writes the row and clears it.
+     */
+    @Test
+    fun shouldNameAKeyByItsOwnWalletWhenAnotherWalletHoldsItsIdentity() = runTest {
+        handler = newHandler(VerifyingRepairDeriver())
+        val identityId = ByteArray(32) { -111 }
+        val otherWallet = ByteArray(32) { 9 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        upsertIdentityKey(pubkey, identityId) // W1's round: the derive fails
+        handler.onPersistWalletMetadata(otherWallet, testnet, ByteArray(32) { 10 }, 0)
+        handler.onChangesetBegin(otherWallet)
+        handler.onPersistIdentityUpsert(
+            otherWallet, identityId, 1, 0, true, 0, 2, true, otherWallet,
+            emptyArray(), longArrayOf(), false, null, null, null,
+            ByteArray(32), false, ByteArray(8), false, null,
+        )
+        handler.onChangesetEnd(otherWallet, success = true)
+        assertEquals(
+            "the identity's row names the wallet that persisted it last",
+            otherWallet.toHex(),
+            db.identityDao().getByIdentityId(identityId)?.walletId?.toHex(),
+        )
+        val ref = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityId.toBase58String(), 0, ECDSA_SECP256K1,
+        )
+        assertEquals(setOf(ref), handler.pendingIdentityKeys.value.keys)
+
+        assertTrue(handler.recordSigningKeyRefused(pubkey.toHex(), ECDSA_SECP256K1))
+        assertEquals("a refusal names the same key", setOf(ref), handler.pendingIdentityKeys.value.keys)
+
+        handler = newHandler(VerifyingRepairDeriver())
+        handler.reconstructPendingIdentityKeysFromPersistence(isStoredPrivateKeyUsable = { true })
+        assertEquals("so does the restart", setOf(ref), handler.pendingIdentityKeys.value.keys)
+
+        handler.repairIdentityKeyDurably(walletId, identityId, 0, verifyRecoverable = { _, _ -> true })
+        assertTrue(handler.pendingIdentityKeys.value.isEmpty())
+        val row = keyRow(identityId, 0)
+        assertFalse(row.privateKeyRefused)
+        assertEquals("privkey." + pubkey.toHex(), row.privateKeyKeychainIdentifier)
+    }
+
+    /**
+     * A round's verdict on a key does not override a newer verdict written
+     * straight to the key's row. Round R finds the key's copy refused and
+     * stages the refusal; before R commits, a repair stores a good copy and
+     * clears the row. R's commit leaves the repaired row as it is, and its
+     * refusal is not listed, now or after a restart.
+     */
+    @Test
+    fun shouldKeepARepairsClearWhenARoundThatRefusedTheKeyEarlierCommitsAfterIt() = runTest {
+        val pubkey = ByteArray(33) { -110 }
+        handler = newHandler(ScriptedDeriver(storedAs(pubkey), COPY_REFUSED, storedAs(pubkey)))
+        val identityId = ByteArray(32) { -109 }
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, 0, 0, 0, 0, false, false, 0,
+            pubkey, ByteArray(20), true, walletId,
+            true, 3, 5, 0, ByteArray(32), null,
+        )
+        handler.repairIdentityKeyDurably(walletId, identityId, 0, verifyRecoverable = { _, _ -> true })
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertFalse("the repair's clear stands", keyRow(identityId, 0).privateKeyRefused)
+        assertNull(handler.pendingWithData(pubkey.toHex()))
+        val restarted = newHandler()
+        restarted.reconstructPendingIdentityKeysFromPersistence(isStoredPrivateKeyUsable = { true })
+        assertNull(restarted.pendingWithData(pubkey.toHex()))
+    }
+
+    /**
+     * The reverse: round R verifies a private key for the key and stages its
+     * clear; before R commits, the copy is rewritten and Rust refuses it at
+     * signing. R's commit leaves the row's refusal as it is, and the key stays
+     * listed, now and after a restart.
+     */
+    @Test
+    fun shouldKeepARefusalAtSigningWhenARoundThatVerifiedTheKeyEarlierCommitsAfterIt() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val pubkey = ByteArray(33) { -108 }
+        val pubkeyHex = pubkey.toHex()
+        handler = newHandler(ScriptedDeriver(storedAs(pubkey), storedAs(pubkey)))
+        val identityId = ByteArray(32) { -107 }
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, 0, 0, 0, 0, false, false, 0,
+            pubkey, ByteArray(20), true, walletId,
+            true, 3, 5, 0, ByteArray(32), null,
+        )
+        // The copy is rewritten (a host write), and Rust refuses it at signing.
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x70 }, ownerWalletId = walletId)
+        refuseAtSigning(storage, pubkeyHex, ECDSA_SECP256K1)
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertTrue("the newer refusal stands", keyRow(identityId, 0).privateKeyRefused)
+        assertNotNull(handler.pendingWithData(pubkeyHex))
+        assertNotNull(
+            restartAndReconstruct(org.dashfoundation.dashsdk.security.WalletStorage(context, keystore))
+                .pendingWithData(pubkeyHex),
+        )
+    }
+
+    /**
+     * An entry rebuilt from a row is only a copy of the row, so a repair that
+     * clears the key drops it, even when the rebuild ran between the repair's
+     * verification and its write and read the row before the write.
+     */
+    @Test
+    fun shouldNotReseedAKeyThatARepairClearsWhileAReconstructionRuns() = runTest {
+        handler = newHandler(VerifyingRepairDeriver())
+        val identityId = ByteArray(32) { -106 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        upsertIdentityKey(pubkey, identityId) // the derive fails
+        handler = newHandler(VerifyingRepairDeriver()) // a restart, before its reconstruction
+
+        handler.repairIdentityKeyDurably(
+            walletId = walletId,
+            identityId = identityId,
+            keyId = 0,
+            verifyRecoverable = { _, _ ->
+                handler.reconstructPendingIdentityKeysFromPersistence(isStoredPrivateKeyUsable = { true })
+                assertNotNull("the rebuild read the row before the repair wrote it", handler.pendingWithData(pubkey.toHex()))
+                true
+            },
+        )
+
+        assertNull("the repair dropped the rebuilt entry", handler.pendingWithData(pubkey.toHex()))
+    }
+
+    /**
+     * A key id that comes to hold a key of another type takes the replaced
+     * key's pending entry with it, once the write commits.
+     */
+    @Test
+    fun shouldClearTheReplacedKeysEntryWhenItsKeyIdHoldsAnotherKeyType() = runTest {
+        val keyData = ByteArray(20) { -105 }
+        handler = newHandler(ScriptedDeriver(DERIVE_FAILS, storedAs(keyData)))
+        val identityId = ByteArray(32) { -104 }
+        seedIdentity(identityId)
+        upsertTypedKey(identityId, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        assertEquals(
+            setOf(PlatformWalletPersistenceHandler.IdentityKeyRef(walletId.toHex(), identityId.toBase58String(), 1, ECDSA_HASH160)),
+            handler.pendingIdentityKeys.value.keys,
+        )
+
+        upsertTypedKey(identityId, keyId = 1, keyType = EDDSA_25519_HASH160, keyData = keyData)
+
+        assertTrue("the replaced key's entry is gone", handler.pendingIdentityKeys.value.isEmpty())
+        assertEquals(EDDSA_25519_HASH160.toString(), keyRow(identityId, 1).keyType)
+    }
+
+    /**
+     * A repair verifies the copy it stored for the repaired key's own type: a
+     * refusal recorded at signing for another key type with the same data
+     * does not fail it.
+     */
+    @Test
+    fun shouldVerifyARepairedCopyForTheRepairedKeysTypeOnly() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, RoundTripKeystore())
+        storage.deleteAll()
+        handler = newHandler(VerifyingRepairDeriver())
+        val identityId = ByteArray(32) { -103 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        val pubkeyHex = pubkey.toHex()
+        upsertIdentityKey(pubkey, identityId) // the derive fails: pending
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x71 }, ownerWalletId = walletId)
+        val read = requireNotNull(storage.retrievePrivateKeyForSigning(pubkeyHex))
+        read.privateKey.fill(0)
+        assertTrue(storage.recordSignTimeRefusal(pubkeyHex, EDDSA_25519_HASH160, read.storedBlob))
+        var probedType: Int? = null
+
+        handler.repairIdentityKeyDurably(
+            walletId = walletId,
+            identityId = identityId,
+            keyId = 0,
+            verifyRecoverable = { hex, keyType ->
+                probedType = keyType
+                storage.probeIdentityKeyRecoverability(hex, keyType)
+            },
+        )
+
+        assertEquals(ECDSA_SECP256K1, probedType)
+        assertNull(handler.pendingWithData(pubkeyHex))
     }
 
     /** Key [keyId] of [identityId]'s row; the test fails when there is none. */

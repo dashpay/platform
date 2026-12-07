@@ -154,10 +154,11 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
     /**
      * A stored entry Rust refuses (not this key's private key) while the slot
      * derives another key is not reported usable, and the key is reported
-     * refused, which the persist path records as needing a repair. Its
-     * ciphertext is kept (not replaced, not deleted), and the refusal is
-     * recorded next to it, so the signer's capability probe and the
-     * key-health probe refuse it too.
+     * refused, which the persist path records as needing a repair, on the
+     * key's own row with its round. Its ciphertext is kept (not replaced, not
+     * deleted), and nothing is recorded next to it: a rejected marker would
+     * outlive a round that rolls back. The signer still offers it until a
+     * sign Rust refuses records the refusal on the rows and marks it.
      */
     @Test
     fun refusedEntryIsReportedRefused() = runBlocking {
@@ -172,9 +173,8 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertArrayEquals(wrongKey, stored())
         assertEquals(1, native.matchChecks)
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
-        assertTrue(storage.isPrivateKeyRejected(pubkeyHex, keyType))
-        assertFalse("the signer cannot sign with it", storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
-        assertFalse(storage.probeIdentityKeyRecoverability(pubkeyHex, keyType))
+        assertFalse("no marker at persist time", storage.isPrivateKeyRejected(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
     }
 
     /**
@@ -315,7 +315,7 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertEquals(0, native.matchChecks)
 
         // An entry Rust refuses: reported refused, the write's failure as the
-        // cause, and the entry is marked rejected.
+        // cause, and nothing is recorded next to the entry.
         keystore.failEncryptWith = null
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x46 })
         keystore.failEncryptWith = writeFailure
@@ -323,7 +323,7 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         val refused = assertThrows(IdentityKeyStoredEntryRefusedException::class.java) { store() }
         assertEquals(writeFailure, refused.cause)
         assertEquals(1, native.matchChecks)
-        assertTrue(storage.isPrivateKeyRejected(pubkeyHex, keyType))
+        assertFalse(storage.isPrivateKeyRejected(pubkeyHex, keyType))
 
         // An entry Rust cannot check.
         keystore.failEncryptWith = null

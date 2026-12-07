@@ -119,8 +119,10 @@ fun WalletKeyHealthSheet(
                             // is reserved for the signer's capability callback).
                             // Asked for the row's key type: a refusal recorded
                             // for another key type with the same data does not
-                            // make this key unrecoverable.
-                            isRecoverable = runCatching {
+                            // make this key unrecoverable. The key's own row
+                            // says first whether Rust refused its copy (at
+                            // persist time nothing is marked next to the copy).
+                            isRecoverable = !row.privateKeyRefused && runCatching {
                                 val keyType = row.keyType.toIntOrNull()
                                 if (keyType != null) {
                                     container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex, keyType)

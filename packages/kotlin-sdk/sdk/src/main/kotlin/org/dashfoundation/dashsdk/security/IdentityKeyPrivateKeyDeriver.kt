@@ -26,12 +26,14 @@ import kotlin.coroutines.cancellation.CancellationException
  * [IdentityNative.deriveIdentityKeyOfTypeWithResolver] with the row's key
  * type and the row's public key data as the expected data. Rust derives the
  * key as the wallet derives that type (the ECDSA identity path for
- * `ECDSA_SECP256K1` / `ECDSA_HASH160`, the hardened tree for `ML_DSA_65`,
- * `SLH_DSA_SHA2_128S` and `ML_DSA_65_HASH256`) and hands it back only when
- * its public key data is the key's; otherwise it answers
- * [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND]. Kotlin compares no key
- * bytes. The private key's length depends on the key type; it is stored as
- * Rust gives it.
+ * `ECDSA_SECP256K1`, `ECDSA_HASH160` and `EDDSA_25519_HASH160`, the hardened
+ * tree for the post-quantum, ML-KEM and composite types, the P-384 tree for
+ * `ECDSA_P384`) and hands it back only when its public key data is the key's;
+ * otherwise it answers [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND].
+ * Kotlin compares no key bytes. The private key's length depends on the key
+ * type (32 bytes, 48 for `ECDSA_P384`, 64 for the ML-KEM types, 80 for
+ * `ML_DSA_65_ECDSA_P384`); it is stored, read back and checked as Rust gives
+ * it, and nothing here assumes a size.
  *
  * ## An entry already stored
  *
@@ -46,9 +48,9 @@ import kotlin.coroutines.cancellation.CancellationException
  * ([WalletStorage.checkStoredPrivateKey], checked with
  * [SignerNative.identityPrivateKeyMatch], which signs nothing): a valid
  * imported key the recovery phrase cannot recreate is kept that way. An
- * entry Rust refuses is kept, marked rejected for the key's type so the
- * signer's capability probe asking for that type does not report it usable,
- * and the key is reported refused ([IdentityKeyStoredEntryRefusedException]),
+ * entry Rust refuses is kept as it is, nothing recorded next to it, and the
+ * key is reported refused ([IdentityKeyStoredEntryRefusedException]), which the
+ * persist path records on the key's own row with its round,
  * whether the derive gave no key or writing the derived key failed. One Rust
  * cannot check, or one that cannot be read now (the device is locked, a user
  * authentication is needed), is left unresolved: the key keeps whatever
@@ -253,7 +255,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                 throw IdentityKeyStoredEntryRefusedException(
                     "writing the key type $keyType key $pubkeyHex failed " +
                         "(${writeFailure.message}), and Rust refuses the private key stored for " +
-                        "it as not this key's; the stored entry is kept, marked rejected",
+                        "it as not this key's; the stored entry is kept",
                     writeFailure,
                 )
             WalletStorage.StoredPrivateKeyCheck.ABSENT -> throw writeFailure
@@ -345,7 +347,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                     "the key type $keyType key $pubkeyHex was not derived at slot " +
                         "$identityIndex/$keyIndex (${deriveFailure.message}), and Rust refuses " +
                         "the private key stored for it as not this key's; the stored entry is " +
-                        "kept, marked rejected",
+                        "kept",
                     deriveFailure,
                 )
             WalletStorage.StoredPrivateKeyCheck.UNCHECKED,
@@ -537,8 +539,8 @@ class IdentityKeyDerivationMismatchException(
 /**
  * The store path found the entry already stored for an identity key refused
  * by Rust: its private key is not the private key of the key's type and data
- * (the entry is then marked rejected for that type, see
- * [WalletStorage.StoredPrivateKeyCheck.REFUSED]), while the derive gave no
+ * (see [WalletStorage.StoredPrivateKeyCheck.REFUSED], which records nothing
+ * next to the entry), while the derive gave no
  * key (Rust derives another key at its slot, or the derive failed) or writing
  * the derived key failed (then the write's failure is the [cause]). The entry
  * is neither reported usable nor replaced nor deleted; the persistence

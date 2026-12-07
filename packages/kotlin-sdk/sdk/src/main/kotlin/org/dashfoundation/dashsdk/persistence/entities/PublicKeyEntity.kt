@@ -145,6 +145,19 @@ data class PublicKeyEntity(
     val derivationIdentityIndex: Int? = null,
     /** Derivation breadcrumb (key index) — see [derivationIdentityIndex]. */
     val derivationKeyIndex: Int? = null,
+    /**
+     * Derivation breadcrumb: the wallet whose slot ([derivationIdentityIndex],
+     * [derivationKeyIndex]) the key is derived at, the key's own wallet as
+     * Rust names it with the breadcrumb (32 bytes). Written whenever Rust
+     * supplies the breadcrumb and kept otherwise, like the indices. The key's
+     * repair record names this wallet (`IdentityKeyRef.walletIdHex`), and a
+     * repair writes the row only for it: an identity several wallets hold
+     * names, in its own row, only the wallet that persisted it last, which
+     * need not be the key's. Null for a row persisted without a breadcrumb,
+     * or before this column existed; such a row falls back to its identity's
+     * wallet.
+     */
+    val derivationWalletId: ByteArray? = null,
     /** Owning identity id as base58 String (Swift stores String here). */
     val identityId: String,
     val createdAt: Date = Date(),

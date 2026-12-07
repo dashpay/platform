@@ -21,8 +21,9 @@ import org.junit.runner.RunWith
  * ([IdentityNative.deriveIdentityKeyOfTypeWithResolver],
  * [IdentityNative.signWithIdentityKeyAtPathWithResolver]) bind with the
  * descriptors Kotlin declares and pass Rust's verdicts through: a key of each
- * type the wallet derives comes back with its type's sizes, a key that is not
- * the expected key is Rust's `NotFound`, and refused input is refused.
+ * type the wallet derives comes back with its type's sizes (a private key of
+ * 32, 48, 64 or 80 bytes), a key that is not the expected key is Rust's
+ * `NotFound`, and refused input is refused.
  *
  * The resolver answers from memory, not from [WalletStorage]: nothing is
  * stored or decrypted, so the test runs on a locked device and outside CI's
@@ -88,13 +89,19 @@ class IdentityKeyOfTypeFfiTest {
 
     @Test
     fun derivesEachKeyTypeTheWalletDerivesAndRefusesAnotherKey() {
-        // Key type to (private key size, key data size).
+        // Key type to (private key size, key data size), as dpp's `KeyType`
+        // gives them (`private_key_size`, `default_size`).
         val sizes = mapOf(
             0 to (32 to 33), // ECDSA_SECP256K1: the compressed key
             2 to (32 to 20), // ECDSA_HASH160: its HASH160
             5 to (32 to 1952), // ML_DSA_65: the public key
+            6 to (64 to 1184), // ML_KEM_768: the seed, the encapsulation key
+            7 to (64 to 1568), // ML_KEM_1024: the seed, the encapsulation key
             8 to (32 to 32), // SLH_DSA_SHA2_128S: the public key
             9 to (32 to 32), // ML_DSA_65_HASH256: the SHA-256 of the key
+            10 to (48 to 49), // ECDSA_P384: the scalar, the compressed point
+            11 to (80 to 2001), // ML_DSA_65_ECDSA_P384: seed then scalar, both keys
+            12 to (32 to 1312), // ML_DSA_44: the seed, the public key
         )
         for ((keyType, size) in sizes) {
             val (privateKey, publicKeyData) = derive(keyType, keyIndex = 1)
@@ -118,9 +125,10 @@ class IdentityKeyOfTypeFfiTest {
     @Test
     fun refusesKeyTypesTheWalletDoesNotDerive() {
         val ecdsa = derive(0, keyIndex = 0)
-        // BLS12_381 with the ECDSA data a legacy breadcrumb would find, ML-KEM-768,
-        // and a byte that names no key type: Rust's invalid parameter.
-        for (keyType in listOf(1, 6, 200)) {
+        // BLS12_381 with the ECDSA data a legacy breadcrumb would find, BIP13_SCRIPT_HASH
+        // (no private key gives a script hash), and a byte that names no key type: Rust's
+        // invalid parameter. Every other key type is derived (see the test above).
+        for (keyType in listOf(1, 3, 200)) {
             val refused = assertThrows(DashSDKException::class.java) {
                 derive(keyType, keyIndex = 0, expected = ecdsa[1])
             }
