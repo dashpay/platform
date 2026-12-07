@@ -14,6 +14,7 @@ use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2
 use super::derivation::{
     seed_derives_platform_payment_account, P2pqkhAddressBranch, P2PQKH_KEY_CLASS,
 };
+use super::signer::P2pqkhSeedSigner;
 use crate::changeset::{Merge, PersistenceCapabilities, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::{address_lookup_batches, PlatformAddressWallet};
@@ -111,18 +112,23 @@ impl PlatformAddressWallet {
             )));
         }
 
-        // Their rows are written whatever the answer changes in the book.
-        self.await_storage_of(addresses.iter().filter_map(|address| match address {
-            PlatformAddress::P2pqkh(hash) => Some(*hash),
-            _ => None,
-        }));
-
         let lookup_limit = self.sdk.version().drive_abci.query.max_returned_elements as usize;
         let mut recorded = PlatformAddressChangeSet::default();
         let mut stored = true;
         for batch in address_lookup_batches(addresses, lookup_limit) {
+            let looked_up: Vec<_> = batch
+                .iter()
+                .filter_map(|address| match address {
+                    PlatformAddress::P2pqkh(hash) => Some(*hash),
+                    _ => None,
+                })
+                .collect();
             let (address_infos, metadata) =
                 AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), batch, None).await?;
+            // Their rows are written whatever the answer changes in the book. Marked only
+            // now that there is an answer: a lookup that fails records nothing, and leaves
+            // no address reported as awaiting storage.
+            self.await_storage_of(looked_up);
             let (changeset, persisted) = self
                 .reconcile_address_infos_with_persistence(
                     &address_infos,
@@ -365,6 +371,32 @@ impl PlatformAddressWallet {
             }
         }
         Ok(())
+    }
+
+    /// A signer for the `P2pqkh` addresses the wallet holds now, with keys derived from its
+    /// BIP39 `seed`: the address signer of a transfer, a withdrawal or an identity funding
+    /// that spends from them ([`P2pqkhSeedSigner`]). It signs the witness that carries the
+    /// public key and does not ask to have it stored.
+    ///
+    /// The signer keeps a copy of the seed, wiped when it is dropped: build it for the spend
+    /// and drop it after. It signs for the addresses held when it was built, so derive first
+    /// ([`Self::derive_p2pqkh_addresses`]) and build after.
+    ///
+    /// For a spend from addresses of both kinds, put it in front of the wallet's other
+    /// address signer with [`WithP2pqkhSigner`](super::signer::WithP2pqkhSigner).
+    ///
+    /// # Errors
+    /// - [`PlatformWalletError::SeedMismatch`] when `seed` is not the seed of this wallet.
+    /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
+    ///   account: there is nothing to check the seed against, so no seed is taken.
+    /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
+    pub async fn p2pqkh_signer(
+        &self,
+        seed: &[u8; 64],
+    ) -> Result<P2pqkhSeedSigner, PlatformWalletError> {
+        let (network, accounts) = self.platform_payment_accounts().await?;
+        self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
+        Ok(P2pqkhSeedSigner::new(seed, network, &self.p2pqkh_book()))
     }
 
     /// Hands the wallet the `P2pqkh` addresses derived for it while it still held its seed,

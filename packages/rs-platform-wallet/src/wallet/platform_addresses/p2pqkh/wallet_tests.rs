@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex};
 use dash_sdk::platform::address_sync::AddressFunds;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
+use dpp::identity::signer::Signer;
+use dpp::version::PlatformVersion;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
@@ -399,6 +402,79 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .expect("a receive address")
     );
+}
+
+/// A wallet made with BIP44 accounts only has no platform payment account, so there is no
+/// account key to check a seed against. It then takes no seed at all, its own included: not
+/// for a signer, which would hold the seed for nothing, and not to derive addresses.
+#[tokio::test]
+async fn should_take_no_seed_for_a_wallet_without_a_platform_payment_account() {
+    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let manager = Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(RecordingPersister::default()),
+        event_handler,
+    ));
+    let wallet = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed(),
+            WalletAccountCreationOptions::BIP44AccountsOnly([ChildIndex::ZERO].into()),
+            Some(0),
+        )
+        .await
+        .expect("the wallet registers");
+    let platform = wallet.platform();
+    assert!(platform.p2pqkh_addresses().is_empty());
+
+    let mut other = *seed();
+    other[0] ^= 1;
+    for candidate in [*seed(), other] {
+        assert!(matches!(
+            platform.p2pqkh_signer(&candidate).await,
+            Err(PlatformWalletError::AccountNotFound(_))
+        ));
+        assert!(matches!(
+            platform
+                .derive_p2pqkh_addresses(&candidate, DEFAULT_P2PQKH_KEY_TYPE)
+                .await,
+            Err(PlatformWalletError::AccountNotFound(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
+    let (wallet, _persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let addresses = platform.p2pqkh_addresses();
+
+    let mut other = *seed();
+    other[0] ^= 1;
+    assert!(matches!(
+        platform.p2pqkh_signer(&other).await,
+        Err(PlatformWalletError::SeedMismatch { .. })
+    ));
+
+    let signer = platform
+        .p2pqkh_signer(&seed())
+        .await
+        .expect("the wallet's own seed");
+    let data = b"signable bytes";
+    for record in [addresses[0], addresses[19]] {
+        let address = record.address();
+        assert!(signer.can_sign_with(&address));
+        let witness = signer
+            .sign_create_witness(&address, data)
+            .await
+            .expect("signs");
+        address
+            .verify_bytes_against_witness(&witness, None, data, PlatformVersion::latest())
+            .expect("the witness verifies for the wallet's address");
+    }
+    // It holds no key for an address the wallet does not hold.
+    assert!(!signer.can_sign_with(&PlatformAddress::P2pqkh([9; 32])));
 }
 
 #[tokio::test]
@@ -877,6 +953,24 @@ async fn should_refuse_to_look_up_an_address_the_wallet_does_not_hold() {
         .await
         .expect("nothing to look up");
     assert!(crate::changeset::Merge::is_empty(&recorded));
+}
+
+/// A lookup that fails records nothing, so it leaves no address reported as awaiting storage:
+/// its row is as durable as it was. The SDK here answers no lookup.
+#[tokio::test]
+async fn should_leave_nothing_awaiting_storage_when_a_lookup_fails() {
+    let (wallet, persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let own = platform.p2pqkh_addresses()[0].address();
+    persister.take();
+
+    let error = platform
+        .refresh_p2pqkh_addresses([own])
+        .await
+        .expect_err("the lookup fails");
+    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error}");
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+    assert!(persister.take().is_empty());
 }
 
 /// An answer that cannot be stored is held by the wallet and reported, so the host asks again
