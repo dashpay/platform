@@ -173,6 +173,19 @@ mod wasm_tests {
         AddressPublicKey::new(KeyType::ML_DSA_65, data).expect("an ML-DSA-65 public key")
     }
 
+    /// An ML-DSA-65 + ECDSA P-384 composite public key: 1,952 bytes of ML-DSA-65 key, then a
+    /// compressed point of the P-384 curve, here its generator, whose y coordinate is odd.
+    fn composite_key() -> AddressPublicKey {
+        const GENERATOR_X: &str =
+            "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a38\
+                                   5502f25dbf55296c3a545e3872760ab7";
+        let mut data: Vec<u8> = (0..1952u32).map(|i| (i % 241) as u8).collect();
+        data.push(0x03);
+        data.extend(hex::decode(GENERATOR_X).expect("the generator's x coordinate"));
+        AddressPublicKey::new(KeyType::ML_DSA_65_ECDSA_P384, data)
+            .expect("an ML-DSA-65 + ECDSA P-384 public key")
+    }
+
     fn hex_key(address: PlatformAddress) -> JsValue {
         hex::encode(address.to_bytes()).into()
     }
@@ -211,12 +224,19 @@ mod wasm_tests {
         WasmSdk::new_for_testing(sdk, None)
     }
 
+    /// `value` is the `PlatformAddressPublicKey` of `public_key`: its key type by name and by
+    /// number, its bytes and its address.
     fn assert_stored_key(value: &JsValue, public_key: &AddressPublicKey) {
         let get = |name: &str| Reflect::get(value, &name.into()).expect("a property");
-        assert_eq!(get("keyType").as_string().as_deref(), Some("ML_DSA_65"));
+        let name = match public_key.key_type() {
+            KeyType::ML_DSA_65 => "ML_DSA_65",
+            KeyType::ML_DSA_65_ECDSA_P384 => "ML_DSA_65_ECDSA_P384",
+            other => panic!("no fixture of key type {other}"),
+        };
+        assert_eq!(get("keyType").as_string().as_deref(), Some(name));
         assert_eq!(
             get("keyTypeNumber").as_f64(),
-            Some(f64::from(KeyType::ML_DSA_65 as u8))
+            Some(f64::from(public_key.key_type() as u8))
         );
         assert_eq!(
             get("data").unchecked_into::<Uint8Array>().to_vec(),
@@ -272,6 +292,50 @@ mod wasm_tests {
         assert_eq!(map.size(), 2);
         assert_stored_key(&map.get(&hex_key(public_key.address())), &public_key);
         assert!(map.get(&hex_key(without_key)).is_undefined());
+    }
+
+    /// A stored composite key crosses to JavaScript whole: key type 11, its 2,001 bytes and
+    /// the address asked for, and it reads back from its object and JSON forms.
+    #[wasm_bindgen_test]
+    async fn should_answer_and_round_trip_a_stored_composite_key() {
+        let public_key = composite_key();
+        assert_eq!(public_key.data().len(), 2001);
+        let asked = [public_key.address()];
+        let sdk = sdk_answering(&asked, &public_key).await;
+
+        let map = sdk
+            .get_addresses_public_keys(js_addresses(&asked))
+            .await
+            .expect("the stored key");
+
+        let stored = map.get(&hex_key(public_key.address()));
+        assert_stored_key(&stored, &public_key);
+
+        let wrapper = PlatformAddressPublicKeyWasm::from(public_key.clone());
+        let object = wrapper.to_object().expect("the object form");
+        assert_eq!(
+            Reflect::get(&object, &"keyType".into())
+                .expect("keyType")
+                .as_f64(),
+            Some(11.0)
+        );
+        assert_eq!(
+            PlatformAddressPublicKeyWasm::from_object(object.unchecked_into())
+                .expect("a key from its object form"),
+            wrapper
+        );
+        let json = wrapper.to_json().expect("the JSON form");
+        assert_eq!(
+            Reflect::get(&json, &"data".into())
+                .expect("data")
+                .as_string(),
+            Some(BASE64_STANDARD.encode(public_key.data().as_slice()))
+        );
+        assert_eq!(
+            PlatformAddressPublicKeyWasm::from_json(json.unchecked_into())
+                .expect("a key from its JSON form"),
+            wrapper
+        );
     }
 
     #[wasm_bindgen_test]
