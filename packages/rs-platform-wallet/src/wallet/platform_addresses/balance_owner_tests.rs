@@ -468,7 +468,8 @@ async fn should_write_a_replayed_balance_to_the_account_of_a_wallet_without_a_pr
 /// * for every address that is not dirty, the managed account holds the balance the seed holds
 ///   (nothing, where the seed holds nothing);
 /// * the height the seed holds an address at never goes down;
-/// * the sync cursor never goes down.
+/// * a proof, a replay or a load never moves the sync cursor back. A pass sets the cursor the SDK
+///   returns; the passes of this test never return one below where they started.
 ///
 /// An address stops being dirty when the seed takes a state of it: from the pass whose
 /// callback wrote it, or from a proof, a replay or a load.
