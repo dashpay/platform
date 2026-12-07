@@ -2389,7 +2389,7 @@ mod auto_select_tests {
             broadcaster,
             persister.clone(),
         ));
-        PlatformAddressWallet::new(sdk, wallet_manager, [0u8; 32], asset_locks, persister)
+        PlatformAddressWallet::new_unbound(sdk, wallet_manager, [0u8; 32], asset_locks, persister)
     }
 
     /// CMT-007: `transfer_with_change_address` must reject
