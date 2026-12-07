@@ -2774,6 +2774,7 @@ mod tests {
             .map_err(PlatformWalletError::dispatched_source)
     }
 
+    use super::super::contact_info::contact_info_docs_query;
     use super::super::contact_requests::sent_contact_request_query;
     use super::super::contact_shielded_address::test_hooks::give_every_contact;
     use super::*;
@@ -15733,5 +15734,86 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// A `contactInfo` publish whose first signing key the host reports unavailable when asked
+    /// to sign puts its document with the next eligible key (#6588). The signer is asked for
+    /// the first key, which signs nothing, then for the second: one document transition is
+    /// signed, so one is sent, which the mock refuses (it answers no broadcast).
+    #[tokio::test]
+    async fn should_publish_contact_info_with_the_next_key_the_signer_holds() {
+        use dash_sdk::query_types::Documents;
+
+        let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
+        let bob = identity(BOB_PHRASE, BOB);
+        let carol = identity(CAROL_PHRASE, CAROL);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) =
+            wallet(ALICE_PHRASE, &alice, &[&alice, &bob, &carol], vec![]).await;
+        // Two established contacts: DIP-15 publishes contactInfo only from two on.
+        {
+            let iw = alice_wallet.identity();
+            let mut wm = iw.wallet_manager.write().await;
+            let managed = wm
+                .get_wallet_info_mut(&alice_wallet.wallet_id())
+                .expect("wallet info")
+                .identity_manager
+                .managed_identity_mut(&alice.id())
+                .expect("alice");
+            let request = |sender: &Identity, recipient: &Identity| {
+                ContactRequest::new(
+                    sender.id(),
+                    recipient.id(),
+                    ENCRYPTION_KEY_ID,
+                    DECRYPTION_KEY_ID,
+                    0,
+                    vec![7u8; 96],
+                    100,
+                    BLOCK_TIME_MS,
+                )
+            };
+            for contact in [&bob, &carol] {
+                managed.add_established_contact(EstablishedContact::new(
+                    contact.id(),
+                    request(&alice, contact),
+                    request(contact, &alice),
+                ));
+            }
+        }
+        // Alice holds no contactInfo document yet.
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(
+                contact_info_docs_query(&alice.id(), None).expect("the query"),
+                Some(Documents::new()),
+            )
+            .await
+            .expect("the contactInfo read");
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+
+        let published = alice_wallet
+            .identity()
+            .dashpay()
+            .set_contact_info_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                Some("Bob".to_string()),
+                None,
+                false,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert_eq!(
+            alice_signer.asked(),
+            vec![SIGNING_KEY_ID, SECOND_SIGNING_KEY_ID],
+            "one refused signature, then one signature: {published:?}"
+        );
+        assert!(
+            format!("{published:?}").contains("BroadcastStateTransitionRequest"),
+            "expected the mock's refusal of the one broadcast, got {published:?}"
+        );
     }
 }
