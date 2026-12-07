@@ -364,6 +364,55 @@ describe('renewCertificate', () => {
     expect(text).to.not.contain('ssl obtain');
   });
 
+  // Reading the configuration can migrate it, render service files and save,
+  // all before the provider task is even built. A lease that goes stale while
+  // that renders lets a newer dashmate save in between, and the helper's save
+  // is then refused - by the same check a later save would hit, but at a point
+  // where nothing has been asked of the certificate authority. Recording it as
+  // a refusal that may have spent an issuance would withhold a certificate the
+  // node can safely ask for, through every later failure, until one arrives.
+  it('should say nothing was requested when the save while reading the configuration is refused', async function it() {
+    const olderHelperRepository = new ConfigFileJsonRepository(
+      (raw) => ({ ...raw, configFormatVersion: '4.1.1' }),
+      homeDir,
+      () => null,
+      '4.1.1',
+    );
+
+    let savedByNewer;
+    const obtainCertificateTask = this.sinon.stub();
+    const writeConfigTemplates = this.sinon.stub().callsFake(() => {
+      // A newer dashmate saves while this lease is stale.
+      const data = JSON.parse(fs.readFileSync(homeDir.joinPath('config.json'), 'utf8'));
+      data.configFormatVersion = '4.2.0';
+      savedByNewer = JSON.stringify(data);
+      fs.writeFileSync(homeDir.joinPath('config.json'), savedByNewer);
+    });
+
+    const refusal = await renewCertificate({
+      configName,
+      provider: 'zerossl',
+      expirationDays: 30,
+      obtainCertificateTask,
+      configFileRepository: olderHelperRepository,
+      writeConfigTemplates,
+    }).then(() => null, (e) => e);
+
+    expect(refusal).to.be.an('error').with.property('message').that.matches(/updated by a newer dashmate/);
+    expect(writeConfigTemplates).to.have.been.calledOnce();
+    expect(obtainCertificateTask).to.not.have.been.called();
+    expect(fs.readFileSync(homeDir.joinPath('config.json'), 'utf8')).to.equal(savedByNewer);
+    expect(fs.existsSync(homeDir.joinPath('.config.json.lock'))).to.be.false();
+
+    expect(classifyRenewalFailure(refusal, { provider: 'zerossl' }).code)
+      .to.equal(RENEWAL_FAILURE_CODES.HELPER_OUTDATED);
+
+    const { guidance, text } = guidanceAfter(refusal);
+
+    expect(guidance.issuanceStatus).to.equal(ISSUANCE_STATUS.NONE);
+    expect(text).to.not.contain('may already have been issued');
+  });
+
   // The lease can be lost while a certificate is being issued, and a newer
   // dashmate can then take the lock and save. The helper's next save is
   // refused, but only after it has asked for a certificate - so the refusal
