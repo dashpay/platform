@@ -2,14 +2,17 @@
 //! from it again, in one step that does both or neither.
 
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::DocumentTypeDefinition;
 use crate::data_contract::document_type::HeldSchemaDefs;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
+use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::v1::serialization::document_types_built_from_definitions;
 use crate::data_contract::v1::DataContractV1;
 use crate::data_contract::{DataContract, DocumentName};
 use crate::ProtocolError;
+use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeMap;
 
@@ -51,15 +54,20 @@ impl DataContract {
     /// the rules of registration: those are the node's to apply to the update carrying the
     /// contract.
     ///
+    /// A contract is edited in the structure `platform_version` reads contracts into
+    /// (`contract_structure_version`), so its documents are written in the format of the
+    /// contract a reader of its bytes at that version holds. One of the structure of protocol
+    /// versions 1 to 8 edited at 9 or later is upgraded: it becomes the contract a reader at
+    /// `platform_version` builds from its bytes, holding `config` (its format version 1, read
+    /// by [`DataContract::try_from_platform_versioned`]).
+    ///
     /// Refused with `ProtocolError::NotSupported`, the contract left as it was, where
     /// `platform_version` cannot hold the contract as edited, as a reader of its bytes at that
     /// version would then hold another contract:
     ///
-    /// * a contract of another structure than the one `platform_version` reads contracts into
-    ///   (`contract_structure_version`): one of protocol versions 1 to 8 edited at 9 or later,
-    ///   or the reverse. Its documents would be written in the format of the structure it
-    ///   holds, and those of the contract read back in another. Read the contract at
-    ///   `platform_version` first;
+    /// * a contract of the later structure edited at a protocol version before 9, which reads
+    ///   contracts into the structure of protocol versions 1 to 8 and has no form for what the
+    ///   later one holds. Read the contract at `platform_version` first;
     /// * a moderation declaration before protocol version 14
     ///   ([`DataContractConfig::ensure_admitted_by_platform_version`]);
     /// * `sizedIntegerTypes` before protocol version 9, whose config has no such field: the
@@ -79,31 +87,14 @@ impl DataContract {
         config: DataContractConfig,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
-        let structure_version = platform_version
-            .dpp
-            .contract_versions
-            .contract_structure_version;
-        if self.system_version_type() != structure_version {
-            return Err(ProtocolError::NotSupported(format!(
-                "a contract of structure version {} is not edited at protocol version {}, which \
-                 reads contracts into structure version {structure_version}: read the contract \
-                 at protocol version {} first",
-                self.system_version_type(),
-                platform_version.protocol_version,
-                platform_version.protocol_version
-            )));
-        }
+        let upgraded = self.is_upgraded_at(platform_version)?;
         config.ensure_admitted_by_platform_version(platform_version)?;
         if config.loses_sized_integer_types_at(platform_version) {
-            return Err(ProtocolError::NotSupported(format!(
-                "a contract at protocol version {} holds contract config version 0, which has no \
-                 `sizedIntegerTypes`: the contract read back would read every integer property \
-                 as a 64-bit integer",
-                platform_version.protocol_version
-            )));
+            return Err(sized_integer_types_lost_error(platform_version));
         }
         let built_from_definitions = self.is_built_from_definitions();
         let rebuilt = match &*self {
+            contract if upgraded => upgraded_holding(contract, config, platform_version)?,
             DataContract::V1(v1) if built_from_definitions => {
                 DataContract::V1(rebuilt_from_definitions(v1, config, platform_version)?)
             }
@@ -111,6 +102,90 @@ impl DataContract {
         };
         *self = rebuilt;
         Ok(())
+    }
+
+    /// [`Self::set_config_and_rebuild_document_types`] with the config in its value form, as a
+    /// binding is given it, read at `platform_version` ([`DataContractConfig::from_value`]).
+    ///
+    /// Reading it at a protocol version before 9 reads config version 0, which has no
+    /// `sizedIntegerTypes` and passes over the key: a requested `sizedIntegerTypes: true` would
+    /// be dropped while the rest of the config is set. It is refused instead, as the edit
+    /// refuses a config that sizes integer properties there
+    /// ([`DataContractConfig::sized_integer_types_lost_at`]), and the contract is left as it
+    /// was. A config without the key, or with `false`, is read as it always was.
+    pub fn set_config_from_value_and_rebuild_document_types(
+        &mut self,
+        config: Value,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        self.is_upgraded_at(platform_version)?;
+        let requests_sized_integer_types = matches!(
+            config.get_optional_bool(SIZED_INTEGER_TYPES_KEY),
+            Ok(Some(true))
+        );
+        if DataContractConfig::sized_integer_types_lost_at(
+            requests_sized_integer_types,
+            platform_version,
+        ) {
+            return Err(sized_integer_types_lost_error(platform_version));
+        }
+        let config = DataContractConfig::from_value(config, platform_version)?;
+        self.set_config_and_rebuild_document_types(config, platform_version)
+    }
+
+    /// [`Self::set_config_from_value_and_rebuild_document_types`] with a config made of the
+    /// contract's own and `patch`, a map in the config's value form of the fields to change:
+    /// each field `patch` gives replaces the contract's, and every other keeps its value.
+    ///
+    /// The contract's config is taken in its value form, with `sizedIntegerTypes` as it holds
+    /// it (`false` for a config version 0, which has no such field), so that reading the
+    /// result at `platform_version`, which may read a later config version whose fields
+    /// default otherwise, keeps it: a patch that leaves sizing out leaves the contract's
+    /// integer properties as they are. A result that sizes integer properties where
+    /// `platform_version` cannot hold it is refused, whether `patch` asked for it or the
+    /// contract held it. On an error the contract is left as it was.
+    pub fn patch_config_and_rebuild_document_types(
+        &mut self,
+        patch: Value,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let mut config = platform_value::to_value(self.config())?;
+        config.set_value(
+            SIZED_INTEGER_TYPES_KEY,
+            Value::Bool(self.config().sized_integer_types()),
+        )?;
+        for (field, value) in patch.into_map()? {
+            config.set_value(field.to_str()?, value)?;
+        }
+        self.set_config_from_value_and_rebuild_document_types(config, platform_version)
+    }
+
+    /// Whether an edit of the contract at `platform_version` upgrades it to the structure that
+    /// version reads contracts into (`contract_structure_version`): one of the structure of
+    /// protocol versions 1 to 8 edited at 9 or later. Refuses the reverse, a contract of the
+    /// later structure edited before 9, which has no form for what it holds.
+    fn is_upgraded_at(&self, platform_version: &PlatformVersion) -> Result<bool, ProtocolError> {
+        let structure_version = platform_version
+            .dpp
+            .contract_versions
+            .contract_structure_version;
+        match (self, structure_version) {
+            (DataContract::V0(_), 0) | (DataContract::V1(_), 1) => Ok(false),
+            (DataContract::V0(_), 1) => Ok(true),
+            (DataContract::V1(_), 0) => Err(ProtocolError::NotSupported(format!(
+                "a contract of structure version {} is not edited at protocol version {}, which \
+                 reads contracts into structure version {structure_version}: read the contract \
+                 at protocol version {} first",
+                self.system_version_type(),
+                platform_version.protocol_version,
+                platform_version.protocol_version
+            ))),
+            (_, version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContract::set_config_and_rebuild_document_types".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
     }
 
     /// Whether the contract's document types are built from typed definitions: it is held as
@@ -122,6 +197,21 @@ impl DataContract {
         self.is_held_as_definitions()
             && (!self.document_types().is_empty() || self.definitions().is_some())
     }
+}
+
+/// The key a config's value form declares `sizedIntegerTypes` under: config versions 1 and 2
+/// read it (their fields are camel case), and version 0 passes over it.
+const SIZED_INTEGER_TYPES_KEY: &str = "sizedIntegerTypes";
+
+/// The refusal of a config that sizes integer properties at `platform_version`, whose config
+/// has no `sizedIntegerTypes` ([`DataContractConfig::sized_integer_types_lost_at`]).
+fn sized_integer_types_lost_error(platform_version: &PlatformVersion) -> ProtocolError {
+    ProtocolError::NotSupported(format!(
+        "a contract at protocol version {} holds contract config version 0, which has no \
+         `sizedIntegerTypes`: the contract read back would read every integer property as a \
+         64-bit integer",
+        platform_version.protocol_version
+    ))
 }
 
 /// `contract` holding `config`, its document types built from its JSON schemas and `$defs`
@@ -139,6 +229,7 @@ fn rebuilt_from_schemas(
         .into_iter()
         .map(|(name, schema)| (name, schema.clone()))
         .collect();
+    // Compiled against the `$defs` the copy holds, as schemas, which it keeps
     let schema_defs = rebuilt.schema_defs().cloned();
     rebuilt.set_config(config);
     rebuilt.set_document_schemas(
@@ -149,6 +240,22 @@ fn rebuilt_from_schemas(
         platform_version,
     )?;
     Ok(rebuilt)
+}
+
+/// `contract`, of the structure of protocol versions 1 to 8, as a reader at
+/// `platform_version`, which reads contracts into the later structure, builds it from its
+/// bytes, holding `config`: its format version 1 ([`DataContractInSerializationFormatV1`]),
+/// with `config` in place of its own, read at `platform_version` without the rules of
+/// registration ([`DataContract::try_from_platform_versioned`]). Its document types are built
+/// from its schemas under `config`.
+fn upgraded_holding(
+    contract: &DataContract,
+    config: DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
+    let mut format = DataContractInSerializationFormatV1::from(contract.clone());
+    format.config = config;
+    DataContract::try_from_platform_versioned(format.into(), false, &mut vec![], platform_version)
 }
 
 /// `contract`, held as typed definitions, holding `config`, its document types built from

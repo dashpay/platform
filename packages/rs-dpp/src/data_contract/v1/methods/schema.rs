@@ -36,8 +36,6 @@ impl DataContractSchemaMethodsV0 for DataContractV1 {
             validation_operations,
             platform_version,
         )?;
-        // The `$defs` the types were compiled with, kept with them
-        self.schema_defs = defs.map(HeldSchemaDefs::Schemas);
 
         Ok(())
     }
@@ -123,11 +121,15 @@ impl DataContractSchemaMethodsV0 for DataContractV1 {
 
         self.set_document_schemas(
             document_schemas,
-            defs,
+            defs.clone(),
             full_validation,
             validation_operations,
             platform_version,
-        )
+        )?;
+
+        self.schema_defs = defs.map(HeldSchemaDefs::Schemas);
+
+        Ok(())
     }
 }
 

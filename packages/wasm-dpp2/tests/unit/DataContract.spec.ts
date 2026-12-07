@@ -267,6 +267,23 @@ describe('DataContract', () => {
       expect(dataContract.toBytes(platformVersion)).to.deep.equal(bytesBefore);
     });
 
+    it('should refuse sizedIntegerTypes where the protocol version has no such config field', () => {
+      // Protocol version 8 reads config version 0, which has no `sizedIntegerTypes`: asked
+      // for, it is refused rather than dropped while the rest of the config is set.
+      const platformVersion = new PlatformVersion(8);
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const configBefore = dataContract.config;
+      const bytesBefore = dataContract.toBytes(platformVersion);
+
+      expect(() => dataContract.setConfig(
+        { ...configBefore, canBeDeleted: !configBefore.canBeDeleted, sizedIntegerTypes: true },
+        platformVersion,
+      )).to.throw(/sizedIntegerTypes/);
+
+      expect(dataContract.config).to.deep.equal(configBefore);
+      expect(dataContract.toBytes(platformVersion)).to.deep.equal(bytesBefore);
+    });
+
     it('should refuse to edit a contract read in another structure than the version reads', () => {
       // Read at the latest protocol version, the contract is not edited at protocol version 1.
       const dataContract = wasm.DataContract.fromJSON(json, true);

@@ -4,7 +4,9 @@ use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0S
 use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::moderation::ContractModerationConfig;
-use crate::data_contract::config::v0::{DataContractConfigGettersV0, DataContractConfigSettersV0};
+use crate::data_contract::config::v0::{
+    DataContractConfigGettersV0, DataContractConfigSettersV0, DataContractConfigV0,
+};
 use crate::data_contract::config::v1::{DataContractConfigGettersV1, DataContractConfigSettersV1};
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
@@ -399,42 +401,59 @@ fn should_leave_the_document_types_as_they_were_through_set_config() {
     );
 }
 
-/// A contract is edited at a protocol version that reads contracts into the structure it is
-/// held in, and only there: one of protocol versions 1 to 8 (structure 0) edited at a later
-/// version (structure 1), or the reverse, would write its documents in the format of the
-/// structure it holds, and the contract read back at that version in another. Refused, and
-/// nothing changes.
+/// A contract of the structure of protocol versions 1 to 8 (structure 0) edited at a later
+/// version (structure 1) is upgraded: it becomes the contract a reader at that version builds
+/// from its bytes, so its documents are written in that contract's format before and after it
+/// is saved and read again.
 #[test]
-fn should_refuse_to_edit_a_contract_held_in_another_structure_than_the_protocol_version_reads() {
+fn should_upgrade_a_contract_of_protocol_versions_1_to_8_edited_at_a_later_version() {
     let latest = PlatformVersion::latest();
     let version_8 = PlatformVersion::get(8).expect("expected protocol version 8");
-    let of_version_8 = contract_of_schemas_at(
+    let mut contract = contract_of_schemas_at(
         DataContractConfig::default_for_version(version_8).expect("expected the default config"),
         counter_note(),
         None,
         version_8,
     );
-    let of_latest = contract_of_schemas_under(config_sizing_integers(false), counter_note());
-    assert!(matches!(of_version_8, DataContract::V0(_)));
-    assert!(matches!(of_latest, DataContract::V1(_)));
+    assert!(matches!(contract, DataContract::V0(_)));
 
-    for (contract, platform_version) in [(of_version_8, latest), (of_latest, version_8)] {
-        let mut contract = contract;
-        let before = contract.clone();
-        let config = DataContractConfig::default_for_version(platform_version)
-            .expect("expected the default config");
+    let mut config = config_sizing_integers(false);
+    config.set_keeps_history(true);
+    contract
+        .set_config_and_rebuild_document_types(config.clone(), latest)
+        .expect("expected the contract to be upgraded and edited");
 
-        assert!(refused_saying(
-            contract.set_config_and_rebuild_document_types(config.clone(), platform_version),
-            "read the contract at protocol version"
-        ));
-        assert_eq!(contract, before);
+    assert!(matches!(contract, DataContract::V1(_)));
+    assert_eq!(contract.config(), &config);
+    assert_eq!(
+        property_type(&contract, "note", "count"),
+        DocumentPropertyType::I64
+    );
+    assert_eq!(contract, read_back(&contract, latest));
+}
 
-        // Read at that version, it is edited
-        let mut read = read_back(&contract, platform_version);
-        read.set_config_and_rebuild_document_types(config, platform_version)
-            .expect("expected the contract read at the version to be edited");
-    }
+/// A contract of the later structure edited at a protocol version before 9, which reads
+/// contracts into the structure of protocol versions 1 to 8, has no form there: refused, and
+/// nothing changes. Read at that version, it is edited.
+#[test]
+fn should_refuse_to_edit_a_contract_of_the_later_structure_before_protocol_version_9() {
+    let version_8 = PlatformVersion::get(8).expect("expected protocol version 8");
+    let mut contract = contract_of_schemas_under(config_sizing_integers(false), counter_note());
+    assert!(matches!(contract, DataContract::V1(_)));
+    let before = contract.clone();
+    let config =
+        DataContractConfig::default_for_version(version_8).expect("expected the default config");
+
+    assert!(refused_saying(
+        contract.set_config_and_rebuild_document_types(config.clone(), version_8),
+        "read the contract at protocol version 8 first"
+    ));
+    assert_eq!(contract, before);
+
+    let mut read = read_back(&contract, version_8);
+    assert!(matches!(read, DataContract::V0(_)));
+    read.set_config_and_rebuild_document_types(config, version_8)
+        .expect("expected the contract read at the version to be edited");
 }
 
 /// Before protocol version 9 the config has no `sizedIntegerTypes`, so the contract read back
@@ -490,11 +509,11 @@ fn should_refuse_sized_integer_types_where_the_protocol_version_has_no_such_conf
     );
 }
 
-/// The `$defs` `set_document_schemas` compiles the document types with are kept with them, so
-/// a later config edit, which rebuilds the types from the contract's `$defs`, keeps a property
-/// they widened. A refused `set_document_schemas` changes neither.
+/// The `$defs` `replace_document_schemas` compiles the document types against are kept with
+/// them, so a later config edit, which rebuilds the types from the contract's `$defs`, keeps a
+/// property they widened. A refused replacement changes neither.
 #[test]
-fn should_keep_the_defs_set_document_schemas_compiles_with_through_a_config_edit() {
+fn should_keep_the_defs_replace_document_schemas_compiles_with_through_a_config_edit() {
     let platform_version = PlatformVersion::latest();
     let schemas = json!({
         "note": {
@@ -505,7 +524,9 @@ fn should_keep_the_defs_set_document_schemas_compiles_with_through_a_config_edit
             "additionalProperties": false,
         },
     });
-    let counter_up_to = |maximum: JsonValue| json!({ "counter": { "type": "integer", "minimum": 0, "maximum": maximum } });
+    fn counter_up_to(maximum: JsonValue) -> JsonValue {
+        json!({ "counter": { "type": "integer", "minimum": 0, "maximum": maximum } })
+    }
     let mut contract = contract_of_schemas_at(
         config_sizing_integers(true),
         schemas.clone(),
@@ -519,7 +540,7 @@ fn should_keep_the_defs_set_document_schemas_compiles_with_through_a_config_edit
 
     let widened = schema_map(counter_up_to(json!(65535)));
     contract
-        .set_document_schemas(
+        .replace_document_schemas(
             schema_map(schemas.clone()),
             Some(widened.clone()),
             true,
@@ -535,7 +556,7 @@ fn should_keep_the_defs_set_document_schemas_compiles_with_through_a_config_edit
 
     let before = contract.clone();
     assert!(contract
-        .set_document_schemas(
+        .replace_document_schemas(
             schema_map(schemas),
             Some(schema_map(counter_up_to(json!(1.5)))),
             true,
@@ -616,4 +637,154 @@ fn should_refuse_to_edit_a_contract_held_as_definitions_before_protocol_version_
     ));
     assert_eq!(contract, before);
     assert!(contract.is_held_as_definitions());
+}
+
+/// A config given in its value form is read at the protocol version: before 9 as config
+/// version 0, which passes over `sizedIntegerTypes`. A requested `sizedIntegerTypes: true` is
+/// refused there rather than dropped while the rest of the config is set, and nothing
+/// changes. A config without the key, or with `false`, is set as before; at a version whose
+/// config has the field, the request is set.
+#[test]
+fn should_refuse_a_config_value_requesting_sized_integer_types_the_version_drops() {
+    let version_8 = PlatformVersion::get(8).expect("expected protocol version 8");
+    let requesting = |sized_integer_types: Option<bool>| {
+        let mut config = json!({ "canBeDeleted": true });
+        if let Some(sized_integer_types) = sized_integer_types {
+            config["sizedIntegerTypes"] = json!(sized_integer_types);
+        }
+        Value::from(config)
+    };
+    let of_version_8 = contract_of_schemas_at(
+        DataContractConfig::default_for_version(version_8).expect("expected the default config"),
+        counter_note(),
+        None,
+        version_8,
+    );
+
+    let mut contract = of_version_8.clone();
+    assert!(refused_saying(
+        contract
+            .set_config_from_value_and_rebuild_document_types(requesting(Some(true)), version_8),
+        "sizedIntegerTypes"
+    ));
+    assert_eq!(contract, of_version_8);
+
+    for sized_integer_types in [None, Some(false)] {
+        let mut contract = of_version_8.clone();
+        contract
+            .set_config_from_value_and_rebuild_document_types(
+                requesting(sized_integer_types),
+                version_8,
+            )
+            .expect("expected a config that does not size integers to be set");
+        assert!(contract.config().can_be_deleted());
+        assert!(!contract.config().sized_integer_types());
+        assert_eq!(
+            property_type(&contract, "note", "count"),
+            DocumentPropertyType::I64
+        );
+    }
+
+    let mut contract = contract_of_schemas_under(config_sizing_integers(false), counter_note());
+    contract
+        .set_config_from_value_and_rebuild_document_types(
+            requesting(Some(true)),
+            PlatformVersion::latest(),
+        )
+        .expect("expected the request to be set where the config has the field");
+    assert!(contract.config().can_be_deleted());
+    assert!(contract.config().sized_integer_types());
+    assert_eq!(
+        property_type(&contract, "note", "count"),
+        DocumentPropertyType::U8
+    );
+}
+
+/// A patch changes the fields it gives and keeps every other: one of `keepsHistory` leaves an
+/// unsized contract unsized, whether its config is of the latest version, of version 0 (which
+/// has no `sizedIntegerTypes`, and whose integer properties a config read at the latest
+/// version would size by default), or read at protocol version 1.
+#[test]
+fn should_patch_the_config_keeping_the_fields_the_patch_leaves_out() {
+    let latest = PlatformVersion::latest();
+    let version_1 = PlatformVersion::get(1).expect("expected protocol version 1");
+    let patch = Value::from(json!({ "keepsHistory": true }));
+    for (config, platform_version) in [
+        (config_sizing_integers(false), latest),
+        (
+            DataContractConfig::V0(DataContractConfigV0::default()),
+            latest,
+        ),
+        (
+            DataContractConfig::default_for_version(version_1)
+                .expect("expected the default config"),
+            version_1,
+        ),
+    ] {
+        let mut contract =
+            contract_of_schemas_at(config.clone(), counter_note(), None, platform_version);
+
+        contract
+            .patch_config_and_rebuild_document_types(patch.clone(), platform_version)
+            .expect("expected the patch to be set");
+
+        assert!(contract.config().keeps_history());
+        assert!(!contract.config().sized_integer_types());
+        assert_eq!(contract.config().can_be_deleted(), config.can_be_deleted());
+        assert_eq!(
+            property_type(&contract, "note", "count"),
+            DocumentPropertyType::I64
+        );
+        assert_eq!(contract, read_back(&contract, platform_version));
+    }
+}
+
+/// A patch that sizes integer properties where the protocol version's config has no
+/// `sizedIntegerTypes` is refused, and nothing changes.
+#[test]
+fn should_refuse_a_patch_sizing_integer_properties_the_version_drops() {
+    let version_1 = PlatformVersion::get(1).expect("expected protocol version 1");
+    let mut contract = contract_of_schemas_at(
+        DataContractConfig::default_for_version(version_1).expect("expected the default config"),
+        counter_note(),
+        None,
+        version_1,
+    );
+    let before = contract.clone();
+
+    assert!(refused_saying(
+        contract.patch_config_and_rebuild_document_types(
+            Value::from(json!({ "sizedIntegerTypes": true, "keepsHistory": true })),
+            version_1,
+        ),
+        "sizedIntegerTypes"
+    ));
+    assert_eq!(contract, before);
+}
+
+/// A patch of a contract of protocol versions 1 to 8 at a later version upgrades it, as any
+/// config edit does, keeping its integer properties unsized.
+#[test]
+fn should_upgrade_a_contract_of_protocol_versions_1_to_8_patched_at_a_later_version() {
+    let latest = PlatformVersion::latest();
+    let version_1 = PlatformVersion::get(1).expect("expected protocol version 1");
+    let mut contract = contract_of_schemas_at(
+        DataContractConfig::default_for_version(version_1).expect("expected the default config"),
+        counter_note(),
+        None,
+        version_1,
+    );
+    assert!(matches!(contract, DataContract::V0(_)));
+
+    contract
+        .patch_config_and_rebuild_document_types(
+            Value::from(json!({ "keepsHistory": true })),
+            latest,
+        )
+        .expect("expected the contract to be upgraded and patched");
+
+    assert!(matches!(contract, DataContract::V1(_)));
+    assert!(contract.config().keeps_history());
+    assert!(!contract.config().sized_integer_types());
+    assert_eq!(contract, read_back(&contract, latest));
 }
