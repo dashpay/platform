@@ -180,6 +180,7 @@ impl PlatformAddressWallet {
         }
 
         provider.update_sync_state(&result);
+        provider.settle_absences(&before, &result);
 
         // Persist BEFORE releasing the provider lock. The reconciliation
         // seam (`reconcile_address_infos`) serializes on this lock and

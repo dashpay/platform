@@ -139,7 +139,8 @@ impl PlatformAddressWallet {
     /// each carry the height they are attested at: the seed takes the ones
     /// that are not older than what it holds
     /// ([`PlatformPaymentAddressProvider::commit_entries`]), and the
-    /// managed accounts are written from exactly the ones it took.
+    /// managed account of every address an entry was given for is then
+    /// written from the seed.
     ///
     /// This is the one step by which a balance that comes with its height
     /// reaches the wallet: from a transition's proof, from a replayed
@@ -149,22 +150,59 @@ impl PlatformAddressWallet {
     /// both), so no such writer can leave the managed account ahead of the
     /// seed a sync pass is compared with.
     ///
-    /// A sync pass is the one writer that does not come through here yet:
-    /// its callbacks write the managed account while it runs, without the
-    /// height rule.
+    /// The account is written from the seed, the winning state, also for
+    /// an entry the seed did not take because it already held that state
+    /// or a later one. A sync pass's callbacks write the managed account
+    /// while the pass runs, without the height rule, so the account can
+    /// have fallen behind the seed; a writer that names the address puts
+    /// it right. An address the seed holds nothing of (an entry dropped
+    /// for an index conflict) is not written: there is no state to give
+    /// it.
+    ///
+    /// A sync pass is the one writer that does not come through here yet.
     pub(crate) fn publish_balances(
         &self,
         provider: &mut PlatformPaymentAddressProvider,
         wm: &mut WalletManager<PlatformWalletInfo>,
         entries: Vec<crate::PlatformAddressBalanceEntry>,
     ) -> super::provider::ReconciliationOutcome {
+        // An entry of an account the wallet has no managed account for is
+        // not taken: the seed would hold a balance nothing can spend, and
+        // would count it as held from then on. (A wallet the manager does
+        // not hold at all has no accounts to ask; its entries are taken
+        // into the seed as before.)
+        let mut entries = entries;
+        if let Some(info) = wm.get_wallet_info(&self.wallet_id) {
+            entries.retain(|entry| {
+                let has_account = ChildIndex::new(entry.account_index)
+                    .ok()
+                    .is_some_and(|index| {
+                        info.core_wallet
+                            .platform_payment_managed_account_at_index(index)
+                            .is_some()
+                    });
+                if !has_account {
+                    tracing::warn!(
+                        wallet_id = %hex::encode(self.wallet_id),
+                        account_index = entry.account_index,
+                        address = %entry.address,
+                        "a platform address balance was not taken: the wallet has no \
+                         managed account for it"
+                    );
+                }
+                has_account
+            });
+        }
+        let named: BTreeSet<(u32, PlatformP2PKHAddress)> = entries
+            .iter()
+            .map(|entry| (entry.account_index, entry.address))
+            .collect();
         let outcome = provider.commit_entries(&self.wallet_id, entries);
         // The per-account key source drives gap-limit extension when a
         // previously unfunded address (e.g. a change output) becomes funded.
-        let key_sources: BTreeMap<u32, key_wallet::KeySource> = outcome
-            .entries
+        let key_sources: BTreeMap<u32, key_wallet::KeySource> = named
             .iter()
-            .map(|e| e.account_index)
+            .map(|(account_index, _)| *account_index)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|account_index| {
@@ -174,15 +212,19 @@ impl PlatformAddressWallet {
             })
             .collect();
         if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-            for entry in &outcome.entries {
-                if let Some(account) = ChildIndex::new(entry.account_index).ok().and_then(|index| {
+            for (account_index, address) in named {
+                let Some(balance) = provider.seed_balance(&self.wallet_id, account_index, &address)
+                else {
+                    continue;
+                };
+                if let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
                     info.core_wallet
                         .platform_payment_managed_account_at_index_mut(index)
                 }) {
                     account.set_address_credit_balance(
-                        entry.address,
-                        entry.funds.balance,
-                        key_sources.get(&entry.account_index),
+                        address,
+                        balance,
+                        key_sources.get(&account_index),
                     );
                 }
             }
@@ -453,10 +495,14 @@ impl PlatformAddressWallet {
             // only. The stored state of an account the provider does not
             // track is taken whole.
             let mut wm = self.wallet_manager.write().await;
+            // A wallet removed while this waited for the provider lock has
+            // nothing to load into.
+            if wm.get_wallet_info(&self.wallet_id).is_none() {
+                return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                    self.wallet_id,
+                )));
+            }
             let mut entries = Vec::new();
-            // Every stored row of a tracked account: its managed account
-            // is written from the seed once the rows are published.
-            let mut stored_rows = Vec::new();
             for (account_index, account_state) in persisted.per_account {
                 if !live.tracks_account(&self.wallet_id, account_index) {
                     // Without a managed account to hold the balances the
@@ -486,7 +532,6 @@ impl PlatformAddressWallet {
                 // derives it.
                 live.adopt_addresses(&self.wallet_id, account_index, account_state.addresses());
                 for (address, funds) in account_state.found() {
-                    stored_rows.push((account_index, *address));
                     // The stored index, or the one the wallet pairs the
                     // address with: a zero row can be stored without one.
                     let address_index = account_state
@@ -517,24 +562,10 @@ impl PlatformAddressWallet {
                     });
                 }
             }
+            // The step writes each row's managed account from the seed,
+            // also where the stored row changed nothing or lost: a load
+            // is what a host does to put the wallet right.
             self.publish_balances(live, &mut wm, entries);
-            // The step wrote the managed accounts for the rows the seed
-            // took. For every other stored row the seed already held the
-            // winning state, and the managed account is brought to it: a
-            // sync pass's callbacks write the account without the height
-            // rule, so it can have fallen behind the seed, and a load is
-            // what a host does to put the wallet right.
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-                for (account_index, address) in stored_rows {
-                    if let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
-                        info.core_wallet
-                            .platform_payment_managed_account_at_index_mut(index)
-                    }) {
-                        let balance = live.seed_balance(&self.wallet_id, account_index, &address);
-                        account.set_address_credit_balance(address, balance, None);
-                    }
-                }
-            }
             // Under the same hold of the wallet-manager lock as the `P2pkh`
             // balances: a reader of the total sees both kinds as they were
             // or as they are now.
