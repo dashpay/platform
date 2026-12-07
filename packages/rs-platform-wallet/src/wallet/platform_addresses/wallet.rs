@@ -369,7 +369,8 @@ impl PlatformAddressWallet {
     /// Either way this waits for a sync pass that is running: it takes the
     /// provider lock, which a pass holds, before it writes anything. It
     /// must not be called from inside a persistence callback, which runs
-    /// under that lock.
+    /// under that lock. [`Self::reload_persisted`] is the same without the
+    /// wait.
     ///
     /// Without a provider it also pushes each persisted balance back onto the matching
     /// `ManagedPlatformAccount` via `set_address_credit_balance` so
@@ -393,7 +394,39 @@ impl PlatformAddressWallet {
         // sync pass holds the provider lock while it runs, so this waits
         // for one, and nothing it writes can land between a pass's
         // callbacks and the pass's commit.
-        let mut guard = self.provider.write().await;
+        let guard = self.provider.write().await;
+        self.take_persisted(guard, persisted).await
+    }
+
+    /// [`Self::initialize_from_persisted`] for a wallet that is running,
+    /// without the wait: when the wallet's platform address state is in
+    /// use, by a sync pass for instance, nothing is loaded and
+    /// [`PlatformWalletError::PlatformAddressStateBusy`] is returned at
+    /// once. The caller loads again later.
+    ///
+    /// A pass holds that state for as long as it talks to the network. A
+    /// host reaches this through a call that blocks its thread
+    /// ([`PlatformWallet::load_and_apply_persisted`](crate::wallet::PlatformWallet::load_and_apply_persisted)
+    /// behind the FFI), so waiting would hold that thread for the length
+    /// of a pass.
+    pub async fn reload_persisted(
+        &self,
+        persisted: crate::PlatformAddressSyncStartState,
+    ) -> Result<(), PlatformWalletError> {
+        let guard = self
+            .provider
+            .try_write()
+            .map_err(|_| PlatformWalletError::PlatformAddressStateBusy)?;
+        self.take_persisted(guard, persisted).await
+    }
+
+    /// Takes `persisted` into the wallet under the provider write lock
+    /// `guard`. See [`Self::initialize_from_persisted`].
+    async fn take_persisted(
+        &self,
+        mut guard: tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>,
+        persisted: crate::PlatformAddressSyncStartState,
+    ) -> Result<(), PlatformWalletError> {
         let stored_p2pqkh = persisted.p2pqkh;
 
         if let Some(live) = guard.as_mut() {

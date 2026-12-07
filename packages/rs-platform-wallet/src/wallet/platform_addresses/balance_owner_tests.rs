@@ -3,7 +3,7 @@
 //! tests run those writers against each other and against a sync pass in flight.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider, AddressSyncResult};
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
@@ -21,6 +21,7 @@ use crate::changeset::{
     PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
     PlatformWalletPersistence,
 };
+use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -31,10 +32,14 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ACCOUNT: u32 = 0;
 
-/// A store that takes every write and holds nothing.
-struct NoStore;
+/// A store that takes every write, and holds only the platform address state a test hands it
+/// to be loaded.
+#[derive(Default)]
+struct TestStore {
+    stored_state: Mutex<Option<(WalletId, PlatformAddressSyncStartState)>>,
+}
 
-impl PlatformWalletPersistence for NoStore {
+impl PlatformWalletPersistence for TestStore {
     fn store(
         &self,
         _wallet_id: WalletId,
@@ -48,7 +53,11 @@ impl PlatformWalletPersistence for NoStore {
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
+        let mut state = ClientStartState::default();
+        if let Some((wallet_id, stored)) = self.stored_state.lock().expect("lock").take() {
+            state.platform_addresses.insert(wallet_id, stored);
+        }
+        Ok(state)
     }
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
@@ -63,13 +72,14 @@ impl PlatformEventHandler for NoopEventHandler {}
 /// A testnet wallet registered with a manager on a mock SDK, running: its platform address
 /// provider tracks its first platform payment account.
 async fn running_wallet() -> Arc<PlatformWallet> {
+    running_wallet_on(Arc::new(TestStore::default())).await
+}
+
+/// As [`running_wallet`], on `store`.
+async fn running_wallet_on(store: Arc<TestStore>) -> Arc<PlatformWallet> {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-    let manager = Arc::new(PlatformWalletManager::new(
-        sdk,
-        Arc::new(NoStore),
-        event_handler,
-    ));
+    let manager = Arc::new(PlatformWalletManager::new(sdk, store, event_handler));
     let seed = Mnemonic::from_phrase(MNEMONIC)
         .expect("valid mnemonic")
         .to_seed("");
@@ -301,10 +311,9 @@ async fn should_keep_a_spend_replayed_while_a_lagging_pass_runs() {
 /// account. Before the pass ends, the host loads a stored state that holds a credit to that
 /// address from a later block.
 ///
-/// The load waits for the pass and is then published by the height rule: the credit is later
-/// than the checkpoint, so the wallet ends with it in the seed and in the managed account.
-/// Before, the load wrote the managed account first and waited for the pass afterwards, to
-/// replace the provider.
+/// A load that waits (`initialize_from_persisted`, as a Rust caller may use it) waits for the
+/// pass and is then published by the height rule: the credit is later than the checkpoint, so
+/// the wallet ends with it in the seed and in the managed account.
 #[tokio::test]
 async fn should_keep_a_newer_credit_loaded_while_a_pass_that_proved_the_address_absent_runs() {
     let wallet = running_wallet().await;
@@ -335,6 +344,49 @@ async fn should_keep_a_newer_credit_loaded_while_a_pass_that_proved_the_address_
     drop(pass);
 
     load.await.expect("the load task").expect("the load");
+    assert_eq!(account_balance(&wallet, &credited).await, 70);
+    assert_eq!(seed_of(&wallet, &credited).await, Some(credit));
+    assert_eq!(sync_height(&wallet).await, 81);
+}
+
+/// The host's reload (`load_and_apply_persisted`, the call behind the FFI) does not wait for
+/// a pass: a pass can take as long as its network requests, and the host's thread is blocked
+/// in the call. While the wallet's platform address state is in use it loads nothing and says
+/// so with an error that is worth a retry. Loaded again once the pass is over, the stored
+/// credit is taken.
+#[tokio::test]
+async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards() {
+    let store = Arc::new(TestStore::default());
+    let wallet = running_wallet_on(Arc::clone(&store)).await;
+    let platform = wallet.platform();
+    let credited = address_at(&wallet, 0).await;
+    let credit = funds_at(70, 0, 80);
+    let stored = stored_state(&wallet, &[(0, credited, credit)], 81).await;
+    *store.stored_state.lock().expect("lock") = Some((wallet.wallet_id(), stored));
+
+    let pass = platform.provider.write().await;
+    let refused = wallet
+        .load_and_apply_persisted()
+        .await
+        .expect_err("the state is in use");
+    let refused = refused
+        .downcast::<PlatformWalletError>()
+        .expect("the wallet's own error");
+    assert!(
+        matches!(*refused, PlatformWalletError::PlatformAddressStateBusy),
+        "{refused:?}"
+    );
+    assert!(refused.is_retryable());
+    drop(pass);
+    assert_eq!(account_balance(&wallet, &credited).await, 0);
+    assert_eq!(seed_of(&wallet, &credited).await, None);
+
+    let stored = stored_state(&wallet, &[(0, credited, credit)], 81).await;
+    *store.stored_state.lock().expect("lock") = Some((wallet.wallet_id(), stored));
+    wallet
+        .load_and_apply_persisted()
+        .await
+        .expect("nothing holds the state now");
     assert_eq!(account_balance(&wallet, &credited).await, 70);
     assert_eq!(seed_of(&wallet, &credited).await, Some(credit));
     assert_eq!(sync_height(&wallet).await, 81);
