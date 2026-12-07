@@ -190,7 +190,7 @@ impl PlatformAddressWallet {
     /// the transfer/withdrawal `auto_select_inputs` paths see a
     /// non-zero balance immediately after restore — without this,
     /// they'd report "available 0 credits" until a fresh BLAST sync
-    /// round fired `on_address_found` for every known address.
+    /// round was committed for every known address.
     /// Mirrors the `set_address_credit_balance(.., None)` shape in
     /// [apply.rs](crate::wallet::apply): `None` for the key-source
     /// argument because the gap-limit pool is already restored from

@@ -7,110 +7,130 @@ use dash_sdk::platform::address_sync::{
 use key_wallet::PlatformP2PKHAddress;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Compute the `PlatformAddressBalanceEntry` diff for one sync pass.
+/// What one sync pass says of one address, kept because the wallet holds
+/// nothing attested at a later block for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AcceptedPassBalance {
+    /// The address and the funds the pass attests for it. For an address
+    /// proven absent: no balance and no nonce, pinned at the scan's
+    /// checkpoint.
+    pub(crate) entry: PlatformAddressBalanceEntry,
+    /// Whether the pass proved the address absent from Platform's state,
+    /// as opposed to finding it there.
+    pub(crate) proven_absent: bool,
+    /// Whether it differs from what the wallet held before the pass. Only
+    /// then is it written to the store.
+    pub(crate) changed: bool,
+}
+
+/// Decides, for every address a sync pass speaks for, whether the wallet
+/// takes what the pass says. This is the one place that decision is made:
+/// the provider's seed, the managed accounts' balances and the stored rows
+/// are all written from what it returns
+/// ([`PlatformPaymentAddressProvider::commit_pass`](super::provider::PlatformPaymentAddressProvider::commit_pass)),
+/// so the three cannot come to disagree over one pass.
 ///
-/// Pure function over the three inputs that drive a BLAST diff so it can
-/// be unit-tested without an `Sdk` or network:
+/// Pure function over the inputs that drive a pass, so it can be
+/// unit-tested without an `Sdk` or network:
 ///
 /// * `before` — the provider's known balances keyed by the SDK `Tag`,
 ///   snapshotted *before* the sync call.
 /// * `found` — `result.found`: addresses proven present this pass, with
 ///   their fresh funds.
 /// * `absent` — `result.absent`: addresses proven absent this pass.
+/// * `absent_as_of_height` — the scan's checkpoint, the height the
+///   absence proofs are attested at.
 ///
-/// Two kinds of entries are emitted:
+/// The rule is the height pin (`AddressFunds::as_of_height`). A pass that
+/// ran against a lagging node attests states at blocks before one the
+/// wallet already holds a state from (a transition's proof, an earlier
+/// pass). Such a statement is valid and older, and is dropped:
 ///
-/// 1. **Found-and-changed.** For each `(tag, p2pkh)` in `found` whose
-///    funds differ from the pre-sync snapshot, emit an entry carrying the
-///    new funds. Unchanged found entries are skipped (no-op persist).
-/// 2. **Absent-but-previously-funded.** For each `(tag, p2pkh)` in
-///    `absent` that the snapshot tracked with non-default funds (balance
-///    or nonce non-zero), emit a **zeroed** entry (balance 0, nonce 0).
-///    A proven-absent address has no balance and no nonce in state, so
-///    resetting both is correct — without this the persister never learns
-///    the cached balance went away after a chain reset, and the stale
-///    value lingers as an identity-creation funding source.
+/// 1. **Found.** Taken unless `before` holds the address at a later pin.
+///    `changed` when its funds differ from `before`'s.
+/// 2. **Absent.** Taken, as zero funds pinned at the checkpoint, unless
+///    `before` holds the address at a pin later than the checkpoint (an
+///    address funded seconds ago legitimately does not exist yet at an
+///    older checkpoint). `changed` only when `before` held a balance or a
+///    nonce for it: an address that was already empty, or never cached,
+///    needs no zeroing write. A proven-absent address has no balance and
+///    no nonce in state, so both are reset — without this the store never
+///    learns that a cached balance went away after a chain reset.
 ///
-/// `found` and `absent` are NOT guaranteed disjoint: the SDK's full
-/// scan can prove an address absent at the trunk/branch checkpoint and
-/// then re-find it during incremental catch-up (a credit op between
-/// checkpoint and tip inserts into `found` without removing the earlier
-/// absent proof). The catch-up find reflects the chain tip, so it wins —
-/// the zero-emission loop skips any address that is also in `found`.
-pub(crate) fn compute_address_balance_diff(
+/// `found` and `absent` are NOT guaranteed disjoint: the SDK's full scan
+/// can prove an address absent at the trunk/branch checkpoint and then
+/// re-find it during incremental catch-up (a credit op between checkpoint
+/// and tip inserts into `found` without removing the earlier absent
+/// proof). The catch-up find reflects the chain tip, so it wins.
+///
+/// An address the pass speaks for in neither set (one a scan left
+/// unresolved, `AddressSyncResult::unresolved`) is not in the answer: the
+/// wallet keeps what it had.
+pub(crate) fn accept_pass_balances(
     before: &BTreeMap<PlatformAddressTag, AddressFunds>,
     found: &BTreeMap<(PlatformAddressTag, PlatformP2PKHAddress), AddressFunds>,
     absent: &BTreeSet<(PlatformAddressTag, PlatformP2PKHAddress)>,
     absent_as_of_height: u64,
-) -> Vec<PlatformAddressBalanceEntry> {
-    let mut entries = Vec::new();
-
-    // 1. Found-and-changed.
-    for (&(tag, p2pkh), &funds) in found {
-        if let Some(existing) = before.get(&tag) {
-            // Skip when unchanged, or when the scanned pin is OLDER than
-            // the committed pin — a stale-but-valid proof from a lagging
-            // node must not clobber a row a fresher reconcile committed
-            // (mirrors `commit_reconciliation`'s height-freshness rule,
-            // and `sync_finished`'s scratch merge applies the same guard
-            // so memory and disk stay in agreement).
-            if existing == &funds || existing.as_of_height > funds.as_of_height {
-                continue;
-            }
-        }
+) -> Vec<AcceptedPassBalance> {
+    let mut accepted = Vec::new();
+    let entry = |tag: PlatformAddressTag, address, funds| {
         let (wallet_id, account_index, address_index) = tag;
-        entries.push(PlatformAddressBalanceEntry {
+        PlatformAddressBalanceEntry {
             wallet_id,
             account_index,
             address_index,
-            address: p2pkh,
+            address,
             funds,
+        }
+    };
+
+    for (&(tag, p2pkh), &funds) in found {
+        let existing = before.get(&tag);
+        if existing.is_some_and(|existing| existing.as_of_height > funds.as_of_height) {
+            continue;
+        }
+        accepted.push(AcceptedPassBalance {
+            entry: entry(tag, p2pkh, funds),
+            proven_absent: false,
+            changed: existing != Some(&funds),
         });
     }
 
-    // 2. Absent-but-previously-funded — zero out cached balances that the
-    //    new chain no longer knows about.
     for &(tag, p2pkh) in absent {
         // Absent at the checkpoint but re-found during incremental
         // catch-up — the find is newer (tip), so never zero it.
         if found.contains_key(&(tag, p2pkh)) {
             continue;
         }
-        // Only emit when we actually had non-default cached funds for the
-        // address. An address that was already empty (or never cached)
-        // doesn't need a zeroing write.
-        let Some(existing) = before.get(&tag) else {
-            continue;
-        };
-        if existing.balance == 0 && existing.nonce == 0 {
+        let existing = before.get(&tag);
+        if existing.is_some_and(|existing| existing.as_of_height > absent_as_of_height) {
             continue;
         }
-        // A stale absence proof must not zero a row pinned by a fresher
-        // proof or transition reconcile: on a lagging node an address
-        // funded seconds ago legitimately does not exist yet at the scan
-        // checkpoint, but the committed row is newer truth.
-        if existing.as_of_height > absent_as_of_height {
-            continue;
-        }
-        let (wallet_id, account_index, address_index) = tag;
-        entries.push(PlatformAddressBalanceEntry {
-            wallet_id,
-            account_index,
-            address_index,
-            address: p2pkh,
-            // Absent in state ⇒ no balance and no nonce. Reset both. The
-            // absence was proven by the tree scan, so the zero is pinned
-            // at the scan's checkpoint height (`absent_as_of_height`) —
-            // a later re-credit carries a higher pin and wins.
-            funds: AddressFunds {
-                balance: 0,
-                nonce: 0,
-                as_of_height: absent_as_of_height,
-            },
+        accepted.push(AcceptedPassBalance {
+            entry: entry(
+                tag,
+                p2pkh,
+                AddressFunds {
+                    balance: 0,
+                    nonce: 0,
+                    as_of_height: absent_as_of_height,
+                },
+            ),
+            proven_absent: true,
+            changed: existing.is_some_and(|existing| existing.balance != 0 || existing.nonce != 0),
         });
     }
 
-    entries
+    accepted
+}
+
+/// The entries among `accepted` that differ from what the wallet held.
+fn changed_entries(accepted: &[AcceptedPassBalance]) -> Vec<PlatformAddressBalanceEntry> {
+    accepted
+        .iter()
+        .filter(|accepted| accepted.changed)
+        .map(|accepted| accepted.entry)
+        .collect()
 }
 
 impl PlatformAddressWallet {
@@ -122,11 +142,12 @@ impl PlatformAddressWallet {
     /// of N per-account syncs. This is the "BLAST sync" path: fewer
     /// network round trips, one GroveDB proof covering all addresses.
     ///
-    /// The change-set is computed as a diff around the SDK call —
-    /// snapshot the provider's known balances before, iterate
-    /// `result.found` after, emit entries whose funds differ (or are
-    /// new). `result.found` carries the full `(tag, p2pkh)` identity
-    /// the SDK used, so we don't need a second snapshot.
+    /// Nothing of a pass is written while it runs. When it has succeeded,
+    /// what it says is compared once with what the wallet held before it
+    /// ([`accept_pass_balances`]: a state attested at a later block
+    /// stands), and what is taken goes to the provider's seed, the managed
+    /// accounts' balances and the store together. A pass that fails
+    /// changes no balance.
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -155,18 +176,24 @@ impl PlatformAddressWallet {
             .sync_address_balances(&mut *provider, config, last_sync_timestamp)
             .await?;
 
+        // What the wallet takes of the pass, decided once. The provider
+        // lock has been held since `before` was read, so `before` is
+        // still what the wallet holds.
+        let accepted = accept_pass_balances(
+            &before,
+            &result.found,
+            &result.absent,
+            // Absence is only ever proven by the trunk/branch scan, so its
+            // checkpoint height pins the zeroing entries.
+            result.checkpoint_height,
+        );
+        provider.commit_pass(&accepted).await;
+
         // Found-and-changed entries plus zeroing entries for addresses
         // proven absent this pass that previously carried cached funds.
         // The latter is what zeroes a stale balance after a chain reset.
         let mut cs = PlatformAddressChangeSet {
-            addresses: compute_address_balance_diff(
-                &before,
-                &result.found,
-                &result.absent,
-                // Absence is only ever proven by the trunk/branch scan,
-                // so its checkpoint height pins the zeroing entries.
-                result.checkpoint_height,
-            ),
+            addresses: changed_entries(&accepted),
             ..Default::default()
         };
         if result.new_sync_height > 0 {
@@ -204,6 +231,22 @@ mod tests {
 
     const WALLET: crate::wallet::platform_wallet::WalletId = [7u8; 32];
 
+    /// The entries of one sync pass that are written to the store: what
+    /// the wallet takes of the pass and did not hold already.
+    fn compute_address_balance_diff(
+        before: &BTreeMap<PlatformAddressTag, AddressFunds>,
+        found: &BTreeMap<(PlatformAddressTag, PlatformP2PKHAddress), AddressFunds>,
+        absent: &BTreeSet<(PlatformAddressTag, PlatformP2PKHAddress)>,
+        absent_as_of_height: u64,
+    ) -> Vec<PlatformAddressBalanceEntry> {
+        changed_entries(&accept_pass_balances(
+            before,
+            found,
+            absent,
+            absent_as_of_height,
+        ))
+    }
+
     fn tag(address_index: u32) -> PlatformAddressTag {
         (WALLET, 0, address_index)
     }
@@ -218,6 +261,79 @@ mod tests {
             nonce,
             as_of_height: 0,
         }
+    }
+
+    /// What a pass says is taken wherever the wallet holds nothing later,
+    /// also when it changes nothing: the managed account is written from
+    /// every statement taken, and only the ones that changed are stored.
+    /// A statement older than what the wallet holds is not taken at all.
+    #[test]
+    fn should_take_what_is_not_older_and_mark_only_what_changed() {
+        let pinned = |balance, nonce, as_of_height| AddressFunds {
+            balance,
+            nonce,
+            as_of_height,
+        };
+        let before = BTreeMap::from([
+            (tag(0), pinned(100, 1, 50)),
+            (tag(1), pinned(200, 2, 50)),
+            (tag(2), pinned(300, 3, 90)),
+            (tag(3), pinned(400, 4, 90)),
+            (tag(4), pinned(0, 0, 50)),
+        ]);
+        let found = BTreeMap::from([
+            // Unchanged.
+            ((tag(0), p2pkh(10)), pinned(100, 1, 50)),
+            // Changed, at a later block.
+            ((tag(1), p2pkh(11)), pinned(250, 3, 60)),
+            // From before what the wallet holds.
+            ((tag(2), p2pkh(12)), pinned(1, 0, 60)),
+            // Never held.
+            ((tag(5), p2pkh(15)), pinned(7, 0, 60)),
+        ]);
+        let absent = BTreeSet::from([
+            // Proven absent at a checkpoint before what the wallet holds.
+            (tag(3), p2pkh(13)),
+            // Held as empty already.
+            (tag(4), p2pkh(14)),
+            // Never held.
+            (tag(6), p2pkh(16)),
+        ]);
+
+        let accepted = accept_pass_balances(&before, &found, &absent, 60);
+
+        let taken: Vec<(u32, u64, bool, bool)> = accepted
+            .iter()
+            .map(|accepted| {
+                (
+                    accepted.entry.address_index,
+                    accepted.entry.funds.balance,
+                    accepted.proven_absent,
+                    accepted.changed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            vec![
+                (0, 100, false, false),
+                (1, 250, false, true),
+                (5, 7, false, true),
+                (4, 0, true, false),
+                (6, 0, true, false),
+            ]
+        );
+        assert!(accepted
+            .iter()
+            .filter(|accepted| accepted.proven_absent)
+            .all(|accepted| accepted.entry.funds == pinned(0, 0, 60)));
+        assert_eq!(
+            changed_entries(&accepted)
+                .iter()
+                .map(|entry| entry.address_index)
+                .collect::<Vec<_>>(),
+            vec![1, 5]
+        );
     }
 
     /// An address that previously carried a cached balance and is proven
