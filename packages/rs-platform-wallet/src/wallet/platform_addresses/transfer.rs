@@ -673,9 +673,10 @@ fn enforce_max_address_inputs(
 
 /// The `P2pqkh` addresses of `account_index` in `book`, each with its key type.
 ///
-/// Every one of them, whatever the book holds of its balance: an address proven empty at the
-/// last sync is the one the wallet hands out to receive at, and may have been paid since. The
-/// selection reads each candidate's balance from Platform and drops the empty ones itself.
+/// Every one of them, whatever the book holds of its balance: an address the book holds as
+/// empty, or holds no proven state for, is the one the wallet hands out to receive at, and
+/// may have been paid since. The selection reads each candidate's balance from Platform and
+/// drops the empty ones itself.
 fn p2pqkh_addresses_of_account(
     book: &P2pqkhAddressBook,
     account_index: u32,
