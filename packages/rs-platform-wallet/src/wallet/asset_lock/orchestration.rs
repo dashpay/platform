@@ -188,6 +188,12 @@ pub enum AssetLockFunding {
         /// pooled source set. DashPay contact-receiving accounts span
         /// their own indices and are pooled in regardless.
         account_index: u32,
+        /// Highest Core miner fee the lock may pay, in duffs: the fee the
+        /// user approved. A selection that would pay more is refused before
+        /// anything is tracked or broadcast
+        /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). `None` builds
+        /// at whatever fee the selection pays.
+        max_fee_duffs: Option<u64>,
     },
 
     /// Drain all ordinary pooled funding sources without creating change.
@@ -741,6 +747,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::AssetLockProofWait(..)
         | E::AssetLockInputContested { .. }
         | E::AssetLockInsufficientFunds { .. }
+        | E::AssetLockFeeAboveCeiling { .. }
         | E::AssetLockFundsAwaitingFinality { .. }
         | E::AssetLockRecipientMismatch { .. }
         | E::PaymentAlreadyDispatched { .. }
@@ -1202,10 +1209,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs,
                 account_index,
+                max_fee_duffs,
             } => {
+                let amount = match max_fee_duffs {
+                    Some(max_fee_duffs) => AssetLockBuildAmount::ExactWithFeeCeiling {
+                        amount_duffs,
+                        max_fee_duffs,
+                    },
+                    None => AssetLockBuildAmount::Exact(amount_duffs),
+                };
                 match self
                     .create_funded_asset_lock_proof_observed(
-                        amount_duffs,
+                        amount,
                         account_index,
                         funding_type,
                         destination_index,
@@ -1620,6 +1635,7 @@ mod tests {
         let fresh = AssetLockFunding::FromWalletBalance {
             amount_duffs: 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
 
         let (failed, _) = decide_at_14(
@@ -1702,6 +1718,7 @@ mod tests {
         let fresh = AssetLockFunding::FromWalletBalance {
             amount_duffs: 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
         let resume = AssetLockFunding::FromExistingAssetLock {
             out_point: OutPoint::null(),
@@ -2015,6 +2032,7 @@ mod tests {
         let fresh = AssetLockFunding::FromWalletBalance {
             amount_duffs: 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
         for network in [15, 16] {
             let ctx = TrackedLockContext::new(

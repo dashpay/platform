@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1109,6 +1109,26 @@ final class ErrorHandlingTests: XCTestCase {
             return XCTFail("lost typed withdrawal-amount-out-of-range error")
         }
         XCTAssertEqual(message, detail)
+    }
+
+    /// An asset lock whose fee is above the approved ceiling keeps its own
+    /// code, and the typed case carries the fee the build would pay and the
+    /// ceiling from the JSON detail.
+    func testShouldReportAnAssetLockFeeAboveTheCeilingWithBothFees() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING
+        )
+        XCTAssertEqual(code, .errorAssetLockFeeAboveCeiling)
+        XCTAssertEqual(code.rawValue, 94)
+        guard case .assetLockFeeAboveCeiling(let feeDuffs, let maxFeeDuffs, _) =
+            PlatformWalletError(code: code, message: #"{"feeDuffs":37400,"maxFeeDuffs":22600}"#) else {
+            return XCTFail("lost typed asset-lock fee-above-ceiling error")
+        }
+        XCTAssertEqual(feeDuffs, 37_400)
+        XCTAssertEqual(maxFeeDuffs, 22_600)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
     }
 
     /// A network on a protocol version this SDK has no tables for keeps its
