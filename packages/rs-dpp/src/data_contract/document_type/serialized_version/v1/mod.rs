@@ -17,7 +17,9 @@ use crate::data_contract::document_type::{
     ContractSchemaDefinitions, DocumentType, DocumentTypeRef,
 };
 use crate::ProtocolError;
+use bincode::enc::write::SizeWriter;
 use bincode::{Decode, DecodeUntrusted, Encode};
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
@@ -228,11 +230,27 @@ impl DocumentTypeInSerializationFormatV1 {
     }
 
     /// A lower bound of the bytes `document_type` compiles to in this generation: generation
-    /// 0's, whose form this generation writes first, its permissions counted as nothing.
+    /// 0's, whose form this generation writes first, and the bytes the roles its permissions
+    /// name encode to, measured from the type's own roles. A shared role is declared once in
+    /// the contract's config and stored in every document type naming it, so what those copies
+    /// hold is what a bound on a build has to count. The rest of the permissions, the option
+    /// holding them and their rules, is counted as nothing, so the floor stays a lower bound:
+    /// the roles are written as the last field of the permissions, in these bytes.
     pub(super) fn compiled_size_floor(
         document_type: DocumentTypeRef,
     ) -> Result<u64, ProtocolError> {
-        DocumentTypeInSerializationFormatV0::compiled_size_floor(document_type)
+        let floor = DocumentTypeInSerializationFormatV0::compiled_size_floor(document_type)?;
+        let Some(permissions) = document_type.permissions() else {
+            return Ok(floor);
+        };
+        let mut size = SizeWriter::default();
+        bincode::encode_into_writer(&permissions.roles, &mut size, PLATFORM_BINCODE_CONFIG)
+            .map_err(|error| {
+                ProtocolError::PlatformSerializationError(format!(
+                    "unable to measure the roles a document type names: {error}"
+                ))
+            })?;
+        Ok(floor.saturating_add(size.bytes_written as u64))
     }
 
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are

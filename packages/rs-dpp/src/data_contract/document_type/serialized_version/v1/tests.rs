@@ -132,6 +132,7 @@ mod stored_form {
     use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
     use crate::tests::fixtures::document_permissions::{club, dpns_like};
     use crate::util::hash::hash_single;
+    use platform_serialization::PLATFORM_BINCODE_CONFIG;
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use serde_json::Value as JsonValue;
 
@@ -177,6 +178,54 @@ mod stored_form {
             .into_document_type("event", contract.id(), event.schema().clone())
             .expect("the stored form reads back");
         assert_eq!(read_back.as_ref(), event);
+    }
+
+    /// A shared role is declared once in the contract's config and stored in every document
+    /// type naming it. A reader building a contract from bytes nothing has authenticated counts
+    /// each type it builds by this floor, so the floor counts the roles a type names, and stays
+    /// a lower bound of what the type compiles to.
+    #[test]
+    fn should_count_the_roles_a_type_names_in_its_compiled_size_floor() {
+        let contract = registered(club());
+        let mut generation_0 = TEST_PLATFORM_V5.clone();
+        generation_0
+            .dpp
+            .contract_versions
+            .contract_storage_document_type_version = 0;
+        let mut naming_roles = 0;
+        for (name, document_type) in contract.document_types() {
+            let document_type = document_type.as_ref();
+            let floor = DocumentTypeInSerializationFormat::compiled_size_floor(
+                document_type,
+                &TEST_PLATFORM_V5,
+            )
+            .expect("the floor is measured");
+            let compiled_size = compiled(document_type, &TEST_PLATFORM_V5)
+                .serialize_to_bytes()
+                .expect("the form serializes")
+                .len() as u64;
+            assert!(
+                floor <= compiled_size,
+                "{name}: a floor of {floor} bytes, compiled to {compiled_size}"
+            );
+            let properties_floor = DocumentTypeInSerializationFormat::compiled_size_floor(
+                document_type,
+                &generation_0,
+            )
+            .expect("the floor is measured");
+            let roles = document_type.permissions().map_or(0, |permissions| {
+                bincode::encode_to_vec(&permissions.roles, PLATFORM_BINCODE_CONFIG)
+                    .expect("the roles encode")
+                    .len() as u64
+            });
+            naming_roles += usize::from(roles > 1);
+            assert!(
+                floor >= properties_floor + roles,
+                "{name}: a floor of {floor} bytes, its properties {properties_floor} and the \
+                 roles it names {roles}"
+            );
+        }
+        assert!(naming_roles > 0, "a type of the club names a role");
     }
 
     /// A type without permissions is stored in generation 1 as in generation 0 with one byte
