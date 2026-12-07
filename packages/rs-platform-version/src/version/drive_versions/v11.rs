@@ -4,7 +4,9 @@ use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
-    DriveIdentityCostEstimationMethodVersions, DriveIdentityMethodVersions,
+    DriveIdentityCostEstimationMethodVersions,
+    DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysMethodVersions,
+    DriveIdentityMethodVersions,
 };
 use crate::version::drive_versions::drive_token_method_versions::v3::DRIVE_TOKEN_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_verify_method_versions::v5::DRIVE_VERIFY_METHOD_VERSIONS_V5;
@@ -55,6 +57,12 @@ use crate::version::drive_versions::{
 ///   describes the balances layer with a 33 byte key and the layer above it with the tree of
 ///   the stored public keys.
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_address_public_keys` `Some(0)`.
+/// * **A key that is not unique pays for the hash it is found by** (protocol v16 note 5):
+///   `insert_reference_to_non_unique_key` 1 returns the operation that pays for hashing the
+///   key, for a key whose hash is computed from its data: an ML_KEM_768, ML_KEM_1024 or
+///   ML_DSA_65_HASH256 key, the key types of protocol v16 that are not unique. Generation 0
+///   built the operation and left it out of what it returned, which cost nothing while the
+///   data of every such key was its hash already.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -82,6 +90,18 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 for_balances: 1,       // changed in v11: keeps a deeper layer description
                 for_token_balances: 1, // changed in v11: keeps a deeper layer description
                 ..DRIVE_VERSION_V10.methods.identity.cost_estimation
+            },
+            keys: DriveIdentityKeysMethodVersions {
+                insert_key_hash_identity_reference:
+                    DriveIdentityKeyHashesToIdentityInsertMethodVersions {
+                        insert_reference_to_non_unique_key: 1, // changed in v11: a key whose hash is computed from its data pays for the hash
+                        ..DRIVE_VERSION_V10
+                            .methods
+                            .identity
+                            .keys
+                            .insert_key_hash_identity_reference
+                    },
+                ..DRIVE_VERSION_V10.methods.identity.keys
             },
             ..DRIVE_VERSION_V10.methods.identity
         },
