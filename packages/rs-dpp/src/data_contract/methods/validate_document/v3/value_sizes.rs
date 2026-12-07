@@ -30,7 +30,8 @@ pub(super) enum Declared<'d> {
 }
 
 impl<'d> Declared<'d> {
-    fn of(property_type: &'d DocumentPropertyType) -> Self {
+    /// What a value of `property_type` is.
+    pub(super) fn of(property_type: &'d DocumentPropertyType) -> Self {
         match property_type {
             DocumentPropertyType::ByteArray(_) => Declared::ByteArray,
             DocumentPropertyType::Object(properties) => Declared::Object(properties),
@@ -61,12 +62,6 @@ impl<'d> Declared<'d> {
             Declared::ByteArrays => Declared::ByteArray,
             _ => Declared::Other,
         }
-    }
-
-    /// What the value at the dotted `path` below this one is declared to be.
-    pub(super) fn at_path(self, path: &str) -> Self {
-        path.split('.')
-            .fold(self, |declared, name| declared.member(name))
     }
 }
 
@@ -114,9 +109,7 @@ pub(super) fn first_value_larger_than<'a>(
             }
             // A value holding no other is measured exactly as `has_data_larger_than`
             // measures it
-            scalar => scalar
-                .has_data_larger_than(size)
-                .map(|(_, actual_size)| actual_size),
+            scalar => scalar.scalar_data_larger_than(size),
         };
 
         if let Some(actual_size) = actual_size {

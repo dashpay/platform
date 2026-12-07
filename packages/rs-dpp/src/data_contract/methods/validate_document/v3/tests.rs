@@ -752,14 +752,43 @@ fn should_hold_a_nested_byte_array_to_the_cap_in_either_form() {
 
 /// Only a declared byte array is measured as one value: a list holding a member that is not a
 /// byte is not read as bytes and is measured element by element, as are a list the type does
-/// not declare a byte array and a typed array of strings, exactly as
+/// not declare, a list in a string member, and a declared typed array of strings, exactly as
 /// `Value::has_data_larger_than` measures them.
 #[test]
 fn should_measure_every_other_list_element_by_element() {
     use super::value_sizes::{first_value_larger_than, Declared};
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 
-    let contract = post_contract(None);
+    let latest = PlatformVersion::latest();
+    let mut contract = post_contract(None);
+    contract
+        .set_document_schema(
+            "post",
+            platform_value!({
+                "type": "object",
+                "properties": {
+                    "body": { "type": "string", "position": 0 },
+                    "blob": { "type": "array", "byteArray": true, "position": 1 },
+                    "meta": {
+                        "type": "object",
+                        "properties": { "note": { "type": "string", "position": 0 } },
+                        "additionalProperties": false,
+                        "position": 2,
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 2,
+                        "position": 3,
+                    },
+                },
+                "additionalProperties": false,
+            }),
+            true,
+            &mut Vec::new(),
+            latest,
+        )
+        .expect("expected the document type to register");
     let document_type = contract
         .document_type_for_name("post")
         .expect("expected the post type");
@@ -767,6 +796,12 @@ fn should_measure_every_other_list_element_by_element() {
     let size = DEFAULT_CAP as u32;
     let mut mixed = vec![Value::U8(7); DEFAULT_CAP + 1];
     mixed.push(Value::U64(7));
+    let tags = || {
+        Value::Array(vec![
+            Value::Text("t".to_string()),
+            Value::Text("t".repeat(DEFAULT_CAP + 1)),
+        ])
+    };
     let properties =
         |name: &str, value: Value| Value::Map(vec![(Value::Text(name.to_string()), value)]);
     let cases = [
@@ -779,10 +814,7 @@ fn should_measure_every_other_list_element_by_element() {
                 byte_list(DEFAULT_CAP + 1),
             )]),
         ),
-        properties(
-            "tags",
-            Value::Array(vec![Value::Text("t".repeat(DEFAULT_CAP + 1)), Value::U8(1)]),
-        ),
+        properties("tags", tags()),
         properties("body", Value::Text("x".repeat(DEFAULT_CAP + 1))),
         properties("blob", Value::Bytes(vec![7; DEFAULT_CAP + 1])),
     ];
@@ -802,6 +834,12 @@ fn should_measure_every_other_list_element_by_element() {
             Some(&Value::Text("blob".to_string())),
             (DEFAULT_CAP + 1) as u32
         ))
+    );
+    // Through document validation, an oversized string of the typed array is refused naming
+    // the array
+    assert_eq!(
+        refused_field(&errors_with(&contract, vec![("tags", tags())])),
+        Some(("tags".to_string(), DEFAULT_CAP as u64))
     );
 }
 

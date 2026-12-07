@@ -7,7 +7,7 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
-use crate::data_contract::document_type::DocumentTypeRef;
+use crate::data_contract::document_type::{property_at_path, DocumentTypeRef};
 use crate::data_contract::DataContract;
 use crate::document::{Document, DocumentV0Getters};
 use crate::validation::SimpleConsensusValidationResult;
@@ -128,17 +128,17 @@ fn kept_value_over(
     properties: &Value,
     max_field_value_size: u32,
 ) -> Option<ConsensusError> {
-    let declared_properties = Declared::Object(document_type.properties());
     document_type
         .moderator_deletion_kept_fields()
         .iter()
         .find_map(|path| {
             let kept = properties.get_optional_value_at_path(path).ok().flatten()?;
-            let (_, size) = first_value_larger_than(
-                kept,
-                declared_properties.at_path(path),
-                max_field_value_size,
-            )?;
+            // Resolved as the removal record resolves the path it keeps
+            let declared = property_at_path(document_type.properties(), path)
+                .map_or(Declared::Other, |property| {
+                    Declared::of(&property.property_type)
+                });
+            let (_, size) = first_value_larger_than(kept, declared, max_field_value_size)?;
             Some(ConsensusError::BasicError(
                 BasicError::DocumentFieldMaxSizeExceededError(
                     DocumentFieldMaxSizeExceededError::new(
