@@ -1357,7 +1357,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 out_point,
                 consume_invitation_voucher,
             } => {
-                let (actual_funding_type, actual_identity_index, status, recorded_recipient) = self
+                let (actual_funding_type, actual_identity_index, status, _) = self
                     .tracked_resume_metadata(&out_point)
                     .await
                     .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
@@ -1384,15 +1384,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // reconstructed from the chain (another wallet of the same
                 // seed) has none. So the lock must also carry the recipient
                 // this wallet recorded when it built it, which a
-                // reconstructed row never has. Neither field changes after
-                // the row is built, so the second read cannot disagree with
-                // the snapshot.
+                // reconstructed row never has. Both are read together: a row
+                // swept and reconstructed in between has neither, and is
+                // refused.
                 let shielded_remainder = authorized_shielded_remainder_to_addresses(
                     actual_funding_type,
                     funding_type,
                     authority,
-                ) && recorded_recipient.is_some()
-                    && self.tracked_operation_id(&out_point).await.is_none();
+                ) && self.built_here_for_no_wallet_drain(&out_point).await;
                 if !invitation_reclaim && !shielded_remainder {
                     validate_existing_asset_lock_role(
                         out_point,
