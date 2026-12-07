@@ -1023,6 +1023,35 @@ impl crate::changeset::PlatformWalletPersistence for NoopTestPersister {
     }
 }
 
+/// As [`NoopTestPersister`], but declares that it stores the wallet's `P2pqkh` platform
+/// addresses, so a wallet registered on it holds them. For tests that need a wallet which
+/// owns such addresses and never read a store back.
+pub struct P2pqkhStoringTestPersister;
+
+impl crate::changeset::PlatformWalletPersistence for P2pqkhStoringTestPersister {
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        _changeset: crate::changeset::PlatformWalletChangeSet,
+    ) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn load(
+        &self,
+    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
+        Ok(crate::changeset::ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+        crate::changeset::PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+    }
+}
+
 /// Event handler that ignores every event.
 pub(crate) struct NoopTestEventHandler;
 impl crate::events::EventHandler for NoopTestEventHandler {}

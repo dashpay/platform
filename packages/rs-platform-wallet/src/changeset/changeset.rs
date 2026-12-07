@@ -37,6 +37,7 @@ use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo};
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_scan_state::IdentityScanStateEntry;
 use crate::changeset::wallet_accounting::apply_wallet_accounting;
+use crate::wallet::platform_addresses::P2pqkhAddressEntry;
 use crate::wallet::platform_wallet::WalletId;
 
 use dpp::balances::credits::Credits;
@@ -1558,6 +1559,12 @@ pub struct PlatformAddressChangeSet {
     /// consumers either apply each entry independently or merge
     /// append-only.
     pub addresses: Vec<PlatformAddressBalanceEntry>,
+    /// `P2pqkh` addresses the wallet derived, and new proven states of
+    /// ones it holds. An entry without funds records the address alone.
+    /// Kept apart from `addresses`, whose entries hold a 20 byte hash and
+    /// an index of the account's BIP32 pool.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub p2pqkh_addresses: Vec<P2pqkhAddressEntry>,
     /// Highest block height covered by the last sync, across all
     /// accounts. `None` means "no change".
     pub sync_height: Option<u64>,
@@ -1576,6 +1583,9 @@ impl Merge for PlatformAddressChangeSet {
         // diff covers a different point in time); paying the cost of
         // hashing/sorting to dedup here isn't worthwhile.
         self.addresses.extend(other.addresses);
+        // Append-only too: a later entry of an address is its later state,
+        // and an entry without funds changes none.
+        self.p2pqkh_addresses.extend(other.p2pqkh_addresses);
         // Monotonic-max merge — a later sync can only advance the
         // watermark, never roll it back. `None` means "no update in
         // this changeset".
@@ -1595,6 +1605,7 @@ impl Merge for PlatformAddressChangeSet {
 
     fn is_empty(&self) -> bool {
         self.addresses.is_empty()
+            && self.p2pqkh_addresses.is_empty()
             && self.sync_height.is_none()
             && self.sync_timestamp.is_none()
             && self.last_known_recent_block.is_none()

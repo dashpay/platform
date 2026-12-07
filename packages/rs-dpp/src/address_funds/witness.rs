@@ -1,4 +1,6 @@
-use crate::address_funds::{AddressKeySet, AddressKeySetKey, AddressPublicKey, P2pqkhWitnessForm};
+use crate::address_funds::{
+    AddressKeySet, AddressKeySetKey, AddressPublicKey, P2pqkhWitnessForm, PlatformAddress,
+};
 use crate::identity::KeyType;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
@@ -580,6 +582,39 @@ impl AddressWitness {
         }
     }
 
+    /// The size of the recoverable ECDSA signature of a `P2pkh` witness.
+    pub const P2PKH_SIGNATURE_SIZE: usize = 65;
+
+    /// A witness of the size the witness that spends from `address` has, with nothing signed:
+    /// for working out how large a transition will be before its inputs are signed. It does
+    /// not verify.
+    ///
+    /// For a `P2pkh` address, the size of its one witness form. For a `P2pqkh` address, the
+    /// size of the witness that carries a public key of `p2pqkh_key_type`, the largest of its
+    /// forms. `None` for a `P2pqkh` address without a key type an address may use, and for a
+    /// `P2sh` or a `P2pqsh` address, whose witness depends on a script or a key set the
+    /// address does not show.
+    pub fn unsigned_placeholder(
+        address: &PlatformAddress,
+        p2pqkh_key_type: Option<KeyType>,
+    ) -> Option<Self> {
+        match address {
+            PlatformAddress::P2pkh(_) => Some(AddressWitness::P2pkh {
+                signature: vec![0; Self::P2PKH_SIGNATURE_SIZE].into(),
+            }),
+            PlatformAddress::P2pqkh(_) => {
+                let key_type = p2pqkh_key_type?;
+                Some(AddressWitness::P2pqkh {
+                    key_type,
+                    public_key: vec![0; AddressPublicKey::public_key_size(key_type)?].into(),
+                    signature: vec![0; AddressPublicKey::signature_size(key_type)?].into(),
+                    store_public_key: false,
+                })
+            }
+            PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_) => None,
+        }
+    }
+
     /// A `P2pqkh` witness that carries the public key of the `private_key` of `key_type`,
     /// signed over `signable_bytes`. The private key is 32 bytes, or for an
     /// `ML_DSA_65_ECDSA_P384` key 80.
@@ -593,6 +628,25 @@ impl AddressWitness {
         store_public_key: bool,
     ) -> Result<Self, ProtocolError> {
         let public_key = AddressPublicKey::from_private_key(key_type, private_key)?;
+        Self::p2pqkh_carrying_public_key(&public_key, private_key, signable_bytes, store_public_key)
+    }
+
+    /// A `P2pqkh` witness that carries `public_key`, signed over `signable_bytes` with
+    /// `private_key`, for a caller that already holds the public key of its private key and
+    /// need not have it generated again ([`Self::p2pqkh_from_private_key`] generates it).
+    ///
+    /// The caller vouches that `public_key` is the public key of `private_key`. A witness
+    /// made with another key's public key does not verify: the signature is not that key's.
+    ///
+    /// # Errors
+    /// As `AddressPublicKey::sign_witness`.
+    pub fn p2pqkh_carrying_public_key(
+        public_key: &AddressPublicKey,
+        private_key: &[u8],
+        signable_bytes: &[u8],
+        store_public_key: bool,
+    ) -> Result<Self, ProtocolError> {
+        let key_type = public_key.key_type();
         let form = if store_public_key {
             P2pqkhWitnessForm::CarriesPublicKeyToStore
         } else {

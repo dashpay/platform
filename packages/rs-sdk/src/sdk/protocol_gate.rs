@@ -269,6 +269,26 @@ impl Sdk {
         pinned_below(required, &self.gate_state())
     }
 
+    /// Whether this SDK can use what `protocol_version` brought: the one answer for a caller
+    /// that offers something only where it works, and does without it elsewhere.
+    ///
+    /// `false` when the SDK is pinned below the version
+    /// ([`SdkBuilder::with_version`](crate::SdkBuilder::with_version)), whatever the network
+    /// runs: a pinned SDK never moves, so no answer lets it build what the version brought.
+    /// Nothing is asked then. Otherwise `false` when a verified answer shows the network below
+    /// the version ([`Self::network_proven_below`], which asks the network with one proved
+    /// query when nothing shows it yet, and whose failure fails this call).
+    ///
+    /// `true` is no proof that the network runs the version: as there, an SDK that can
+    /// verify no answer (one without a context provider, or a mock no test gave a version)
+    /// is shown nothing, and gets `true` unless it is pinned below.
+    pub async fn can_use_protocol_version(&self, protocol_version: u32) -> Result<bool, Error> {
+        if self.is_pinned_below(protocol_version) {
+            return Ok(false);
+        }
+        Ok(!self.network_proven_below(protocol_version).await?)
+    }
+
     /// The refusal [`Self::ensure_network_serves`] gives a request that needs `required`,
     /// for a caller that finds what `required` introduced missing from the network's data
     /// while this SDK runs below it: the network does not serve it yet. `cause` is why the

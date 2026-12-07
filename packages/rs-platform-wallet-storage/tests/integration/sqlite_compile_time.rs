@@ -56,6 +56,10 @@ const READ_ONLY_PREPARE_ALLOWED: &[(&str, &str)] = &[
         "platform_addrs.rs",
         "SELECT wallet_id, account_index, address_index, length(address), address, balance, nonce",
     ),
+    (
+        "platform_addrs.rs",
+        "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address)",
+    ),
     // Pre-read `length()` gates added by PR #3968 review — substrings updated
     // to reflect the new `length(<col>)` column in each SELECT.
     (

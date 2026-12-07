@@ -25,6 +25,7 @@ use dpp::address_funds::PlatformAddress;
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
+use crate::asset_lock::fee_ceiling;
 use crate::asset_lock::{observer_ref, AssetLockBuiltCallback, AssetLockBuiltFn};
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
@@ -45,6 +46,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// does not restrict which DashPay receiving accounts contribute.
 /// `platform_account_index` selects which platform-payment account the
 /// recipient addresses belong to.
+///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would pay more
+/// is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` carrying the fee it would pay.
 ///
 /// ## `fee_strategy` / `fee_strategy_count` are IGNORED
 ///
@@ -87,6 +93,7 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const FundingAddressEntryFFI,
@@ -103,6 +110,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
         RecipientScope::Owned,
         handle,
         amount_duffs,
+        max_fee_duffs,
         account_index,
         platform_account_index,
         FundingRecipients::Fixed(addresses, addresses_count),
@@ -139,6 +147,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typed(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const PlatformAddressDestinationFundingFFI,
@@ -153,6 +162,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typ
         RecipientScope::Owned,
         handle,
         amount_duffs,
+        max_fee_duffs,
         account_index,
         platform_account_index,
         FundingRecipients::Typed(addresses, addresses_count),
@@ -396,6 +406,7 @@ pub(super) unsafe fn decode_funding_addresses(
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_signer(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const FundingAddressEntryFFI,
@@ -412,6 +423,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
         RecipientScope::External,
         handle,
         amount_duffs,
+        max_fee_duffs,
         account_index,
         platform_account_index,
         FundingRecipients::Fixed(addresses, addresses_count),
@@ -444,6 +456,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_signer_typed(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const PlatformAddressDestinationFundingFFI,
@@ -458,6 +471,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
         RecipientScope::External,
         handle,
         amount_duffs,
+        max_fee_duffs,
         account_index,
         platform_account_index,
         FundingRecipients::Typed(addresses, addresses_count),
@@ -680,6 +694,7 @@ unsafe fn fund_from_wallet_balance(
     scope: RecipientScope,
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: FundingRecipients,
@@ -741,6 +756,7 @@ unsafe fn fund_from_wallet_balance(
                 let funding = AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index,
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
                 };
                 match scope {
                     RecipientScope::Owned => {
@@ -896,6 +912,7 @@ unsafe fn fund_from_tracked_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::platform_address_types::PlatformAddressFFI;
 
     fn entry(address_type: u8, tag: u8, balance: Option<u64>) -> FundingAddressEntryFFI {
@@ -945,9 +962,9 @@ mod tests {
 
     /// A P2PQKH recipient passes the typed export and reaches
     /// `platform-wallet`'s recipient pre-flight, which is where the rules
-    /// live: today it accepts P2PKH recipients only, so it refuses this one
-    /// with its own error, before any lock is built and without the signers
-    /// being asked for anything.
+    /// live: it takes a P2PQKH recipient, and refuses this remainder because
+    /// the wallet does not hold it, with its own error, before any lock is
+    /// built and without the signers being asked for anything.
     #[test]
     fn should_hand_a_p2pqkh_recipient_to_the_wallet_pre_flight() {
         let manager = crate::test_fixtures::mock_manager();
@@ -972,6 +989,7 @@ mod tests {
             platform_address_wallet_fund_from_asset_lock_signer_typed(
                 handle,
                 100_000,
+                u64::MAX,
                 0,
                 0,
                 rows.as_ptr(),
@@ -993,7 +1011,7 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains("Only P2PKH addresses are supported"),
+            message.contains("Remainder (change) address P2PQKH("),
             "{message}"
         );
     }
@@ -1089,7 +1107,7 @@ mod tests {
         let mut changeset = PlatformAddressChangeSetFFI::empty();
         let fresh = [
             platform_address_wallet_fund_from_asset_lock_signer
-                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
+                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
             platform_address_wallet_fund_from_asset_lock_external_signer,
         ];
         let resumed = [
@@ -1099,7 +1117,7 @@ mod tests {
         ];
         let fresh_typed = [
             platform_address_wallet_fund_from_asset_lock_signer_typed
-                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _) -> _,
+                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _) -> _,
             platform_address_wallet_fund_from_asset_lock_external_signer_typed,
         ];
         let resumed_typed = [
@@ -1115,6 +1133,7 @@ mod tests {
                     export(
                         handle,
                         100_000,
+                        u64::MAX,
                         0,
                         0,
                         entries.as_ptr(),
@@ -1152,6 +1171,7 @@ mod tests {
                     export(
                         handle,
                         100_000,
+                        u64::MAX,
                         0,
                         0,
                         typed_entries.as_ptr(),
