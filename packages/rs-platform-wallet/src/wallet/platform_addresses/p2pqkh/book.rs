@@ -140,7 +140,7 @@ pub(crate) struct P2pqkhReconciliation {
 }
 
 /// Whether a proven state shows that its address holds credits or has spent some.
-fn shows_use(funds: AddressFunds) -> bool {
+pub(crate) fn shows_use(funds: AddressFunds) -> bool {
     funds.balance > 0 || funds.nonce > 0
 }
 
@@ -544,18 +544,19 @@ impl P2pqkhAddressBook {
     /// holds nothing. An address in both was absent at the scan and credited since: what was
     /// found stands. Returns the states recorded, to persist.
     ///
-    /// `unresolved` are the addresses the pass's tree scan was asked for and could neither
-    /// find nor prove absent. What the pass found for one of them is only the sum of the
-    /// balance changes it saw, over whatever the book held before. When the book held a
-    /// proven state, that is the address's state and is recorded. When it held none, the sum
-    /// stands on nothing: it is left out, the address stays without a proven state, and the
-    /// next pass scans the tree for it again.
+    /// `seen_used` are the addresses the pass saw holding credits, or having spent, at some
+    /// point of it, whatever it found for them in the end: each is marked used.
+    ///
+    /// Only for a pass whose tree scan resolved every address it was asked for
+    /// ([`P2pqkhSyncOutcome::is_sound`](super::sync::P2pqkhSyncOutcome)): what a pass found
+    /// for an address its scan left unresolved is a sum of balance changes over no balance
+    /// the pass established, and is not a proven state.
     pub(crate) fn apply_sync(
         &mut self,
         wallet_id: WalletId,
         found: &BTreeMap<P2pqkhAddressHash, AddressFunds>,
         absent: &BTreeSet<P2pqkhAddressHash>,
-        unresolved: &BTreeSet<P2pqkhAddressHash>,
+        seen_used: &BTreeSet<P2pqkhAddressHash>,
         checkpoint_height: u64,
     ) -> Vec<P2pqkhAddressEntry> {
         let gone = AddressFunds {
@@ -565,7 +566,6 @@ impl P2pqkhAddressBook {
         };
         let proven: Vec<(P2pqkhAddressHash, AddressFunds)> = found
             .iter()
-            .filter(|(hash, _)| !unresolved.contains(*hash) || self.funds_of(hash).is_some())
             .map(|(hash, funds)| (*hash, *funds))
             .chain(
                 absent
@@ -586,6 +586,18 @@ impl P2pqkhAddressBook {
                 ProvenStateOutcome::NotOwned
                 | ProvenStateOutcome::Stale
                 | ProvenStateOutcome::Unchanged => {}
+            }
+        }
+        // What the pass saw on the way, for the addresses whose last state did not say it.
+        for hash in seen_used {
+            let Some(slot) = self.slot_of(hash) else {
+                continue;
+            };
+            if self.mark_used(slot, *hash) {
+                match entries.iter_mut().find(|entry| entry.hash == *hash) {
+                    Some(entry) => entry.used = true,
+                    None => entries.push(self.entry(wallet_id, slot, *hash, None)),
+                }
             }
         }
         entries
@@ -984,37 +996,40 @@ mod tests {
         assert_eq!(book.funds_of(&hash(1)), Some(funds(0, 0, 110)));
     }
 
-    /// The tree scan of a pass could not resolve an address (a branch query failed). A
-    /// balance change the pass then saw for it is a credit on top of whatever the address
-    /// held, which no proof of this pass established. With no proven state in the book that
-    /// is not the address's balance: nothing is recorded, and the address stays unproven so
-    /// the next pass scans for it again. With a proven state in the book the change was
-    /// applied on top of it, and is recorded.
+    /// The scan of a pass found an address funded, and a balance change later in the same pass
+    /// emptied it. A stream of balance changes carries no nonce, so the address ends the pass
+    /// at zero with the nonce the scan read, which says nothing of its use. What the pass saw
+    /// on the way marks it used.
     #[test]
-    fn should_not_take_a_balance_change_as_the_balance_of_an_address_the_scan_did_not_resolve() {
-        let mut book = book_of(2);
-        book.apply_proven(&hash(1), funds(100, 0, 90));
-        // Both unresolved by the scan at 100; each then credited 5 at 105.
-        let found = BTreeMap::from([(hash(0), funds(5, 0, 105)), (hash(1), funds(105, 0, 105))]);
-        let unresolved = BTreeSet::from([hash(0), hash(1)]);
+    fn should_mark_an_address_used_that_a_pass_saw_funded_and_then_emptied() {
+        let mut book = book_of(3);
+        let found = BTreeMap::from([(hash(0), funds(0, 0, 105)), (hash(1), funds(7, 0, 100))]);
+        // Address 0 was seen holding credits; address 2 too, though the pass has no last
+        // state for it (it is stale against what the book holds).
+        book.apply_proven(&hash(2), funds(0, 0, 200));
+        let seen_used = BTreeSet::from([hash(0), hash(1), hash(2), hash(9)]);
 
-        let entries = book.apply_sync(WALLET, &found, &none(), &unresolved, 100);
+        let entries = book.apply_sync(WALLET, &found, &none(), &seen_used, 100);
 
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].hash, hash(1));
-        assert_eq!(book.funds_of(&hash(1)), Some(funds(105, 0, 105)));
-        assert_eq!(book.funds_of(&hash(0)), None);
-        assert!(book.has_unproven());
-        // Resolved by a later scan, it is recorded.
-        let entries = book.apply_sync(
-            WALLET,
-            &BTreeMap::from([(hash(0), funds(105, 0, 120))]),
-            &none(),
-            &none(),
-            120,
-        );
-        assert_eq!(entries.len(), 1);
-        assert_eq!(book.funds_of(&hash(0)), Some(funds(105, 0, 120)));
+        let by_hash = |h: u8| {
+            entries
+                .iter()
+                .find(|entry| entry.hash == hash(h))
+                .expect("an entry")
+        };
+        assert_eq!(entries.len(), 3);
+        assert_eq!(by_hash(0).funds, Some(funds(0, 0, 105)));
+        assert!(by_hash(0).used);
+        assert!(by_hash(1).used);
+        // The marker alone, for the address whose state the pass did not change.
+        assert_eq!(by_hash(2).funds, None);
+        assert!(by_hash(2).used);
+        assert!(book.records().all(|record| record.is_used()));
+        assert_eq!(book.first_unused(branch()), None);
+        // Seen again, nothing is recorded again.
+        assert!(book
+            .apply_sync(WALLET, &found, &none(), &seen_used, 100)
+            .is_empty());
     }
 
     #[test]

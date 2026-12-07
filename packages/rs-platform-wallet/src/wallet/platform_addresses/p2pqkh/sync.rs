@@ -19,7 +19,7 @@ use dash_sdk::platform::address_sync::{
 use dpp::address_funds::PlatformAddress;
 use key_wallet::PlatformP2PKHAddress;
 
-use super::book::P2pqkhAddressBook;
+use super::book::{shows_use, P2pqkhAddressBook};
 use super::derivation::{P2pqkhAddressHash, P2pqkhAddressSlot};
 use crate::wallet::platform_addresses::provider::{
     PlatformAddressTag, PlatformPaymentAddressProvider,
@@ -78,12 +78,58 @@ pub(crate) struct P2pqkhSyncOutcome {
     pub(crate) unresolved: BTreeSet<P2pqkhAddressHash>,
 }
 
+impl P2pqkhSyncOutcome {
+    /// Whether the pass's tree scan resolved every `P2pqkh` address it was asked for, so what
+    /// the pass found is each address's state.
+    ///
+    /// For an address a scan leaves unresolved the pass has no balance at its checkpoint.
+    /// What it found for it is then the balance changes after the checkpoint over the state
+    /// the wallet held before the pass, with the changes between that state and the
+    /// checkpoint missing, or over nothing at all. Such a pass is not committed.
+    pub(crate) fn is_sound(&self) -> bool {
+        self.unresolved.is_empty()
+    }
+
+    /// Why a pass that ended at `new_sync_height`, after one that reached
+    /// `previous_sync_height`, must not be committed, or `None` when it may be.
+    ///
+    /// A pass stands on its own when its scan resolved every `P2pqkh` address it was asked
+    /// for ([`Self::is_sound`]) and its catch-up reached at least the height the previous
+    /// pass did. A scan is served at a checkpoint that can lie below that height, and when
+    /// the catch-up after it fails, the pass ends at the checkpoint. The watermark a store
+    /// keeps is the highest it was given, so recording the scan's balances beside it would
+    /// have a restarted wallet resume past changes those balances do not include.
+    pub(crate) fn not_committable(
+        &self,
+        new_sync_height: u64,
+        previous_sync_height: u64,
+    ) -> Option<String> {
+        if !self.is_sound() {
+            return Some(format!(
+                "the address tree scan left {} P2PQKH address(es) unresolved",
+                self.unresolved.len()
+            ));
+        }
+        (new_sync_height < previous_sync_height).then(|| {
+            format!(
+                "the pass ended at height {new_sync_height}, below the \
+                 {previous_sync_height} the previous pass reached"
+            )
+        })
+    }
+}
+
 /// The provider of one sync pass over both kinds of addresses of a wallet.
 pub(crate) struct UnifiedAddressProvider<'a> {
     /// The wallet's `P2pkh` provider, which keeps its own state across the pass.
     pub(crate) p2pkh: &'a mut PlatformPaymentAddressProvider,
     /// The wallet's `P2pqkh` addresses, as read before the pass.
     pub(crate) p2pqkh: &'a P2pqkhSyncSnapshot,
+    /// The `P2pqkh` addresses the pass saw holding credits, or having spent, at any point of
+    /// it. The result of a pass holds only the last state of an address, and an address
+    /// found funded by the scan and emptied by a later balance change ends at zero with the
+    /// nonce the scan read: this is what remembers that it was used.
+    pub(crate) p2pqkh_seen_used: &'a mut BTreeSet<P2pqkhAddressHash>,
 }
 
 #[async_trait]
@@ -122,12 +168,20 @@ impl AddressProvider for UnifiedAddressProvider<'_> {
         address: &PlatformAddress,
         funds: AddressFunds,
     ) {
-        // A `P2pqkh` address needs no callback: the result carries what was found, and the
-        // book is written from it after the pass.
-        if let (UnifiedAddressTag::P2pkh(tag), PlatformAddress::P2pkh(hash)) = (tag, address) {
-            self.p2pkh
-                .on_address_found(tag, &PlatformP2PKHAddress::new(*hash), funds)
-                .await;
+        match (tag, address) {
+            (UnifiedAddressTag::P2pkh(tag), PlatformAddress::P2pkh(hash)) => {
+                self.p2pkh
+                    .on_address_found(tag, &PlatformP2PKHAddress::new(*hash), funds)
+                    .await;
+            }
+            // The result carries the last state found, and the book is written from it after
+            // the pass. Only what a state on the way shows of the address's use is kept.
+            (UnifiedAddressTag::P2pqkh(_), PlatformAddress::P2pqkh(hash)) if shows_use(funds) => {
+                self.p2pqkh_seen_used.insert(*hash);
+            }
+            // A `P2pqkh` state that shows no use, or an address under the tag of another
+            // kind, which the provider never offers.
+            _ => {}
         }
     }
 
@@ -277,6 +331,31 @@ mod tests {
         book.restore(slot(1), [1; 32], Some(funds(0)), false);
         assert!(!P2pqkhSyncSnapshot::of(&book).has_unproven());
         assert!(!P2pqkhSyncSnapshot::default().has_unproven());
+    }
+
+    /// A pass whose scan left an address unresolved, or whose catch-up did not reach the
+    /// height the previous pass did, is not one to record: see
+    /// [`P2pqkhSyncOutcome::not_committable`].
+    #[test]
+    fn should_not_commit_a_pass_that_does_not_stand_on_its_own() {
+        let sound = P2pqkhSyncOutcome::default();
+        assert_eq!(sound.not_committable(120, 110), None);
+        assert_eq!(sound.not_committable(110, 110), None);
+        // The first pass of a wallet: nothing was reached before.
+        assert_eq!(sound.not_committable(100, 0), None);
+        // The scan was served at 100 and its catch-up failed, after a pass that reached 110.
+        assert!(sound
+            .not_committable(100, 110)
+            .is_some_and(|reason| reason.contains("below the 110")));
+
+        let unresolved = P2pqkhSyncOutcome {
+            unresolved: BTreeSet::from([[1; 32], [2; 32]]),
+            ..Default::default()
+        };
+        assert!(!unresolved.is_sound());
+        assert!(unresolved
+            .not_committable(120, 110)
+            .is_some_and(|reason| reason.contains("2 P2PQKH address(es) unresolved")));
     }
 
     #[test]

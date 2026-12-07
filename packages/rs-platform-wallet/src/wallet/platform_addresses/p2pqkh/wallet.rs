@@ -68,11 +68,18 @@ impl PlatformAddressWallet {
     /// its seed to offer a receive address or to find what its further addresses hold.
     ///
     /// # Errors
-    /// [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
+    /// - [`PlatformWalletError::Persistence`] when the wallet's backend does not store
+    ///   `P2pqkh` addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]): the
+    ///   wallet holds none there and
+    ///   [`derive_p2pqkh_addresses`](Self::derive_p2pqkh_addresses) would refuse the seed.
+    /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
     pub async fn p2pqkh_addresses_to_derive(
         &self,
         key_type: KeyType,
     ) -> Result<usize, PlatformWalletError> {
+        // Asked before a host goes for the seed: on a backend that stores no such address
+        // there is nothing a seed could be used for.
+        self.require_p2pqkh_address_storage()?;
         let (_, accounts) = self.platform_payment_accounts().await?;
         let branches = self.p2pqkh_branches(key_type, &accounts);
         let book = self.p2pqkh_book();
@@ -93,9 +100,10 @@ impl PlatformAddressWallet {
     /// state yet, so the next [`sync_balances`](Self::sync_balances) scans the address tree
     /// for it.
     ///
-    /// Derivation runs outside the wallet's locks. The new addresses are stored before the
-    /// wallet holds them: when the store refuses them, the call fails, the wallet holds none
-    /// of them and offers none, and the same call derives and stores them again. An address
+    /// Derivation runs outside the wallet's locks. The new addresses are stored, and
+    /// committed to disk on a backend that buffers its writes, before the wallet holds them:
+    /// when that fails, the call fails, the wallet holds none of them and offers none, and
+    /// the same call derives and stores them again. An address
     /// is therefore never shown to be received at while no stored row would make a restarted
     /// wallet watch it.
     ///
@@ -107,7 +115,8 @@ impl PlatformAddressWallet {
     ///   may use.
     /// - [`PlatformWalletError::AddressOperation`] when a derived address disagrees with one
     ///   the wallet holds.
-    /// - [`PlatformWalletError::PersisterStore`] when the store refuses the new addresses.
+    /// - [`PlatformWalletError::PersisterStore`] or [`PlatformWalletError::PersisterFlush`]
+    ///   when the new addresses could not be stored and committed.
     /// - [`PlatformWalletError::Persistence`] when the wallet's backend does not store
     ///   `P2pqkh` addresses at all
     ///   ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]).
@@ -119,14 +128,7 @@ impl PlatformAddressWallet {
         seed: &[u8; 64],
         key_type: KeyType,
     ) -> Result<Vec<P2pqkhAddressRecord>, PlatformWalletError> {
-        // An address the backend does not store is one a restarted wallet no longer
-        // watches: on such a backend the wallet holds none.
-        if !self.persister.persists_p2pqkh_addresses() {
-            return Err(PlatformWalletError::Persistence(format!(
-                "deriving P2PQKH addresses requires persistence capabilities {:?}",
-                PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.names()
-            )));
-        }
+        self.require_p2pqkh_address_storage()?;
         let (network, accounts) = self.platform_payment_accounts().await?;
         self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
 
@@ -154,7 +156,8 @@ impl PlatformAddressWallet {
             return Ok(records);
         }
 
-        // Stored, and only then held.
+        // Stored, on disk, and only then held: a store that only buffers what it is given
+        // is flushed here, so an address the wallet offers is one a restart finds.
         let changeset = PlatformAddressChangeSet {
             p2pqkh_addresses: records
                 .iter()
@@ -169,8 +172,8 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
         self.persister
-            .store(changeset.into())
-            .map_err(|e| self.persister.classify_store_failure(e))?;
+            .store_durably(changeset.into())
+            .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
 
         let mut book = self.p2pqkh_book_mut();
         for record in &records {
@@ -186,11 +189,15 @@ impl PlatformAddressWallet {
     /// the wallet holds stands. An entry of another wallet, or one that disagrees with an
     /// address the wallet holds, is left out. Returns how many were left out.
     pub(crate) fn apply_p2pqkh_entries(&self, entries: &[P2pqkhAddressEntry]) -> usize {
+        // On a backend that stores no such address the wallet holds none, replayed ones
+        // included: it would show them now and no longer watch them after a restart.
+        let stores_them = self.persister.persists_p2pqkh_addresses();
         let mut book = self.p2pqkh_book_mut();
         let left_out = entries
             .iter()
             .filter(|entry| {
-                entry.wallet_id != self.wallet_id
+                !stores_them
+                    || entry.wallet_id != self.wallet_id
                     || !book.restore(entry.slot, entry.hash, entry.funds, entry.used)
             })
             .count();
@@ -198,11 +205,26 @@ impl PlatformAddressWallet {
             tracing::error!(
                 wallet_id = %hex::encode(self.wallet_id),
                 left_out,
-                "replayed P2PQKH addresses name another wallet or disagree with the ones the \
-                 wallet holds; they were left out"
+                "replayed P2PQKH addresses name another wallet, disagree with the ones the \
+                 wallet holds, or the wallet's backend does not store such addresses; they \
+                 were left out"
             );
         }
         left_out
+    }
+
+    /// Refuses unless the wallet's backend stores and restores `P2pqkh` addresses
+    /// ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]). An address the backend does
+    /// not store is one a restarted wallet no longer watches: on such a backend the wallet
+    /// holds none, and takes no seed to derive any.
+    fn require_p2pqkh_address_storage(&self) -> Result<(), PlatformWalletError> {
+        if self.persister.persists_p2pqkh_addresses() {
+            return Ok(());
+        }
+        Err(PlatformWalletError::Persistence(format!(
+            "holding P2PQKH addresses requires persistence capabilities {:?}",
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.names()
+        )))
     }
 
     /// Refuses `seed` unless it derives the key of every one of `accounts`, the wallet's
