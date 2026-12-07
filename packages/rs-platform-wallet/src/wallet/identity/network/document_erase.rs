@@ -18,7 +18,7 @@ use dpp::data_contract::document_type::DocumentType;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, Purpose};
 use dpp::prelude::{DataContract, Identifier};
 
 use super::document::{document_signing_key, SignerRef};
@@ -139,7 +139,7 @@ fn select_erase_key(
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
             identity_id: identity.id(),
             purposes: vec![Purpose::AUTHENTICATION],
-            security_levels: SecurityLevel::accepted_for_requirement(requirement),
+            security_levels: requirement.document_signing_levels(),
             key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
             transition: format!("a {} document transition", document_type.name()),
         })

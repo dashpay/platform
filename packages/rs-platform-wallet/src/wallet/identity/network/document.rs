@@ -128,7 +128,7 @@ pub(super) fn document_signing_key<'a>(
         identity,
         signer,
         Purpose::AUTHENTICATION,
-        &SecurityLevel::accepted_for_requirement(requirement),
+        &requirement.document_signing_levels(),
         &WALLET_SIGNING_KEY_TYPES,
         scope,
     )
@@ -147,7 +147,7 @@ pub(super) fn check_document_signing_key(
         key,
         signer,
         &[Purpose::AUTHENTICATION],
-        &SecurityLevel::accepted_for_requirement(requirement),
+        &requirement.document_signing_levels(),
         &PLATFORM_SIGNING_KEY_TYPES,
         scope,
     )
@@ -346,7 +346,7 @@ impl IdentityWallet {
             .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
                 identity_id: *signing_identity_id,
                 purposes: vec![Purpose::AUTHENTICATION],
-                security_levels: SecurityLevel::accepted_for_requirement(required_level),
+                security_levels: required_level.document_signing_levels(),
                 key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
                 transition: format!("a {} document transition", document_type.name()),
             })?;

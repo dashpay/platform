@@ -261,7 +261,7 @@ impl IdentityWallet {
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
             identity_id: *identity_id,
             purposes: vec![Purpose::AUTHENTICATION],
-            security_levels: SecurityLevel::accepted_for_requirement(requirement),
+            security_levels: requirement.document_signing_levels(),
             key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
             transition: "a DPNS name registration".to_string(),
         })?
@@ -798,7 +798,7 @@ mod signing_key_tests {
                 &error,
                 PlatformWalletError::NoUsableSigningKey { security_levels, .. }
                     if *security_levels
-                        == SecurityLevel::accepted_for_requirement(SecurityLevel::CRITICAL)
+                        == SecurityLevel::CRITICAL.document_signing_levels()
             ),
             "only a CRITICAL key can sign a `domain` the stored contract requires CRITICAL \
              for: {error:?}"

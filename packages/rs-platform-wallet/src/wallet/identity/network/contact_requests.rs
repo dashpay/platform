@@ -13,7 +13,6 @@ use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::KeyType;
-use dpp::identity::SecurityLevel;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
@@ -1250,9 +1249,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
             identity_id: *sender_identity_id,
             purposes: vec![Purpose::AUTHENTICATION],
-            security_levels: SecurityLevel::accepted_for_requirement(
-                prepared.signing_security_level_requirement(),
-            ),
+            security_levels: prepared
+                .signing_security_level_requirement()
+                .document_signing_levels(),
             key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
             transition: "a contactRequest document transition".to_string(),
         })?;
@@ -8822,6 +8821,7 @@ mod contact_request_key_tests {
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+    use dpp::identity::SecurityLevel;
     use dpp::system_data_contracts::load_system_data_contract;
 
     #[test]
