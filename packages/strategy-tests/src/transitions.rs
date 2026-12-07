@@ -1417,6 +1417,7 @@ mod tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::signer::Signer;
     use dpp::identity::IdentityV0;
+    use dpp::serialization::PlatformMessageSignable;
     use std::collections::BTreeSet;
 
     fn classical_key(
@@ -1440,7 +1441,8 @@ mod tests {
     /// A batch of identities with more than one extra key each: every key is numbered once, so
     /// the signer holds exactly the keys the created identities hold, the post-quantum keys
     /// that replaced their classical ones from protocol version 16 included, and no replaced
-    /// key.
+    /// key. A key the conversion keeps (the ML_DSA_65 one) is paired with its own private key:
+    /// the signer's signature with it verifies against the identity's public key.
     #[tokio::test]
     async fn should_give_the_signer_exactly_the_keys_of_a_batch_with_several_extra_keys() {
         let platform_version = PlatformVersion::latest();
@@ -1451,7 +1453,7 @@ mod tests {
                 Purpose::AUTHENTICATION,
                 BTreeMap::from([(
                     SecurityLevel::HIGH,
-                    vec![KeyType::ECDSA_SECP256K1, KeyType::ECDSA_SECP256K1],
+                    vec![KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65],
                 )]),
             ),
             (
@@ -1501,6 +1503,26 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(signer_keys, identity_keys);
+
+        let message: &[u8] = b"a message";
+        let retained_keys: Vec<&IdentityPublicKey> = identity_keys
+            .iter()
+            .filter(|key| key.key_type() == KeyType::ML_DSA_65)
+            .collect();
+        assert_eq!(retained_keys.len(), identity_count as usize);
+        for key in retained_keys {
+            let signature = signer
+                .sign(key, message)
+                .await
+                .expect("expected the signer to sign with the key");
+            assert!(
+                message
+                    .verify_signature(key.key_type(), key.data().as_slice(), signature.as_slice())
+                    .is_valid(),
+                "the signer's signature with key {} does not verify",
+                key.id()
+            );
+        }
     }
 
     /// A caller may change the ids of an identity's keys after filing them (the strategy
