@@ -58,6 +58,9 @@ lazy_static! {
         // In place, for the same reason: an ML_DSA_65_ECDSA_P384 key signs from protocol
         // version 16 and no identity holds one before it.
         keys.insert(KeyType::ML_DSA_65_ECDSA_P384);
+        // In place, for the same reason: an ML_DSA_44 key signs from protocol version 16 and no
+        // identity holds one before it.
+        keys.insert(KeyType::ML_DSA_44);
         keys
     };
 }
@@ -299,6 +302,7 @@ mod tests {
                 KeyType::ECDSA_SECP256K1,
                 KeyType::BLS12_381,
                 KeyType::ECDSA_HASH160,
+                KeyType::ML_DSA_44,
                 KeyType::ML_DSA_65,
                 KeyType::ML_DSA_65_HASH256,
                 KeyType::SLH_DSA_SHA2_128S,

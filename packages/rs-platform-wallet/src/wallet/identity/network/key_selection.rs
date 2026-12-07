@@ -35,12 +35,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `validate_state_transition_identity_signed`). Pass these as `key_types` to
 /// [`check_signing_key`] for a key the caller chose, so it is refused exactly where Platform
 /// refuses it. The wallet's own choice of a credit transfer or withdrawal key uses them too.
-/// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_65` and
+/// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_44` and
 /// every type after it sign from protocol version 16; no identity holds a key of one before it.
-pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 8] = [
+pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
     KeyType::ECDSA_SECP256K1,
     KeyType::BLS12_381,
     KeyType::ECDSA_HASH160,
+    KeyType::ML_DSA_44,
     KeyType::ML_DSA_65,
     KeyType::ML_DSA_65_HASH256,
     KeyType::SLH_DSA_SHA2_128S,
@@ -61,7 +62,7 @@ pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 8] = [
 /// [`usable_signing_key`] still prefers an `ECDSA_SECP256K1` key, the type DIP-11 defines.
 /// Listing a type does not make a signer sign it: a key the host's signer cannot sign with is
 /// passed over through `can_sign_with`.
-pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 5] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
+pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 6] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
 /// What a signature authorizes, as far as a key's contract bounds go.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -750,7 +751,7 @@ pub(super) mod tests {
 
     const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
     /// The key types the wallet's own choice reads, as production passes them.
-    const TYPES: [KeyType; 5] = WALLET_SIGNING_KEY_TYPES;
+    const TYPES: [KeyType; 6] = WALLET_SIGNING_KEY_TYPES;
 
     fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
         key.set_key_type(KeyType::ECDSA_HASH160);
@@ -1579,6 +1580,7 @@ pub(super) mod tests {
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
+            | KeyType::ML_DSA_44
             | KeyType::ML_DSA_65
             | KeyType::ML_DSA_65_HASH256
             | KeyType::SLH_DSA_SHA2_128S
@@ -1824,6 +1826,7 @@ pub(super) mod tests {
     #[test]
     fn should_take_a_post_quantum_key_of_an_identity_without_an_ecdsa_key() {
         for key_type in [
+            KeyType::ML_DSA_44,
             KeyType::ML_DSA_65,
             KeyType::ML_DSA_65_HASH256,
             KeyType::SLH_DSA_SHA2_128S,
@@ -1855,7 +1858,7 @@ pub(super) mod tests {
     }
 
     /// Where the types are taken in order, the smallest signature comes first: ECDSA, then
-    /// ML_DSA_65, then its hashed form, then SLH_DSA_SHA2_128S.
+    /// ML_DSA_44, then ML_DSA_65, then its hashed form, then SLH_DSA_SHA2_128S.
     #[test]
     fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
         let pick_preferring = |keys: Vec<IdentityPublicKey>| {
@@ -1875,6 +1878,24 @@ pub(super) mod tests {
                 key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
                 key_of_type(2, KeyType::ML_DSA_65),
                 key_of_type(3, KeyType::ECDSA_SECP256K1),
+            ]),
+            Some(KeyType::ECDSA_SECP256K1)
+        );
+        // An ML_DSA_44 signature is 2,420 bytes against the 3,309 of ML_DSA_65, so an identity
+        // that holds an eligible key of each signs with the ML_DSA_44 one, and with its ECDSA
+        // key before either.
+        assert_eq!(
+            pick_preferring(vec![
+                key_of_type(1, KeyType::ML_DSA_65),
+                key_of_type(2, KeyType::ML_DSA_65_HASH256),
+                key_of_type(3, KeyType::ML_DSA_44),
+            ]),
+            Some(KeyType::ML_DSA_44)
+        );
+        assert_eq!(
+            pick_preferring(vec![
+                key_of_type(1, KeyType::ML_DSA_44),
+                key_of_type(2, KeyType::ECDSA_SECP256K1),
             ]),
             Some(KeyType::ECDSA_SECP256K1)
         );

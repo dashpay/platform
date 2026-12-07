@@ -38,6 +38,7 @@ mod mnemonic;
 mod multiple_choice_proposals;
 mod parse_state_transition;
 mod persistence;
+mod platform_address_text;
 mod platform_blocks;
 mod private_document_create;
 mod private_documents;

@@ -24,7 +24,7 @@ export interface IdentityTopUpFromAddressesTransitionOptions {
     identityId: IdentifierLike;
     inputs: PlatformAddressInput[];
     output?: PlatformAddressOutput;
-    feeStrategy?: FeeStrategyStep[];
+    feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
     userFeeIncrease?: number;
 }
 

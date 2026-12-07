@@ -133,22 +133,32 @@ pub fn private_key_from_slice(
 /// Making it expands the ML-DSA-65 seed and multiplies on the curve, about what signing costs,
 /// so a caller that needs both the public key and a signature makes the pair once and asks it
 /// for both. Its private halves are wiped when the pair is dropped.
-pub struct KeyPair(MlDsa65EcdsaP384SecretKey);
+///
+/// The pair is held on the heap. It is some 66 KiB, and a caller keeps it while it signs: by
+/// value it sat in the caller's frame beneath the signing, and in the frame of every `match`
+/// with an arm that makes one, whichever arm ran. The functions that make it and use it are
+/// `#[inline(never)]`, so each frame is given back when it returns: a wasm32 module has 1 MiB
+/// of stack in all, and the scheme takes several hundred KiB of it by itself.
+pub struct KeyPair(Box<MlDsa65EcdsaP384SecretKey>);
 
 impl KeyPair {
     /// The key pair of `private_key`, whose scalar must be between 1 and the order of the
     /// curve less 1. Every seed is an ML-DSA-65 key.
+    #[inline(never)]
     pub fn from_private_key(
         private_key: &[u8; PRIVATE_KEY_SIZE],
     ) -> Result<Self, MlDsa65EcdsaP384Error> {
-        MlDsa65EcdsaP384SecretKey::from_bytes(private_key)
-            .map(KeyPair)
-            .map_err(|error| {
-                MlDsa65EcdsaP384Error::from_library(error, MlDsa65Error::SigningFailed)
-            })
+        match MlDsa65EcdsaP384SecretKey::from_bytes(private_key) {
+            Ok(secret_key) => Ok(KeyPair(Box::new(secret_key))),
+            Err(error) => Err(MlDsa65EcdsaP384Error::from_library(
+                error,
+                MlDsa65Error::SigningFailed,
+            )),
+        }
     }
 
     /// The encoded public key.
+    #[inline(never)]
     pub fn public_key(&self) -> Vec<u8> {
         self.0.public_key().to_bytes().to_vec()
     }
@@ -160,6 +170,7 @@ impl KeyPair {
 
     /// Signs `data` under `context`. Both halves are deterministic, so a key, a message and a
     /// context always give the same signature.
+    #[inline(never)]
     pub fn sign_under_context(
         &self,
         data: &[u8],
@@ -216,6 +227,7 @@ pub fn verify_data_signature(
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key` under
 /// `context`. The sizes of the key and of the signature are checked first, in that order, then
 /// the P-384 point, then the ML-DSA-65 half of the signature, then the P-384 half.
+#[inline(never)]
 pub fn verify_data_signature_under_context(
     data: &[u8],
     signature: &[u8],
