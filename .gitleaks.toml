@@ -361,6 +361,13 @@ regexTarget = "match"
 paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlDsa/index\.(?:ts|js)$''']
 regexes = ['''^mlDsa65Hash256KeyDataHex[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
 
+[[rules.allowlists]]
+description = "ML-DSA-65 test key derived from the public BIP-39 test mnemonic"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/wasm-sdk/tests/unit/identity-keys\.spec\.ts$''']
+regexes = ['''^PINNED_PRIVATE_KEY[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
+
 [[rules]]
 id = "private-key"
 
