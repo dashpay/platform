@@ -252,10 +252,9 @@ pub enum PlatformWalletFFIResultCode {
     /// (no state was wiped) and the host should retry once sync is idle.
     /// Also returned by SPV start, stop and storage clear while an SPV
     /// teardown is still running: call SPV stop again.
-    /// Also returned by the platform address sync-state reset when it
-    /// ended with a wallet it had not reset: one registered while the
-    /// reset ran, or one being registered that could not be reached yet.
-    /// That case is not all-or-nothing:
+    /// Also returned by the platform address sync-state reset when a
+    /// wallet was being registered under the id of a wallet it was to
+    /// reset and could not be reached yet. That case is not all-or-nothing:
     /// the wallets the reset could reach ARE reset in Rust's memory, that
     /// one is not. (The persistence callbacks carry no reset, so nothing in
     /// the host's store changed in either case.) The

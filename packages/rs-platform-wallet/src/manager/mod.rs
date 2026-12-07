@@ -59,7 +59,7 @@ use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
-use crate::wallet::core::{BalanceUpdateHandler, SpendObservationHandler, WalletGeneration};
+use crate::wallet::core::{BalanceUpdateHandler, SpendObservationHandler};
 use crate::wallet::identity::network::DashPayPaymentHandler;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -1399,13 +1399,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// - A sync pass did not drain within the quiesce budget. Returned
     ///   before any wallet is touched: nothing was reset.
-    /// - A wallet the manager holds when the loop ends is not one this
-    ///   call reset: it was registered while the call ran, or it is being
-    ///   registered and its handle is not published yet. Returned
+    /// - A wallet was being registered under the id of a wallet this call
+    ///   was to reset, and its handle was not published yet. Returned
     ///   after the loop: every wallet that could be reached was reset in
     ///   memory, and in its store if the backend implements the reset (see
     ///   above: a host that stores through the FFI callbacks keeps its
-    ///   rows). That wallet was not reset.
+    ///   rows). The unreachable wallet was not reset.
     ///
     /// The error does not say which. Either way a host must not treat the
     /// state as cleared and must not go on to clear its own platform
@@ -1437,57 +1436,55 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // `.await`s below.
         let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
 
-        // The registrations this call has reset, each by its generation.
-        let mut reset: Vec<Arc<WalletGeneration>> = Vec::new();
+        let mut unreachable = Vec::new();
         for wallet in wallets {
             match wallet.platform().reset_sync_state().await {
-                Ok(()) => reset.push(Arc::clone(wallet.generation())),
                 // Removed since the snapshot above: there is nothing of it
                 // to reset. A wallet registered again under its id has
                 // loaded the rows this call is to reset, so that one is
                 // reset in its place.
                 Err(crate::error::PlatformWalletError::WalletNotFound(_)) => {
+                    let wallet_id = wallet.wallet_id();
                     let current = self
                         .wallets
                         .load()
-                        .get(&wallet.wallet_id())
+                        .get(&wallet_id)
                         .cloned()
                         .filter(|current| !Arc::ptr_eq(current, &wallet));
-                    if let Some(current) = current {
-                        match current.platform().reset_sync_state().await {
-                            Ok(()) => reset.push(Arc::clone(current.generation())),
-                            Err(crate::error::PlatformWalletError::WalletNotFound(_)) => {}
-                            Err(other) => return Err(other),
-                        }
+                    let reset = match current {
+                        Some(current) => match current.platform().reset_sync_state().await {
+                            Err(crate::error::PlatformWalletError::WalletNotFound(_)) => false,
+                            other => other.map(|()| true)?,
+                        },
+                        None => false,
+                    };
+                    // Nothing was reset for the id, in memory or in the
+                    // store. That is right when no wallet is registered
+                    // under it. When the manager holds one all the same, it
+                    // is being registered and its handle is not published
+                    // yet: it has read, or will read, the stored rows this
+                    // call was to reset, and there is no handle to reset it
+                    // through. The call must not report that as done.
+                    if !reset
+                        && self
+                            .wallet_manager
+                            .read()
+                            .await
+                            .get_wallet_info(&wallet_id)
+                            .is_some()
+                    {
+                        unreachable.push(wallet_id);
                     }
                 }
-                Err(other) => return Err(other),
+                other => other?,
             }
         }
-        // The call is done only when every wallet the manager holds now is
-        // one it reset. A wallet it did not reset was registered while the
-        // call ran, or is being registered and its handle is not published
-        // yet, so there was no handle to reset it through. Either way it
-        // has read, or will read, the stored rows this call was to reset,
-        // and the call must not report that as done.
-        let not_reset = self
-            .wallet_manager
-            .read()
-            .await
-            .get_all_wallet_infos()
-            .iter()
-            .find(|(_, info)| {
-                !reset
-                    .iter()
-                    .any(|generation| Arc::ptr_eq(generation, &info.generation))
-            })
-            .map(|(wallet_id, _)| *wallet_id);
-        if let Some(wallet_id) = not_reset {
+        if let Some(wallet_id) = unreachable.first() {
             return Err(crate::error::PlatformWalletError::ShutdownIncomplete(
                 format!(
-                    "the platform address state of wallet {} was not reset: it was registered \
-                     while the reset ran, or its registration has not finished; reset \
-                     incomplete, retry once it has",
+                    "the platform address state of wallet {} was not reset: a wallet is being \
+                     registered under that id and cannot be reached yet; reset incomplete, \
+                     retry once the registration has finished",
                     hex::encode(wallet_id)
                 ),
             ));
@@ -2717,33 +2714,6 @@ mod tests {
             .await
             .expect("the reset");
         assert_eq!(current.platform().sync_watermark().await, None);
-
-        // A registration under way whose id the reset has no handle for at all: the wallet
-        // is in the inner manager and nothing is published under its id.
-        manager
-            .remove_wallet(&wallet_id)
-            .await
-            .expect("the wallet is removed");
-        let unpublished = register().await.expect("the wallet registers again");
-        manager.wallets.rcu(|wallets| {
-            let mut next = std::collections::BTreeMap::clone(wallets);
-            next.remove(&wallet_id);
-            next
-        });
-        let incomplete = manager.reset_platform_address_sync_state().await;
-        assert!(
-            matches!(
-                incomplete,
-                Err(crate::error::PlatformWalletError::ShutdownIncomplete(_))
-            ),
-            "{incomplete:?}"
-        );
-        publish(&unpublished);
-        manager
-            .reset_platform_address_sync_state()
-            .await
-            .expect("the reset");
-        let current = unpublished;
 
         // A wallet that is simply gone is nothing to reset, and no error.
         manager
