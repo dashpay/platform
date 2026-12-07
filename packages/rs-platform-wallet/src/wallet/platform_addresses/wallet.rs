@@ -14,6 +14,7 @@ use key_wallet::PlatformP2PKHAddress;
 use tokio::sync::RwLock;
 
 use crate::broadcaster::SpvBroadcaster;
+use crate::changeset::Merge;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -135,33 +136,84 @@ impl PlatformAddressWallet {
         self.p2pqkh_unstored().extend(hashes);
     }
 
-    /// The rows of the `P2pqkh` addresses whose proven state awaits
-    /// storage, as the book holds them now. Every write of platform
-    /// address rows carries them, a sync pass's as well as a transition
-    /// proof's, together with the `P2pkh` rows that await storage
-    /// ([`PlatformPaymentAddressProvider::rows_to_store`]): a transfer
-    /// between the wallet's two kinds of addresses is one proof with both
-    /// sides in it, and a store that took one side without the other
-    /// would count the credits twice, or not at all, after a restart.
+    /// Hands the store the platform address rows of one write: `new`, the
+    /// rows a sync pass or a transition's proof just committed in memory
+    /// (with the sync cursor, for a pass), and with them every row an
+    /// earlier write did not get into the store, of both kinds of
+    /// addresses. This is the only place the wallet stores balance rows of
+    /// its platform addresses, so every writer sends the same set.
     ///
-    /// Call [`Self::p2pqkh_rows_stored`] when the store took them.
-    pub(crate) fn p2pqkh_rows_awaiting_storage(&self) -> Vec<P2pqkhAddressEntry> {
+    /// Returns the `P2pqkh` rows the write carried, and whether the store
+    /// holds everything the wallet handed it so far: `true` also when
+    /// there was nothing to store.
+    ///
+    /// Why rows are owed: a store can fail and keep nothing, or fail and
+    /// still hold the changeset in a write buffer that a later flush
+    /// writes, and the wallet cannot tell which. So it does not wait for
+    /// the store: what it learned is committed in memory, and a row the
+    /// store did not take is sent again with the next write. Three things
+    /// follow:
+    ///
+    /// * the seed is never behind a row the store may still write, so a
+    ///   later pass is compared with what the wallet really knows;
+    /// * a sync cursor reaches the store only in a changeset that also
+    ///   carries every row not stored so far, so no stored cursor is ahead
+    ///   of a balance that never reached the store;
+    /// * the two sides of a transfer between the wallet's two kinds of
+    ///   addresses, which one proof shows, reach the store together or
+    ///   stay owed together. A store that took one side without the other
+    ///   would count the credits twice, or not at all, after a restart.
+    ///
+    /// Callers hold the provider write lock (they pass `provider`), which
+    /// orders the stores of a pass and of a reconciliation: whichever
+    /// commits later in memory is also handed to the store later.
+    pub(crate) fn store_address_rows(
+        &self,
+        provider: &mut PlatformPaymentAddressProvider,
+        mut new: crate::PlatformAddressChangeSet,
+        context: &'static str,
+    ) -> (Vec<P2pqkhAddressEntry>, bool) {
+        let rows = provider.rows_to_store(&new.addresses);
+        let mut p2pqkh_rows = std::mem::take(&mut new.p2pqkh_addresses);
+        let recorded_now: BTreeSet<P2pqkhAddressHash> =
+            p2pqkh_rows.iter().map(|entry| entry.hash).collect();
         let unstored = self.p2pqkh_unstored().clone();
-        if unstored.is_empty() {
-            return Vec::new();
+        if !unstored.is_empty() {
+            p2pqkh_rows.extend(
+                self.p2pqkh_book()
+                    .entries(self.wallet_id)
+                    .into_iter()
+                    .filter(|entry| {
+                        unstored.contains(&entry.hash) && !recorded_now.contains(&entry.hash)
+                    }),
+            );
         }
-        self.p2pqkh_book()
-            .entries(self.wallet_id)
-            .into_iter()
-            .filter(|entry| unstored.contains(&entry.hash))
-            .collect()
-    }
-
-    /// The store took `rows`: they no longer await storage.
-    pub(crate) fn p2pqkh_rows_stored(&self, rows: &[P2pqkhAddressEntry]) {
-        let mut unstored = self.p2pqkh_unstored();
-        for entry in rows {
-            unstored.remove(&entry.hash);
+        new.addresses = rows.clone();
+        new.p2pqkh_addresses = p2pqkh_rows.clone();
+        if new.is_empty() {
+            return (p2pqkh_rows, true);
+        }
+        match self.persister.store(new.into()) {
+            Ok(()) => {
+                provider.rows_stored();
+                let mut unstored = self.p2pqkh_unstored();
+                for entry in &p2pqkh_rows {
+                    unstored.remove(&entry.hash);
+                }
+                (p2pqkh_rows, true)
+            }
+            Err(error) => {
+                tracing::error!(
+                    context,
+                    %error,
+                    "Failed to persist platform address rows; in-memory \
+                     balances are updated and the rows, of both address \
+                     kinds, go with the next platform-address write"
+                );
+                provider.rows_not_stored(&rows);
+                self.await_storage_of(p2pqkh_rows.iter().map(|entry| entry.hash));
+                (p2pqkh_rows, false)
+            }
         }
     }
 
@@ -575,18 +627,6 @@ impl PlatformAddressWallet {
                  identical to) the committed sync seed"
             );
         }
-        // The rows of earlier proven states that did not reach the store go
-        // with this write, as they go with a sync pass's: the wallet keeps
-        // trying until one write takes them.
-        let mut p2pqkh_entries = p2pqkh.entries;
-        let recorded_now: BTreeSet<P2pqkhAddressHash> =
-            p2pqkh_entries.iter().map(|entry| entry.hash).collect();
-        p2pqkh_entries.extend(
-            self.p2pqkh_rows_awaiting_storage()
-                .into_iter()
-                .filter(|entry| !recorded_now.contains(&entry.hash)),
-        );
-
         // Persist BEFORE releasing the provider lock, mirroring
         // `sync_balances`. Both writers persisting inside the same
         // critical section totally orders the stores with the lock: a
@@ -596,59 +636,37 @@ impl PlatformAddressWallet {
         // must not re-enter wallet APIs (the pre-existing contract —
         // stores already run under the wallet-manager write lock
         // elsewhere).
-        let cs = crate::PlatformAddressChangeSet {
-            addresses: outcome.entries,
-            p2pqkh_addresses: p2pqkh_entries,
-            ..Default::default()
-        };
-
-        // The store also gets the `P2pkh` rows an earlier store did not
-        // take (`PlatformPaymentAddressProvider::rows_to_store`), and keeps
-        // owing these if it does not take them. The `P2pqkh` rows an
-        // earlier store did not take are in `cs` already, from above.
         //
-        // That holds when this proof changed nothing as well. A pass can
-        // have taken the very state the proof shows and failed to store
-        // it: the proof's entry is then dropped above as identical to the
-        // seed while its row is still owed. `persisted` has to say whether
-        // the store holds what the wallet holds of this proof's addresses,
-        // since a caller pairs it with a step it cannot undo (marking an
-        // asset lock consumed), so the owed rows are stored here and
-        // decide the answer. A row owed for another address counts as
-        // well, which errs on the side of saying no. Only with nothing
-        // changed and nothing owed, of either kind, is there nothing to
-        // store.
+        // The store also gets the rows an earlier store did not take, of
+        // both kinds (`store_address_rows`). That holds when this proof
+        // changed nothing as well. A pass can have taken the very state
+        // the proof shows and failed to store it: the proof's entry is
+        // then dropped above as identical to the seed while its row is
+        // still owed. `persisted` has to say whether the store holds what
+        // the wallet holds of this proof's addresses, since a caller pairs
+        // it with a step it cannot undo (marking an asset lock consumed),
+        // so the owed rows are stored here and decide the answer. A row
+        // owed for another address counts as well, which errs on the side
+        // of saying no.
         //
         // A proof none of whose addresses is the wallet's returned above:
         // nothing of it can be owed, and the rows owed for the wallet's
         // own addresses go with the next write.
-        let rows = provider.rows_to_store(&cs.addresses);
-        if rows.is_empty() && cs.p2pqkh_addresses.is_empty() {
-            return (cs, true);
-        }
-        let to_store = crate::PlatformAddressChangeSet {
-            addresses: rows.clone(),
-            p2pqkh_addresses: cs.p2pqkh_addresses.clone(),
+        let (p2pqkh_rows, persisted) = self.store_address_rows(
+            provider,
+            crate::PlatformAddressChangeSet {
+                addresses: outcome.entries.clone(),
+                p2pqkh_addresses: p2pqkh.entries,
+                ..Default::default()
+            },
+            context,
+        );
+        // What the caller is told was recorded: this proof's `P2pkh`
+        // entries, and the `P2pqkh` rows the write carried.
+        let cs = crate::PlatformAddressChangeSet {
+            addresses: outcome.entries,
+            p2pqkh_addresses: p2pqkh_rows,
             ..Default::default()
-        };
-        let persisted = match self.persister.store(to_store.into()) {
-            Ok(()) => {
-                provider.rows_stored();
-                self.p2pqkh_rows_stored(&cs.p2pqkh_addresses);
-                true
-            }
-            Err(e) => {
-                tracing::error!(
-                    context,
-                    error = %e,
-                    "Failed to persist platform-address reconciliation; \
-                     in-memory balances are updated and the rows, of both \
-                     address kinds, go with the next platform-address write"
-                );
-                provider.rows_not_stored(&rows);
-                self.await_storage_of(cs.p2pqkh_addresses.iter().map(|entry| entry.hash));
-                false
-            }
         };
         drop(guard);
         (cs, persisted)

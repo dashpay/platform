@@ -1,4 +1,3 @@
-use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
 
 use super::provider::PlatformPaymentAddressProvider;
@@ -169,7 +168,7 @@ impl PlatformAddressWallet {
     /// A store that does not take the pass does not fail it: the wallet
     /// has learned what it learned. The rows are kept and sent again with
     /// the next write, and no cursor is stored without them
-    /// ([`PlatformPaymentAddressProvider::rows_to_store`]).
+    /// ([`PlatformAddressWallet::store_address_rows`]).
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -220,7 +219,7 @@ impl PlatformAddressWallet {
     /// balance from before it after it. So the pass is committed in
     /// memory, and a row the store did not take is sent again with the
     /// next write, in the same changeset as any cursor
-    /// ([`PlatformPaymentAddressProvider::rows_to_store`]). Whether an
+    /// ([`PlatformAddressWallet::store_address_rows`]). Whether an
     /// earlier changeset was dropped or is written late, the rows that
     /// reach the store last are the wallet's latest, and no stored cursor
     /// is ahead of them.
@@ -257,16 +256,9 @@ impl PlatformAddressWallet {
         // proven absent this pass that previously carried cached funds.
         // The latter is what zeroes a stale balance after a chain reset.
         // With them go the rows an earlier store did not take, of both
-        // kinds of addresses. A pass says nothing of a `P2pqkh` address,
-        // but a transfer between the two kinds is one proof with both
-        // sides in it: were its `P2pkh` row sent again here and its
-        // `P2pqkh` row left for the next proof, the store would hold one
-        // side of the transfer without the other.
-        let rows = provider.rows_to_store(&changed_entries(&accepted));
-        let p2pqkh_rows = self.p2pqkh_rows_awaiting_storage();
+        // kinds of addresses (`store_address_rows`).
         let mut cs = PlatformAddressChangeSet {
-            addresses: rows.clone(),
-            p2pqkh_addresses: p2pqkh_rows.clone(),
+            addresses: changed_entries(&accepted),
             ..Default::default()
         };
         if result.new_sync_height > 0 {
@@ -278,23 +270,9 @@ impl PlatformAddressWallet {
         if result.last_known_recent_block > 0 {
             cs.last_known_recent_block = Some(result.last_known_recent_block);
         }
-        if cs.is_empty() {
-            return;
-        }
-        match self.persister.store(cs.into()) {
-            Ok(()) => {
-                provider.rows_stored();
-                self.p2pqkh_rows_stored(&p2pqkh_rows);
-            }
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    "Failed to persist address sync changeset; its rows go with the next write"
-                );
-                // The `P2pqkh` rows stay awaiting storage as they were.
-                provider.rows_not_stored(&rows);
-            }
-        }
+        // A store that does not take the pass does not fail it: the rows
+        // are owed and go with the next write.
+        self.store_address_rows(provider, cs, "address sync");
     }
 }
 
