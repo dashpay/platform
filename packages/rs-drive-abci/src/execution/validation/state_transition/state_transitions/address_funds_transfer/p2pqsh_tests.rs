@@ -17,6 +17,7 @@ use dpp::consensus::ConsensusError;
 use dpp::dashcore::hashes::{sha256, Hash};
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
+use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::prelude::AddressNonce;
@@ -30,6 +31,7 @@ use std::collections::BTreeMap;
 
 const ML_DSA: KeyType = KeyType::ML_DSA_65;
 const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
+const COMPOSITE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
 
 /// One Dash, in credits.
 const STARTING_BALANCE: Credits = 100_000_000_000;
@@ -209,6 +211,68 @@ async fn should_spend_from_a_two_of_three_p2pqsh_address_with_any_two_of_its_key
                 + 64 * fee_version.hashing.sha256_per_block
     );
     assert_eq!(fees[1].processing_fee, fees[2].processing_fee);
+}
+
+/// A set holds an ML_DSA_65_ECDSA_P384 key beside keys of the other schemes. Two of three, an
+/// ML-DSA-65 key, a composite key and an SLH-DSA key: whichever two sign, the spend is taken,
+/// and each signature is charged at the fee of its own key type.
+#[tokio::test]
+async fn should_spend_from_a_p2pqsh_address_whose_set_holds_a_composite_key() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform();
+    let mut signer = TestAddressSigner::new();
+    let input = signer.add_p2pqsh(
+        2,
+        &[(ML_DSA, [1; 32]), (COMPOSITE, [2; 32]), (SLH_DSA, [3; 32])],
+    );
+    let output = PlatformAddress::P2pqsh([9; 32]);
+    setup_address_with_balance(&mut platform, input, 0, STARTING_BALANCE);
+
+    // The first spend pays to an address that holds nothing yet, so it is not compared.
+    let mut fees = Vec::new();
+    for (nonce, signers) in [(1, [1, 2]), (2, [0, 1]), (3, [0, 2]), (4, [1, 2])] {
+        signer.set_p2pqsh_signers(&input, &signers);
+        fees.push(apply(
+            &platform,
+            transfer(&signer, &[(input, nonce)], output).await,
+        ));
+    }
+    assert_eq!(balance_and_nonce(&platform, &output), Some((0, 4 * AMOUNT)));
+
+    // The ML-DSA-65 key signs the second and third spends, with the composite key and then
+    // with the SLH-DSA key: they differ by those two verification fees and by the blocks of
+    // the two revealed keys, 32 for the composite key and 1 for the SLH-DSA key.
+    let fee_version = &platform_version.fee_version;
+    assert_eq!(
+        fees[1].processing_fee - fees[2].processing_fee,
+        fee_version.signature.verify_signature_ml_dsa_65_ecdsa_p384
+            - fee_version.signature.verify_signature_slh_dsa_sha2_128s
+            + 31 * fee_version.hashing.sha256_per_block
+    );
+
+    // A signature the composite key made for its own P2PQKH address is not one for the set.
+    signer.set_p2pqsh_signers(&input, &[1, 2]);
+    let composite_address = signer.add_p2pqkh_of_key_type(COMPOSITE, [2; 32]);
+    let mut replayed = transfer(&signer, &[(input, 5)], output).await;
+    let signable_bytes = replayed.signable_bytes().expect("expected signable bytes");
+    let AddressWitness::P2pqkh {
+        signature: for_its_address,
+        ..
+    } = Signer::sign_create_witness(&signer, &composite_address, &signable_bytes)
+        .await
+        .expect("expected a witness")
+    else {
+        panic!("expected a witness that carries the public key");
+    };
+    let AddressWitness::P2pqsh { keys, .. } = witness_mut(&mut replayed, &input) else {
+        panic!("expected a P2pqsh witness");
+    };
+    let P2pqshKeyWitness::Signature { signature, .. } = &mut keys[1] else {
+        panic!("expected the composite key to sign");
+    };
+    *signature = for_its_address;
+    let message = refused_as_an_invalid_witness(&platform, replayed);
+    assert!(message.contains("verification failed"), "{message}");
 }
 
 /// A set holding an `ECDSA_SECP256K1` key is refused, though it hashes to the address it

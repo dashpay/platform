@@ -394,7 +394,8 @@ impl PlatformAddressWasm {
     /// Creates a P2PQKH address (protocol version 16) from a post-quantum public key: the
     /// address is the hash of the key type and the key.
     ///
-    /// @param keyType - The type of the key: ML_DSA_65 or SLH_DSA_SHA2_128S
+    /// @param keyType - The type of the key: ML_DSA_65, SLH_DSA_SHA2_128S or
+    /// ML_DSA_65_ECDSA_P384
     /// @param publicKey - The encoded public key
     #[wasm_bindgen(js_name = "fromP2pqkhPublicKey")]
     pub fn from_p2pqkh_public_key(

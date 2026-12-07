@@ -17,8 +17,11 @@
 //! the node verifying a spend alike:
 //! - it holds from 1 to `max_p2pqsh_keys` keys, and its threshold is from 1 to its number of
 //!   keys;
-//! - it holds post-quantum keys only: `ML_DSA_65` and `SLH_DSA_SHA2_128S`. A set of one key of
-//!   each scheme with a threshold of one is a key with a backup of another scheme;
+//! - it holds post-quantum keys only: `ML_DSA_65`, `SLH_DSA_SHA2_128S` and
+//!   `ML_DSA_65_ECDSA_P384`, the composite of an ML-DSA-65 key and an ECDSA P-384 key whose
+//!   signature verifies only if both halves do. A set of one key of each of two schemes with a
+//!   threshold of one is a key with a backup of another scheme. A set holds no ECDSA P-384 key
+//!   by itself;
 //! - it holds no key twice. A key listed twice would sign twice, so one signer would meet a
 //!   threshold of two;
 //! - its largest witness fits in a state transition (`max_state_transition_size`): a threshold
@@ -41,9 +44,10 @@
 //! handed for the set to spend from that address too. Without the second, a key held by two
 //! sets that are both inputs of one transition would sign for both with one signature.
 
+use crate::address_funds::address_public_key::ml_dsa_65_ecdsa_p384_key_pair;
 use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
-use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
+use crate::util::{ml_dsa_65, ml_dsa_65_ecdsa_p384, slh_dsa_sha2_128s};
 use crate::ProtocolError;
 use dashcore_crypto::platform_address::{P2pqshHash, P2pqshKeyHash};
 use platform_version::version::PlatformVersion;
@@ -61,7 +65,8 @@ pub const P2PQSH_SIGNING_CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS_SET";
 /// the hash of the address of the set, 57 bytes.
 const SIGNING_CONTEXT_SIZE: usize = P2PQSH_SIGNING_CONTEXT.len() + P2PQSH_HASH_SIZE;
 
-// FIPS 204 and FIPS 205 take a context string of at most 255 bytes.
+// FIPS 204 and FIPS 205 take a context string of at most 255 bytes, and so does the composite
+// of RFC 10073.
 const _: () = assert!(SIGNING_CONTEXT_SIZE <= 255);
 
 /// The context string a key of the set of the address `address_hash` signs under, as the
@@ -83,9 +88,10 @@ struct KeySizes {
 }
 
 /// The sizes of an encoded public key and of a signature of `key_type`, or `None` when a
-/// `P2pqsh` set may not hold a key of the type. A set holds post-quantum signature keys only:
-/// an ECDSA or a BLS key does not stay secure against a quantum computer, a key encapsulation
-/// key signs nothing, and a hash of a key is not a key.
+/// `P2pqsh` set may not hold a key of the type. A set holds post-quantum signature keys only,
+/// the composite of ML-DSA-65 with ECDSA P-384 among them, which holds while either half
+/// holds: an ECDSA or a BLS key by itself does not stay secure against a quantum computer, a
+/// key encapsulation key signs nothing, and a hash of a key is not a key.
 ///
 /// The one place that says which key types a set may hold. The match is exhaustive on
 /// purpose: a key type added later does not compile until it says whether a set may hold it.
@@ -99,6 +105,10 @@ const fn key_sizes(key_type: KeyType) -> Option<KeySizes> {
             public_key: slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
             signature: slh_dsa_sha2_128s::SIGNATURE_SIZE,
         }),
+        KeyType::ML_DSA_65_ECDSA_P384 => Some(KeySizes {
+            public_key: ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE,
+            signature: ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE,
+        }),
         KeyType::ECDSA_SECP256K1
         | KeyType::BLS12_381
         | KeyType::ECDSA_HASH160
@@ -107,14 +117,13 @@ const fn key_sizes(key_type: KeyType) -> Option<KeySizes> {
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::ML_DSA_65_HASH256
-        | KeyType::ECDSA_P384
-        | KeyType::ML_DSA_65_ECDSA_P384 => None,
+        | KeyType::ECDSA_P384 => None,
     }
 }
 
 fn key_type_not_allowed(key_type: KeyType) -> ProtocolError {
     ProtocolError::AddressWitnessError(format!(
-        "a P2PQSH key set does not take a key of type {key_type}: it takes ML_DSA_65 and SLH_DSA_SHA2_128S keys"
+        "a P2PQSH key set does not take a key of type {key_type}: it takes ML_DSA_65, SLH_DSA_SHA2_128S and ML_DSA_65_ECDSA_P384 keys"
     ))
 }
 
@@ -145,7 +154,7 @@ const HASH_KEY_WITNESS_SIZE: usize = 1 + 1 + P2PQSH_HASH_SIZE;
 /// The encoded size of a key of a `P2pqsh` witness that signs (`P2pqshKeyWitness::Signature`),
 /// for a key of `sizes`: its variant and its key type, one byte each, then its public key and
 /// its signature, each behind its length. 5,269 bytes for an ML-DSA-65 key, 7,894 for an
-/// SLH-DSA-SHA2-128s key.
+/// SLH-DSA-SHA2-128s key and 5,414 for an ML-DSA-65 + ECDSA P-384 key.
 const fn signing_key_witness_size(sizes: KeySizes) -> usize {
     1 + 1
         + encoded_length_size(sizes.public_key)
@@ -179,7 +188,8 @@ pub struct AddressKeySet {
 }
 
 impl AddressKeySet {
-    /// Whether a set may hold a key of `key_type`: `ML_DSA_65` and `SLH_DSA_SHA2_128S`.
+    /// Whether a set may hold a key of `key_type`: `ML_DSA_65`, `SLH_DSA_SHA2_128S` and
+    /// `ML_DSA_65_ECDSA_P384`.
     pub const fn is_allowed_key_type(key_type: KeyType) -> bool {
         key_sizes(key_type).is_some()
     }
@@ -402,12 +412,14 @@ impl AddressKeySet {
         PlatformAddress::P2pqsh(self.hash())
     }
 
-    /// The encoded public key of the key pair the 32 byte `private_key` generates for
-    /// `key_type`, in the form a set hashes it.
+    /// The encoded public key of the key pair `private_key` generates for `key_type`, in the
+    /// form a set hashes it. The private key is 32 bytes, or for an `ML_DSA_65_ECDSA_P384` key
+    /// 80: the ML-DSA-65 seed, then the P-384 scalar.
     ///
     /// # Errors
-    /// `AddressWitnessError` when a set may not hold the key type, and `PrivateKeySizeError`
-    /// when the private key is not 32 bytes.
+    /// `AddressWitnessError` when a set may not hold the key type or the P-384 scalar of an
+    /// `ML_DSA_65_ECDSA_P384` private key is not one of the curve, and `PrivateKeySizeError`
+    /// when the private key does not have the size of one of the key type.
     pub fn public_key_from_private_key(
         key_type: KeyType,
         private_key: &[u8],
@@ -419,6 +431,9 @@ impl AddressKeySet {
             KeyType::SLH_DSA_SHA2_128S => Ok(slh_dsa_sha2_128s::public_key_from_seed(
                 slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
             )),
+            KeyType::ML_DSA_65_ECDSA_P384 => {
+                Ok(ml_dsa_65_ecdsa_p384_key_pair(private_key)?.public_key())
+            }
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
@@ -427,19 +442,20 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
         }
     }
 
-    /// Signs `data` as a key of the set of the address `address_hash`, with the key pair the
-    /// 32 byte `private_key` generates for `key_type`, under the context string that names the
-    /// set: [`P2PQSH_SIGNING_CONTEXT`] followed by `address_hash`. The signature is
-    /// deterministic, and verifies for that set alone.
+    /// Signs `data` as a key of the set of the address `address_hash`, with the key pair
+    /// `private_key` generates for `key_type` ([`Self::public_key_from_private_key`] says what
+    /// size it has), under the context string that names the set: [`P2PQSH_SIGNING_CONTEXT`]
+    /// followed by `address_hash`. The signature is deterministic, and verifies for that set
+    /// alone.
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type or signing fails, and
-    /// `PrivateKeySizeError` when the private key is not 32 bytes.
+    /// `PrivateKeySizeError` when the private key does not have the size of one of the key
+    /// type.
     pub fn sign(
         key_type: KeyType,
         private_key: &[u8],
@@ -460,6 +476,9 @@ impl AddressKeySet {
                 &context,
             )
             .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
+            KeyType::ML_DSA_65_ECDSA_P384 => ml_dsa_65_ecdsa_p384_key_pair(private_key)?
+                .sign_under_context(data, &context)
+                .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
@@ -468,8 +487,7 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
         }
     }
 
@@ -498,6 +516,13 @@ impl AddressKeySet {
                 data, signature, public_key, &context,
             )
             .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
+            // The context string is inside the message both halves sign, so both name the set.
+            KeyType::ML_DSA_65_ECDSA_P384 => {
+                ml_dsa_65_ecdsa_p384::verify_data_signature_under_context(
+                    data, signature, public_key, &context,
+                )
+                .map_err(|e| ProtocolError::AddressWitnessError(e.to_string()))
+            }
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
@@ -506,8 +531,7 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
         }
     }
 }
@@ -527,9 +551,21 @@ mod tests {
     /// The hash of the address of a set the test signs for.
     const ADDRESS_HASH: [u8; 32] = [3; 32];
 
+    /// The private key of a key of `key_type` made of the byte `seed`: 80 bytes for an
+    /// ML_DSA_65_ECDSA_P384 key, the seed and then the scalar, and 32 for the others.
+    fn private_key(key_type: KeyType, seed: u8) -> Vec<u8> {
+        let size = if key_type == KeyType::ML_DSA_65_ECDSA_P384 {
+            ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE
+        } else {
+            32
+        };
+        vec![seed; size]
+    }
+
     fn key(key_type: KeyType, seed: u8) -> AddressKeySetKey {
-        let public_key = AddressKeySet::public_key_from_private_key(key_type, &[seed; 32])
-            .expect("expected a public key");
+        let public_key =
+            AddressKeySet::public_key_from_private_key(key_type, &private_key(key_type, seed))
+                .expect("expected a public key");
         AddressKeySetKey {
             key_type,
             key_hash: AddressKeySet::key_hash(key_type, &public_key).expect("expected a key hash"),
@@ -554,7 +590,22 @@ mod tests {
         let allowed: Vec<KeyType> = KeyType::iter()
             .filter(|key_type| AddressKeySet::is_allowed_key_type(*key_type))
             .collect();
-        assert_eq!(allowed, [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S]);
+        assert_eq!(
+            allowed,
+            [
+                KeyType::ML_DSA_65,
+                KeyType::SLH_DSA_SHA2_128S,
+                KeyType::ML_DSA_65_ECDSA_P384
+            ]
+        );
+        // The key types an address may use by itself and those a set may hold are the same.
+        for key_type in KeyType::iter() {
+            assert_eq!(
+                AddressKeySet::is_allowed_key_type(key_type),
+                AddressPublicKey::is_allowed_key_type(key_type),
+                "{key_type}"
+            );
+        }
         for key_type in KeyType::iter().filter(|key_type| !allowed.contains(key_type)) {
             assert!(AddressKeySet::key_hash(key_type, &[1; 33]).is_err());
             assert!(AddressKeySet::sign(key_type, &SEED, &ADDRESS_HASH, b"message").is_err());
@@ -607,7 +658,11 @@ mod tests {
             ml_dsa_65::public_key_hash_from_seed(&SEED)
         );
         // A key of the wrong size has no hash.
-        for (key_type, size) in [(KeyType::ML_DSA_65, 1952), (KeyType::SLH_DSA_SHA2_128S, 32)] {
+        for (key_type, size) in [
+            (KeyType::ML_DSA_65, 1952),
+            (KeyType::SLH_DSA_SHA2_128S, 32),
+            (KeyType::ML_DSA_65_ECDSA_P384, 2001),
+        ] {
             assert!(AddressKeySet::key_hash(key_type, &vec![2; size]).is_ok());
             assert!(AddressKeySet::key_hash(key_type, &vec![2; size - 1]).is_err());
             assert!(AddressKeySet::key_hash(key_type, &vec![2; size + 1]).is_err());
@@ -660,6 +715,11 @@ mod tests {
                     .expect("expected a key hash")
             ),
             "03a8b9c07280e92334f6400293c9456050df5c0286250a70dc8a6c0437cd057f"
+        );
+        // The ML-DSA-65 + ECDSA P-384 key of the private key of 80 bytes `0x07`.
+        assert_eq!(
+            hex::encode(key(KeyType::ML_DSA_65_ECDSA_P384, 7).key_hash),
+            "a7aa9ef35c40a64de2e954af60d89337de11c6a9561aadf65534235e185e770a"
         );
         let key_set = set(
             1,
@@ -727,6 +787,51 @@ mod tests {
         assert!(set(1, vec![ml_dsa(1), hashed(KeyType::SLH_DSA_SHA2_128S, 2)]).is_ok());
     }
 
+    /// A set holds an ECDSA P-384 key only as the second half of a composite key: a P-384 key
+    /// by itself is a classical key, and a set holding one is refused, whatever else it holds.
+    #[test]
+    fn should_hold_a_composite_key_and_refuse_an_ecdsa_p384_key_by_itself() {
+        let p384 = |byte| hashed(KeyType::ECDSA_P384, byte);
+        let composite = |byte| hashed(KeyType::ML_DSA_65_ECDSA_P384, byte);
+        let ml_dsa = |byte| hashed(KeyType::ML_DSA_65, byte);
+        for (threshold, keys) in [
+            (1, vec![p384(1)]),
+            (1, vec![p384(1), composite(2)]),
+            (2, vec![ml_dsa(1), p384(2)]),
+        ] {
+            assert!(
+                matches!(
+                    set(threshold, keys),
+                    Err(ProtocolError::AddressWitnessError(_))
+                ),
+                "threshold {threshold}"
+            );
+        }
+        assert!(AddressKeySet::key_hash(KeyType::ECDSA_P384, &[2; 49]).is_err());
+        assert!(
+            AddressKeySet::sign(KeyType::ECDSA_P384, &[7; 48], &ADDRESS_HASH, b"message").is_err()
+        );
+
+        // A composite key by itself, beside keys of the other schemes, and as every key.
+        assert!(set(1, vec![composite(1)]).is_ok());
+        assert!(set(
+            2,
+            vec![
+                composite(1),
+                ml_dsa(2),
+                hashed(KeyType::SLH_DSA_SHA2_128S, 3)
+            ]
+        )
+        .is_ok());
+        assert!(set(2, vec![composite(1), composite(2), composite(3)]).is_ok());
+        // The key type is inside the hash of the set: the same key hash under the type of the
+        // composite and under the type of its first half are two sets.
+        assert_ne!(
+            set(1, vec![composite(1)]).unwrap().hash(),
+            set(1, vec![ml_dsa(1)]).unwrap().hash()
+        );
+    }
+
     /// A key listed twice would sign twice: one signer would meet a threshold of two. The
     /// same key type and key hash is the same key, wherever it stands in the set.
     #[test]
@@ -772,6 +877,10 @@ mod tests {
             KeyType::SLH_DSA_SHA2_128S => (
                 slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
                 slh_dsa_sha2_128s::SIGNATURE_SIZE,
+            ),
+            KeyType::ML_DSA_65_ECDSA_P384 => (
+                ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE,
+                ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE,
             ),
             other => panic!("a set does not hold a key of type {other}"),
         }
@@ -840,7 +949,11 @@ mod tests {
     #[test]
     fn should_refuse_a_set_of_one_scheme_exactly_when_its_witness_does_not_fit() {
         let (max_size, max_keys) = latest_limits();
-        for key_type in [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S] {
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
             for key_count in 1..=max_keys {
                 let keys: Vec<AddressKeySetKey> = (0..key_count)
                     .map(|index| hashed(key_type, index))
@@ -862,53 +975,58 @@ mod tests {
     }
 
     /// A threshold promises that any `threshold` keys of a set can spend. A set of keys of
-    /// both schemes, of each number of keys of each scheme a set may hold and each threshold,
-    /// is built exactly when the witness of every choice of `threshold` signers fits in a state
-    /// transition, from as many ML-DSA-65 keys as can sign to as many SLH-DSA-SHA2-128s keys.
+    /// two schemes, for each pair of the schemes a set may hold, of each number of keys of each
+    /// scheme and each threshold, is built exactly when the witness of every choice of
+    /// `threshold` signers fits in a state transition, from as many keys of the first scheme as
+    /// can sign to as many of the second.
     /// Some of these sets fit when the cheapest of their keys sign and not when the costliest
     /// do, as 3 of 4 with two keys of each scheme would at 20,480 bytes: they are refused. Whether
     /// the latest limit has such a set depends on the table; the next test makes one at any limit.
     #[test]
-    fn should_refuse_a_set_of_both_schemes_unless_every_witness_of_it_fits() {
+    fn should_refuse_a_set_of_two_schemes_unless_every_witness_of_it_fits() {
         const ML_DSA: KeyType = KeyType::ML_DSA_65;
         const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
+        const COMPOSITE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
         let (max_size, max_keys) = latest_limits();
-        for ml_dsa_count in 1..max_keys {
-            for slh_dsa_count in 1..=max_keys - ml_dsa_count {
-                let key_count = ml_dsa_count + slh_dsa_count;
-                let keys: Vec<AddressKeySetKey> = (0..ml_dsa_count)
-                    .map(|index| hashed(ML_DSA, index))
-                    .chain((0..slh_dsa_count).map(|index| hashed(SLH_DSA, index)))
-                    .collect();
-                for threshold in 1..=key_count {
-                    // The size of the witness each number of SLH-DSA keys that can sign
-                    // signs, with as many ML-DSA keys as the threshold needs besides.
-                    let witness_sizes: Vec<usize> = (threshold.saturating_sub(ml_dsa_count)
-                        ..=threshold.min(slh_dsa_count))
-                        .map(|slh_dsa_signers| {
-                            let ml_dsa_signers = threshold - slh_dsa_signers;
-                            let signers = [
-                                vec![SLH_DSA; usize::from(slh_dsa_signers)],
-                                vec![ML_DSA; usize::from(ml_dsa_signers)],
-                            ]
-                            .concat();
-                            let hashes = [
-                                vec![SLH_DSA; usize::from(slh_dsa_count - slh_dsa_signers)],
-                                vec![ML_DSA; usize::from(ml_dsa_count - ml_dsa_signers)],
-                            ]
-                            .concat();
-                            encoded_witness_size(threshold, &signers, &hashes)
-                        })
+        for (first, second) in [(ML_DSA, SLH_DSA), (ML_DSA, COMPOSITE), (COMPOSITE, SLH_DSA)] {
+            for first_count in 1..max_keys {
+                for second_count in 1..=max_keys - first_count {
+                    let key_count = first_count + second_count;
+                    let keys: Vec<AddressKeySetKey> = (0..first_count)
+                        .map(|index| hashed(first, index))
+                        .chain((0..second_count).map(|index| hashed(second, index)))
                         .collect();
-                    let every_witness_fits = witness_sizes.iter().all(|size| *size <= max_size);
-                    let name = format!(
-                        "{threshold} of {ml_dsa_count} {ML_DSA} and {slh_dsa_count} {SLH_DSA} keys"
-                    );
-                    assert_built_exactly_when_every_witness_fits(
-                        set(threshold, keys.clone()),
-                        every_witness_fits,
-                        &name,
-                    );
+                    for threshold in 1..=key_count {
+                        // The size of the witness each number of keys of the second scheme
+                        // that can sign signs, with as many keys of the first as the
+                        // threshold needs besides.
+                        let witness_sizes: Vec<usize> = (threshold.saturating_sub(first_count)
+                            ..=threshold.min(second_count))
+                            .map(|second_signers| {
+                                let first_signers = threshold - second_signers;
+                                let signers = [
+                                    vec![second; usize::from(second_signers)],
+                                    vec![first; usize::from(first_signers)],
+                                ]
+                                .concat();
+                                let hashes = [
+                                    vec![second; usize::from(second_count - second_signers)],
+                                    vec![first; usize::from(first_count - first_signers)],
+                                ]
+                                .concat();
+                                encoded_witness_size(threshold, &signers, &hashes)
+                            })
+                            .collect();
+                        let every_witness_fits = witness_sizes.iter().all(|size| *size <= max_size);
+                        let name = format!(
+                            "{threshold} of {first_count} {first} and {second_count} {second} keys"
+                        );
+                        assert_built_exactly_when_every_witness_fits(
+                            set(threshold, keys.clone()),
+                            every_witness_fits,
+                            &name,
+                        );
+                    }
                 }
             }
         }
@@ -957,6 +1075,7 @@ mod tests {
     fn should_compute_the_encoded_size_of_the_largest_witness_exactly() {
         const ML_DSA: KeyType = KeyType::ML_DSA_65;
         const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
+        const COMPOSITE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
         let (_, max_keys) = latest_limits();
         let many: Vec<(KeyType, u8)> = (1..=max_keys).map(|seed| (ML_DSA, seed)).collect();
         /// A threshold, the keys of a set by type and seed, and the positions of the keys
@@ -972,10 +1091,21 @@ mod tests {
                 vec![(ML_DSA, 1), (SLH_DSA, 2), (ML_DSA, 3), (SLH_DSA, 4)],
                 vec![0, 1, 3],
             ),
+            (1, vec![(COMPOSITE, 1)], vec![0]),
+            // A key of each scheme, two signing: the SLH-DSA key and the composite key, whose
+            // key and signature are larger than those of the ML-DSA key.
+            (
+                2,
+                vec![(ML_DSA, 1), (COMPOSITE, 2), (SLH_DSA, 3)],
+                vec![1, 2],
+            ),
             (1, many, vec![usize::from(max_keys) - 1]),
         ];
         for (threshold, keys, signers) in cases {
-            let seeds: Vec<[u8; 32]> = keys.iter().map(|(_, seed)| [*seed; 32]).collect();
+            let seeds: Vec<Vec<u8>> = keys
+                .iter()
+                .map(|(key_type, seed)| private_key(*key_type, *seed))
+                .collect();
             let public_keys: Vec<Vec<u8>> = keys
                 .iter()
                 .zip(&seeds)
@@ -1021,6 +1151,10 @@ mod tests {
             AddressKeySet::largest_witness_size(1, &[hashed(SLH_DSA, 1)]).unwrap(),
             2 + 1 + (2 + 1 + 32 + 3 + 7856)
         );
+        assert_eq!(
+            AddressKeySet::largest_witness_size(1, &[hashed(COMPOSITE, 1)]).unwrap(),
+            2 + 1 + (2 + 3 + 2001 + 3 + 3405)
+        );
         // Signed by its two ML-DSA keys and one SLH-DSA key, the set of two keys of each
         // scheme with a threshold of three has a smaller witness than its largest.
         let two_of_each = [
@@ -1046,11 +1180,16 @@ mod tests {
 
     #[test]
     fn should_sign_and_verify_with_each_key_type_of_a_set() {
-        for key_type in [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S] {
-            let public_key = AddressKeySet::public_key_from_private_key(key_type, &SEED)
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            let private_key = private_key(key_type, 7);
+            let public_key = AddressKeySet::public_key_from_private_key(key_type, &private_key)
                 .expect("expected a public key");
             assert_eq!(key(key_type, 7).key_type, key_type);
-            let signature = AddressKeySet::sign(key_type, &SEED, &ADDRESS_HASH, b"message")
+            let signature = AddressKeySet::sign(key_type, &private_key, &ADDRESS_HASH, b"message")
                 .expect("expected to sign");
             assert!(
                 AddressKeySet::verify_signature(
@@ -1071,8 +1210,11 @@ mod tests {
                 &signature
             )
             .is_err());
-            let other_key = AddressKeySet::public_key_from_private_key(key_type, &[8; 32])
-                .expect("expected a public key");
+            let other_key = AddressKeySet::public_key_from_private_key(
+                key_type,
+                &self::private_key(key_type, 8),
+            )
+            .expect("expected a public key");
             assert!(AddressKeySet::verify_signature(
                 key_type,
                 &other_key,
@@ -1214,5 +1356,92 @@ mod tests {
             &identity_signature
         )
         .is_err());
+    }
+
+    /// The same for a composite key: the context string that names the set is inside the
+    /// message both of its halves sign, so its signature for a set is not a witness of its own
+    /// `P2pqkh` address, not a signature for another set, and not the signature of an identity
+    /// key, and none of those is a signature for the set. Nor does a set take a signature one
+    /// half of which was made for it and the other for something else.
+    #[test]
+    fn should_bind_both_halves_of_a_composite_signature_to_the_set() {
+        const COMPOSITE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
+        let private_key = private_key(COMPOSITE, 7);
+        let public_key = AddressPublicKey::from_private_key(COMPOSITE, &private_key)
+            .expect("expected a public key");
+        let verifies_for_the_set = |signature: &[u8]| {
+            AddressKeySet::verify_signature(
+                COMPOSITE,
+                public_key.data().as_slice(),
+                &ADDRESS_HASH,
+                b"message",
+                signature,
+            )
+            .is_ok()
+        };
+        let for_the_set = AddressKeySet::sign(COMPOSITE, &private_key, &ADDRESS_HASH, b"message")
+            .expect("expected to sign");
+        assert_eq!(for_the_set.len(), ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE);
+        assert!(verifies_for_the_set(&for_the_set));
+
+        let for_another_set = AddressKeySet::sign(COMPOSITE, &private_key, &[4; 32], b"message")
+            .expect("expected to sign");
+        let for_the_address = AddressPublicKey::sign_witness(
+            COMPOSITE,
+            &private_key,
+            P2pqkhWitnessForm::CarriesPublicKey,
+            b"message",
+        )
+        .expect("expected to sign");
+        let identity_signature = ml_dsa_65_ecdsa_p384::sign(
+            b"message",
+            ml_dsa_65_ecdsa_p384::private_key_from_slice(&private_key).expect("expected 80 bytes"),
+        )
+        .expect("expected to sign");
+        for (other, name) in [
+            (&for_another_set, "a signature for another set"),
+            (&for_the_address, "a witness of the key's own address"),
+            (&identity_signature, "an identity key's signature"),
+        ] {
+            assert!(!verifies_for_the_set(other), "{name}");
+            // Each half of it in place of the set's.
+            let mut with_its_ml_dsa_65_half = for_the_set.clone();
+            with_its_ml_dsa_65_half[..ml_dsa_65::SIGNATURE_SIZE]
+                .copy_from_slice(&other[..ml_dsa_65::SIGNATURE_SIZE]);
+            assert!(
+                !verifies_for_the_set(&with_its_ml_dsa_65_half),
+                "the ML-DSA-65 half of {name}"
+            );
+            let mut with_its_p384_half = for_the_set.clone();
+            with_its_p384_half[ml_dsa_65::SIGNATURE_SIZE..]
+                .copy_from_slice(&other[ml_dsa_65::SIGNATURE_SIZE..]);
+            assert!(
+                !verifies_for_the_set(&with_its_p384_half),
+                "the P-384 half of {name}"
+            );
+        }
+        assert!(public_key
+            .verify_witness_signature(
+                P2pqkhWitnessForm::CarriesPublicKey,
+                b"message",
+                &for_the_set
+            )
+            .is_err());
+        assert!(ml_dsa_65_ecdsa_p384::verify_data_signature(
+            b"message",
+            &for_the_set,
+            public_key.data().as_slice()
+        )
+        .is_err());
+
+        // A private key of the size of the other key types is refused for it.
+        assert!(matches!(
+            AddressKeySet::sign(COMPOSITE, &SEED, &ADDRESS_HASH, b"message"),
+            Err(ProtocolError::PrivateKeySizeError { got: 32 })
+        ));
+        assert!(matches!(
+            AddressKeySet::public_key_from_private_key(COMPOSITE, &SEED),
+            Err(ProtocolError::PrivateKeySizeError { got: 32 })
+        ));
     }
 }

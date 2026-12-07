@@ -691,7 +691,9 @@ impl PlatformAddress {
     /// For P2PQKH addresses:
     /// - The witness must be `AddressWitness::P2pqkh`, which carries the public key: the key
     ///   type and the key must hash to this address, and the signature must be valid for the
-    ///   signable bytes under the context string of the witness's form
+    ///   signable bytes under the context string of the witness's form. The key type is
+    ///   `ML_DSA_65`, `SLH_DSA_SHA2_128S` or `ML_DSA_65_ECDSA_P384`; with the last, both halves
+    ///   of the signature must be valid
     /// - Or the witness is `AddressWitness::P2pqkhStoredKey`, which leaves the public key
     ///   out: a public key must be stored for the address (`stored_public_key`), the key type
     ///   the witness names must be the stored key's, and the signature must be valid for the
@@ -701,8 +703,9 @@ impl PlatformAddress {
     /// For P2PQSH addresses:
     /// - The witness must be `AddressWitness::P2pqsh`, which lists every key of the set
     /// - The set must be one an address can be spent from (`AddressKeySet::new`): its size,
-    ///   its threshold, its key types (`ML_DSA_65` and `SLH_DSA_SHA2_128S`), no key twice, and
-    ///   a largest witness that fits in a state transition
+    ///   its threshold, its key types (`ML_DSA_65`, `SLH_DSA_SHA2_128S` and
+    ///   `ML_DSA_65_ECDSA_P384`), no key twice, and a largest witness that fits in a state
+    ///   transition
     /// - The threshold and the keys must hash to this address
     /// - Exactly `threshold` of the keys must sign, each with a signature valid for the
     ///   signable bytes under the context string that names this set

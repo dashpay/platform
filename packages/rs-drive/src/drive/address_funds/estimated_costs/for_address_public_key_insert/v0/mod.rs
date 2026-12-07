@@ -1,15 +1,16 @@
 use crate::drive::address_funds::estimated_costs::for_address_balance_update::v2::MAX_PLATFORM_ADDRESS_KEY_SIZE;
 use crate::drive::Drive;
 use crate::util::estimated_layers::EstimatedLayers;
-use dpp::util::ml_dsa_65;
+use dpp::address_funds::AddressPublicKey;
 use grovedb::batch::KeyInfoPath;
 use grovedb::EstimatedLayerCount::PotentiallyAtMaxElements;
 use grovedb::EstimatedLayerSizes::AllItems;
 use grovedb::{EstimatedLayerInformation, TreeType};
 
-/// The size of the largest stored public key: the byte of the key type and an ML-DSA-65
-/// public key, the largest key an address may use.
-const MAX_STORED_ADDRESS_PUBLIC_KEY_SIZE: u32 = 1 + ml_dsa_65::PUBLIC_KEY_SIZE as u32;
+/// The size of the largest stored public key: the byte of the key type and the largest key an
+/// address may use, as dpp names it (an ML_DSA_65_ECDSA_P384 key, 2,001 bytes).
+const MAX_STORED_ADDRESS_PUBLIC_KEY_SIZE: u32 =
+    1 + AddressPublicKey::LARGEST_PUBLIC_KEY_SIZE as u32;
 
 impl Drive {
     /// Adds estimation costs for storing the public key of an address in version 0.

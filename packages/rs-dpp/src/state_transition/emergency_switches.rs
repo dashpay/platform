@@ -679,6 +679,12 @@ mod tests {
                 KeyType::SLH_DSA_SHA2_128S,
                 EmergencySwitch::KeyTypeSlhDsaSha2128s,
             ),
+            // The switch of the composite key type alone: not that of ML_DSA_65, whose scheme
+            // is one of its halves, nor that of ECDSA_P384.
+            (
+                KeyType::ML_DSA_65_ECDSA_P384,
+                EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+            ),
         ] {
             let carrying = spend(AddressWitness::P2pqkh {
                 key_type,
@@ -793,6 +799,31 @@ mod tests {
                 EmergencySwitch::KeyTypeMlDsa65,
                 EmergencySwitch::KeyTypeSlhDsaSha2128s
             ]
+        );
+        // A composite key that signs is gated by its own switch, beside that of each other
+        // key that signs, and gates nothing when it does not sign.
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::ML_DSA_65),
+                    signing(KeyType::ML_DSA_65_ECDSA_P384)
+                ]),
+                None
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa65EcdsaP384
+            ]
+        );
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::SLH_DSA_SHA2_128S),
+                    not_signing(KeyType::ML_DSA_65_ECDSA_P384)
+                ]),
+                None
+            ),
+            vec![EmergencySwitch::KeyTypeSlhDsaSha2128s]
         );
         // A key of a type a set may not hold adds no switch: the witness does not verify.
         assert_eq!(
