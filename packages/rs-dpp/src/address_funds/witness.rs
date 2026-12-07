@@ -1,4 +1,6 @@
-use crate::address_funds::{AddressKeySet, AddressKeySetKey, AddressPublicKey, P2pqkhWitnessForm};
+use crate::address_funds::{
+    AddressKeySet, AddressKeySetKey, AddressPublicKey, P2pqkhWitnessForm, PlatformAddress,
+};
 use crate::identity::KeyType;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
@@ -577,6 +579,39 @@ impl AddressWitness {
             | AddressWitness::P2sh { .. }
             | AddressWitness::P2pqkhStoredKey { .. }
             | AddressWitness::P2pqsh { .. } => None,
+        }
+    }
+
+    /// The size of the recoverable ECDSA signature of a `P2pkh` witness.
+    pub const P2PKH_SIGNATURE_SIZE: usize = 65;
+
+    /// A witness of the size the witness that spends from `address` has, with nothing signed:
+    /// for working out how large a transition will be before its inputs are signed. It does
+    /// not verify.
+    ///
+    /// For a `P2pkh` address, the size of its one witness form. For a `P2pqkh` address, the
+    /// size of the witness that carries a public key of `p2pqkh_key_type`, the largest of its
+    /// forms. `None` for a `P2pqkh` address without a key type an address may use, and for a
+    /// `P2sh` or a `P2pqsh` address, whose witness depends on a script or a key set the
+    /// address does not show.
+    pub fn unsigned_placeholder(
+        address: &PlatformAddress,
+        p2pqkh_key_type: Option<KeyType>,
+    ) -> Option<Self> {
+        match address {
+            PlatformAddress::P2pkh(_) => Some(AddressWitness::P2pkh {
+                signature: vec![0; Self::P2PKH_SIGNATURE_SIZE].into(),
+            }),
+            PlatformAddress::P2pqkh(_) => {
+                let key_type = p2pqkh_key_type?;
+                Some(AddressWitness::P2pqkh {
+                    key_type,
+                    public_key: vec![0; AddressPublicKey::public_key_size(key_type)?].into(),
+                    signature: vec![0; AddressPublicKey::signature_size(key_type)?].into(),
+                    store_public_key: false,
+                })
+            }
+            PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_) => None,
         }
     }
 

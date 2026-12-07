@@ -221,6 +221,14 @@ impl AddressPublicKey {
         scheme_sizes(key_type).is_some()
     }
 
+    /// The size of an encoded public key of `key_type`, when an address may use the key type.
+    pub const fn public_key_size(key_type: KeyType) -> Option<usize> {
+        match scheme_sizes(key_type) {
+            Some((public_key_size, _)) => Some(public_key_size),
+            None => None,
+        }
+    }
+
     /// The size of a witness signature made with a key of `key_type`, when an address may use
     /// the key type.
     pub const fn signature_size(key_type: KeyType) -> Option<usize> {
@@ -570,6 +578,18 @@ mod tests {
         assert_eq!(
             AddressPublicKey::signature_size(KeyType::ML_DSA_65),
             Some(3309)
+        );
+        assert_eq!(
+            AddressPublicKey::public_key_size(KeyType::ML_DSA_65),
+            Some(1952)
+        );
+        assert_eq!(
+            AddressPublicKey::public_key_size(KeyType::SLH_DSA_SHA2_128S),
+            Some(32)
+        );
+        assert_eq!(
+            AddressPublicKey::public_key_size(KeyType::ECDSA_SECP256K1),
+            None
         );
         assert_eq!(
             AddressPublicKey::signature_size(KeyType::SLH_DSA_SHA2_128S),
