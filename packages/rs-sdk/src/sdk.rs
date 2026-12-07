@@ -1044,6 +1044,15 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity existence.
+    ///
+    /// # Holding a nonce
+    ///
+    /// With `bump_first`, the nonce is reserved for one transition. Send that
+    /// transition within a minute or give it up. Once all 24 nonces Platform
+    /// accepts above its own are reserved and a minute passes with no new one
+    /// handed out, the cache presumes the ones Platform has not seen were
+    /// abandoned and hands them out again, so a transition signed with one of
+    /// them and sent after that can be refused.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1070,6 +1079,9 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity or contract existence.
+    ///
+    /// A reserved nonce is held for about a minute; see "Holding a nonce" on
+    /// [`Sdk::get_identity_nonce`].
     pub async fn get_identity_contract_nonce(
         &self,
         identity_id: Identifier,

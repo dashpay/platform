@@ -157,8 +157,10 @@ fn bump_nonce(nonce: u64) -> Result<u64, Error> {
 /// it (`validate_identity_nonce_update`). With nothing stored, which the cache
 /// reads as 0, the first nonce must be below that (`validate_new_identity_nonce`).
 /// An identity-contract pair stores nothing until its first transition. An
-/// identity stores 0 when it is created and so would take one more; the cache
-/// cannot tell the two apart and stops one short.
+/// identity stores 0 when it is created and so would take one more, but the
+/// cache keeps only the number, not whether it was stored, and stops one
+/// short. That costs one earlier fetch from Platform, never a nonce Platform
+/// refuses.
 fn highest_accepted_nonce(platform_nonce: IdentityNonce) -> IdentityNonce {
     if platform_nonce == 0 {
         MAX_MISSING_IDENTITY_REVISIONS - 1
