@@ -2,6 +2,7 @@ use super::{PlatformAddressLikeJs, PlatformAddressWasm};
 use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_try_from_js_value;
 use crate::impl_wasm_type_info;
+use crate::serialization::conversions::from_object;
 use crate::utils::{
     IntoWasm, try_from_options_optional_with, try_from_options_with, try_to_array, try_to_u64,
 };
@@ -9,6 +10,7 @@ use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use js_sys::BigInt;
+use js_sys::Reflect;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
@@ -53,12 +55,21 @@ export interface PlatformAddressOutputObject {
 /**
  * An input or output given as a plain object, accepted wherever an SDK call takes
  * `PlatformAddressInput` or `PlatformAddressOutput` instances: the address as a
- * `PlatformAddress`, its bytes or its bech32m string, the amount as a bigint, a number or a
- * numeric string (an input's nonce is read from Platform).
+ * `PlatformAddress`, its bytes or its bech32m string, the amount as a bigint or a
+ * safe-integer number (an input's nonce is read from Platform).
  */
 export interface PlatformAddressAmountLike {
     address: PlatformAddressLike;
-    amount?: bigint | number | string;
+    amount: bigint | number;
+}
+
+/**
+ * An output of an asset-lock funding given as a plain object: as `PlatformAddressAmountLike`,
+ * except that the amount of the one output that receives the remainder is left out or `null`.
+ */
+export interface PlatformAddressRemainderLike {
+    address: PlatformAddressLike;
+    amount?: bigint | number | null;
 }
 
 /**
@@ -336,13 +347,15 @@ pub fn outputs_from_js_options(
 }
 
 /// The address and amount of one input or output a JS caller gives: a `PlatformAddressInput`
-/// or `PlatformAddressOutput` instance, or a plain object `{ address, amount }` whose address
-/// is a `PlatformAddress`, its bytes or its bech32m string and whose amount, if any, is a
-/// bigint, a number or a numeric string. An input's nonce is not read: the SDK takes the
-/// address's nonce from Platform.
+/// or `PlatformAddressOutput` instance, or a plain object `{ address, amount }`. An input's
+/// nonce is not read: the SDK takes the address's nonce from Platform.
 ///
 /// The instances are read through their wasm objects, which serde cannot see into (their
 /// fields are prototype getters), so a caller may pass the classes the TypeScript types name.
+/// A plain object is read with the decoder the SDK always used for it ([`from_object`]), which
+/// checks every address byte and refuses a JS number that is no safe integer, so a malformed
+/// or rounded value is refused rather than signed; only a `PlatformAddress` instance in its
+/// `address` field, which that decoder cannot see into, is first replaced by its bytes.
 pub fn address_amount_from_js(
     value: &JsValue,
     name: &str,
@@ -361,11 +374,22 @@ pub fn address_amount_from_js(
             "{name} must be a PlatformAddressInput, a PlatformAddressOutput or an object with an address"
         )));
     }
-    let address = try_from_options_with(value, "address", |v| PlatformAddressWasm::try_from(v))
-        .map_err(|e| WasmDppError::invalid_argument(format!("{name}.address: {e}")))?;
-    let amount = try_from_options_optional_with(value, "amount", |v| try_to_u64(v, "amount"))
-        .map_err(|e| WasmDppError::invalid_argument(format!("{name}.amount: {e}")))?;
-    Ok(PlatformAddressOutputWasm { address, amount })
+    let read = |field: &str| {
+        Reflect::get(value, &JsValue::from_str(field))
+            .map_err(|_| WasmDppError::invalid_argument(format!("could not read {name}.{field}")))
+    };
+    let mut address = read("address")?;
+    if let Ok(instance) = address.to_wasm::<PlatformAddressWasm>("PlatformAddress") {
+        let bytes = PlatformAddress::from(*instance).to_bytes();
+        address = js_sys::Uint8Array::from(bytes.as_slice()).into();
+    }
+    let entry = js_sys::Object::new();
+    for (field, field_value) in [("address", address), ("amount", read("amount")?)] {
+        Reflect::set(&entry, &JsValue::from_str(field), &field_value)
+            .map_err(|_| WasmDppError::generic(format!("could not copy {name}")))?;
+    }
+    from_object::<PlatformAddressOutputWasm>(entry.into())
+        .map_err(|e| WasmDppError::invalid_argument(format!("{name}: {e}")))
 }
 
 /// The inputs or outputs in the array a JS options object holds under `field_name`, each read

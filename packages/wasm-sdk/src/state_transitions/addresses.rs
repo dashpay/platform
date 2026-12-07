@@ -9,11 +9,12 @@ use crate::queries::address::PlatformAddressInfoWasm;
 use crate::queries::utils::deserialize_required_query;
 use crate::sdk::WasmSdk;
 use crate::settings::PutSettingsInput;
-use dash_sdk::dpp::address_funds::PlatformAddress;
+use dash_sdk::dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::core_script::CoreScript;
 use dash_sdk::dpp::prelude::AddressNonce;
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
+use dash_sdk::platform::transition::top_up_address::remainder_output_fee_strategy;
 use dash_sdk::platform::transition::top_up_identity_from_addresses::TopUpIdentityFromAddresses;
 use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
 use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddresses;
@@ -25,7 +26,7 @@ use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::utils::try_from_options_optional;
 use wasm_dpp2::{
-    address_amounts_from_js_options, fee_strategy_from_js_options,
+    address_amounts_from_js_options, fee_strategy_from_js_options, fee_strategy_from_steps,
     fee_strategy_from_steps_or_default, optional_address_amount_from_js_options,
     outputs_to_btree_map, outputs_to_optional_btree_map, CoreScriptWasm, FeeStrategyStepWasm,
     IdentitySignerWasm, IdentityWasm, PlatformAddressOutputWasm, PlatformAddressSignerWasm,
@@ -128,7 +129,9 @@ export interface AddressFundsTransferOptions {
 
   /**
    * Fee strategy defining how transaction fees are paid.
-   * Array of FeeStrategyStep, each specifying to deduct from an input or reduce an output.
+   * Array of FeeStrategyStep (instances or their `{ $type, index }` objects), each deducting
+   * from an input or reducing an output. An index counts the inputs or outputs in
+   * `PlatformAddress` order, not in the order of the arrays passed here.
    * @default [FeeStrategyStep.deductFromInput(0)]
    */
   feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
@@ -389,7 +392,9 @@ export interface AddressFundsWithdrawOptions {
 
   /**
    * Fee strategy defining how transaction fees are paid.
-   * Array of FeeStrategyStep, each specifying to deduct from an input or reduce an output.
+   * Array of FeeStrategyStep (instances or their `{ $type, index }` objects), each deducting
+   * from an input or reducing an output. An index counts the inputs or outputs in
+   * `PlatformAddress` order, not in the order of the arrays passed here.
    * @default [FeeStrategyStep.deductFromInput(0)]
    */
   feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
@@ -673,6 +678,19 @@ struct AddressFundingFromAssetLockOptionsInput {
     fee_strategy: Option<Vec<FeeStrategyStepWasm>>,
 }
 
+/// The fee strategy of an asset-lock funding: the caller's, or when it gave none, the SDK's for
+/// a funding paid by its asset lock alone (`remainder_output_fee_strategy`: the remainder output
+/// pays; `DeductFromInput(0)` would have no input to resolve against).
+fn funding_fee_strategy(
+    steps: Option<Vec<FeeStrategyStepWasm>>,
+    outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
+) -> Result<AddressFundsFeeStrategy, WasmSdkError> {
+    match steps {
+        Some(steps) => Ok(fee_strategy_from_steps(steps)),
+        None => Ok(remainder_output_fee_strategy(outputs)?),
+    }
+}
+
 fn deserialize_address_funding_options(
     options: &JsValue,
 ) -> Result<AddressFundingFromAssetLockOptionsInput, WasmSdkError> {
@@ -712,9 +730,10 @@ export interface AddressFundingFromAssetLockOptions {
 
   /**
    * Array of output addresses with amounts to fund.
-   * PlatformAddressOutput instances or plain `{ address, amount }` objects.
+   * PlatformAddressOutput instances or plain `{ address, amount }` objects. Exactly one output
+   * leaves its amount unset (or `null`): it receives what is left of the asset lock.
    */
-  outputs: Array<PlatformAddressOutput | PlatformAddressAmountLike>;
+  outputs: Array<PlatformAddressOutput | PlatformAddressRemainderLike>;
 
   /**
    * Signer containing private keys for all output addresses.
@@ -724,8 +743,10 @@ export interface AddressFundingFromAssetLockOptions {
 
   /**
    * Fee strategy defining how transaction fees are paid.
-   * Array of FeeStrategyStep, each specifying to deduct from an input or reduce an output.
-   * @default [FeeStrategyStep.deductFromInput(0)]
+   * Array of FeeStrategyStep (instances or their `{ $type, index }` objects). An index counts
+   * the outputs in `PlatformAddress` order, not in the order of `outputs`.
+   * @default the remainder output pays the fee (`reduceOutput` at its position): a funding
+   * has no address inputs to deduct from.
    */
   feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
 
@@ -783,7 +804,7 @@ impl WasmSdk {
         let outputs_map = outputs_to_optional_btree_map(parsed.outputs)?;
 
         // Convert fee strategy from input using wasm-dpp2 helper
-        let fee_strategy = fee_strategy_from_steps_or_default(parsed.fee_strategy);
+        let fee_strategy = funding_fee_strategy(parsed.fee_strategy, &outputs_map)?;
 
         // Use the SDK's top_up method for addresses
         let (address_infos, _proof_height) = outputs_map
@@ -1133,7 +1154,7 @@ mod option_tests {
 
     /// Inputs in every form a caller may give: the `PlatformAddressInput` class the TypeScript
     /// types name, and plain objects whose address is a `PlatformAddress`, a bech32m string or
-    /// the address bytes, with the amount as a bigint, a number or a numeric string.
+    /// the address bytes, with the amount as a bigint or a safe-integer number.
     fn inputs() -> JsValue {
         array(vec![
             PlatformAddressInputWasm::new(address(1), 3, 1_000).into(),
@@ -1153,7 +1174,7 @@ mod option_tests {
                     "address",
                     Uint8Array::from(address(4).to_bytes().as_slice()).into(),
                 ),
-                ("amount", "4000".into()),
+                ("amount", js_sys::BigInt::from(4_000u64).into()),
             ]),
         ])
     }
@@ -1316,6 +1337,91 @@ mod option_tests {
             [(address(5), Some(9_000)), (address(9), None)].into()
         );
         assert_eq!(steps(parsed.fee_strategy), expected_fee_strategy());
+    }
+
+    /// A plain entry is read with the checked decoder: an address byte out of range is refused
+    /// rather than wrapped onto another address, and so is a JS number that is no safe integer,
+    /// which the same value as a bigint is not.
+    #[wasm_bindgen_test]
+    fn should_refuse_a_malformed_address_or_an_unsafe_number() {
+        let mut bytes: Vec<JsValue> = address(1)
+            .to_bytes()
+            .into_iter()
+            .map(|byte| JsValue::from(byte as u32))
+            .collect();
+        bytes[1] = JsValue::from(256u32);
+        let malformed = object(&[("address", array(bytes)), ("amount", 1.into())]);
+        assert!(deserialize_identity_top_up_options(&object(&[(
+            "inputs",
+            array(vec![malformed])
+        )]))
+        .is_err());
+
+        let bech32m: JsValue = address(1).to_bech32m_string(Network::Testnet).into();
+        let unsafe_number = object(&[
+            ("address", bech32m.clone()),
+            ("amount", JsValue::from_f64(9_007_199_254_740_994.0)),
+        ]);
+        assert!(deserialize_identity_top_up_options(&object(&[(
+            "inputs",
+            array(vec![unsafe_number])
+        )]))
+        .is_err());
+        let as_bigint = object(&[
+            ("address", bech32m),
+            (
+                "amount",
+                js_sys::BigInt::from(9_007_199_254_740_994u64).into(),
+            ),
+        ]);
+        let parsed =
+            deserialize_identity_top_up_options(&object(&[("inputs", array(vec![as_bigint]))]))
+                .expect("a bigint amount");
+        assert_eq!(
+            outputs_to_btree_map(parsed.inputs).expect("inputs"),
+            [(address(1), 9_007_199_254_740_994)].into()
+        );
+    }
+
+    /// A plain fee step takes its index as a bigint too.
+    #[wasm_bindgen_test]
+    fn should_read_a_plain_fee_step_with_a_bigint_index() {
+        let parsed = deserialize_transfer_options(&object(&[
+            ("inputs", inputs()),
+            ("outputs", outputs()),
+            (
+                "feeStrategy",
+                array(vec![object(&[
+                    ("$type", "deductFromInput".into()),
+                    ("index", js_sys::BigInt::from(2u64).into()),
+                ])]),
+            ),
+        ]))
+        .expect("the options");
+        assert_eq!(
+            steps(parsed.fee_strategy),
+            vec![AddressFundsFeeStrategyStep::DeductFromInput(2)]
+        );
+    }
+
+    /// An asset-lock funding without a fee strategy has the remainder output pay, at its
+    /// position in `PlatformAddress` order; a strategy given is kept; no remainder is refused.
+    #[wasm_bindgen_test]
+    fn should_have_the_remainder_output_pay_an_omitted_funding_fee() {
+        let outputs: BTreeMap<PlatformAddress, Option<Credits>> =
+            [(address(5), Some(9_000)), (address(9), None)].into();
+        assert_eq!(
+            funding_fee_strategy(None, &outputs).expect("a strategy"),
+            vec![AddressFundsFeeStrategyStep::ReduceOutput(1)]
+        );
+        assert_eq!(
+            funding_fee_strategy(Some(vec![FeeStrategyStepWasm::reduce_output(0)]), &outputs)
+                .expect("a strategy"),
+            vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]
+        );
+        let no_remainder: BTreeMap<PlatformAddress, Option<Credits>> =
+            [(address(5), Some(9_000))].into();
+        assert!(funding_fee_strategy(None, &no_remainder).is_err());
     }
 
     #[wasm_bindgen_test]
