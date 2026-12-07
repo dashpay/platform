@@ -5,7 +5,8 @@ import {
 } from './checkGatewayCertificateFactory.js';
 import deriveRenewalGuidance, { ISSUANCE_STATUS, SAFE_ACTION } from './renewalGuidance.js';
 import renderObtainCommand from './renderObtainCommand.js';
-import renderGatewayRestartCommand from './renderGatewayRestartCommand.js';
+import renderGatewayRestartCommand, { renderGatewayStartCommand } from './renderGatewayRestartCommand.js';
+import { NODE_STATE } from './readNodeState.js';
 import { RENEWAL_FAILURE_CODES } from './renewal-failure.js';
 
 /**
@@ -306,8 +307,8 @@ export function renderHeldRequest(cfg, guidance) {
  * @param {Object} options
  * @param {Config} options.config
  * @param {Object} options.verdict
- * @param {boolean|null} options.isNodeRunning - null when it could not be
- *   determined, in which case nothing is said about the node's state
+ * @param {string|null} options.nodeState - one of NODE_STATE, or null when it
+ *   could not be determined, in which case nothing is said about it
  * @param {boolean} [options.obtainAttemptFailed] - an obtain was run and threw
  * @param {{ok: boolean, failed: number, total: number}|null} options.pull
  * @param {Object|null} [options.renewal] - the recorded renewal failure, when
@@ -318,7 +319,7 @@ export function renderHeldRequest(cfg, guidance) {
 export default function renderCertificateGuidance({
   config,
   verdict,
-  isNodeRunning,
+  nodeState,
   pull,
   obtainAttemptFailed = false,
   renewal = null,
@@ -355,17 +356,36 @@ ${obtainAttemptFailed
   // Only when the state is known. Docker being unreachable establishes nothing,
   // and telling an operator their running node is stopped is worse than
   // saying nothing.
-  if (isNodeRunning === false) {
+  const isGatewayLoadable = !gatewayCannotLoadCertificate(verdict);
+
+  if (nodeState === NODE_STATE.STOPPED) {
     // Only when the files themselves are sound. Telling an operator to start a
     // node whose gateway cannot load the pair sends them to a command that
     // fails, at the moment they are already dealing with a broken certificate.
-    blocks.push(gatewayCannotLoadCertificate(verdict)
-      ? `  Your node is stopped, and the gateway cannot start until the certificate
-  files are repaired.
-`
-      : `  Your node is stopped. The certificate does not prevent it starting:
+    blocks.push(isGatewayLoadable
+      ? `  Your node is stopped. The certificate does not prevent it starting:
 
       dashmate start ${cfg}
+`
+      : `  Your node is stopped, and the gateway cannot start until the certificate
+  files are repaired.
+`);
+  }
+
+  // A gateway down beside a running Core is not started by `dashmate start`,
+  // which refuses while anything runs, nor by a new certificate, whose signal
+  // a stopped gateway never receives.
+  const gatewayStart = renderGatewayStartCommand(config, nodeState);
+
+  if (gatewayStart !== null) {
+    blocks.push(isGatewayLoadable
+      ? `  The gateway is stopped while Core runs. The certificate does not prevent it
+  starting:
+
+      ${gatewayStart}
+`
+      : `  The gateway is stopped while Core runs, and it cannot start until the
+  certificate files are repaired.
 `);
   }
 
@@ -403,6 +423,18 @@ ${obtainAttemptFailed
         config.getName(),
         guidance,
       ));
+    }
+
+    // Only after a request this guidance offers: a gateway that cannot load
+    // its files stays down until a certificate replaces them, and installing
+    // one signals a running gateway only. This is not the restart a running
+    // node is spared after obtaining - this gateway is not running to be
+    // signalled.
+    if (gatewayStart !== null && !isGatewayLoadable && heldRequest === null) {
+      blocks.push(`  Once a certificate is installed, start the gateway:
+
+      ${gatewayStart}
+`);
     }
 
     blocks.push(renderPortEightyPermanence());

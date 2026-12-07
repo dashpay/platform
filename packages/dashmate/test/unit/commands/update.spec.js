@@ -23,6 +23,8 @@ import updateNodeFactory from '../../../src/update/updateNodeFactory.js';
 import CertificateUnresolvedError from '../../../src/ssl/errors/CertificateUnresolvedError.js';
 import { CERTIFICATE_STATUS } from '../../../src/ssl/checkGatewayCertificateFactory.js';
 import MuteOneLineError from '../../../src/oclif/errors/MuteOneLineError.js';
+import getConfigProfilesFactory from '../../../src/config/getConfigProfilesFactory.js';
+import renderGatewayRestartCommand from '../../../src/ssl/renderGatewayRestartCommand.js';
 
 describe('Update command', () => {
   let config;
@@ -118,7 +120,37 @@ describe('Update command', () => {
       dockerCompose,
       new RenewalRecordRepository(homeDir),
       Object.assign(assertPlatformCanStart, { findPendingSetup }),
+      getConfigProfilesFactory(),
     );
+  }
+
+  /**
+   * Answer DockerCompose#isNodeRunning from a set of running services: by
+   * name, by the profiles a service belongs to, or any at all.
+   *
+   * @param {string[]} services
+   * @return {Function}
+   */
+  function runningServices(services) {
+    const profiles = {
+      core: ['core'],
+      drive_abci: ['platform'],
+      drive_tenderdash: ['platform'],
+      gateway: ['platform'],
+    };
+
+    return async (_, options = {}) => {
+      if (options.serviceNames) {
+        return options.serviceNames.some((name) => services.includes(name));
+      }
+
+      if (options.profiles?.length > 0) {
+        return services.some((name) => (profiles[name] ?? [])
+          .some((profile) => options.profiles.includes(profile)));
+      }
+
+      return services.length > 0;
+    };
   }
 
   beforeEach(function it() {
@@ -397,6 +429,21 @@ describe('Update command', () => {
       expect(output).to.contain(`Restarted ${config.getName()} with dashmate ${DASHMATE_VERSION}.\n`);
       expect(output.match(/Restarted /g)).to.have.lengthOf(1);
       expect(process.exitCode).to.equal(0);
+    });
+
+    // The restart that follows starts the gateway on the new certificate, so
+    // telling the operator to start it as well would be a second restart.
+    it('should not tell the operator to start a gateway the apply restarts anyway', async () => {
+      dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+      checkCertificate.callsFake(async (ctx) => {
+        ctx.certificateSuccess = 'Certificate obtained for 1.2.3.4.';
+        ctx.isGatewayReloadSkipped = true;
+      });
+
+      await apply('plain');
+
+      expect(stderr).to.not.contain('The new certificate was installed');
+      expect(deps.restartNodeTask).to.have.been.calledOnce();
     });
 
     it('should leave the node running if any pull fails', async () => {
@@ -1181,6 +1228,7 @@ describe('Update command', () => {
         }).singleton(),
         renewalRecordRepository: asValue(new RenewalRecordRepository(homeDir)),
         assertPlatformCanStart: asValue({ findPendingSetup: () => null }),
+        getConfigProfiles: asFunction(getConfigProfilesFactory).singleton(),
       });
       command.parsedArgs = {};
       command.parsedFlags = { upgrade: true, format: 'json' };
@@ -2159,6 +2207,58 @@ describe('Update command', () => {
       await runUnresolved({ updateNode: updateNodeFactory(mockGetServicesList, mockDocker) });
 
       expect(stderr).to.contain('1 of 2 failed');
+    });
+  });
+
+  // Obtaining or installing a certificate signals the gateway to load it, and a
+  // gateway that is not running ignores the signal. Beside a running Core,
+  // `dashmate start` refuses, so the operator is told the command that does
+  // bring the gateway back - once, after the certificate is in place.
+  describe('a certificate installed while the gateway is stopped', () => {
+    const installedWithoutReload = () => async (ctx) => {
+      ctx.certificateSuccess = 'Certificate obtained for 1.2.3.4.';
+      ctx.isGatewayReloadSkipped = true;
+    };
+
+    it('should say how to start the gateway beside running Platform services', async () => {
+      dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+
+      await runUpdate({ gatewayCertificateTask: installedWithoutReload });
+
+      expect(stderr).to.contain('The new certificate was installed, but the gateway was stopped'
+        + ' while Core runs, so it is not serving it.');
+      expect(stderr).to.contain(renderGatewayRestartCommand(config));
+    });
+
+    // `restart --platform` refuses with nothing of Platform running to stop.
+    it('should start Platform alone when none of it runs', async () => {
+      dockerCompose.isNodeRunning = runningServices(['core']);
+
+      await runUpdate({ gatewayCertificateTask: installedWithoutReload });
+
+      expect(stderr).to.contain('The new certificate was installed');
+      expect(stderr).to.contain('dashmate start --config base --platform');
+    });
+
+    // The documented upgrade stops the whole node and starts it afterwards.
+    it('should say nothing more about a node that is stopped', async () => {
+      dockerCompose.isNodeRunning = runningServices([]);
+
+      await runUpdate({ gatewayCertificateTask: installedWithoutReload });
+
+      expect(stderr).to.not.contain('The new certificate was installed');
+    });
+
+    it('should say nothing more when the gateway was reloaded', async () => {
+      dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+
+      await runUpdate({
+        gatewayCertificateTask: () => async (ctx) => {
+          ctx.certificateSuccess = 'Certificate obtained for 1.2.3.4.';
+        },
+      });
+
+      expect(stderr).to.not.contain('The new certificate was installed');
     });
   });
 

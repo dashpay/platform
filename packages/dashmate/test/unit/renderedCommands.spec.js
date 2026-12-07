@@ -13,6 +13,7 @@ import renderCertificateGuidance from '../../src/ssl/renderCertificateGuidance.j
 import { CERTIFICATE_REASONS, CERTIFICATE_STATUS } from '../../src/ssl/checkGatewayCertificateFactory.js';
 import { issueCertificate } from '../../src/test/certificateFixtures.js';
 import getEnquirerMock from '../../src/test/mock/getEnquirerMock.js';
+import { NODE_STATE } from '../../src/ssl/readNodeState.js';
 
 // Deliberately not the default. A command missing its config still works
 // against the default node, so a test driven from the default config passes
@@ -213,10 +214,10 @@ describe('every command dashmate tells an operator to run', () => {
 
         [
           renderCertificateGuidance({
-            config, verdict: verdict(), isNodeRunning: false, pull: null,
+            config, verdict: verdict(), nodeState: NODE_STATE.STOPPED, pull: null,
           }),
           renderCertificateGuidance({
-            config, verdict: verdict(), isNodeRunning: true, pull: { ok: true, failed: 0, total: 3 },
+            config, verdict: verdict(), nodeState: NODE_STATE.RUNNING, pull: { ok: true, failed: 0, total: 3 },
           }),
           renderCertificateGuidance({
             config,
@@ -226,7 +227,7 @@ describe('every command dashmate tells an operator to run', () => {
                 message: 'a switch was interrupted',
               }],
             }),
-            isNodeRunning: false,
+            nodeState: NODE_STATE.STOPPED,
             pull: null,
           }),
         ].forEach((output, index) => expectEveryCommandNamesTheNode(`guidance ${provider}/${index}`, output));
@@ -366,12 +367,12 @@ describe('every command dashmate tells an operator to run', () => {
       ['zerossl', 'letsencrypt', 'file', 'self-signed'].forEach((provider) => {
         config.set('platform.gateway.ssl.provider', provider);
 
-        [true, false].forEach((isNodeRunning) => {
+        [NODE_STATE.RUNNING, NODE_STATE.STOPPED].forEach((nodeState) => {
           const text = renderCertificateGuidance({
-            config, verdict: verdict(), isNodeRunning, pull: null,
+            config, verdict: verdict(), nodeState, pull: null,
           });
 
-          if (expectNoRestartAlongsideObtain(`guidance ${provider}/${isNodeRunning}`, text)) {
+          if (expectNoRestartAlongsideObtain(`guidance ${provider}/${nodeState}`, text)) {
             covered += 1;
           }
         });

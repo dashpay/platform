@@ -1,9 +1,11 @@
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
 import HomeDir from '../../../src/config/HomeDir.js';
 import renderCertificateGuidance from '../../../src/ssl/renderCertificateGuidance.js';
+import renderGatewayRestartCommand from '../../../src/ssl/renderGatewayRestartCommand.js';
 import { CERTIFICATE_REASONS, CERTIFICATE_STATUS } from '../../../src/ssl/checkGatewayCertificateFactory.js';
 import deriveRenewalGuidance from '../../../src/ssl/renewalGuidance.js';
 import RenewalRecord from '../../../src/ssl/renewalRecord/RenewalRecord.js';
+import { NODE_STATE } from '../../../src/ssl/readNodeState.js';
 
 describe('renderCertificateGuidance', () => {
   let config;
@@ -67,7 +69,7 @@ describe('renderCertificateGuidance', () => {
   const render = (options = {}) => renderCertificateGuidance({
     config,
     verdict: verdict(),
-    isNodeRunning: false,
+    nodeState: NODE_STATE.STOPPED,
     pull: { ok: true, failed: 0, total: 7 },
     ...options,
   });
@@ -209,7 +211,7 @@ describe('renderCertificateGuidance', () => {
   it('should not state a wire outcome it never measured', () => {
     const outputs = [
       render(),
-      render({ isNodeRunning: true }),
+      render({ nodeState: NODE_STATE.RUNNING }),
       render({ verdict: verdict({ provider: 'letsencrypt' }) }),
       render({ pull: null }),
     ];
@@ -314,7 +316,7 @@ describe('renderCertificateGuidance', () => {
   // operators who see this have a stopped node. Reading a certificate complaint
   // and assuming it changed nothing leaves a masternode down.
   it('should lead with node state when the node is stopped', () => {
-    const output = render({ isNodeRunning: false });
+    const output = render({ nodeState: NODE_STATE.STOPPED });
 
     expect(output).to.contain('Your node is stopped');
     expect(output).to.contain('dashmate start --config base');
@@ -324,11 +326,77 @@ describe('renderCertificateGuidance', () => {
   // already up needs nothing further. Telling the operator to restart it would
   // cost them an outage for no change.
   it('should ask for nothing further when the node is running', () => {
-    const output = render({ isNodeRunning: true });
+    const output = render({ nodeState: NODE_STATE.RUNNING });
 
     expect(output).to.not.contain('Your node is stopped');
     expect(output).to.not.contain('dashmate restart --config base');
     expect(output).to.not.contain('dashmate start --config base');
+  });
+
+  // `dashmate start` refuses while any service runs, and obtaining a
+  // certificate signals a gateway that is not running to no effect - so a
+  // stopped gateway beside a running Core needs its own command, and one that
+  // the start and stop checks accept in that exact state.
+  describe('when the gateway is stopped while Core runs', () => {
+    const keyMismatch = () => verdict({
+      reasons: [{
+        code: CERTIFICATE_REASONS.KEY_MISMATCH,
+        message: 'The certificate and private key do not match',
+      }],
+    });
+
+    // After `dashmate stop --platform` nothing of Platform runs, and
+    // `restart --platform` refuses for that reason.
+    it('should start Platform alone when none of it runs', () => {
+      const output = render({ nodeState: NODE_STATE.PLATFORM_STOPPED });
+
+      expect(output).to.contain('The gateway is stopped while Core runs');
+      expect(output).to.contain('dashmate start --config base --platform');
+      expect(output).to.not.contain('Your node is stopped');
+      expect(output).to.not.match(/dashmate start --config base\n/);
+      expect(output).to.not.contain('dashmate restart');
+    });
+
+    it('should restart Platform when other Platform services run', () => {
+      const output = render({ nodeState: NODE_STATE.GATEWAY_STOPPED });
+
+      expect(output).to.contain('The gateway is stopped while Core runs');
+      expect(output).to.contain(renderGatewayRestartCommand(config));
+      expect(output).to.not.contain('Your node is stopped');
+      expect(output).to.not.contain('dashmate start --config base');
+      // Said where the node's state is, before the certificate repair.
+      expect(output.indexOf(renderGatewayRestartCommand(config)))
+        .to.be.lessThan(output.indexOf('ssl obtain'));
+    });
+
+    // Files the gateway cannot load keep it down whatever runs it, so the
+    // command to start it comes only after the certificate that repairs them.
+    it('should start the gateway only after the certificate when the files cannot be loaded', () => {
+      const output = render({ nodeState: NODE_STATE.GATEWAY_STOPPED, verdict: keyMismatch() });
+
+      expect(output).to.match(/cannot start until the\s+certificate files are repaired/);
+      expect(output).to.contain('Once a certificate is installed, start the gateway');
+      expect(output.indexOf(renderGatewayRestartCommand(config)))
+        .to.be.greaterThan(output.indexOf('ssl obtain'));
+    });
+
+    // With the request withheld, nothing here installs a certificate, so a
+    // command to start the gateway afterwards would follow a step that is not
+    // there.
+    it('should not offer to start the gateway after a request it withholds', () => {
+      config.set('platform.gateway.ssl.provider', 'letsencrypt');
+
+      const output = render({
+        nodeState: NODE_STATE.GATEWAY_STOPPED,
+        verdict: keyMismatch(),
+        renewal: guidanceFor({ code: 'UNKNOWN' }),
+      });
+
+      expect(output).to.match(/cannot start until the\s+certificate files are repaired/);
+      expect(output).to.not.contain('Once a certificate is installed');
+      expect(output).to.not.contain('dashmate restart');
+      expect(output).to.not.contain('ssl obtain');
+    });
   });
 
   // An obtain that failed can have failed anywhere, including between writing
@@ -343,14 +411,14 @@ describe('renderCertificateGuidance', () => {
     });
 
     it('should not promise the node will start', () => {
-      const output = render({ obtainAttemptFailed: true, isNodeRunning: false });
+      const output = render({ obtainAttemptFailed: true, nodeState: NODE_STATE.STOPPED });
 
       expect(output).to.contain('may have changed');
     });
 
     it('should say nothing about a change when no attempt was made', () => {
       expect(render()).to.not.match(/may have changed/);
-      expect(render({ isNodeRunning: false })).to.contain('does not prevent it starting');
+      expect(render({ nodeState: NODE_STATE.STOPPED })).to.contain('does not prevent it starting');
     });
   });
 
@@ -360,20 +428,20 @@ describe('renderCertificateGuidance', () => {
   // command for a state it may not be in.
   describe('when the node state could not be determined', () => {
     it('should not say the node is stopped', () => {
-      const output = render({ isNodeRunning: null });
+      const output = render({ nodeState: null });
 
       expect(output).to.not.contain('Your node is stopped');
       expect(output).to.not.contain('dashmate start --config base');
     });
 
     it('should not claim a running node needs nothing further either', () => {
-      const output = render({ isNodeRunning: null });
+      const output = render({ nodeState: null });
 
       expect(output).to.not.contain('dashmate start --config base');
     });
 
     it('should still give the operator the fix', () => {
-      expect(render({ isNodeRunning: null })).to.contain('dashmate ssl obtain --config base');
+      expect(render({ nodeState: null })).to.contain('dashmate ssl obtain --config base');
     });
   });
 
@@ -471,7 +539,7 @@ describe('renderCertificateGuidance', () => {
   // to a command that fails while they are already dealing with a certificate.
   it('should not promise a stopped node will start when the files are unusable', () => {
     const output = render({
-      isNodeRunning: false,
+      nodeState: NODE_STATE.STOPPED,
       verdict: verdict({
         reasons: [{
           code: CERTIFICATE_REASONS.KEY_MISMATCH,
@@ -486,7 +554,7 @@ describe('renderCertificateGuidance', () => {
 
   it('should still offer to start a stopped node the files cannot stop', () => {
     const output = render({
-      isNodeRunning: false,
+      nodeState: NODE_STATE.STOPPED,
       verdict: verdict({
         reasons: [{ code: CERTIFICATE_REASONS.EXPIRED, message: 'expired' }],
       }),

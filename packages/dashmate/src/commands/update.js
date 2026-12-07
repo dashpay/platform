@@ -19,6 +19,8 @@ import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
 import CertificateUnresolvedError from '../ssl/errors/CertificateUnresolvedError.js';
+import readNodeState from '../ssl/readNodeState.js';
+import { renderGatewayStartCommand } from '../ssl/renderGatewayRestartCommand.js';
 import {
   CERTIFICATE_STATUS, describeStatus, gatewayCannotLoadCertificate,
 } from '../ssl/checkGatewayCertificateFactory.js';
@@ -674,6 +676,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
    * @param {DockerCompose} dockerCompose
    * @param {RenewalRecordRepository} renewalRecordRepository
    * @param {assertPlatformCanStart} assertPlatformCanStart
+   * @param {getConfigProfiles} getConfigProfiles
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -686,6 +689,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     dockerCompose,
     renewalRecordRepository,
     assertPlatformCanStart,
+    getConfigProfiles,
   ) {
     const interactive = isInteractiveSession({ flags });
     if (flags.upgrade || (!flags.apply && interactive)) {
@@ -712,13 +716,14 @@ export default class UpdateCommand extends ConfigBaseCommand {
       dockerCompose,
       renewalRecordRepository,
       assertPlatformCanStart,
+      getConfigProfiles,
       interactive,
     });
   }
 
   async updateNodeSoftware(config, {
     flags, docker, updateNode, checkGatewayCertificate, gatewayCertificateTask, dockerCompose,
-    renewalRecordRepository, assertPlatformCanStart, interactive,
+    renewalRecordRepository, assertPlatformCanStart, getConfigProfiles, interactive,
   }) {
     const { format, verbose: isVerbose } = flags;
     const apply = flags.apply || this.applyRequested;
@@ -755,6 +760,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       config,
       verdict,
       dockerCompose,
+      getConfigProfiles,
       renewalRecordRepository,
       pull: this.pullResult ?? null,
       obtainAttemptFailed,
@@ -908,6 +914,23 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
     if (context.certificateSuccess) {
       process.stderr.write(`${context.certificateSuccess}\n`);
+    }
+
+    // A certificate was installed for a gateway that was not running, so it
+    // never received the signal to load it. Beside a running Core neither
+    // `dashmate start` nor the new certificate brings it back. Not said before
+    // an apply, whose restart starts the gateway anyway, nor for a stopped
+    // node, which the documented upgrade starts afterwards.
+    if (context.isGatewayReloadSkipped && !apply) {
+      const gatewayStart = renderGatewayStartCommand(
+        config,
+        await readNodeState(config, { dockerCompose, getConfigProfiles }),
+      );
+
+      if (gatewayStart !== null) {
+        process.stderr.write('The new certificate was installed, but the gateway was stopped while'
+          + ` Core runs, so it is not serving it. Start it:\n    ${gatewayStart}\n\n`);
+      }
     }
 
     // A lost lock, a failed reload or a programming error is a real failure and

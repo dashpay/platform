@@ -1,4 +1,5 @@
 import renderConfigFlag from '../util/renderConfigFlag.js';
+import { NODE_STATE } from './readNodeState.js';
 
 /**
  * The command that restarts the gateway, so that it mounts its certificate
@@ -18,4 +19,29 @@ export default function renderGatewayRestartCommand(config) {
   return config.get('platform.quorumList.enabled')
     ? `dashmate restart ${flag}`
     : `dashmate restart ${flag} --platform`;
+}
+
+/**
+ * The command that starts a gateway that is stopped while Core runs, or null
+ * in any other state.
+ *
+ * `dashmate start` refuses while any service runs. With nothing of Platform
+ * running, `restart --platform` refuses too - its stop finds nothing to stop -
+ * so Platform is started alone; with other Platform services up, it is
+ * restarted the way any gateway is.
+ *
+ * @param {Config} config
+ * @param {string|null} nodeState - one of NODE_STATE
+ * @return {string|null}
+ */
+export function renderGatewayStartCommand(config, nodeState) {
+  if (nodeState === NODE_STATE.PLATFORM_STOPPED) {
+    return `dashmate start ${renderConfigFlag(config.getName())} --platform`;
+  }
+
+  if (nodeState === NODE_STATE.GATEWAY_STOPPED) {
+    return renderGatewayRestartCommand(config);
+  }
+
+  return null;
 }

@@ -17,6 +17,7 @@ import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory
 import obtainLetsEncryptCertificateTaskFactory from '../../../src/listr/tasks/ssl/letsencrypt/obtainLetsEncryptCertificateTaskFactory.js';
 import obtainZeroSSLCertificateTaskFactory from '../../../src/listr/tasks/ssl/zerossl/obtainZeroSSLCertificateTaskFactory.js';
 import getEnquirerMock from '../../../src/test/mock/getEnquirerMock.js';
+import { NODE_STATE } from '../../../src/ssl/readNodeState.js';
 
 describe('renewCertificate', () => {
   let homeDir;
@@ -93,7 +94,7 @@ describe('renewCertificate', () => {
         installed: null,
         expiresInDays: -111,
       },
-      isNodeRunning: true,
+      nodeState: NODE_STATE.RUNNING,
       pull: { ok: true, failed: 0, total: 7 },
       renewal: guidance,
     });

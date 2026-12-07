@@ -229,10 +229,15 @@ export default function gatewayCertificateTaskFactory(
    * changed listener structure take effect while the old process drains. A
    * container restart would achieve the same thing and cost an outage.
    *
+   * A gateway that is not running is no failure here, but it is recorded on
+   * the context: the certificate reaches the wire only when that gateway
+   * starts, and the command has to say how.
+   *
    * @param {Config} config
+   * @param {Object} ctx
    * @return {Promise<void>}
    */
-  async function reloadGateway(config) {
+  async function reloadGateway(config, ctx) {
     try {
       await dockerCompose.execCommand(config, 'gateway', 'kill -SIGHUP 1');
     } catch (e) {
@@ -246,6 +251,8 @@ export default function gatewayCertificateTaskFactory(
           + 'The node keeps serving the certificate it had until it is loaded:\n'
           + `    ${renderGatewayRestartCommand(config)}`);
       }
+
+      ctx.isGatewayReloadSkipped = true;
     }
   }
 
@@ -288,7 +295,7 @@ export default function gatewayCertificateTaskFactory(
 
       persistProvider(config);
 
-      await reloadGateway(config);
+      await reloadGateway(config, ctx);
 
       return checkGatewayCertificate(config);
     }
@@ -480,7 +487,7 @@ export default function gatewayCertificateTaskFactory(
 
         persistProvider(config);
 
-        await reloadGateway(config);
+        await reloadGateway(config, ctx);
 
         // Judged by what the node holds afterwards, like every other branch.
         // Persisting can fail, the reload can fail, and the installed pair can
@@ -531,7 +538,7 @@ export default function gatewayCertificateTaskFactory(
 
           persistProvider(config);
 
-          await reloadGateway(config);
+          await reloadGateway(config, ctx);
 
           const after = checkGatewayCertificate(config);
           ctx.certificate = after;
