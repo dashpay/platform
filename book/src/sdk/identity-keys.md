@@ -320,8 +320,10 @@ an expiry, and applies the order inside each of those two groups. So an identity
 eligible `ML_DSA_44` key and an eligible `ML_DSA_65` key, both without limits, signs with the
 `ML_DSA_44` one, and an `ML_DSA_65` key without limits is taken before an `ML_DSA_44` key with
 an expiry. Other selectors do not follow that order: a credit transfer sent without naming a
-key, for one, takes the first matching key by key id, whatever its type. A caller that needs a
-certain key names it.
+key, for one, takes the first matching key by key id, whatever its type. None of these
+selectors looks at a key type's emergency switch, so while a type is paused or off they keep
+choosing a key of that type where it comes first, and the node refuses the transition. A caller
+that needs a certain key, or has to avoid one, names the key.
 
 ### No new classical keys from protocol version 16
 
