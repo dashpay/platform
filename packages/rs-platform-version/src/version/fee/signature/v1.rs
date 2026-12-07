@@ -37,4 +37,10 @@ pub const FEE_SIGNATURE_VERSION1: FeeSignatureVersion = FeeSignatureVersion {
     // priced at, rounded up. Unread before protocol version 16, where no ML_DSA_65_ECDSA_P384
     // key exists.
     verify_signature_ml_dsa_65_ecdsa_p384: 500_000,
+    // Reading the 1,312 byte key and verifying takes about 0.58 times the processor time of an
+    // ML_DSA_65 check (63 against 109 microseconds on the machine that measured both, same
+    // message): the matrix a key expands into has 16 polynomials where that of ML-DSA-65 has
+    // 30. The fee is that share of the ML_DSA_65 entry, rounded up. Unread before protocol
+    // version 16, where no ML_DSA_44 key exists.
+    verify_signature_ml_dsa_44: 60_000,
 };

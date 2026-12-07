@@ -2903,6 +2903,9 @@ mod tests {
             EcdsaP384(SecurityLevel),
             /// The valid keys, except that the master key is an ML_DSA_65_ECDSA_P384 key
             MlDsa65EcdsaP384,
+            /// The valid keys, except that the master key and the critical key are ML_DSA_44
+            /// keys
+            MlDsa44,
         }
 
         /// How an identity create proves its asset lock.
@@ -2986,6 +2989,15 @@ mod tests {
                     None,
                     platform_version,
                 ),
+                Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
+                    0,
+                    &mut StdRng::seed_from_u64(58),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    KeyType::ML_DSA_44,
+                    None,
+                    platform_version,
+                ),
                 Keys::SlhDsaSha2128s | Keys::ThreeSlhDsaSha2128s => {
                     IdentityPublicKey::random_key_with_known_attributes(
                         0,
@@ -3030,6 +3042,15 @@ mod tests {
                     Purpose::AUTHENTICATION,
                     SecurityLevel::CRITICAL,
                     ML_DSA_65,
+                    None,
+                    platform_version,
+                ),
+                Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
+                    1,
+                    &mut StdRng::seed_from_u64(999),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::CRITICAL,
+                    KeyType::ML_DSA_44,
                     None,
                     platform_version,
                 ),
@@ -4092,6 +4113,102 @@ mod tests {
             assert_eq!(key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
             assert_eq!(key.security_level(), SecurityLevel::MASTER);
             assert_eq!(key.data().len(), 2001);
+        }
+
+        /// A new identity's master key and critical key may be ML_DSA_44 keys, each with its
+        /// 2,420 byte proof of possession: check_tx admits the create, and a block creates the
+        /// identity with the keys and charges at least one ML_DSA_44 check for each proof. The
+        /// key type is post-quantum, so the rule that refuses a new classical key lets it be
+        /// a master key.
+        #[tokio::test]
+        async fn should_create_an_identity_with_ml_dsa_44_master_and_critical_keys() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa44, platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            let [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] =
+                created.as_slice()
+            else {
+                panic!("expected the identity create to succeed: {created:?}");
+            };
+            assert!(
+                fee_result.processing_fee
+                    > 2 * platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_44,
+                "{fee_result:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for (id, security_level) in [(0, SecurityLevel::MASTER), (1, SecurityLevel::CRITICAL)] {
+                let key = identity
+                    .public_keys()
+                    .get(&id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), KeyType::ML_DSA_44);
+                assert_eq!(key.security_level(), security_level);
+                assert_eq!(key.data().len(), 1312);
+            }
+        }
+
+        /// The key type exists from protocol version 16: before it an identity create
+        /// registering an ML_DSA_44 key is not active. check_tx refuses it and a block refuses
+        /// it unpaid, as software that cannot decode the key type does: the asset lock is not
+        /// used and no identity is created.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_ml_dsa_44_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa44, platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+
+            let refused = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform, &registration, platform_version),
+                None
+            );
         }
 
         /// An identity create may register an ECDSA_P384 key at the MEDIUM security level,

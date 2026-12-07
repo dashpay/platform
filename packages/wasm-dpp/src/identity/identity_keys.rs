@@ -78,8 +78,8 @@ fn network_from_name(network: &str) -> Result<Network, JsValue> {
 /// from a wallet's 64 byte BIP39 seed: dpp's `derive_hardened_identity_private_key`, which
 /// decides which key types the Dash hardened tree derives and at which path
 /// (`m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'`). The result is the private
-/// key in the form dpp takes it: the 32 byte seed of an `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
-/// `ML_DSA_65_HASH256` key, the 64 byte seed of an `ML_KEM_768` or `ML_KEM_1024` key, or the 80
+/// key in the form dpp takes it: the 32 byte seed of an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
+/// `ML_DSA_65_HASH256` or `ML_DSA_44` key, the 64 byte seed of an `ML_KEM_768` or `ML_KEM_1024` key, or the 80
 /// bytes of an `ML_DSA_65_ECDSA_P384` key (the ML-DSA-65 seed, then the P-384 scalar).
 ///
 /// dpp derives those key types there and refuses the others: a secp256k1 identity key is
@@ -119,8 +119,8 @@ pub fn derive_hardened_identity_private_key_wasm(
 
 /// Returns the data an identity holds for the key of `keyType` whose private key is
 /// `privateKey` (dpp's `KeyType::public_key_data_from_private_key_slice`): the compressed
-/// public key of a secp256k1 key, the public key of an `ML_DSA_65` or `SLH_DSA_SHA2_128S` key,
-/// the hash of a hash key.
+/// public key of a secp256k1 key, the public key of an `ML_DSA_65`, `ML_DSA_44` or
+/// `SLH_DSA_SHA2_128S` key, the hash of a hash key.
 ///
 /// @param keyType - The identity key's type
 /// @param privateKey - The private key: 32 bytes, the 64 byte seed of an ML-KEM key, the 48 byte

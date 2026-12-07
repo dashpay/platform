@@ -118,7 +118,7 @@ struct GetAddressInfoView: View {
             .fontWeight(.bold)
 
           Text(
-            "Query the balance and nonce for a Platform address. Supports both bech32m (tdash1.../dash1...) and hex formats."
+            "Query the balance and nonce for a Platform address of any type (P2PKH, P2SH, P2PQKH, P2PQSH). Enter it as bech32m (tdash1.../dash1...) or as the hex of its storage bytes."
           )
           .font(.body)
           .foregroundColor(.secondary)
@@ -165,22 +165,22 @@ struct GetAddressInfoView: View {
                   .foregroundColor(.secondary)
               }
 
-              // Debug info for bech32m
-              if Bech32m.looksLikePlatformAddress(viewModel.addressInput) {
-                let debug = Bech32m.debugDecode(viewModel.addressInput)
-                if let hex = debug.hex, let count = debug.byteCount {
-                  Text("Decoded: \(count) bytes")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                  Text("Hex: \(hex)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                } else if let error = debug.error {
-                  Text("Error: \(error)")
-                    .font(.caption2)
-                    .foregroundColor(.red)
-                }
+              // The storage bytes Rust reads from a bech32m address
+              switch viewModel.bech32mDecoding {
+              case .success(let bytes)?:
+                Text("Storage form: \(bytes.count) bytes")
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                Text("Hex: \(bytes.toHexString())")
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                  .lineLimit(1)
+              case .failure(let error)?:
+                Text("Error: \(error.localizedDescription)")
+                  .font(.caption2)
+                  .foregroundColor(.red)
+              case nil:
+                EmptyView()
               }
             }
           }
@@ -232,11 +232,7 @@ struct GetAddressInfoView: View {
               .cornerRadius(8)
             } else if let info = viewModel.result {
               VStack(alignment: .leading, spacing: 8) {
-                let network: Network =
-                  viewModel.addressInput.lowercased().hasPrefix(Bech32m.platformHrpMainnet + "1")
-                  ? .mainnet
-                  : .testnet
-                let bech32mAddress = info.toBech32m(network: network) ?? info.addressHex
+                let bech32mAddress = info.toBech32m(network: viewModel.resultNetwork) ?? info.addressHex
 
                 ResultRow(label: "Address", value: bech32mAddress)
                 BalanceRow(label: "Balance", credits: info.balance)
@@ -285,7 +281,7 @@ struct GetAddressesInfosView: View {
             .fontWeight(.bold)
 
           Text(
-            "Query balance and nonce for multiple Platform addresses. Enter one address per line. Supports bech32m and hex formats (can be mixed)."
+            "Query balance and nonce for multiple Platform addresses of any type. Enter one address per line, as bech32m or as the hex of its storage bytes (formats and types can be mixed)."
           )
           .font(.body)
           .foregroundColor(.secondary)
@@ -369,11 +365,8 @@ struct GetAddressesInfosView: View {
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
             } else if let result = viewModel.result {
-              // Testnet HRP (tdash) contains the mainnet HRP (dash) as a
-              // substring, so check for the testnet prefix first.
-              let lowered = viewModel.addressesText.lowercased()
-              let isTestnet = lowered.contains(Bech32m.platformHrpTestnet + "1")
-              let network: Network = isTestnet ? .testnet : .mainnet
+              // The network of the SDK that ran the query, not the text typed
+              let network = viewModel.resultNetwork
 
               VStack(alignment: .leading, spacing: 12) {
                 HStack {

@@ -82,7 +82,9 @@ impl P2pqkhWitnessForm {
 /// `P2pqkh` address may use the key type: the signature schemes that are post-quantum, and the
 /// composite of one of them with ECDSA P-384, which holds while either half holds. `None` for
 /// every other key type. A key encapsulation key signs nothing, a classical key by itself is
-/// what the address type exists to replace, and a hash of a key is not a key.
+/// what the address type exists to replace, and a hash of a key is not a key. An `ML_DSA_44`
+/// key is a post-quantum signature key and is not taken either: the ML-DSA parameter set of
+/// addresses is ML-DSA-65.
 ///
 /// The one place that says which key types an address may use, a `P2pqkh` address by itself
 /// and a `P2pqsh` key set alike (`AddressKeySet` reads its sizes from here). The match is
@@ -107,7 +109,8 @@ pub(crate) const fn scheme_sizes(key_type: KeyType) -> Option<(usize, usize)> {
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::ML_DSA_65_HASH256
-        | KeyType::ECDSA_P384 => None,
+        | KeyType::ECDSA_P384
+        | KeyType::ML_DSA_44 => None,
     }
 }
 
@@ -152,7 +155,8 @@ pub(crate) fn validate_public_key_encoding(
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::ML_DSA_65_HASH256
-        | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+        | KeyType::ECDSA_P384
+        | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
     }
 }
 
@@ -294,7 +298,8 @@ impl AddressPublicKey {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => return Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_44 => return Err(key_type_not_allowed(key_type)),
         };
         Ok(Self {
             key_type,
@@ -388,7 +393,8 @@ impl AddressPublicKey {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(self.key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_44 => Err(key_type_not_allowed(self.key_type)),
         }
     }
 
@@ -430,7 +436,8 @@ impl AddressPublicKey {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
         }
     }
 
@@ -587,6 +594,38 @@ mod tests {
             AddressPublicKey::from_private_key(KeyType::ECDSA_P384, &[7; 48]),
             Err(ProtocolError::AddressWitnessError(_))
         ));
+    }
+
+    /// An ML_DSA_44 key is a post-quantum signature key, and an address does not take one: the
+    /// ML-DSA parameter set of addresses is ML-DSA-65. A well formed key, its private key and a
+    /// signature by it are refused as those of any key type an address does not take.
+    #[test]
+    fn should_not_take_an_ml_dsa_44_key() {
+        use crate::util::ml_dsa_44;
+
+        assert!(!AddressPublicKey::is_allowed_key_type(KeyType::ML_DSA_44));
+        assert_eq!(AddressPublicKey::signature_size(KeyType::ML_DSA_44), None);
+        assert!(matches!(
+            AddressPublicKey::new(
+                KeyType::ML_DSA_44,
+                ml_dsa_44::public_key_from_seed(&[7; 32])
+            ),
+            Err(ProtocolError::AddressWitnessError(message))
+                if message.contains("does not take a key of type ML_DSA_44")
+        ));
+        assert!(matches!(
+            AddressPublicKey::from_private_key(KeyType::ML_DSA_44, &[7; 32]),
+            Err(ProtocolError::AddressWitnessError(_))
+        ));
+        for form in [
+            P2pqkhWitnessForm::CarriesPublicKey,
+            P2pqkhWitnessForm::UsesStoredPublicKey,
+        ] {
+            assert!(matches!(
+                AddressPublicKey::sign_witness(KeyType::ML_DSA_44, &[7; 32], form, b"message"),
+                Err(ProtocolError::AddressWitnessError(_))
+            ));
+        }
     }
 
     /// The size of an encoded key of each key type an address may use is the size dpp gives

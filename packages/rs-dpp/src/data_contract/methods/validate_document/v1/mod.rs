@@ -44,6 +44,7 @@ impl DataContract {
             value,
             system,
             platform_version.system_limits.max_field_value_size,
+            Value::has_data_larger_than,
             platform_version,
             |json_value| {
                 let validator = document_type.json_schema_validator_ref().deref();
@@ -87,12 +88,19 @@ impl DataContract {
     /// Generation 2 runs them with its own schema check, and generation 3 with the size of
     /// the document type. Generations 1 and 2 pass `max_field_value_size` of the system
     /// limits, the number these checks read for themselves before the size was passed in.
+    ///
+    /// `first_value_larger_than` finds the first value over `max_field_value_size` and the
+    /// top-level property holding it. Generations 1 and 2 pass
+    /// [`Value::has_data_larger_than`], which these checks called themselves before it was
+    /// passed in, so none of their verdicts changes; generation 3 passes one that measures a
+    /// declared byte array as one value in either form it arrives in.
     #[inline(always)]
     pub(super) fn validate_document_properties_v1_checks(
         document_type: DocumentTypeRef,
         value: Value,
         system: &DocumentSystemValues,
         max_field_value_size: u32,
+        first_value_larger_than: impl FnOnce(&Value, u32) -> Option<(Option<&Value>, u32)>,
         platform_version: &PlatformVersion,
         schema_check: impl FnOnce(&JsonValue) -> Result<SimpleConsensusValidationResult, ProtocolError>,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
@@ -129,7 +137,7 @@ impl DataContract {
             ));
         }
 
-        if let Some((key, size)) = value.has_data_larger_than(max_field_value_size) {
+        if let Some((key, size)) = first_value_larger_than(&value, max_field_value_size) {
             let field = match key {
                 Some(Value::Text(field)) => field.clone(),
                 _ => "".to_string(),
