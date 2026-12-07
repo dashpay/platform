@@ -10,6 +10,7 @@ use crate::identity::identity_public_key::{
 use crate::identity::KeyType;
 use crate::util::ecdsa_p384;
 use crate::util::hash::ripemd160_sha256;
+use crate::util::ml_dsa_44;
 use crate::util::ml_dsa_65;
 use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::util::ml_kem;
@@ -162,6 +163,18 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
                 Ok(ripemd160_sha256(data.as_slice()))
             }
         }
+        // Found by the hash of the whole encoded key, as an ML_DSA_65 key is.
+        KeyType::ML_DSA_44 => {
+            if data.len() != ml_dsa_44::PUBLIC_KEY_SIZE {
+                Err(ProtocolError::ParsingError(format!(
+                    "the key length is invalid: {} Allowed sizes: {} bytes for ml-dsa-44 key",
+                    data.len(),
+                    ml_dsa_44::PUBLIC_KEY_SIZE
+                )))
+            } else {
+                Ok(ripemd160_sha256(data.as_slice()))
+            }
+        }
     }
 }
 
@@ -306,6 +319,9 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             "the private key of an {key_type} key is a {} byte seed and scalar, not 32 bytes: use validate_private_key_slice",
             ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE
         ))),
+        KeyType::ML_DSA_44 => {
+            Ok(ml_dsa_44::public_key_from_seed(private_key_bytes).as_slice() == data.as_slice())
+        }
     }
 }
 
@@ -537,6 +553,77 @@ mod tests {
             .expect("expected the seed to be checked"));
         assert!(!key
             .validate_private_key_bytes(&[8u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+    }
+
+    /// `RIPEMD160(SHA256(public key))` of the ML-DSA-44 key pair of the seed `07…07`, as OpenSSL
+    /// 4.1.0 gives it (`openssl genpkey -algorithm ML-DSA-44 -pkeyopt hexseed:0707…07`, the raw
+    /// public key through `openssl dgst -sha256 -binary` and `openssl dgst -ripemd160`).
+    const ML_DSA_44_KEY_HASH_OF_SEED_7: &str = "3dd8b413d09ce1fe164936191fe812a3c59added";
+
+    fn ml_dsa_44_key(data: Vec<u8>) -> IdentityPublicKeyV0 {
+        IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_44,
+            data: data.into(),
+            read_only: false,
+            disabled_at: None,
+        }
+    }
+
+    /// An ML_DSA_44 key is found by the hash of its whole 1,312 byte public key, as an
+    /// ML_DSA_65 key is by the hash of its own. The digest is pinned, not only recomputed, so a
+    /// change of what is hashed cannot pass unnoticed. It is not the hash the ML_DSA_65 key of
+    /// the same seed is found by: the two are different keys.
+    #[test]
+    fn should_hash_the_whole_ml_dsa_44_public_key() {
+        let data = ml_dsa_44::public_key_from_seed(&[7u8; 32]);
+        assert_eq!(data.len(), ml_dsa_44::PUBLIC_KEY_SIZE);
+        let hash = ml_dsa_44_key(data.clone())
+            .public_key_hash()
+            .expect("expected the hash of a 1,312 byte key");
+        assert_eq!(hash, ripemd160_sha256(data.as_slice()));
+        assert_eq!(hex::encode(hash), ML_DSA_44_KEY_HASH_OF_SEED_7);
+        assert_ne!(hex::encode(hash), ML_DSA_65_KEY_HASH_OF_SEED_7);
+    }
+
+    #[test]
+    fn should_not_hash_ml_dsa_44_key_data_that_is_not_1312_bytes() {
+        for size in [1, 20, 1311, 1313, 1952] {
+            match ml_dsa_44_key(vec![7u8; size]).public_key_hash() {
+                Err(ProtocolError::ParsingError(message)) => assert!(
+                    message.contains("1312 bytes for ml-dsa-44 key"),
+                    "{size} bytes: {message}"
+                ),
+                other => panic!("{size} bytes: expected a parsing error, got {other:?}"),
+            }
+        }
+    }
+
+    /// The private key of an ML_DSA_44 key is the seed its public key is expanded from, so
+    /// only that seed matches the key, given as 32 bytes or as a slice. The seed does not match
+    /// the ML_DSA_65 key it also expands into as a key of this type.
+    #[test]
+    fn should_match_an_ml_dsa_44_key_only_with_the_seed_it_is_expanded_from() {
+        let key = ml_dsa_44_key(ml_dsa_44::public_key_from_seed(&[7u8; 32]));
+        assert!(key
+            .validate_private_key_bytes(&[7u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+        assert!(!key
+            .validate_private_key_bytes(&[8u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+        assert!(key
+            .validate_private_key_slice(&[7u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+        assert!(matches!(
+            key.validate_private_key_slice(&[7u8; 33], Network::Testnet),
+            Err(ProtocolError::PrivateKeySizeError { got: 33 })
+        ));
+        assert!(!ml_dsa_44_key(ml_dsa_65::public_key_from_seed(&[7u8; 32]))
+            .validate_private_key_bytes(&[7u8; 32], Network::Testnet)
             .expect("expected the seed to be checked"));
     }
 

@@ -194,11 +194,14 @@ impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
 
     async fn process_branch_result(
         branch_result: &GroveBranchQueryResult,
-        queried_leaf_key: &[u8],
+        leaf_key: &[u8],
         context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
-        let target_keys = tracker.keys_for_leaf(queried_leaf_key);
+        // The targets registered under this leaf. `branch_result` may be the
+        // branch of an ancestor asked for in place of the leaf; either way it
+        // holds, traces deeper or proves absent each of them.
+        let target_keys = tracker.keys_for_leaf(leaf_key);
 
         for target_key in target_keys {
             // target_key is the raw GroveDB key bytes. Look up the

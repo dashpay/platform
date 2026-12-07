@@ -30,6 +30,8 @@ It displays information such as:
 - Masternode payment information
 - Platform status (if enabled)
 - Platform block height and peers
+- Emergency switches: which Platform features the evonodes have paused or turned off, and
+  until when (see [status platform](./platform.md#emergency-switches))
 
 The information displayed is useful for quickly checking if your node is operating correctly and for troubleshooting issues.
 

@@ -81,6 +81,15 @@ enum class KeyType(val ffiValue: Int) {
      * 3,405 bytes. The wallet cannot derive or sign with this type yet.
      */
     ML_DSA_65_ECDSA_P384(11),
+
+    /**
+     * Post-quantum ML-DSA-44 signing key (FIPS 204), the smaller parameter set
+     * beside [ML_DSA_65], from protocol version 16. Allowed wherever
+     * [ML_DSA_65] is. Its data is the 1,312-byte public key, its private key
+     * a 32-byte seed, and each of its signatures is 2,420 bytes. It signs from
+     * a stored private key, through Rust.
+     */
+    ML_DSA_44(12),
 }
 
 /**
