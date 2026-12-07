@@ -1350,6 +1350,30 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// would leave sibling wallets' in-memory watermarks to
     /// re-populate the deleted rows on the next sync.
     ///
+    /// Each wallet's store is reset first, whole or not at all
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
+    /// and that wallet's memory is cleared only when it was. So a wallet
+    /// opened again does not come back with what the reset dropped. The
+    /// SQLite store implements it.
+    ///
+    /// A store that keeps the default does nothing there. The FFI callbacks
+    /// carry no reset, so for a host that stores through them this resets
+    /// what Rust holds and nothing in the host's store: the host clears
+    /// its own platform address rows after this returns, as the example
+    /// apps do, and a process that ends between the two steps reloads
+    /// those rows at its next start. Carrying the reset to such a host is
+    /// a new persistence callback and a host change.
+    ///
+    /// # Errors
+    ///
+    /// [`PersisterStore`](crate::error::PlatformWalletError::PersisterStore)
+    /// when a wallet's store refused the reset, with the store's own error
+    /// kind. That wallet and the ones after it are not reset, in the store
+    /// or in memory; the ones before it are reset in both; and the call
+    /// can be made again. Writes that were pending in the refusing store
+    /// may have been committed or dropped on the way, by its rules for a
+    /// flush.
+    ///
     /// Quiesces the platform-address sync manager first so no in-flight
     /// pass can call `update_sync_state` and re-write the watermark (or
     /// re-seed balances) *after* the reset. Does NOT restart the loop —
@@ -1383,7 +1407,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
 
         for wallet in wallets {
-            wallet.platform().reset_sync_state().await;
+            wallet.platform().reset_sync_state().await?;
         }
         Ok(())
     }
