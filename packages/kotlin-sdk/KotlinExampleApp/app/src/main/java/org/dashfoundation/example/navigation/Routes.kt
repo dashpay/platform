@@ -507,6 +507,13 @@ import kotlinx.serialization.Serializable
 @Serializable data class DecisionProposalDetail(val proposalId: String)
 
 /**
+ * Where every emergency switch stands, read-only (protocol version 16)
+ * (← `EmergencySwitchesView.swift`). Reached from the Platform Queries list, beside
+ * [DecisionProposalsList].
+ */
+@Serializable object EmergencySwitchesList
+
+/**
  * Multiple choice proposal listings: a local identity's and the newest
  * (← `MultipleChoiceProposalsView.swift`). Reached from the Platform Queries list, beside
  * [DecisionProposalsList].

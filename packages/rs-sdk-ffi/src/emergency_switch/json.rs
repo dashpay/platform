@@ -18,13 +18,27 @@ pub(super) struct SwitchStatusJson {
     pause_tiers_fired: u8,
     /// Milliseconds since the Unix epoch.
     paused_until_ms: Option<u64>,
+    /// Whether the feature is paused at the time of the block that answered the read.
+    paused: bool,
     /// Milliseconds since the Unix epoch.
     off_since_ms: Option<u64>,
     off: bool,
 }
 
 impl SwitchStatusJson {
-    pub(super) fn new(switch: EmergencySwitch, status: &EmergencySwitchStatus) -> Self {
+    /// The JSON of `switch` standing at `status`, as of a block of time `block_time_ms`.
+    ///
+    /// # Parameters
+    /// - `switch`: the switch.
+    /// - `status`: where it stands, as the block that answered the read left it.
+    /// - `block_time_ms`: that block's time, milliseconds since the Unix epoch. `paused` is
+    ///   decided against it with [`EmergencySwitchStatus::is_paused_at`], the time check tx
+    ///   decides a pause against, never the caller's clock.
+    pub(super) fn new(
+        switch: EmergencySwitch,
+        status: &EmergencySwitchStatus,
+        block_time_ms: u64,
+    ) -> Self {
         SwitchStatusJson {
             emergency_switch: switch,
             id: switch.id(),
@@ -32,6 +46,7 @@ impl SwitchStatusJson {
             total_evonodes: status.total_evonodes(),
             pause_tiers_fired: status.pause_tiers_fired(),
             paused_until_ms: status.paused_until_ms(),
+            paused: status.is_paused_at(block_time_ms),
             off_since_ms: status.off_since_ms(),
             off: status.is_off(),
         }
@@ -69,11 +84,23 @@ mod tests {
     use dash_sdk::dpp::version::PlatformVersion;
     use serde_json::json;
 
+    /// The time of the block a status was advanced in, in the tests below.
+    const BLOCK_TIME_MS: u64 = 1_800_000_000_000;
+
+    /// The status of a switch a quarter of the evonodes flipped in a block of time
+    /// [`BLOCK_TIME_MS`]: its first pause runs.
+    fn paused_status() -> EmergencySwitchStatus {
+        EmergencySwitchStatus::default()
+            .advance(1, 4, BLOCK_TIME_MS, PlatformVersion::latest())
+            .expect("advances")
+    }
+
     #[test]
     fn should_write_a_default_status_with_null_times() {
         let json = serde_json::to_value(SwitchStatusJson::new(
             EmergencySwitch::KeyTypeBls12381,
             &EmergencySwitchStatus::default(),
+            BLOCK_TIME_MS,
         ))
         .expect("serializes");
         assert_eq!(
@@ -85,6 +112,7 @@ mod tests {
                 "totalEvonodes": 0,
                 "pauseTiersFired": 0,
                 "pausedUntilMs": null,
+                "paused": false,
                 "offSinceMs": null,
                 "off": false,
             })
@@ -93,12 +121,11 @@ mod tests {
 
     #[test]
     fn should_write_a_status_from_the_status_accessors() {
-        let status = EmergencySwitchStatus::default()
-            .advance(1, 4, 1_800_000_000_000, PlatformVersion::latest())
-            .expect("advances");
+        let status = paused_status();
         let json = serde_json::to_value(SwitchStatusJson::new(
             EmergencySwitch::StopTransfersToCore,
             &status,
+            BLOCK_TIME_MS,
         ))
         .expect("serializes");
         assert_eq!(json["emergencySwitch"], "stopTransfersToCore");
@@ -114,7 +141,30 @@ mod tests {
             json["offSinceMs"],
             serde_json::to_value(status.off_since_ms()).expect("serializes")
         );
+        assert_eq!(json["paused"], status.is_paused_at(BLOCK_TIME_MS));
         assert_eq!(json["off"], status.is_off());
+    }
+
+    #[test]
+    fn should_write_paused_before_the_pause_ends_and_not_from_its_end() {
+        let status = paused_status();
+        let paused_until_ms = status
+            .paused_until_ms()
+            .expect("a quarter of the evonodes pauses the switch");
+        let paused_at = |block_time_ms: u64| {
+            serde_json::to_value(SwitchStatusJson::new(
+                EmergencySwitch::StopTransfersToCore,
+                &status,
+                block_time_ms,
+            ))
+            .expect("serializes")["paused"]
+                .clone()
+        };
+        assert_eq!(paused_at(BLOCK_TIME_MS), true);
+        assert_eq!(paused_at(paused_until_ms - 1), true);
+        // The feature resumes in the first block at or past the pause's end.
+        assert_eq!(paused_at(paused_until_ms), false);
+        assert_eq!(paused_at(paused_until_ms + 1), false);
     }
 
     #[test]

@@ -10,8 +10,9 @@ import Foundation
 // protocol version decodes without a Swift change.
 
 /// Where one emergency switch stands
-/// (`dash_sdk_emergency_switches_get`). A switch nobody has voted on has the
-/// default status: nothing flipped, not paused, not off.
+/// (`dash_sdk_emergency_switches_get`), as of the block that answered the
+/// read. A switch nobody has voted on has the default status: nothing
+/// flipped, not paused, not off.
 public struct EmergencySwitchStatus: Decodable, Sendable, Equatable, Identifiable {
     /// The switch's camelCase name, the name the vote and the flips read
     /// take.
@@ -26,8 +27,13 @@ public struct EmergencySwitchStatus: Decodable, Sendable, Equatable, Identifiabl
     /// How many pause tiers have fired.
     public let pauseTiersFired: UInt8
     /// The end of the last pause, milliseconds since the Unix epoch; `nil`
-    /// when the switch was never paused.
+    /// when the switch was never paused. It stays set after the pause ended:
+    /// read ``paused`` for whether the feature is paused.
     public let pausedUntilMs: UInt64?
+    /// Whether the feature is paused at the time of the block that answered;
+    /// decided in Rust, never against the device clock. Independent of
+    /// ``off``.
+    public let paused: Bool
     /// When the switch turned off, milliseconds since the Unix epoch; `nil`
     /// while it is not off.
     public let offSinceMs: UInt64?

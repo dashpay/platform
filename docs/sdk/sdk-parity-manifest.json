@@ -6425,15 +6425,15 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. The wrappers and their decoding tests were written with this capability and have not been built or run yet: no xcodebuild or swift test run stands behind them. SwiftExampleApp has no screen for the switches. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one, including whether each switch is paused, which Rust decides for the block that answered, and name a switch by the camelCase name Rust gives it. The decoding tests pass; no test reads the switches from a network or casts a vote. SwiftExampleApp's Emergency Switches screen (EmergencySwitchesView.swift, from Platform Queries, Voting & Contested Resources) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers fired and when the last pause ended; its wording is unit-tested (EmergencySwitchPresentationTests, TEST_PLAN VOTE-13) and it has not been run against a network at protocol version 16. The app neither lists a switch's flips nor casts a vote. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Sdk.emergencySwitches (EmergencySwitches.kt) wraps the reads and the vote through rs-unified-sdk-jni's EmergencySwitchesNative, one JNI export per FFI function, and decodes the FFI's JSON one to one. The SDK compiles with them and their JVM decoding tests pass, but the native library was not rebuilt with the new exports and no device test checks the symbols or casts a vote, so the JNI path itself is unexercised. KotlinExampleApp has no screen for the switches. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+          "reason": "Sdk.emergencySwitches (EmergencySwitches.kt) wraps the reads and the vote through rs-unified-sdk-jni's EmergencySwitchesNative, one JNI export per FFI function, and decodes the FFI's JSON one to one, including whether each switch is paused, which Rust decides for the block that answered. The SDK compiles with them and their JVM decoding tests pass, but the native library was not rebuilt with the new exports and no device test checks the symbols or casts a vote, so the JNI path itself is unexercised. KotlinExampleApp's Emergency Switches screen (EmergencySwitchesScreen.kt, the port of EmergencySwitchesView.swift, from the Platform Queries list) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers fired and when the last pause ended; its load states and wording are JVM-tested (EmergencySwitchesViewModelTest, TEST_PLAN VOTE-23) and it has not been run on a device. The app neither lists a switch's flips nor casts a vote. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
         }
       },
       "verification": [
@@ -6494,6 +6494,37 @@
           "covers_restart": false
         },
         {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/emergency_switch/json.rs",
+          "id": "should_write_paused_before_the_pause_ends_and_not_from_its_end",
+          "command": "cargo test -p rs-sdk-ffi --lib emergency_switch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/EmergencySwitchDecodingTests.swift",
+          "id": "testShouldDecodeAnEndedPauseAsNotPausedFromRustsAnswer",
+          "command": "swift test --package-path packages/swift-sdk --filter EmergencySwitchDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/EmergencySwitchPresentationTests.swift",
+          "id": "testShouldShowAnEndedPauseFromRustsAnswerNotTheDeviceClock",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/EmergencySwitchPresentationTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "VOTE-13",
+          "covers_restart": false
+        },
+        {
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/voting/EmergencySwitchModelsTest.kt",
@@ -6507,6 +6538,14 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/voting/EmergencySwitchModelsTest.kt",
           "id": "shouldDecodeAFlipAndItsWireOrderBytes",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EmergencySwitchModelsTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/voting/EmergencySwitchesViewModelTest.kt",
+          "id": "shouldWordThePauseByRustsAnswerNotByTheClock",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*EmergencySwitchesViewModelTest'",
           "covers_restart": false
         }
       ]

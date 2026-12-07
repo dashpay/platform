@@ -29,14 +29,18 @@ use std::ffi::c_char;
 /// ```json
 /// [{"emergencySwitch": "stopTransfersToCore", "id": 0,
 ///   "flippedEvonodes": 120, "totalEvonodes": 450, "pauseTiersFired": 1,
-///   "pausedUntilMs": 1800000000000, "offSinceMs": null, "off": false}]
+///   "pausedUntilMs": 1800000000000, "paused": true, "offSinceMs": null, "off": false}]
 /// ```
 ///
 /// `emergencySwitch` is the switch's camelCase name, the name the other emergency switch
 /// functions take. `flippedEvonodes` and `totalEvonodes` are the counts the status was last
 /// advanced with. `pausedUntilMs` and `offSinceMs` are milliseconds since the Unix epoch, null
-/// when the switch was never paused or is not off. Free the string with
-/// `dash_sdk_string_free`.
+/// when the switch was never paused or is not off; `pausedUntilMs` stays set after its pause
+/// has ended. `paused` is whether the feature is paused at the time of the block that answered
+/// (that block's time is before `pausedUntilMs`), the time check tx decides a pause against;
+/// it is decided here so no caller compares `pausedUntilMs` with its own clock. It does not
+/// depend on `off`: a switch that went off in the block a pause fired is both. Free the string
+/// with `dash_sdk_string_free`.
 ///
 /// # Safety
 /// - `sdk_handle` must be a valid pointer to an initialized `SDKHandle`.
@@ -53,16 +57,20 @@ unsafe fn switches_get_inner(
     let wrapper = sdk_wrapper(sdk_handle)?;
     let existing =
         EmergencySwitch::existing(wrapper.sdk.version()).map_err(dash_sdk::Error::from)?;
-    let statuses = wrapper
-        .runtime
-        .block_on(EmergencySwitchStatuses::fetch(
-            &wrapper.sdk,
-            EmergencySwitchStatusesQuery,
-        ))?
-        .unwrap_or_default();
+    let (statuses, metadata) =
+        wrapper
+            .runtime
+            .block_on(EmergencySwitchStatuses::fetch_with_metadata(
+                &wrapper.sdk,
+                EmergencySwitchStatusesQuery,
+                None,
+            ))?;
+    let statuses = statuses.unwrap_or_default();
+    // Whether a switch is paused is decided against the time of the block that answered, the
+    // block whose statuses these are.
     Ok(existing
         .iter()
-        .map(|switch| SwitchStatusJson::new(*switch, &statuses.status(*switch)))
+        .map(|switch| SwitchStatusJson::new(*switch, &statuses.status(*switch), metadata.time_ms))
         .collect())
 }
 

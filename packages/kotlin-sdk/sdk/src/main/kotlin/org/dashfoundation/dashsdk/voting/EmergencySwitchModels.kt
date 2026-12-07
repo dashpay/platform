@@ -32,6 +32,11 @@ data class EmergencySwitchStatus(
     val offSinceMs: Long?,
     /** Whether the switch is off for good. */
     val off: Boolean,
+    /**
+     * Whether the feature is paused at the time of the block that answered the read, as Rust
+     * decides it against that block's time; never compare [pausedUntilMs] with the device clock.
+     */
+    val paused: Boolean,
 ) {
     internal companion object {
         /** Decode the JSON array `dash_sdk_emergency_switches_get` writes. */
@@ -47,6 +52,7 @@ data class EmergencySwitchStatus(
                         pausedUntilMs = obj.optionalLong("pausedUntilMs"),
                         offSinceMs = obj.optionalLong("offSinceMs"),
                         off = obj.boolean("off"),
+                        paused = obj.boolean("paused"),
                     )
                 }
             }
