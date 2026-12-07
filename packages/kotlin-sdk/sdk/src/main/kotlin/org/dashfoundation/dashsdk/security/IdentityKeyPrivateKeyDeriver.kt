@@ -46,19 +46,21 @@ import kotlin.coroutines.cancellation.CancellationException
  * ([WalletStorage.checkStoredPrivateKey], checked with
  * [SignerNative.identityPrivateKeyMatch], which signs nothing): a valid
  * imported key the recovery phrase cannot recreate is kept that way. An
- * entry Rust refuses is kept, marked rejected for the key's type so no
- * usability probe asking for that type reports it usable, and the key is
- * reported as needing a repair ([IdentityKeyStoredEntryRefusedException]).
- * One Rust cannot check, or one that cannot be read now (the device is
- * locked, a user authentication is needed), is left unresolved: the key
- * keeps whatever state it had, neither newly usable nor newly needing a
- * repair ([IdentityKeyStoredEntryUnresolvedException]), and the next update
- * or sign that reads the entry decides. The deriver records nothing about
- * the identity key itself: what the outcome means for the key's repair
- * record is the persistence handler's, on the key's own row. With no entry
- * stored, Rust deriving
- * another key throws [IdentityKeyDerivationMismatchException], and any other
- * derive failure, or a failed write of the verified key, propagates.
+ * entry Rust refuses is kept, marked rejected for the key's type so the
+ * signer's capability probe asking for that type does not report it usable,
+ * and the key is reported refused ([IdentityKeyStoredEntryRefusedException]),
+ * whether the derive gave no key or writing the derived key failed. One Rust
+ * cannot check, or one that cannot be read now (the device is locked, a user
+ * authentication is needed), is left unresolved: the key keeps whatever
+ * state it had, neither newly usable nor newly needing a repair
+ * ([IdentityKeyStoredEntryUnresolvedException]), and the next update or sign
+ * that reads the entry decides. The deriver records nothing about the
+ * identity key itself: what the outcome means for the key's repair record
+ * (its refusal record included, which the restart reconstruction reads
+ * instead of the rejected marker) is the persistence handler's, on the key's
+ * own row. With no entry stored, Rust deriving another key throws
+ * [IdentityKeyDerivationMismatchException], and any other derive failure, or
+ * a failed write of the verified key, propagates.
  *
  * The store is a public-key encrypt and never prompts. The mnemonic read the
  * derive needs is a decrypt under the master alias, which carries no
@@ -113,14 +115,16 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
      * entry, and [IdentityKeyStoredEntryUnresolvedException] if Rust cannot
      * check it or it cannot be read now. When writing the derived key fails,
      * the stored entry is checked the same way: kept when Rust matches it,
+     * [IdentityKeyStoredEntryRefusedException] when Rust refuses it,
      * [IdentityKeyStoredEntryUnresolvedException] when it cannot be checked
      * or read, and the write's failure otherwise. The persistence callback
      * records a watch-only key with a pending repair entry naming the reason
      * for any of these but [IdentityKeyStoredEntryUnresolvedException], on
-     * which it keeps the key's previous state (its row's identifier, and any
-     * pending entry or none), and whose
+     * which it keeps the key's previous state (its row's identifier and
+     * refusal record, and any pending entry or none), and whose
      * [IdentityKeyStoredEntryUnresolvedException.leftUnchecked] it records on
-     * the key's own row.
+     * the key's own row. On [IdentityKeyStoredEntryRefusedException] it also
+     * records the refusal on the key's own row.
      */
     override fun deriveAndStore(
         walletId: ByteArray,
@@ -202,12 +206,15 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
      * entry already stored for the key is still usable when Rust matches its
      * private key to the key's type and data, as on [adoptStoredEntry]'s
      * path, and is then reported as it was (not newly created, so a
-     * rolled-back round never deletes it). An entry Rust cannot check, or
-     * one that cannot be read now, leaves the key unresolved
+     * rolled-back round never deletes it). An entry Rust refuses is
+     * [IdentityKeyStoredEntryRefusedException], with [writeFailure] as its
+     * cause, as on [adoptStoredEntry]'s path, so the persist path records the
+     * refusal on the key's own row. An entry Rust cannot check, or one that
+     * cannot be read now, leaves the key unresolved
      * ([IdentityKeyStoredEntryUnresolvedException], with [writeFailure] as
-     * its cause), as on [adoptStoredEntry]'s path. Anything else (no entry,
-     * an entry Rust refuses, a check that fails) throws [writeFailure], the
-     * reason nothing usable is stored.
+     * its cause), as on [adoptStoredEntry]'s path. Anything else (no entry, a
+     * check that fails) throws [writeFailure], the reason nothing usable is
+     * stored.
      */
     private fun keepStoredEntryAfterWriteFailure(
         walletId: ByteArray,
@@ -242,9 +249,14 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                     writeFailure,
                     leftUnchecked = isLeftUnchecked(check),
                 )
-            WalletStorage.StoredPrivateKeyCheck.ABSENT,
-            WalletStorage.StoredPrivateKeyCheck.REFUSED,
-            -> throw writeFailure
+            WalletStorage.StoredPrivateKeyCheck.REFUSED ->
+                throw IdentityKeyStoredEntryRefusedException(
+                    "writing the key type $keyType key $pubkeyHex failed " +
+                        "(${writeFailure.message}), and Rust refuses the private key stored for " +
+                        "it as not this key's; the stored entry is kept, marked rejected",
+                    writeFailure,
+                )
+            WalletStorage.StoredPrivateKeyCheck.ABSENT -> throw writeFailure
         }
     }
 
@@ -527,11 +539,14 @@ class IdentityKeyDerivationMismatchException(
  * by Rust: its private key is not the private key of the key's type and data
  * (the entry is then marked rejected for that type, see
  * [WalletStorage.StoredPrivateKeyCheck.REFUSED]), while the derive gave no
- * key (Rust derives another key at its slot, or the derive failed). The entry
+ * key (Rust derives another key at its slot, or the derive failed) or writing
+ * the derived key failed (then the write's failure is the [cause]). The entry
  * is neither reported usable nor replaced nor deleted; the persistence
  * callback records the key with a pending repair entry naming this, as for
- * any failed derive, and the marker keeps it needing a repair after a
- * restart.
+ * any failed derive, and records the refusal on the key's own row
+ * ([org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity.privateKeyRefused]),
+ * which keeps it needing a repair after a restart even once the shared entry
+ * is rewritten for another key with the same data.
  */
 internal class IdentityKeyStoredEntryRefusedException(
     message: String,

@@ -241,15 +241,18 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * that sync fetches every contact profile again instead of treating a row
  * that never stored addresses as fresh for up to an hour.
  *
- * Version 22 (per-key repair record): adds
- * `public_keys.privateKeyLeftUnchecked`, the durable part of one identity
- * key's repair record: the persist path left the key as it was because its
- * stored private key could not be checked, so the restart reconstruction asks
- * for no repair of it. It rides the key's own row (wallet via its identity,
- * identity id, key id and key type), so it commits and rolls back with the
- * round that writes the row, dies with the row's identity or wallet, and is
- * never shared with another identity key that holds the same data. 0 for
- * every pre-existing row: no such record, as before the column existed.
+ * Version 22 (per-key repair record): adds two columns to `public_keys`, the
+ * durable part of one identity key's repair record:
+ * `privateKeyLeftUnchecked` (the persist path left the key as it was because
+ * its stored private key could not be checked, so the restart reconstruction
+ * asks for no repair of it) and `privateKeyRefused` (Rust answered the stored
+ * private key is not this key's, at persist time or when signing, so the
+ * restart reconstruction asks for a repair of it, whatever is stored for its
+ * data since). Both ride the key's own row (wallet via its identity, identity
+ * id, key id and key type), so they die with the row's identity or wallet and
+ * are never shared with another identity key that holds the same data. Both
+ * are 0 for every pre-existing row: no such record, as before the columns
+ * existed.
  */
 @Database(
     version = 22,
@@ -894,13 +897,18 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
-         * v21 -> v22: the `public_keys.privateKeyLeftUnchecked` column, see the
-         * version-22 class doc above. 0 for every pre-existing row.
+         * v21 -> v22: the `public_keys.privateKeyLeftUnchecked` and
+         * `public_keys.privateKeyRefused` columns, see the version-22 class
+         * doc above. 0 for every pre-existing row.
          */
         val MIGRATION_21_22: Migration = object : Migration(21, 22) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "ALTER TABLE `public_keys` ADD COLUMN `privateKeyLeftUnchecked` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `public_keys` ADD COLUMN `privateKeyRefused` " +
                         "INTEGER NOT NULL DEFAULT 0",
                 )
             }

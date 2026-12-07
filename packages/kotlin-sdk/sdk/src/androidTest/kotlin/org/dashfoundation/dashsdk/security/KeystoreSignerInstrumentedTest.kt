@@ -210,6 +210,82 @@ class KeystoreSignerInstrumentedTest {
     }
 
     /**
+     * A refusal of the entry stored under the requested bytes, which
+     * WalletStorage keeps, is handed to the refusal callback with the
+     * storage key and the requested key type: here key one's entry holds the
+     * secp256k1 private key 2, which is not key one's. The request still
+     * completes as key unavailable when the callback fails. A refusal through
+     * a stale [KeystoreSigner.registerAlias] mapping is not kept and is not
+     * handed over.
+     */
+    @Test
+    fun aKeptRefusalOfTheRequestedKeysOwnEntryIsHandedToTheRefusalCallback() = runBlocking {
+        val deviceBound = deviceBoundStorage()
+        fun hex(value: String) = ByteArray(value.length / 2) { index ->
+            value.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+        // The secp256k1 private keys 1 and 2, and their public keys
+        // (compressed).
+        val privateKeyOne = ByteArray(32).also { it[31] = 1 }
+        val privateKeyTwo = ByteArray(32).also { it[31] = 2 }
+        val keyOneHex = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        val keyTwoHex = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+        val keyOne = hex(keyOneHex)
+        val keyTwo = hex(keyTwoHex)
+        val ecdsaSecp256k1 = 0
+        val payload = ByteArray(40) { 3 }
+        // The shared DataStore outlives a run.
+        deviceBound.deletePrivateKeys(listOf(keyOneHex, keyTwoHex))
+        deviceBound.storePrivateKey(keyOneHex, privateKeyTwo)
+
+        val handedOver = mutableListOf<Pair<String, Int>>()
+        var failCallback = false
+        fun signer() = KeystoreSigner(
+            storage = deviceBound,
+            network = Network.TESTNET,
+            biometricGate = null,
+            platformAddressDao = database.platformAddressDao(),
+            onSigningKeyInvalidated = null,
+            onSigningKeyRefused = { pubkeyHex, keyType ->
+                handedOver += pubkeyHex to keyType
+                if (failCallback) throw IllegalStateException("bookkeeping failed")
+            },
+        )
+        signer().use { direct ->
+            val refused = direct.signWithStoredKeyForTesting(keyOne, ecdsaSecp256k1, payload)
+            assertNull(refused.signature)
+            assertEquals(SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE, refused.code)
+            assertTrue(deviceBound.isPrivateKeyRejected(keyOneHex, ecdsaSecp256k1))
+            assertEquals(listOf(keyOneHex to ecdsaSecp256k1), handedOver)
+
+            failCallback = true
+            val again = direct.signWithStoredKeyForTesting(keyOne, ecdsaSecp256k1, payload)
+            assertEquals(
+                "a failing callback does not eat the completion",
+                SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
+                again.code,
+            )
+            assertEquals(2, handedOver.size)
+        }
+
+        // Key one's entry now holds its own private key; a request for key
+        // two through a stale alias reads it and is refused, but the refusal
+        // is not kept and not handed over.
+        failCallback = false
+        handedOver.clear()
+        deviceBound.storePrivateKey(keyOneHex, privateKeyOne)
+        signer().use { aliased ->
+            aliased.registerAlias(keyTwoHex, keyOneHex)
+            val refused = aliased.signWithStoredKeyForTesting(keyTwo, ecdsaSecp256k1, payload)
+            assertEquals(SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE, refused.code)
+            assertTrue("nothing is handed over through an alias", handedOver.isEmpty())
+        }
+        deviceBound.deletePrivateKey(keyOneHex)
+        privateKeyOne.fill(0)
+        privateKeyTwo.fill(0)
+    }
+
+    /**
      * A post-quantum key whose seed is stored signs through the ordinary
      * signer path: an ML-DSA-65 Hash256 key (type 9), whose data is the
      * SHA-256 of the 1,952-byte ML-DSA-65 public key of the seed, signs with

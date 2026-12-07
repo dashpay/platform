@@ -971,12 +971,13 @@ class DashDatabaseMigrationTest {
 
     /**
      * v21 -> v22 (per-key repair record): `public_keys` gains
-     * `privateKeyLeftUnchecked`, NOT NULL with default 0. A key stored before
-     * the migration keeps every column and carries no record (0), as before
-     * the column existed; a row written after it stores its own record.
+     * `privateKeyLeftUnchecked` and `privateKeyRefused`, both NOT NULL with
+     * default 0. A key stored before the migration keeps every column and
+     * carries no record (0), as before the columns existed; a row written
+     * after it stores its own record.
      */
     @Test
-    fun migrate21To22AddsThePerKeyLeftUncheckedRecord() {
+    fun migrate21To22AddsThePerKeyRepairRecord() {
         helper.createDatabase(dbName, 21).apply {
             execSQL(
                 "INSERT INTO identities (identityId, networkRaw, balance, revision, identityIndex, " +
@@ -995,24 +996,37 @@ class DashDatabaseMigrationTest {
         val db = helper.runMigrationsAndValidate(dbName, 22, true, DashDatabase.MIGRATION_21_22)
 
         db.query(
-            "SELECT privateKeyLeftUnchecked, keyType, derivationIdentityIndex FROM public_keys " +
-                "WHERE keyId = 0",
+            "SELECT privateKeyLeftUnchecked, keyType, derivationIdentityIndex, privateKeyRefused " +
+                "FROM public_keys WHERE keyId = 0",
         ).use { c ->
             assertTrue(c.moveToFirst())
             assertEquals("no record for a pre-existing key", 0, c.getInt(0))
             assertEquals("2", c.getString(1))
             assertEquals(3, c.getInt(2))
+            assertEquals("no refusal for a pre-existing key", 0, c.getInt(3))
         }
         db.execSQL(
             "INSERT INTO public_keys (keyId, purpose, securityLevel, keyType, readOnly, " +
                 "publicKeyData, privateKeyLeftUnchecked, identityId, createdAt, identityIdData) " +
                 "VALUES (1, '0', '0', '4', 0, x'02AB', 1, 'id-base58', 0, x'0A')",
         )
-        db.query("SELECT keyId, privateKeyLeftUnchecked FROM public_keys ORDER BY keyId").use { c ->
+        db.execSQL(
+            "INSERT INTO public_keys (keyId, purpose, securityLevel, keyType, readOnly, " +
+                "publicKeyData, privateKeyRefused, identityId, createdAt, identityIdData) " +
+                "VALUES (2, '0', '0', '2', 0, x'02AB', 1, 'id-base58', 0, x'0A')",
+        )
+        db.query(
+            "SELECT keyId, privateKeyLeftUnchecked, privateKeyRefused FROM public_keys ORDER BY keyId",
+        ).use { c ->
             assertTrue(c.moveToFirst())
             assertEquals(0, c.getInt(1))
+            assertEquals(0, c.getInt(2))
             assertTrue(c.moveToNext())
             assertEquals("each row holds its own record", 1, c.getInt(1))
+            assertEquals(0, c.getInt(2))
+            assertTrue(c.moveToNext())
+            assertEquals(0, c.getInt(1))
+            assertEquals("each row holds its own refusal", 1, c.getInt(2))
         }
         db.close()
     }

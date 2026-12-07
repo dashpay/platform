@@ -47,6 +47,7 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntit
 import org.dashfoundation.dashsdk.persistence.entities.DashpayProfileEntity
 import org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryRefusedException
 import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
@@ -468,7 +469,8 @@ class PlatformWalletPersistenceHandler(
      * its key type. The key of [pendingIdentityKeys], of every repair change a
      * round stages, and of the restart reconstruction, which builds one record
      * per `public_keys` row; the durable part of the record rides that row
-     * ([PublicKeyEntity.privateKeyLeftUnchecked]).
+     * ([PublicKeyEntity.privateKeyLeftUnchecked],
+     * [PublicKeyEntity.privateKeyRefused]).
      *
      * Not the public key data: keys of different types can hold the same data
      * (an `ECDSA_HASH160` key and an `EDDSA_25519_HASH160` key with the same
@@ -3519,6 +3521,11 @@ class PlatformWalletPersistenceHandler(
         // (PublicKeyEntity.privateKeyLeftUnchecked): a value to write, or
         // null to keep what the row has.
         var leftUncheckedRecord: Boolean? = null
+        // The same for the key's own refusal record
+        // (PublicKeyEntity.privateKeyRefused): true when Rust refused the
+        // stored copy as this key's, false when Rust verified a private key
+        // for this key, null to keep what the row has.
+        var refusedRecord: Boolean? = null
         val deriveResult: DerivedKeyStoreResult? =
             if (derivationIndicesIsSome && deriver != null && walletStillPersisted) {
                 val outcome = runCatching {
@@ -3541,15 +3548,22 @@ class PlatformWalletPersistenceHandler(
                     // its repair signal (finding de3cf44a71fc).
                     stagePendingKeyDelta(roundKey, PendingKeyDelta.Clear(keyRef))
                     leftUncheckedRecord = false
+                    // Rust verified a private key for THIS key (its checked
+                    // derive stored it, or it matched the stored copy): an
+                    // earlier refusal of this key's copy no longer stands.
+                    // Written on this key's row only; another key sharing the
+                    // data keeps its own record.
+                    refusedRecord = false
                 } else if (unresolved != null) {
                     // The private key stored for the key could not be read
                     // now (the device is locked, a user authentication is
                     // needed) or Rust cannot check it: no verdict on the key.
                     // Keep its previous state: no pending entry is added and
                     // none is removed (a key already asking for a repair keeps
-                    // asking), and the row below keeps the identifier it had,
-                    // so nothing newly reports the key usable either. The
-                    // next update or sign that reads the copy decides.
+                    // asking), and the row below keeps the identifier and the
+                    // refusal record it had (refusedRecord stays null), so
+                    // nothing newly reports the key usable either. The next
+                    // update or sign that reads the copy decides.
                     //
                     // So that a restart keeps that state too, the key's own
                     // record says whether it was left unchecked: never for a
@@ -3607,12 +3621,22 @@ class PlatformWalletPersistenceHandler(
                         ),
                     )
                     leftUncheckedRecord = false
+                    // Rust refused the stored copy as this key's private key
+                    // (IdentityKeyStoredEntryRefusedException): this key's
+                    // own record keeps it asking for a repair after a
+                    // restart, whatever is stored for its data since. Any
+                    // other failure is no verdict on the stored copy and
+                    // keeps the record as it was.
+                    if (outcome.exceptionOrNull() is IdentityKeyStoredEntryRefusedException) {
+                        refusedRecord = true
+                    }
                 }
                 id
             } else {
                 null
             }
         val leftUncheckedUpdate = leftUncheckedRecord
+        val refusedUpdate = refusedRecord
         val derivedKeychainId = deriveResult?.identifier
         // While a round is open the row carrying this identifier is only
         // BUFFERED — record a NEWLY-CREATED alias so a rolled-back round
@@ -3629,6 +3653,11 @@ class PlatformWalletPersistenceHandler(
             val sameKey = existing != null &&
                 existing.keyType == keyTypeCode.toString() &&
                 existing.publicKeyData.contentEquals(publicKeyData)
+            // This key's own refusal record (see refusedRecord): set by a
+            // refusal, cleared only by a private key Rust verified for this
+            // key, and otherwise kept while the row is still the same key. A
+            // row that becomes another key starts without it.
+            val refused = refusedUpdate ?: (sameKey && existing?.privateKeyRefused == true)
             // ContractBounds projection → the legacy JSON blob column +
             // doc-type name (Swift stores `[base64(contractId)]` JSON), plus
             // the kind itself: the blob holds the contract group id for kind
@@ -3663,31 +3692,37 @@ class PlatformWalletPersistenceHandler(
                 // signs. A failed derive keeps the identifier the row had (or
                 // none). When Rust refused the stored private key as not this
                 // key's (IdentityKeyStoredEntryRefusedException) the
-                // ciphertext is kept, the key is pending, and WalletStorage
-                // records the refusal next to it for this key's type
-                // (`privkeyrejectedtypes.`), which the restart reconstruction
-                // and the signer's canSignWith consult through
-                // isPrivateKeyDecryptable for the type they ask about. When
-                // the stored copy could not be read or checked
+                // ciphertext is kept, the key is pending, and this key's own
+                // record says so (privateKeyRefused below), which the restart
+                // reconstruction reads before anything about the stored copy:
+                // a later write of the shared copy for another key with the
+                // same data does not make this key usable. WalletStorage also
+                // marks the copy rejected for this key's type
+                // (`privkeyrejectedtypes.`), a fact about that copy which the
+                // signer's canSignWith consults; the reconstruction never
+                // reads it. When the stored copy could not be read or checked
                 // (IdentityKeyStoredEntryUnresolvedException) the key keeps
-                // its previous state: this identifier as it was, and no pending
-                // change. A row left that way with no identifier asks for no
-                // repair after a restart either: its own record says the copy
-                // was left unchecked (privateKeyLeftUnchecked below), which the
-                // reconstruction reads for rows with no identifier only. A key
-                // that already asked for a repair gets no such record, so it
-                // keeps asking after a restart. The
-                // other readers of the identifier only need the pointer:
-                // rollback scrubbing (scrubAliases) keeps an alias a committed
-                // row names, invalidation bookkeeping clears it, and a repair
-                // rewrites it after storing a new entry, which clears the
-                // rejected marker.
+                // its previous state: this identifier and its refusal record
+                // as they were, and no pending change. A row left that way
+                // with no identifier asks for no repair after a restart
+                // either: its own record says the copy was left unchecked
+                // (privateKeyLeftUnchecked below), and the reconstruction
+                // then asks only whether the copy is still there and
+                // readable. A key that already asked for a repair gets no
+                // such record, so it keeps asking after a restart. The other
+                // readers of the identifier only need the pointer: rollback
+                // scrubbing (scrubAliases) keeps an alias a committed row
+                // names, invalidation bookkeeping clears it, and a repair
+                // rewrites it after storing a new entry.
                 privateKeyKeychainIdentifier =
                     derivedKeychainId ?: existing?.privateKeyKeychainIdentifier,
-                // This key's own record, written with its row so it commits
-                // and rolls back with the round (see leftUncheckedRecord).
-                privateKeyLeftUnchecked =
-                    leftUncheckedUpdate ?: (sameKey && existing?.privateKeyLeftUnchecked == true),
+                // This key's own records, written with its row so they commit
+                // and roll back with the round (see leftUncheckedRecord and
+                // refusedRecord). A refused key asks for a repair, so it never
+                // also carries the "left unchecked" record.
+                privateKeyLeftUnchecked = !refused &&
+                    (leftUncheckedUpdate ?: (sameKey && existing?.privateKeyLeftUnchecked == true)),
+                privateKeyRefused = refused,
                 // Derivation breadcrumbs are recorded whenever Rust supplied
                 // them — success AND failure paths (the breadcrumb is not a
                 // failure marker; the null identifier is). They make the
@@ -5919,11 +5954,13 @@ class PlatformWalletPersistenceHandler(
      *   (`WalletStorage.probeIdentityKeyRecoverability`) proving the just-written
      *   blob actually opens; injected by the manager (this handler holds no
      *   `WalletStorage`).
-     * @param persistDurableIdentifier the durable Room update (default: the
-     *   repaired key's own `public_keys` row names the identifier, and its
-     *   "left unchecked" record is cleared; a row removed meanwhile fails the
-     *   repair); a seam so a failed durable write, which must NOT clear
-     *   pending, is exercisable in tests.
+     * @param persistDurableIdentifier the durable Room update, handed the
+     *   repaired key ([IdentityKeyRef]), the public key data the repair
+     *   verified, and the storage identifier (default:
+     *   [recordRepairedIdentifier], which writes the repair's columns on the
+     *   key's own `public_keys` row only while it is still that key, and fails
+     *   the repair otherwise); a seam so a failed durable write, which must
+     *   NOT clear pending, is exercisable in tests.
      * @return the recorded storage identifier, or null when the deriver
      *   declined to store (pending left intact). Throws (pending left intact)
      *   on a derivation/verification/durable-write failure.
@@ -5936,8 +5973,12 @@ class PlatformWalletPersistenceHandler(
         abandonStoredKey: suspend (pubkeyHex: String) -> Unit = { pubkeyHex ->
             privateKeyDeriver?.deleteUnownedStored(listOf(pubkeyHex), walletId)
         },
-        persistDurableIdentifier: suspend (storageIdentifier: String) -> Unit = { storageIdentifier ->
-            recordRepairedIdentifier(identityId.toBase58String(), keyId, storageIdentifier)
+        persistDurableIdentifier: suspend (
+            ref: IdentityKeyRef,
+            publicKeyData: ByteArray,
+            storageIdentifier: String,
+        ) -> Unit = { ref, publicKeyData, storageIdentifier ->
+            recordRepairedIdentifier(walletId, ref, publicKeyData, storageIdentifier)
         },
     ): String? {
         val identityBase58 = identityId.toBase58String()
@@ -6024,8 +6065,10 @@ class PlatformWalletPersistenceHandler(
         // key — but if that write throws, DO NOT clear pending. A swallowed
         // failure that still cleared live state would resurrect the repair
         // after restart while the session believed it was done. Let it
-        // propagate; pending stays intact and the repair is retryable.
-        persistDurableIdentifier(storageIdentifier)
+        // propagate; pending stays intact and the repair is retryable. The
+        // write names the key that was verified (its wallet, identity, key id,
+        // key type and data), so it lands only on a row that is still that key.
+        persistDurableIdentifier(ref, publicKeyData, storageIdentifier)
 
         // Durable write committed and blob verified — now it is safe to drop
         // this key's pending-repair signal recorded before the verification,
@@ -6037,25 +6080,40 @@ class PlatformWalletPersistenceHandler(
     }
 
     /**
-     * The production durable write of [repairIdentityKeyDurably]: key
-     * [keyId] of identity [identityIdBase58] names [storageIdentifier], and
-     * its "left unchecked" record is cleared (the repair verified its stored
-     * copy). Throws, leaving pending intact, when the row was removed while
-     * the key was repaired.
+     * The production durable write of [repairIdentityKeyDurably]: the
+     * repaired key [ref] names [storageIdentifier], and its repair record is
+     * cleared, both its "left unchecked" and its refusal record (the repair
+     * stored a private key Rust derived for it and verified its stored copy).
+     *
+     * One column-scoped `UPDATE`
+     * ([org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao.recordRepairedPrivateKey])
+     * writes only those three columns, so a write of the row's other columns
+     * that committed while the key was repaired (a usage limits update
+     * raising its budget or expiry) is kept, and it lands only while the row
+     * is still the key that was verified: on an identity of [walletId], the
+     * same identity and key id, the same key type and [publicKeyData]. Throws
+     * [DashSdkError.PlatformWallet.SigningKeyUnavailable], leaving pending
+     * intact, when no such row is left: the row was removed, or replaced by
+     * another key under the same key id, while the key was repaired.
      */
     private suspend fun recordRepairedIdentifier(
-        identityIdBase58: String,
-        keyId: Int,
+        walletId: ByteArray,
+        ref: IdentityKeyRef,
+        publicKeyData: ByteArray,
         storageIdentifier: String,
     ) {
-        val row = database.publicKeyDao().getByIdentityAndKeyId(identityIdBase58, keyId)
-            ?: throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
-                "key $keyId of identity $identityIdBase58 was removed while it was repaired; " +
-                    "nothing was recorded for it",
-            )
-        if (row.privateKeyKeychainIdentifier != storageIdentifier || row.privateKeyLeftUnchecked) {
-            database.publicKeyDao().update(
-                row.copy(privateKeyKeychainIdentifier = storageIdentifier, privateKeyLeftUnchecked = false),
+        val updated = database.publicKeyDao().recordRepairedPrivateKey(
+            identityId = ref.identityIdBase58,
+            keyId = ref.keyId,
+            keyType = ref.keyType.toString(),
+            publicKeyData = publicKeyData,
+            walletId = walletId,
+            storageIdentifier = storageIdentifier,
+        )
+        if (updated == 0) {
+            throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
+                "key ${ref.keyId} of identity ${ref.identityIdBase58} was removed, or replaced by " +
+                    "another key, while it was repaired; nothing was recorded for it",
             )
         }
     }
@@ -6073,8 +6131,14 @@ class PlatformWalletPersistenceHandler(
      * one copy) loses it alike. Each such row's "left unchecked" record goes
      * too ([PublicKeyEntity.privateKeyLeftUnchecked]): a check left for later
      * is moot once the copy is gone, so the reconstruction asks for each
-     * key's repair. What each key's record then says is decided per row, by
-     * the reconstruction.
+     * key's repair. Each row's refusal record
+     * ([PublicKeyEntity.privateKeyRefused]) is left as it is: it is a verdict
+     * on the key, not on the copy, and a row naming no copy asks for a repair
+     * anyway. One column-scoped `UPDATE`
+     * ([org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao.clearInvalidatedPrivateKey])
+     * writes these two columns and no other, so a concurrent write of a row's
+     * other columns (a usage limits update) is kept. What each key's record
+     * then says is decided per row, by the reconstruction.
      *
      * Load-bearing for LEGACY-alias-backed keys: the legacy Keystore aliases
      * are read-only (no deletion boundary), so after a KPIE the CHEAP
@@ -6094,19 +6158,72 @@ class PlatformWalletPersistenceHandler(
      */
     internal suspend fun recordSigningKeyInvalidated(
         pubkeyHex: String,
-        isStoredPrivateKeyUsable: suspend (pubkeyHex: String, keyType: Int?) -> Boolean,
+        isStoredPrivateKeyUsable: suspend (pubkeyHex: String) -> Boolean,
     ) {
-        val publicKeyData = pubkeyHex.hexToByteArray()
-        for (row in database.publicKeyDao().getByPublicKeyData(publicKeyData)) {
-            if (row.privateKeyKeychainIdentifier != null || row.privateKeyLeftUnchecked) {
-                database.publicKeyDao().update(
-                    row.copy(privateKeyKeychainIdentifier = null, privateKeyLeftUnchecked = false),
-                )
-            }
-        }
+        val cleared = database.publicKeyDao().clearInvalidatedPrivateKey(pubkeyHex.hexToByteArray())
+        // Informational: no row naming the copy, or none with anything to
+        // drop, is a legal outcome.
+        Log.i(TAG, "stored copy ${pubkeyHex.take(16)}… permanently invalidated: $cleared row(s) cleared")
         reconstructPendingIdentityKeysFromPersistence(
             isStoredPrivateKeyUsable = isStoredPrivateKeyUsable,
             reason = "signing key permanently invalidated",
+        )
+    }
+
+    /**
+     * Durable bookkeeping for Rust refusing to sign with a stored copy: the
+     * private key read from the copy under [pubkeyHex] is not the private key
+     * of the key of [keyType] whose data [pubkeyHex] names. Every
+     * `public_keys` row that is such a key (that data AND that key type)
+     * records the refusal on its own row ([PublicKeyEntity.privateKeyRefused],
+     * with [PublicKeyEntity.privateKeyLeftUnchecked] cleared), in one
+     * column-scoped `UPDATE`
+     * ([org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao.markPrivateKeyRefused]);
+     * then the pending-repair reconstruction re-runs so [pendingIdentityKeys]
+     * seeds NOW, not just after the next restart.
+     *
+     * Rust's verdict depends only on the key type, the public key data and the
+     * private key, and every such row shares the one stored copy, so it holds
+     * for each of them. A row of another key type with the same data (an
+     * `EDDSA_25519_HASH160` key sharing an `ECDSA_HASH160` key's 20 bytes) is
+     * not touched: the copy may well be its private key. From then on the
+     * refusal outlives whatever is written to the shared copy for another key;
+     * only a private key Rust verifies for the key, or its repair, clears it.
+     *
+     * Wired from `KeystoreSigner`'s refusal callback via
+     * `PlatformWalletManager`, only for a refusal WalletStorage kept
+     * (`WalletStorage.recordSignTimeRefusal` found the copy still held the
+     * blob that was refused) of the copy stored under the requested bytes
+     * themselves.
+     *
+     * The blob check and this write are not one atomic step. A private key
+     * Rust verifies for the key in between (a repair, or a persist round's
+     * checked derive, storing a new copy and clearing the record) can be
+     * followed by this write, which then flags a key whose new copy is good.
+     * That errs on the safe side: the key asks for a repair it does not need,
+     * and the repair, or the next persist round that verifies a private key
+     * for it, clears the record.
+     *
+     * [isStoredPrivateKeyUsable] is the reconstruction's test (see
+     * [reconstructPendingIdentityKeysFromPersistence]).
+     */
+    internal suspend fun recordSigningKeyRefused(
+        pubkeyHex: String,
+        keyType: Int,
+        isStoredPrivateKeyUsable: suspend (pubkeyHex: String) -> Boolean,
+    ) {
+        val flagged = database.publicKeyDao().markPrivateKeyRefused(
+            publicKeyData = pubkeyHex.hexToByteArray(),
+            keyType = keyType.toString(),
+        )
+        Log.i(
+            TAG,
+            "stored copy ${pubkeyHex.take(16)}… refused at signing as the key type $keyType " +
+                "key: $flagged row(s) flagged",
+        )
+        reconstructPendingIdentityKeysFromPersistence(
+            isStoredPrivateKeyUsable = isStoredPrivateKeyUsable,
+            reason = "Rust refused the stored private key at signing",
         )
     }
 
@@ -6117,32 +6234,37 @@ class PlatformWalletPersistenceHandler(
      * breadcrumbs and each key's own repair record. One record per row
      * ([IdentityKeyRef]: the row's identity's wallet, its identity, key id and
      * key type), decided from that row alone; two rows with the same public
-     * key data are two keys, each seeded or not on its own. A row is
-     * (re-)seeded when it has breadcrumbs AND its private half is unusable:
-     *  - the row names a stored entry (a keychain identifier) that
-     *    [isStoredPrivateKeyUsable] rejects for the row's key type
-     *    (production: `WalletStorage.isPrivateKeyDecryptable` for that type,
+     * key data are two keys, each seeded or not on its own. A row with
+     * breadcrumbs is decided by its own record, in this order:
+     *  - Rust refused the key's stored copy, at persist time or at sign time
+     *    ([PublicKeyEntity.privateKeyRefused]): seeded, whatever is stored
+     *    for its data now. A later write of the shared copy for another key
+     *    with the same data (an `EDDSA_25519_HASH160` key verified over an
+     *    `ECDSA_HASH160` key's 20 bytes) never accepted a private key for
+     *    this one;
+     *  - the row names a stored entry (a keychain identifier), or its record
+     *    says the persist path left its stored copy unchecked
+     *    ([PublicKeyEntity.privateKeyLeftUnchecked]: Rust could not check it,
+     *    or the device was locked or wanted a user authentication): seeded
+     *    only when [isStoredPrivateKeyUsable] says the copy is not there or
+     *    cannot be read (production: `WalletStorage.isStoredCopyDecryptable`,
      *    the CHEAP capability check with no decrypt, no prompt and no key
      *    generation). This resurrects the repair slot for blobs stranded by a
-     *    Keystore keypair replacement, and for an entry Rust refused as not
-     *    the private key of the row's key type, at persist time or at sign
-     *    time (WalletStorage's rejected marker, which a refusal for another
-     *    key type with the same data does not set);
-     *  - or the row names none (the derive failed at persist time, or the
-     *    signer's invalidation bookkeeping cleared it), unless the row's own
-     *    record says the persist path left its stored copy unchecked
-     *    ([PublicKeyEntity.privateKeyLeftUnchecked]: Rust could not check it,
-     *    or the device was locked or wanted a user authentication) and that
-     *    copy is still usable for the row's key type as above. The persist
-     *    path keeps such a key as it was, neither usable nor needing a
-     *    repair, and so does the reconstruction; the next update or sign that
-     *    reads the copy decides. The persist path writes that record only for
-     *    a key that asked for no repair, so a key pending repair is pending
-     *    again here, however many updates could not read its copy meanwhile.
+     *    Keystore keypair replacement. The persist path keeps a key it left
+     *    unchecked as it was, neither usable nor needing a repair, and so
+     *    does the reconstruction; the next update or sign that reads the copy
+     *    decides. The persist path writes that record only for a key that
+     *    asked for no repair, so a key pending repair is pending again here,
+     *    however many updates could not read its copy meanwhile;
+     *  - otherwise (the derive failed at persist time, or the signer's
+     *    invalidation bookkeeping cleared the identifier): seeded.
      *
-     * A row that names an entry whose copy could not be read keeps the state
-     * it had too: the reconstruction asks only the cheap check about it, so
-     * it is usable unless Rust refused it or its blob is stranded. A row
+     * The repair state of a key is never inferred from what WalletStorage
+     * records about the stored copy (its `privkeyrejectedtypes.` marker):
+     * that marker belongs to the copy, and a write of the copy for another
+     * key clears it, while the key's own record does not change. The probe
+     * asks only whether the copy is there and readable, so a row whose copy
+     * could not be read at its last update keeps the state it had too. A row
      * whose key type does not read back names no identity key and is skipped
      * (logged). A key's on-chain `readOnly` flag does not exclude it: a
      * read-only key still signs, and the breadcrumb, not the flag, says the
@@ -6159,7 +6281,7 @@ class PlatformWalletPersistenceHandler(
      * this handler's [network] when set.
      */
     internal suspend fun reconstructPendingIdentityKeysFromPersistence(
-        isStoredPrivateKeyUsable: suspend (pubkeyHex: String, keyType: Int?) -> Boolean,
+        isStoredPrivateKeyUsable: suspend (pubkeyHex: String) -> Boolean,
         nowMs: Long = System.currentTimeMillis(),
         reason: String = "reconstructed from persistence after restart",
     ) {
@@ -6186,11 +6308,15 @@ class PlatformWalletPersistenceHandler(
             }
             val needsNoRepair = try {
                 when {
-                    row.privateKeyKeychainIdentifier != null -> isStoredPrivateKeyUsable(pubkeyHex, keyType)
-                    // Not usable, but not asking for a repair either: the
-                    // persist path left this key's stored copy unchecked, and
-                    // the copy is still there for this key's type.
-                    row.privateKeyLeftUnchecked -> isStoredPrivateKeyUsable(pubkeyHex, keyType)
+                    // Rust refused this key's stored copy: a repair is asked
+                    // for, whatever the copy holds now.
+                    row.privateKeyRefused -> false
+                    // The row names its copy, or the persist path left the
+                    // copy unchecked (not usable, but not asking for a repair
+                    // either): asks for none while the copy is there and
+                    // readable.
+                    row.privateKeyKeychainIdentifier != null || row.privateKeyLeftUnchecked ->
+                        isStoredPrivateKeyUsable(pubkeyHex)
                     else -> false
                 }
             } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {

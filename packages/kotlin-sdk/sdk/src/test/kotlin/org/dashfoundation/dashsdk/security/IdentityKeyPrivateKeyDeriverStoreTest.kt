@@ -297,10 +297,12 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
 
     /**
      * Writing the verified key fails and the stored entry is not shown
-     * usable. With no entry, or one Rust refuses, the write's failure is what
-     * the caller sees (the key needs a repair). With one Rust cannot check,
-     * or one that cannot be read now, the key is left unresolved, the write's
-     * failure as the cause.
+     * usable. With no entry, the write's failure is what the caller sees (the
+     * key needs a repair). With one Rust refuses, the key is reported refused,
+     * the write's failure as the cause, so the persist path records the
+     * refusal on the key's own row. With one Rust cannot check, or one that
+     * cannot be read now, the key is left unresolved, the write's failure as
+     * the cause.
      */
     @Test
     fun writeFailureStandsWhenTheStoredEntryIsNotUsable() = runBlocking {
@@ -312,13 +314,14 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertEquals(writeFailure, assertThrows(IllegalStateException::class.java) { store() })
         assertEquals(0, native.matchChecks)
 
-        // An entry Rust refuses: still the write's failure, and the entry is
-        // marked rejected.
+        // An entry Rust refuses: reported refused, the write's failure as the
+        // cause, and the entry is marked rejected.
         keystore.failEncryptWith = null
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x46 })
         keystore.failEncryptWith = writeFailure
         native.acceptedPrivateKey = null
-        assertEquals(writeFailure, assertThrows(IllegalStateException::class.java) { store() })
+        val refused = assertThrows(IdentityKeyStoredEntryRefusedException::class.java) { store() }
+        assertEquals(writeFailure, refused.cause)
         assertEquals(1, native.matchChecks)
         assertTrue(storage.isPrivateKeyRejected(pubkeyHex, keyType))
 

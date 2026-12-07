@@ -77,12 +77,11 @@ data class PublicKeyEntity(
     /**
      * Where the key's private key ciphertext is stored
      * (`privkey.<pubkeyHex>`), or null when none was ever stored for this
-     * row. A pointer, not a verdict: whether the stored private key can sign
-     * is `WalletStorage.isPrivateKeyDecryptable`'s answer for the row's
-     * [keyType], which also refuses an entry Rust found is not the private
-     * key of this type's key. An update that could not read or check the
-     * stored copy (a locked device, an authentication needed) keeps the
-     * identifier the row had, or none.
+     * row. A pointer, not a verdict: whether Rust refused the stored private
+     * key as this key's is [privateKeyRefused], and whether the copy can be
+     * read at all is the stored copy's own state in `WalletStorage`. An
+     * update that could not read or check the stored copy (a locked device,
+     * an authentication needed) keeps the identifier the row had, or none.
      */
     val privateKeyKeychainIdentifier: String? = null,
     /**
@@ -93,15 +92,35 @@ data class PublicKeyEntity(
      * key asked for no repair. It keeps the restart reconstruction
      * (`PlatformWalletPersistenceHandler.reconstructPendingIdentityKeysFromPersistence`)
      * from asking for a repair of a row with no identifier, as long as the
-     * stored copy is still usable for this row's [keyType]. Written with the
-     * row, so it commits and rolls back with the persist round, and it is
-     * about this row only: another identity key with the same data never
-     * reads or writes it. Cleared by any verdict on this key (a stored or
-     * accepted private key, a repair request), by this key's repair, and by
+     * stored copy is still there and readable. Written with the row, so it
+     * commits and rolls back with the persist round, and it is about this
+     * row only: another identity key with the same data never reads or
+     * writes it. Cleared by any verdict on this key (a stored or accepted
+     * private key, a repair request, a refusal), by this key's repair, and by
      * a permanent invalidation of the stored copy at sign time.
      */
     @ColumnInfo(defaultValue = "0")
     val privateKeyLeftUnchecked: Boolean = false,
+    /**
+     * This identity key's own refusal record: true once Rust answered that
+     * the stored copy is not the private key of this row's [keyType] and
+     * [publicKeyData], when the persist path checked it or when signing with
+     * it. The restart reconstruction reads it and asks for a repair of the
+     * key, whatever happens to the stored copy since: another identity key
+     * with the same data that stores a verified private key over the shared
+     * copy does not make this key usable, because Rust never accepted a
+     * private key for it.
+     *
+     * Set with [privateKeyLeftUnchecked] cleared (a refusal is a verdict).
+     * Cleared only when Rust verifies a private key for this key (a persist
+     * round whose derive stored or matched it, written with this row only)
+     * or this key is repaired. An update that cannot read or check the copy
+     * keeps it, and so does a permanent invalidation of the stored copy at
+     * sign time. A row that becomes another key (another type or data under
+     * the same key id) starts without it.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val privateKeyRefused: Boolean = false,
     /**
      * Derivation breadcrumb (identity index of the key's wallet slot)
      * captured from the persist-callback payload whenever Rust supplied
@@ -118,7 +137,8 @@ data class PublicKeyEntity(
      * with breadcrumbs whose private half is missing or undecryptable
      * re-seeds `PlatformWalletPersistenceHandler.pendingIdentityKeys`
      * (dashpay/platform#4060 finding 5), unless the persist path left its
-     * stored copy unchecked ([privateKeyLeftUnchecked]). Null for rows
+     * stored copy unchecked ([privateKeyLeftUnchecked]); a row whose stored
+     * copy Rust refused ([privateKeyRefused]) always does. Null for rows
      * persisted without derivation indices (keys the wallet holds no slot
      * for).
      */

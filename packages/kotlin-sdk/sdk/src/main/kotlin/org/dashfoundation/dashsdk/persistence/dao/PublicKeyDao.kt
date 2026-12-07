@@ -88,6 +88,70 @@ interface PublicKeyDao {
     )
     suspend fun getWithDerivationBreadcrumbs(): List<PublicKeyEntity>
 
+    /**
+     * The durable write of an identity-key repair: key [keyId] of the
+     * identity [identityId] (base58) names [storageIdentifier], and its
+     * repair record is cleared ([PublicKeyEntity.privateKeyLeftUnchecked],
+     * [PublicKeyEntity.privateKeyRefused]). Only while the row is still the
+     * key that was repaired: of [keyType] (the stored text), holding
+     * [publicKeyData], on an identity of the wallet [walletId].
+     *
+     * Sets these three columns and no other, so a write of the row's other
+     * columns that commits while the repair runs (a usage limits update
+     * raising `totalBudget` or `expiresAt`) is kept. Returns the number of
+     * rows updated: 0 when the row was removed, or replaced by another key,
+     * since the repair read it.
+     */
+    @Query(
+        "UPDATE public_keys SET privateKeyKeychainIdentifier = :storageIdentifier, " +
+            "privateKeyLeftUnchecked = 0, privateKeyRefused = 0 " +
+            "WHERE identityId = :identityId AND keyId = :keyId AND keyType = :keyType " +
+            "AND publicKeyData = :publicKeyData " +
+            "AND identityIdData IN (SELECT identityId FROM identities WHERE walletId = :walletId)",
+    )
+    suspend fun recordRepairedPrivateKey(
+        identityId: String,
+        keyId: Int,
+        keyType: String,
+        publicKeyData: ByteArray,
+        walletId: ByteArray,
+        storageIdentifier: String,
+    ): Int
+
+    /**
+     * The durable bookkeeping of a stored copy that can no longer be
+     * decrypted (a sign-time `KeyPermanentlyInvalidatedException`): every row
+     * holding [publicKeyData] names no stored copy any more, and drops its
+     * "left unchecked" record ([PublicKeyEntity.privateKeyLeftUnchecked]).
+     * [PublicKeyEntity.privateKeyRefused] is not touched: a refusal is a
+     * verdict on the key, and a row naming no copy asks for a repair anyway.
+     * Sets these two columns and no other. Returns the number of rows
+     * changed; 0 is a legal answer (no row named the copy, or none had
+     * anything to drop).
+     */
+    @Query(
+        "UPDATE public_keys SET privateKeyKeychainIdentifier = NULL, privateKeyLeftUnchecked = 0 " +
+            "WHERE publicKeyData = :publicKeyData " +
+            "AND (privateKeyKeychainIdentifier IS NOT NULL OR privateKeyLeftUnchecked != 0)",
+    )
+    suspend fun clearInvalidatedPrivateKey(publicKeyData: ByteArray): Int
+
+    /**
+     * Records Rust's refusal of a stored copy as the private key of the key
+     * of [keyType] (the stored text) whose data is [publicKeyData], on every
+     * row that is such a key: [PublicKeyEntity.privateKeyRefused] is set and
+     * [PublicKeyEntity.privateKeyLeftUnchecked] cleared. Rust's verdict
+     * depends only on the key type, the public key data and the private key,
+     * and every such row shares the one stored copy, so it holds for each of
+     * them; a row of another key type with the same data is not touched. Sets
+     * these two columns and no other. Returns the number of rows updated.
+     */
+    @Query(
+        "UPDATE public_keys SET privateKeyRefused = 1, privateKeyLeftUnchecked = 0 " +
+            "WHERE publicKeyData = :publicKeyData AND keyType = :keyType",
+    )
+    suspend fun markPrivateKeyRefused(publicKeyData: ByteArray, keyType: String): Int
+
     @Insert
     suspend fun insert(publicKey: PublicKeyEntity): Long
 

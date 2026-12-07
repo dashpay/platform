@@ -36,8 +36,11 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * key's: a stored key that is not completes as key unavailable, and, when the
  * entry read is the requested key's own (not one a [registerAlias] mapping
  * leads to), the refusal is recorded next to it for the key's type
- * ([WalletStorage.recordSignTimeRefusal]), so [canSignWith] and the restart
- * reconstruction treat the key as needing a repair from then on. A key of a
+ * ([WalletStorage.recordSignTimeRefusal]), so [canSignWith] stops offering
+ * the key as that type. A refusal kept of the entry stored under the
+ * requested bytes is also handed to the refusal callback, which
+ * `PlatformWalletManager` wires to record it on the identity keys' own rows,
+ * so the restart reconstruction asks for their repair. A key of a
  * type Rust does not sign with a stored private key (BLS, EdDSA, BIP13 script
  * hash, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384) is refused in
  * [canSignWith] and in signing, on Rust's verdict
@@ -108,6 +111,39 @@ class KeystoreSigner(
     /** Set only by the bound constructor, before the handle is handed to Rust. */
     @Volatile
     private var boundKey: BoundKey? = null
+
+    /**
+     * Invoked (on the signer's IO scope, best-effort) with the storage-key
+     * pubkey hex and the requested key type when Rust refused to sign with
+     * the private key read from the entry stored under the requested bytes
+     * themselves, and [WalletStorage.recordSignTimeRefusal] kept the refusal
+     * (the entry still held the blob that was refused): the wiring point for
+     * the identity keys' own refusal records. `PlatformWalletManager` wires
+     * it to record the refusal on every Room row of that key type and data
+     * and re-seed `pendingIdentityKeys`. Not invoked for a refusal through a
+     * [registerAlias] mapping (not kept) nor for a bound signer's entry,
+     * which is named for its own record and is no identity key's stored copy.
+     * Set only by the internal constructor, before the handle is used.
+     */
+    @Volatile
+    private var onSigningKeyRefused: (suspend (pubkeyHex: String, keyType: Int) -> Unit)? = null
+
+    /**
+     * A signer with both bookkeeping callbacks: [onSigningKeyInvalidated], as
+     * the public constructor takes it, and [onSigningKeyRefused] (see the
+     * property of that name). Internal, so Java source sees exactly the public
+     * constructors it always had.
+     */
+    internal constructor(
+        storage: WalletStorage,
+        network: Network,
+        biometricGate: BiometricGate?,
+        platformAddressDao: PlatformAddressDao,
+        onSigningKeyInvalidated: (suspend (pubkeyHex: String) -> Unit)?,
+        onSigningKeyRefused: (suspend (pubkeyHex: String, keyType: Int) -> Unit)?,
+    ) : this(storage, network, biometricGate, platformAddressDao, onSigningKeyInvalidated) {
+        this.onSigningKeyRefused = onSigningKeyRefused
+    }
 
     /**
      * A signer that serves only [onlyKey]; see [forBoundKey]. Private, so Java source sees
@@ -323,7 +359,7 @@ class KeystoreSigner(
                 if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE &&
                     isRequestedKeysOwnEntry(pubkeyBytes, storageKey)
                 ) {
-                    recordRefusal(storageKey, keyType, decrypted.storedBlob, complete, e)
+                    recordRefusal(pubkeyBytes, storageKey, keyType, decrypted.storedBlob, complete, e)
                 }
                 complete(
                     null,
@@ -367,17 +403,24 @@ class KeystoreSigner(
      * from every signer). The request still completes as key unavailable.
      */
     private fun isRequestedKeysOwnEntry(pubkeyBytes: ByteArray, storageKey: String): Boolean =
-        boundKey != null || storageKey == pubkeyBytes.joinToString("") { "%02x".format(it) }
+        boundKey != null || storageKey == pubkeyBytes.toLowerHex()
 
     /**
      * Records Rust's refusal [refusal] of the private key read from the entry
      * holding [storedBlob] for the key of [keyType] next to the stored entry
      * [storageKey] ([WalletStorage.recordSignTimeRefusal]), only while the
-     * entry still holds that blob. Best-effort: a failed record must not eat
-     * the key-unavailable completion. A cancellation completes the sign with
-     * that result first, then propagates.
+     * entry still holds that blob. When it was recorded and [storageKey] is
+     * the entry stored under the requested bytes [pubkeyBytes] themselves
+     * (the copy every identity key of [keyType] with that data uses, not a
+     * bound signer's own entry), the refusal is then handed to
+     * [onSigningKeyRefused] for those keys' own records.
+     *
+     * Best-effort: a failed record or callback must not eat the
+     * key-unavailable completion. A cancellation completes the sign with that
+     * result first, then propagates.
      */
     private suspend fun recordRefusal(
+        pubkeyBytes: ByteArray,
         storageKey: String,
         keyType: Int,
         storedBlob: String,
@@ -385,7 +428,10 @@ class KeystoreSigner(
         refusal: DashSDKException,
     ) {
         try {
-            storage.recordSignTimeRefusal(storageKey, keyType, storedBlob)
+            val recorded = storage.recordSignTimeRefusal(storageKey, keyType, storedBlob)
+            if (recorded && storageKey == pubkeyBytes.toLowerHex()) {
+                onSigningKeyRefused?.invoke(storageKey, keyType)
+            }
         } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
             complete(
                 null,
@@ -398,6 +444,9 @@ class KeystoreSigner(
             // Best-effort: the next sign or check reads the entry again.
         }
     }
+
+    /** Lowercase hex of these bytes, the form storage keys take. */
+    private fun ByteArray.toLowerHex(): String = joinToString("") { "%02x".format(it) }
 
     /** What one sign attempt completed with: the signature, or the error code and message. */
     internal class SignCompletion(val signature: ByteArray?, val code: Int, val message: String?)

@@ -598,6 +598,35 @@ class PlatformWalletManager(
                         throw t
                     }
                 },
+                // Durable refusal bookkeeping: Rust refused to sign with the
+                // copy stored under the requested bytes, and WalletStorage
+                // kept the refusal (the copy still held the refused blob).
+                // Every Room row of that key type and data records it on its
+                // own row and pendingIdentityKeys re-seeds, so the key asks
+                // for a repair now and after a restart, however the shared
+                // copy is rewritten for another key meanwhile. Same
+                // failure handling as the invalidation hook above.
+                onSigningKeyRefused = { pubkeyHex, keyType ->
+                    try {
+                        persistenceHandler.recordSigningKeyRefused(
+                            pubkeyHex,
+                            keyType,
+                            isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
+                        )
+                    } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+                        throw cancellation
+                    } catch (t: Throwable) {
+                        android.util.Log.e(
+                            "PlatformWalletManager",
+                            "durable sign-time refusal bookkeeping FAILED for key type $keyType " +
+                                "key ${pubkeyHex.take(16)}… — the keys' refusal records are not " +
+                                "yet persisted; the next sign attempt that Rust refuses records " +
+                                "them again",
+                            t,
+                        )
+                        throw t
+                    }
+                },
             ).also { signer = it }
             val deriver = IdentityKeyPrivateKeyDeriver(
                 network = network,
@@ -1548,17 +1577,17 @@ class PlatformWalletManager(
     // ── Watch-only restore ────────────────────────────────────────────
 
     /**
-     * The restart reconstruction's usability test for a stored entry a row
-     * names: [WalletStorage.isPrivateKeyDecryptable] for the row's key type
-     * (a Rust refusal recorded for another type with the same data does not
-     * count), or for every type when the row's type does not read back.
+     * The restart reconstruction's usability test for the stored copy a row
+     * names or left unchecked: [WalletStorage.isStoredCopyDecryptable], the
+     * cheap check of whether the copy is there and readable (not stranded; no
+     * decrypt, no prompt, no key generation). It does not consult
+     * WalletStorage's rejected marker: whether Rust refused the copy as a
+     * key's private key is that key's own record on its row
+     * ([org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity.privateKeyRefused]),
+     * which the reconstruction reads first.
      */
-    private suspend fun isStoredPrivateKeyUsable(pubkeyHex: String, keyType: Int?): Boolean =
-        if (keyType != null) {
-            walletStorage.isPrivateKeyDecryptable(pubkeyHex, keyType)
-        } else {
-            walletStorage.isPrivateKeyDecryptable(pubkeyHex)
-        }
+    private suspend fun isStoredPrivateKeyUsable(pubkeyHex: String): Boolean =
+        walletStorage.isStoredCopyDecryptable(pubkeyHex)
 
     /**
      * Rehydrate wallets from Room on app launch — port of Swift
@@ -1579,10 +1608,11 @@ class PlatformWalletManager(
 
         // Rebuild the durable "keys pending repair" state before the manager
         // is handed to the host (dashpay/platform#4060 finding 5): rows with
-        // derivation breadcrumbs whose private half is missing or fails the
-        // CHEAP capability check re-seed pendingIdentityKeys, so a repair
-        // signal recorded before a process death (or a blob stranded by a
-        // Keystore keypair replacement) resurfaces on every launch.
+        // derivation breadcrumbs whose own record says Rust refused their
+        // stored copy, or whose private half is missing or fails the CHEAP
+        // capability check, re-seed pendingIdentityKeys, so a repair signal
+        // recorded before a process death (or a blob stranded by a Keystore
+        // keypair replacement) resurfaces on every launch.
         try {
             persistenceHandler.reconstructPendingIdentityKeysFromPersistence(
                 isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,

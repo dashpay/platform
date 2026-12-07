@@ -315,7 +315,8 @@ class DashDatabaseTest {
         // 18 → 19 the masternode pro_tx_hash column on `identities`,
         // 19 → 20 the shielded recipient column on `asset_locks`,
         // 20 → 21 the DashPay profile payment address columns, and
-        // 21 → 22 the per-key "left unchecked" record on `public_keys`.
+        // 21 → 22 the per-key repair record ("left unchecked" and "refused")
+        // on `public_keys`.
         assertEquals(22, db.openHelper.readableDatabase.version)
         val indexes = mutableSetOf<String>()
         db.openHelper.readableDatabase.query("PRAGMA index_list('pending_inputs')").use { c ->
@@ -346,6 +347,28 @@ class DashDatabaseTest {
             }
             assertEquals(table, 3, seen.size)
         }
+    }
+
+    @Test
+    fun shouldHaveNotNullPerKeyRepairRecordColumnsOnPublicKeys() = runTest {
+        // Version 22 (21 → 22): NOT NULL with default 0, so every row stored
+        // before it carries no record.
+        val seen = mutableSetOf<String>()
+        db.openHelper.readableDatabase.query("PRAGMA table_info('public_keys')").use { c ->
+            val name = c.getColumnIndexOrThrow("name")
+            val type = c.getColumnIndexOrThrow("type")
+            val notNull = c.getColumnIndexOrThrow("notnull")
+            val default = c.getColumnIndexOrThrow("dflt_value")
+            while (c.moveToNext()) {
+                val column = c.getString(name)
+                if (column !in setOf("privateKeyLeftUnchecked", "privateKeyRefused")) continue
+                seen += column
+                assertEquals(column, "INTEGER", c.getString(type))
+                assertEquals(column, 1, c.getInt(notNull))
+                assertEquals(column, "0", c.getString(default))
+            }
+        }
+        assertEquals(setOf("privateKeyLeftUnchecked", "privateKeyRefused"), seen)
     }
 
     @Test

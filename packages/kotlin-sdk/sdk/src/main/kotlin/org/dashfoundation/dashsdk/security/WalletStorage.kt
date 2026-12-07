@@ -55,10 +55,15 @@ private val Context.secretsStore: DataStore<Preferences> by preferencesDataStore
  *   nothing about another.
  *
  * Everything recorded here is a fact about a stored copy, keyed by public-key
- * hex (and key type for a verdict). Whether an identity key asks for a repair
- * is not: that is the identity key's own repair record, kept by
- * `PlatformWalletPersistenceHandler` on the key's row, which reads the
- * outcome [checkStoredPrivateKey] returns and never looks at another row.
+ * hex (and key type for a verdict), and a write of a new entry for the copy
+ * (for whichever key holds that data) clears the rejected marker. Whether an
+ * identity key asks for a repair is not: that is the identity key's own
+ * repair record, kept by `PlatformWalletPersistenceHandler` on the key's row,
+ * which records the outcome [checkStoredPrivateKey] returns, and the
+ * refusals [recordSignTimeRefusal] keeps, on that row and never looks at
+ * another. The restart reconstruction reads that record and asks this
+ * storage only whether the copy is there and readable
+ * ([isStoredCopyDecryptable]), never the marker.
  *
  * Consuming apps should exclude this DataStore from Android's default app-data
  * backup — Keystore keys are device-bound and never restored, so a backed-up
@@ -1039,10 +1044,11 @@ class WalletStorage(
      *  - [IdentityPrivateKeyMatch.DOES_NOT_MATCH]:
      *    [StoredPrivateKeyCheck.REFUSED]; [keyType] is recorded in the
      *    entry's rejected marker (`privkeyrejectedtypes.<pubkeyHex>`), so the
-     *    verdict outlives this process: [isPrivateKeyDecryptable] for that
-     *    type (the signer's capability probe and the restart reconstruction
-     *    of pending repairs) and [probeIdentityKeyRecoverability] for it
-     *    report the entry unusable.
+     *    verdict on this copy outlives this process: [isPrivateKeyDecryptable]
+     *    for that type (the signer's capability probe) and
+     *    [probeIdentityKeyRecoverability] for it report the entry unusable
+     *    until a new entry is written. The identity key's own refusal record,
+     *    which the restart reconstruction reads, is the caller's to write.
      *  - [IdentityPrivateKeyMatch.CANNOT_CHECK]:
      *    [StoredPrivateKeyCheck.UNCHECKED]; nothing is recorded.
      *
@@ -1181,15 +1187,17 @@ class WalletStorage(
      * whose data [pubkeyHex] names (the stored-key sign answered `NotFound`):
      * [keyType] joins the entry's rejected marker, as a
      * [StoredPrivateKeyCheck.REFUSED] check records it. From then on
-     * [isPrivateKeyDecryptable] for that type (the signer's capability probe,
-     * the restart reconstruction) reports the entry unusable.
+     * [isPrivateKeyDecryptable] for that type (the signer's capability probe)
+     * reports the entry unusable, until a new entry is written.
      *
      * Recorded only while the entry still holds [storedBlob]
      * ([PrivateKeyForSigning.storedBlob], which is the migrated blob when the
      * read itself migrated a legacy blob forward), in one DataStore edit under
      * the private-key lock; returns whether it was. An entry rewritten since
      * the read (a new key stored for it) is not marked: the next check or
-     * sign reads it again.
+     * sign reads it again. Only a refusal recorded here (true) is a refusal
+     * of the copy the identity keys with this data use, which the signer
+     * then hands on for their own refusal records.
      */
     internal suspend fun recordSignTimeRefusal(pubkeyHex: String, keyType: Int, storedBlob: String): Boolean =
         recordForCheckedBlob(pubkeyHex, storedBlob) { current ->
@@ -1818,22 +1826,48 @@ class WalletStorage(
      * private key is not the private key of that type's key
      * ([checkStoredPrivateKey], [recordSignTimeRefusal]), and signing with it
      * fails, so the signer ([KeystoreSigner.canSignWith]) must not claim it
-     * can sign and the restart reconstruction must re-seed its repair. A
-     * refusal recorded for another key type with the same data does not
-     * count: the entry may well hold this type's private key. An entry the
-     * persist path could not check is still offered for signing, where Rust
-     * checks it.
+     * can sign. A refusal recorded for another key type with the same data
+     * does not count: the entry may well hold this type's private key. An
+     * entry the persist path could not check is still offered for signing,
+     * where Rust checks it. The restart reconstruction does not ask this; it
+     * reads each identity key's own refusal record and asks
+     * [isStoredCopyDecryptable].
      */
     suspend fun isPrivateKeyDecryptable(pubkeyHex: String, keyType: Int): Boolean =
         isPrivateKeyDecryptableIn(store.data.first(), pubkeyHex, keyType)
+
+    /**
+     * The same CHEAP capability check as [isPrivateKeyDecryptable] (no
+     * decrypt, no prompt, no key generation), asking only about the stored
+     * copy itself: whether an entry is stored for [pubkeyHex] and is
+     * plausibly recoverable by [retrievePrivateKey], not stranded by a
+     * replaced Keystore key. It does NOT consult the rejected marker
+     * (`privkeyrejectedtypes.<pubkeyHex>`) for any key type.
+     *
+     * The restart reconstruction of pending repairs
+     * (`PlatformWalletPersistenceHandler.reconstructPendingIdentityKeysFromPersistence`)
+     * asks this: whether Rust refused a stored copy as an identity key's
+     * private key is that key's own record on its `public_keys` row, which
+     * outlives a write of the shared copy for another key with the same data
+     * (a write that clears this storage's marker). The signer asks
+     * [isPrivateKeyDecryptable] for the type it signs as, which does honor
+     * the marker.
+     */
+    internal suspend fun isStoredCopyDecryptable(pubkeyHex: String): Boolean =
+        isStoredCopyDecryptableIn(store.data.first(), pubkeyHex)
 
     /**
      * The body of [isPrivateKeyDecryptable] over [prefs]; a null [keyType]
      * counts every key type's rejected marker.
      */
     private fun isPrivateKeyDecryptableIn(prefs: Preferences, pubkeyHex: String, keyType: Int?): Boolean {
-        val encoded = prefs[privateKeyKey(pubkeyHex)] ?: return false
         if (prefs[privateKeyRejectedTypesKey(pubkeyHex)].namesKeyType(keyType)) return false
+        return isStoredCopyDecryptableIn(prefs, pubkeyHex)
+    }
+
+    /** The body of [isStoredCopyDecryptable] over [prefs]: the copy's shape and Keystore key only. */
+    private fun isStoredCopyDecryptableIn(prefs: Preferences, pubkeyHex: String): Boolean {
+        val encoded = prefs[privateKeyKey(pubkeyHex)] ?: return false
         val blob = decode(encoded)
         return when {
             keystore.isLegacyKeysBlob(blob) -> keystore.hasLegacyKeysKey()
