@@ -513,18 +513,22 @@ impl PlatformAddressWallet {
         // A `P2pqkh` address holds credits only from the protocol version that
         // brought the type. Below it there is nothing to find at one, and a
         // node that old refuses a lookup that names one, which would fail the
-        // lookup of the `P2pkh` candidates with it. So they are candidates
-        // only when the caller's own version, if it gave one, has the type,
-        // and no verified answer shows the network below it.
+        // lookup of the `P2pkh` candidates with it. And a transfer that
+        // spends one can only be built by a client that has the type. So
+        // they are candidates only when the caller's own version, if it
+        // gave one, has the type, and the SDK says it can use that version
+        // (`Sdk::can_use_protocol_version`): it is not pinned below it, and
+        // no verified answer shows the network below it.
         //
-        // The network is asked, not the SDK's own version: an SDK that has
-        // made no proved read yet is still at its starting version, below
-        // the network's, and a wallet whose credits are all at `P2pqkh`
-        // addresses would be told it holds none. A failed probe fails the
-        // selection; it is not taken as "the network has no such addresses".
+        // That is the SDK's one answer, not a reading of its own version:
+        // an unpinned SDK that has made no proved read yet is still at its
+        // starting version, below the network's, and a wallet whose credits
+        // are all at `P2pqkh` addresses would be told it holds none. A
+        // failed probe fails the selection; it is not taken as "the network
+        // has no such addresses".
         if let Some(since) = p2pqkh_candidates_since(&p2pqkh_key_types) {
             if explicit_version_is_below(explicit_version, since)
-                || self.sdk.network_proven_below(since).await?
+                || !self.sdk.can_use_protocol_version(since).await?
             {
                 candidate_addresses.retain(|address| !address.is_p2pqkh());
                 p2pqkh_key_types.clear();
@@ -545,7 +549,9 @@ impl PlatformAddressWallet {
         // It is taken after the network was asked above: the answer brings
         // an SDK that tracks the network up to its version, so the limits
         // below (the size of a transition among them) are the network's and
-        // not those of the SDK's starting version.
+        // not those of the SDK's starting version. A pinned SDK stays at
+        // its version, and has no `P2pqkh` candidate left when that version
+        // is below the type's.
         let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
         let min_input_amount = platform_version
             .dpp
@@ -2770,6 +2776,7 @@ mod p2pqkh_auto_select_tests {
         P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
     };
     use dash_sdk::platform::address_sync::AddressFunds;
+    use dash_sdk::SdkBuilder;
     use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
     use dpp::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
     use key_wallet::{Mnemonic, Network};
@@ -3537,9 +3544,10 @@ mod p2pqkh_auto_select_tests {
         assert_eq!(selected, BTreeMap::from([(addresses[0], DASH)]));
     }
 
-    /// On a network shown below the version that brought `P2pqkh` addresses, and for a caller
-    /// whose own planning version is below it, none is looked up: the SDKs here answer no
-    /// lookup, and the selection ends for want of candidates, not on a refused query.
+    /// On a network shown below the version that brought `P2pqkh` addresses, for a caller
+    /// whose own planning version is below it, and on an SDK pinned below it whatever the
+    /// network runs, none is looked up: the SDKs here answer no lookup, and the selection ends
+    /// for want of candidates, not on a refused query.
     #[tokio::test]
     async fn should_look_up_no_p2pqkh_address_where_the_type_does_not_exist() {
         let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), DASH)].into();
@@ -3547,16 +3555,39 @@ mod p2pqkh_auto_select_tests {
         let older =
             PlatformVersion::get(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1)
                 .expect("the version before the addresses");
+        let pinned_older_on_network_at_16 = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(older)
+            .build()
+            .expect("mock sdk");
+        pinned_older_on_network_at_16
+            .mock_verified_protocol_version(
+                POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+            )
+            .expect("a mock SDK takes a verified version");
 
-        for (network, explicit) in [(15, None), (16, Some(older))] {
-            let (platform, _) = wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
+        let cases = [
+            ("a network at 15", cold_mock_sdk_on_network_at(15), None),
+            (
+                "a caller planning at 15 on a network at 16",
+                cold_mock_sdk_on_network_at(16),
+                Some(older),
+            ),
+            (
+                "an SDK pinned at 15 on a network at 16",
+                pinned_older_on_network_at_16,
+                None,
+            ),
+        ];
+        for (case, sdk, explicit) in cases {
+            let (platform, _) = wallet_on(|_| sdk).await;
             let error = platform
                 .auto_select_inputs(0, &outputs, &fee_strategy, &SignsP2pqkhOnly, explicit)
                 .await
                 .expect_err("nothing to select from");
             assert!(
                 !matches!(error, PlatformWalletError::Sdk(_)),
-                "network {network}: {error}"
+                "{case}: {error}"
             );
         }
 
