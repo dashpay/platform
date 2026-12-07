@@ -87,15 +87,19 @@ pub(super) fn validate_document_type_permissions_v0(
             "is declared on a private type, whose documents no one replaces or deletes".to_string(),
         ));
     }
-    let declares_creation_mode = document_type
-        .schema
-        .to_map()
-        .ok()
-        .and_then(|map| {
-            map.get_optional_key(property_names::CREATION_RESTRICTION_MODE)
-                .map(|_| ())
-        })
-        .is_some();
+    // A type built from its definition holds no schema: the keyword is the definition's
+    let declares_creation_mode = match typed {
+        Some(typed) => typed.definition.creation_restriction_mode.is_some(),
+        None => document_type
+            .schema
+            .to_map()
+            .ok()
+            .and_then(|map| {
+                map.get_optional_key(property_names::CREATION_RESTRICTION_MODE)
+                    .map(|_| ())
+            })
+            .is_some(),
+    };
     if declares_creation_mode {
         return Err(error(format!(
             "is declared beside {}, which answers who creates: the create rules answer it on a \

@@ -433,6 +433,22 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
             let (from_schema, from_definition) = both_ways(&contract, "award", &schema, true);
             from_schema.expect_err("expected the schema to be refused");
             from_definition.expect_err("expected the definition to be refused");
+
+            // So is `creationRestrictionMode` beside permissions, which a definition holds as
+            // a typed keyword and a schema as a key: the create rules answer who creates
+            let mut schema = schemas["award"].clone();
+            schema["creationRestrictionMode"] = serde_json::json!(0);
+            let (from_schema, from_definition) = both_ways(&contract, "award", &schema, true);
+            let refusals = [
+                from_schema.expect_err("expected the schema to be refused"),
+                from_definition.expect_err("expected the definition to be refused"),
+            ];
+            for refusal in refusals {
+                assert!(
+                    refusal.to_string().contains("creationRestrictionMode"),
+                    "{refusal}"
+                );
+            }
         }
     }
     assert!(with_permissions > 20, "{with_permissions}");
