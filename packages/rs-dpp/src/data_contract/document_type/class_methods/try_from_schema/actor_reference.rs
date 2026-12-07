@@ -147,10 +147,27 @@ fn function_params_read_as_writer(function: &mut Value) -> BTreeSet<usize> {
 pub(super) fn actor_read_as_writer(
     declaration: &Value,
 ) -> Result<Option<(Value, ActorReads)>, DataContractError> {
+    // Every place the rewrite reads, or refuses, holds the text `"$actorId"`: a declaration
+    // holding it nowhere is version 1's as it is, and is not copied
+    if !mentions_the_actor(declaration) {
+        return Ok(None);
+    }
     let mut rewritten = declaration.clone();
     let mut reads = ActorReads::default();
     rewrite_node(&mut rewritten, String::new(), &mut reads)?;
     Ok((!reads.leaves.is_empty()).then_some((rewritten, reads)))
+}
+
+/// Whether `value` holds the text `"$actorId"` anywhere, at any depth.
+fn mentions_the_actor(value: &Value) -> bool {
+    match value {
+        Value::Text(text) => text == ACTOR_ID,
+        Value::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| mentions_the_actor(key) || mentions_the_actor(value)),
+        Value::Array(items) => items.iter().any(mentions_the_actor),
+        _ => false,
+    }
 }
 
 /// One node of a declaration at `path`: an `anyOf` or `allOf`, whose operands are rewritten
@@ -269,10 +286,68 @@ fn rewrite_leaf(entries: &mut [(Value, Value)]) -> Result<LeafActorReads, DataCo
 pub(super) fn defined_actor_read_as_writer(
     reference: &DefinedReference,
 ) -> Result<Option<(DefinedReference, ActorReads)>, DataContractError> {
+    // Every place the rewrite reads, or refuses, names `"$actorId"`: a reference naming it
+    // nowhere is version 1's as it is, and is not copied
+    if !defined_mentions_the_actor(reference) {
+        return Ok(None);
+    }
     let mut rewritten = reference.clone();
     let mut reads = ActorReads::default();
     rewrite_defined_node(&mut rewritten, String::new(), &mut reads)?;
     Ok((!reads.leaves.is_empty()).then_some((rewritten, reads)))
+}
+
+/// Whether `operand` is the name `"$actorId"`.
+fn names_the_actor<T>(operand: &NameOrConstant<T>) -> bool {
+    matches!(operand, NameOrConstant::Name(name) if name == ACTOR_ID)
+}
+
+/// Whether `reference` names `"$actorId"` in any place the rewrite of a leaf reads, in any
+/// operand of its `anyOf` and `allOf` alike: a `findBy` source or a param of its function, a
+/// param of `chooseFirst.validWhen`, a `where` value or the name a comparison bounds by.
+fn defined_mentions_the_actor(reference: &DefinedReference) -> bool {
+    let in_find_by = reference.find_by.iter().any(|find_by| {
+        find_by.iter().any(|(_, source)| match source {
+            DefinedLookupSource::Property(source) => source == ACTOR_ID,
+            DefinedLookupSource::Function(function) => function.params.iter().any(names_the_actor),
+        })
+    });
+    let in_valid_when = reference
+        .constraints
+        .as_ref()
+        .and_then(|constraints| constraints.choose_first.as_ref())
+        .is_some_and(|choose_first| {
+            choose_first
+                .valid_when
+                .value
+                .params
+                .iter()
+                .any(names_the_actor)
+        });
+    let in_where = reference.conditions.iter().any(|conditions| {
+        conditions.iter().any(|(_, condition)| match condition {
+            DefinedWhereCondition::Property(value) => value == ACTOR_ID,
+            DefinedWhereCondition::Comparison(comparison) => match comparison {
+                DefinedWhereComparison::NotEqual(bound) => names_the_actor(bound),
+                DefinedWhereComparison::GreaterThan(bound)
+                | DefinedWhereComparison::GreaterThanOrEqual(bound)
+                | DefinedWhereComparison::LessThan(bound)
+                | DefinedWhereComparison::LessThanOrEqual(bound) => names_the_actor(bound),
+                DefinedWhereComparison::Contains(bound)
+                | DefinedWhereComparison::ContainsAll(bound) => bound == ACTOR_ID,
+                _ => false,
+            },
+        })
+    });
+    in_find_by
+        || in_valid_when
+        || in_where
+        || reference
+            .any_of
+            .iter()
+            .chain(reference.all_of.iter())
+            .flatten()
+            .any(|operand| defined_mentions_the_actor(&operand.0))
 }
 
 /// One node of a definition's reference at `path`: the combinator version 1 reads (`anyOf`
@@ -628,5 +703,42 @@ mod tests {
             .restore(reading)
             .expect_err("expected the unvisited leaf to be refused");
         assert!(refusal.to_string().contains(ACTOR_ID), "{refusal}");
+    }
+
+    /// A declaration reading no actor is version 1's as it is: the rewrite finds nothing to
+    /// read and refuses nothing, in a schema and in a definition alike, whether the actor's
+    /// name is absent or only a literal no read takes.
+    #[test]
+    fn should_read_nothing_of_a_declaration_reading_no_actor() {
+        use crate::data_contract::document_type::definition::v0::reference::Reference;
+        for declaration in [
+            platform_value!({
+                "type": "permanentDocument",
+                "documentType": "member",
+                "findBy": { "memberId": "$ownerId" },
+                "where": { "status": { "const": "active" } }
+            }),
+            platform_value!({
+                "type": "permanentDocument",
+                "documentType": "member",
+                "findBy": { "memberId": "." },
+                "where": { "label": { "const": "$actorId" } }
+            }),
+        ] {
+            assert!(
+                actor_read_as_writer(&declaration)
+                    .expect("expected nothing refused")
+                    .is_none(),
+                "{declaration:?}"
+            );
+            let defined: Reference = platform_value::from_value(declaration.clone())
+                .expect("expected the declaration to read as a definition's");
+            assert!(
+                defined_actor_read_as_writer(&defined)
+                    .expect("expected nothing refused")
+                    .is_none(),
+                "{declaration:?}"
+            );
+        }
     }
 }
