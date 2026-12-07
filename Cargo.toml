@@ -1,3 +1,4 @@
+# probe: root-only change, do not merge
 [workspace]
 
 resolver = "2"
