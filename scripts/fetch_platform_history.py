@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetch a network's contract and document history from the public Platform explorer.
 
-`packages/rs-dpp/tests/legacy_schema_history.rs` replays it. For each network named, writes
+`packages/rs-dpp/src/tests/legacy_schema_history.rs` replays it. For each network named, writes
 under the output directory a snapshot of the history up to one block height, the tip the
 explorer served when the fetch began:
 

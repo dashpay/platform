@@ -395,15 +395,15 @@ extension ManagedPlatformWallet {
 
             try result.check()
             // Every call with a signer broadcast a transition that Rust
-            // reported as done, so a guard past this point carries
-            // `.maybeSent`; the offer read takes no signer and pays nothing.
+            // reported as done, so a guard past this point carries Rust's
+            // handback class; the offer read takes no signer and pays nothing.
             let paid = signer != nil
             // On success the Rust side always writes the JSON; a null pointer
             // is an FFI contract violation.
             guard let jsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "\(name) returned no JSON",
-                    payment: paid ? .maybeSent : nil
+                    payment: paid ? .handbackFailure : nil
                 )
             }
             let json = String(cString: jsonPtr)

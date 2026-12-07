@@ -4,10 +4,13 @@
 //!
 //! The form carries its own version tag: the variant decides how it is read back, whatever
 //! version reads it. Which generation is written is the protocol version's choice
-//! (`contract_storage_document_type_version`). Generation 0 is in `v0`.
+//! (`contract_storage_document_type_version`). Generation 0 is in `v0`; generation 1, in `v1`,
+//! adds the type's permissions.
 
 pub mod v0;
+pub mod v1;
 
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::{
     ContractSchemaDefinitions, DocumentType, DocumentTypeRef,
 };
@@ -25,6 +28,7 @@ use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 pub use v0::DocumentTypeInSerializationFormatV0;
+pub use v1::DocumentTypeInSerializationFormatV1;
 
 /// A document type, compiled. Serde reads and writes it as its bincode bytes (base64 in a
 /// human-readable format): it is a stored form, which only consensus writes, not a shape
@@ -45,6 +49,8 @@ pub use v0::DocumentTypeInSerializationFormatV0;
 #[platform_serialize(unversioned)]
 pub enum DocumentTypeInSerializationFormat {
     V0(DocumentTypeInSerializationFormatV0),
+    /// Generation 0 and the type's permissions.
+    V1(DocumentTypeInSerializationFormatV1),
 }
 
 impl DocumentTypeInSerializationFormat {
@@ -65,7 +71,25 @@ impl DocumentTypeInSerializationFormat {
             .contract_versions
             .contract_storage_document_type_version
         {
-            0 => Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
+            0 => {
+                // Generation 0 has no place for permissions, so a type holding them is never
+                // stored in it: only parser generation 5 sets them, and a version selecting it
+                // stores generation 1
+                if document_type.permissions().is_some() {
+                    return Err(ProtocolError::NotSupported(
+                        "a document type with permissions is not stored in generation 0 of the \
+                         compiled document type, which has no place for them"
+                            .to_string(),
+                    ));
+                }
+                Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
+                    document_type,
+                    contract_definitions,
+                    platform_version,
+                )?
+                .into())
+            }
+            1 => Ok(DocumentTypeInSerializationFormatV1::try_from_document_type(
                 document_type,
                 contract_definitions,
                 platform_version,
@@ -73,7 +97,7 @@ impl DocumentTypeInSerializationFormat {
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentTypeInSerializationFormat::try_from_document_type".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }
@@ -95,9 +119,10 @@ impl DocumentTypeInSerializationFormat {
             .contract_storage_document_type_version
         {
             0 => DocumentTypeInSerializationFormatV0::compiled_size_floor(document_type),
+            1 => DocumentTypeInSerializationFormatV1::compiled_size_floor(document_type),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentTypeInSerializationFormat::compiled_size_floor".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }
@@ -116,6 +141,9 @@ impl DocumentTypeInSerializationFormat {
             DocumentTypeInSerializationFormat::V0(v0) => {
                 v0.is_compiled_from(document_type, contract_definitions, platform_version)
             }
+            DocumentTypeInSerializationFormat::V1(v1) => {
+                v1.is_compiled_from(document_type, contract_definitions, platform_version)
+            }
         }
     }
 
@@ -130,6 +158,9 @@ impl DocumentTypeInSerializationFormat {
         match self {
             DocumentTypeInSerializationFormat::V0(v0) => {
                 v0.into_document_type(name, data_contract_id, schema)
+            }
+            DocumentTypeInSerializationFormat::V1(v1) => {
+                v1.into_document_type(name, data_contract_id, schema)
             }
         }
     }

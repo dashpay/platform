@@ -66,7 +66,11 @@ class MasternodeVotingKeySigningTest {
     fun setUp() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         database = DashDatabase.createInMemory(context)
-        storage = WalletStorage(context)
+        // DEVICE_BOUND: these tests are about who may sign with the voting key,
+        // and signing decrypts it. An auth-gated entry decrypts only within
+        // KeystoreManager.AUTH_VALIDITY_SECONDS (30 s) of CI's single emulator
+        // unlock, which the instrumented suite outlasts.
+        storage = WalletStorage(context, KeySecurityPolicy.DEVICE_BOUND)
         // Deliberately no NativeLoader call: the store loads the library itself.
         keys = MasternodeVotingKeyStore(storage)
     }

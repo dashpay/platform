@@ -63,14 +63,15 @@ impl std::fmt::Debug for DerivedP2pqkhAddressKey {
 
 /// The path dpp derives the key of the `P2pqkh` address at `index` at, or
 /// [`Error::InvalidRequest`] when it derives none there: a key type an address may not use or
-/// the tree does not derive, an account or index of 2^31 or more.
+/// the tree does not derive, an account, key class or index of 2^31 or more.
 fn address_key_path(
     network: Network,
     account: u32,
+    key_class: u32,
     key_type: KeyType,
     index: u32,
 ) -> Result<String, Error> {
-    hardened_platform_address_key_path(network, account, P2PQKH_KEY_CLASS, key_type, index)
+    hardened_platform_address_key_path(network, account, key_class, key_type, index)
         .map(|path| path.path().to_string())
         .map_err(|error| match error {
             ProtocolError::Generic(message) => Error::InvalidRequest(message),
@@ -91,16 +92,31 @@ pub fn derive_p2pqkh_address_key(
     key_type: Option<KeyType>,
     index: u32,
 ) -> Result<DerivedP2pqkhAddressKey, Error> {
-    let account = account.unwrap_or(DEFAULT_P2PQKH_ACCOUNT);
-    let key_type = key_type.unwrap_or(DEFAULT_P2PQKH_KEY_TYPE);
-    let path = address_key_path(network, account, key_type, index)?;
-    let private_key = derive_hardened_platform_address_private_key(
+    derive_p2pqkh_address_key_in_class(
         seed,
         network,
-        account,
+        account.unwrap_or(DEFAULT_P2PQKH_ACCOUNT),
         P2PQKH_KEY_CLASS,
-        key_type,
+        key_type.unwrap_or(DEFAULT_P2PQKH_KEY_TYPE),
         index,
+    )
+}
+
+/// [`derive_p2pqkh_address_key`] in a key class the caller names, for a wallet that holds an
+/// address recorded in a class other than [`P2PQKH_KEY_CLASS`] and must spend from it. New
+/// addresses are derived in [`P2PQKH_KEY_CLASS`]: an address of another class is found by no
+/// client that was not told of it.
+pub fn derive_p2pqkh_address_key_in_class(
+    seed: &[u8; 64],
+    network: Network,
+    account: u32,
+    key_class: u32,
+    key_type: KeyType,
+    index: u32,
+) -> Result<DerivedP2pqkhAddressKey, Error> {
+    let path = address_key_path(network, account, key_class, key_type, index)?;
+    let private_key = derive_hardened_platform_address_private_key(
+        seed, network, account, key_class, key_type, index,
     )?;
     let public_key = public_key(key_type, &private_key)?;
     Ok(DerivedP2pqkhAddressKey {
@@ -150,6 +166,7 @@ pub fn derive_p2pqkh_address_keys(
     address_key_path(
         network,
         account.unwrap_or(DEFAULT_P2PQKH_ACCOUNT),
+        P2PQKH_KEY_CLASS,
         key_type.unwrap_or(DEFAULT_P2PQKH_KEY_TYPE),
         last,
     )?;
@@ -197,6 +214,31 @@ mod tests {
             assert_eq!(hex::encode(address.hash()), hash, "{network:?}");
             assert_eq!(address.to_bech32m_string(network), string, "{network:?}");
         }
+    }
+
+    /// The default derivation is the one in [`P2PQKH_KEY_CLASS`], and another key class is
+    /// another branch of the path, with other addresses.
+    #[test]
+    fn should_derive_in_the_key_class_the_caller_names() {
+        let default =
+            derive_p2pqkh_address_key(&seed(), Network::Testnet, None, None, 0).expect("derives");
+        let named = |key_class: u32| {
+            derive_p2pqkh_address_key_in_class(
+                &seed(),
+                Network::Testnet,
+                DEFAULT_P2PQKH_ACCOUNT,
+                key_class,
+                DEFAULT_P2PQKH_KEY_TYPE,
+                0,
+            )
+        };
+        let same = named(P2PQKH_KEY_CLASS).expect("derives");
+        assert_eq!(same.path, default.path);
+        assert_eq!(same.address(), default.address());
+        let other = named(P2PQKH_KEY_CLASS + 1).expect("derives");
+        assert_eq!(other.path, "m/9'/1'/17'/0'/1'/5'/0'");
+        assert_ne!(other.address(), default.address());
+        assert!(matches!(named(1 << 31), Err(Error::InvalidRequest(_))));
     }
 
     #[test]

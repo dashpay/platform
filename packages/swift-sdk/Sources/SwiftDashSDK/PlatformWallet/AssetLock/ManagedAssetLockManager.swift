@@ -216,11 +216,11 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         // The lock is built, broadcast and tracked once the call succeeds,
         // so a guard below is not `.notSent`. It cannot be `.lockHeld`
         // either: the call hands back only the lock's txid, not the vout of
-        // its outpoint, so Swift has no outpoint to name. `.maybeSent` keeps
-        // a second lock from being funded; the tracked lock stays listed
+        // its outpoint, so Swift has no outpoint to name. Rust's handback
+        // class (`.maybeSent`) keeps a second lock from being funded; the tracked lock stays listed
         // with the wallet's resumable asset locks.
         guard let proofPtr = proofBytesPtr, proofLen > 0 else {
-            throw PlatformWalletError.unknown("FFI returned success but proof buffer was empty", payment: .maybeSent)
+            throw PlatformWalletError.unknown("FFI returned success but proof buffer was empty", payment: .handbackFailure)
         }
         defer { asset_lock_manager_free_proof_bytes(proofPtr, proofLen) }
         defer { if let p = pathPtr { platform_wallet_string_free(p) } }
@@ -230,12 +230,12 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         // points to a non-empty NUL-terminated C string. Defaulting
         // to `""` would surface as opaque "key not found" / "derive
         // failed" errors at the next signing step; throwing here
-        // names the actual contract violation. `.maybeSent` for the
-        // reason above: no outpoint to name.
+        // names the actual contract violation. Rust's handback class for
+        // the reason above: no outpoint to name.
         guard let pathPtr, pathPtr.pointee != 0 else {
             throw PlatformWalletError.unknown(
                 "FFI returned success but derivation path was NULL or empty",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
         let path = String(cString: pathPtr)
@@ -282,9 +282,9 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
 
         // Past a successful resume only the wallet knows whether the lock is
         // still resumable (it may be consumed or consumption-unknown), and a
-        // guard here cannot ask it: `.maybeSent`, never a held lock.
+        // guard here cannot ask it: Rust's handback class, never a held lock.
         guard let proofPtr = proofBytesPtr, proofLen > 0 else {
-            throw PlatformWalletError.unknown("FFI returned success but proof buffer was empty", payment: .maybeSent)
+            throw PlatformWalletError.unknown("FFI returned success but proof buffer was empty", payment: .handbackFailure)
         }
         defer { asset_lock_manager_free_proof_bytes(proofPtr, proofLen) }
         defer { if let p = pathPtr { platform_wallet_string_free(p) } }
@@ -298,7 +298,7 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         guard let pathPtr, pathPtr.pointee != 0 else {
             throw PlatformWalletError.unknown(
                 "FFI returned success but derivation path was NULL or empty",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
         let path = String(cString: pathPtr)

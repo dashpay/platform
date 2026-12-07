@@ -16,6 +16,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.example.util.PaymentMayHaveGoneThroughTest
 import org.junit.Before
 import org.junit.Test
 
@@ -124,6 +125,16 @@ class CreateDecisionProposalViewModelTest {
         assertEquals(1, creates)
         assertNull(submission.createdProposalId)
         assertEquals(held, submission.unconfirmedMessage)
+    }
+
+    /** Rust's prepared low-memory fallback (Generic, MAYBE_SENT) holds the form too. */
+    @Test
+    fun shouldHoldTheFormAfterThePreparedFallback() = runTest(dispatcher) {
+        val submission = CreateDecisionProposalViewModel()
+        submission.submit { throw PaymentMayHaveGoneThroughTest.preparedFallback() }
+        advanceUntilIdle()
+        assertNull(submission.error)
+        assertNotNull(submission.unconfirmedMessage)
     }
 
     /**
