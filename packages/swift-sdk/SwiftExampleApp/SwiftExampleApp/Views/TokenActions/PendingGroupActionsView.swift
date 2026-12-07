@@ -118,7 +118,10 @@ struct PendingGroupActionsView: View {
                     startAtActionId: nil,
                     limit: 0
                 )
-                for proposal in page {
+                // The query is per contract and group, so a group shared by
+                // two tokens returns the proposals of both. This list is one
+                // token's.
+                for proposal in page where Int(proposal.tokenContractPosition) == Int(token.position) {
                     collected.append(DiscoveredProposal(
                         groupContractPosition: groupContractPosition,
                         proposal: proposal
@@ -244,9 +247,14 @@ enum TokenGroupRuleResolver {
         var seen = Set<Int>()
         var ordered: [Int] = []
         for rule in groupCapableRules(token) {
-            guard let position = position(of: rule, token: token) else { continue }
-            if seen.insert(position).inserted {
-                ordered.append(position)
+            // A change to who controls a rule is authorised by the rule's
+            // administrators, not by the group allowed to use the rule, so
+            // both groups can hold a pending configuration change.
+            for takers in [rule.authorizedToMakeChange, rule.adminActionTakers] {
+                guard let position = position(of: takers, token: token) else { continue }
+                if seen.insert(position).inserted {
+                    ordered.append(position)
+                }
             }
         }
         return ordered
@@ -293,8 +301,7 @@ enum TokenGroupRuleResolver {
         ].compactMap { $0 }
     }
 
-    private static func position(of rule: ChangeControlRules, token: PersistentToken) -> Int? {
-        let authorized = rule.authorizedToMakeChange
+    private static func position(of authorized: String, token: PersistentToken) -> Int? {
         if authorized == AuthorizedActionTakers.mainGroup.rawValue {
             // Group positions are u16 over FFI; drop entries that don't
             // fit so callers can downcast safely.

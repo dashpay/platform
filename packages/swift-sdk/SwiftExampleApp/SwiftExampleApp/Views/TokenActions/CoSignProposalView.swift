@@ -209,6 +209,9 @@ struct CoSignProposalView: View {
                 Text(configUpdate.description)
                     .font(.subheadline)
                     .accessibilityIdentifier("coSign.configUpdate.description")
+                Text("Token amounts are in base units, the token's smallest unit, without its decimal places.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
                 if let note = configUpdate.publicNote { LabeledContent("Note", value: note) }
             case .other:
                 Text("This proposal type isn't supported by the co-sign UI yet.")
@@ -526,6 +529,13 @@ struct CoSignProposalView: View {
                     userInfo: [NSLocalizedDescriptionKey: "This configuration change can't be co-signed from this app."]
                 )
             }
+            guard case .signExisting(let groupPosition, let actionId, let actionIsProposer) = mode else {
+                throw NSError(
+                    domain: "CoSignProposalView",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "A co-signature needs the proposal it signs."]
+                )
+            }
             // The change goes back as Rust returned it. Rust says whether
             // this signature applied the change and hands back the contract
             // it produced, as it does for the proposer's form.
@@ -535,7 +545,9 @@ struct CoSignProposalView: View {
                 tokenPosition: tokenPosition,
                 proposedChange: change,
                 publicNote: configUpdate.publicNote,
-                groupAction: mode,
+                groupPosition: groupPosition,
+                actionId: actionId,
+                actionIsProposer: actionIsProposer,
                 signer: signer
             )
             return storeCoSignedConfigUpdate(outcome, contractId: contractId)

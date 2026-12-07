@@ -61,4 +61,16 @@ final class TokenGroupRuleResolverTests: XCTestCase {
 
         XCTAssertEqual(TokenGroupRuleResolver.relevantGroupPositions(for: token), [2, 3, 5, 6])
     }
+
+    func testAdministratorsOfARuleContributeTheirGroupPosition() {
+        let token = makeToken()
+        token.distributionChangeRules = TokenDistributionChangeRules(
+            mintingAllowChoosingDestinationRules: ChangeControlRules(
+                authorizedToMakeChange: AuthorizedActionTakers.group(1),
+                adminActionTakers: AuthorizedActionTakers.group(0)
+            )
+        )
+
+        XCTAssertEqual(TokenGroupRuleResolver.relevantGroupPositions(for: token), [1, 0])
+    }
 }

@@ -1020,26 +1020,37 @@ extension ManagedPlatformWallet {
     /// `TokenGroupActionParams.configUpdate`. Platform refuses a
     /// co-signature whose change differs from the proposed one.
     ///
-    /// `groupAction` is `.signExisting` with the proposal's action id. The
-    /// outcome is `.pending` while the proposal still waits for signatures,
-    /// and applied once this signature closes it.
+    /// This form only signs the existing proposal `actionId` of the group
+    /// at `groupPosition`; it cannot open a new proposal. `actionIsProposer`
+    /// says whether the signing identity proposed it. The outcome is
+    /// `.pending` while the proposal still waits for signatures, and applied
+    /// once this signature closes it.
     public func tokenUpdateConfig(
         identityId: Identifier,
         contractId: Identifier,
         tokenPosition: UInt16,
         proposedChange: TokenProposedConfigChange,
         publicNote: String?,
-        groupAction: GroupActionMode,
+        groupPosition: UInt16,
+        actionId: Data,
+        actionIsProposer: Bool,
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
-        try await tokenUpdateConfig(
+        // The payload crosses to Rust as a C string, which ends at the
+        // first NUL: refuse one so Rust reads the whole text or none.
+        try KeyDerivation.requireNoNUL(proposedChange.payloadJSON, "proposedChange.payloadJSON")
+        return try await tokenUpdateConfig(
             identityId: identityId,
             contractId: contractId,
             tokenPosition: tokenPosition,
             changeItemTag: proposedChange.ffiTag,
             changeItemPayloadJSON: proposedChange.payloadJSON,
             publicNote: publicNote,
-            groupAction: groupAction,
+            groupAction: .signExisting(
+                position: groupPosition,
+                actionId: actionId,
+                actionIsProposer: actionIsProposer
+            ),
             signer: signer
         )
     }
