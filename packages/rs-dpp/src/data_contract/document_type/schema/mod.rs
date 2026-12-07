@@ -1,3 +1,5 @@
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+use crate::ProtocolError;
 use platform_value::Value;
 
 pub mod allowed_top_level_properties;
@@ -17,8 +19,21 @@ pub use member_position_order::*;
 #[cfg(feature = "validation-schema")]
 pub mod validation_schema;
 
-#[cfg(feature = "validation")]
+#[cfg(feature = "legacy-schema-validation")]
 pub(crate) mod legacy_schema;
+
+/// The error of a document check of protocol versions 1 to 14 asked of a build without the
+/// `legacy-schema-validation` feature, as a client's is. Those versions held a document to
+/// its type's schema as JSON Schema (`legacy_schema`), which only a node needs, to decide
+/// and to replay their blocks: such a build gives no verdict on a document there.
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+pub(crate) fn legacy_document_check_not_built() -> ProtocolError {
+    ProtocolError::NotSupported(
+        "a document is not validated at protocol versions 1 to 14 in this build: that needs \
+         dpp's `legacy-schema-validation` feature, which a node builds with"
+            .to_string(),
+    )
+}
 
 #[cfg(feature = "validation")]
 mod recursive_schema_validator;

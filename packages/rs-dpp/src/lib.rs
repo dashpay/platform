@@ -39,6 +39,16 @@ pub use errors::*;
 /// build it got; it can ask this.
 pub const BUILT_WITH_VALIDATION: bool = cfg!(feature = "validation");
 
+/// Whether this build of dpp has its `legacy-schema-validation` feature: the schema checks of
+/// protocol versions 1 to 14, which held a document type's schema and its documents to JSON
+/// Schema. A node's build has it, to decide and to replay the blocks of those versions. A
+/// build with `validation` and without it, as a client's is, gives no verdict on a document
+/// at those versions (`DataContract::validate_document` and `validate_document_properties`
+/// return `ProtocolError::NotSupported`), and builds a contract under full validation there
+/// without holding its schemas to JSON Schema. As with [`BUILT_WITH_VALIDATION`], a crate
+/// cannot tell from its own manifest which build it got; it can ask this.
+pub const BUILT_WITH_LEGACY_SCHEMA_VALIDATION: bool = cfg!(feature = "legacy-schema-validation");
+
 pub mod data_contract;
 pub mod document;
 pub mod identifier;

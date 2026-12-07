@@ -674,8 +674,12 @@ mod tests {
     /// its own where the contract requires a property: the document would be
     /// left without one. Removing it while setting another field is fine.
     /// Checked on both protocol versions whose DashPay profile has payment
-    /// addresses: 14 reports the bound through the JSON Schema validator and
-    /// the latest through the native one.
+    /// addresses: 14 reports the bound through the schema checks of protocol
+    /// versions 1 to 14 and the latest through the native one.
+    ///
+    /// A client's build of dpp holds no schema check of protocol version 14
+    /// (`dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION`), so there the update is
+    /// refused as not supported before anything is signed.
     #[test]
     fn should_refuse_an_update_that_removes_the_last_profile_field() {
         for platform_version in [
@@ -696,6 +700,18 @@ mod tests {
                 shielded_address: PaymentAddressUpdate::Remove,
                 ..Default::default()
             });
+            if platform_version.protocol_version <= 14 && !dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION
+            {
+                assert!(
+                    matches!(
+                        refused,
+                        Err(Error::Protocol(dpp::ProtocolError::NotSupported(_)))
+                    ),
+                    "protocol version {}: {refused:?}",
+                    platform_version.protocol_version
+                );
+                continue;
+            }
             assert!(
                 matches!(
                     refused,

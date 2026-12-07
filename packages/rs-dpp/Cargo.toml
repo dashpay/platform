@@ -176,6 +176,7 @@ all_features = [
   "bls-signatures",
   "cbor",
   "validation",
+  "legacy-schema-validation",
   "identity-hashing",
   "identity-serialization",
   "ciborium",
@@ -215,6 +216,7 @@ all_features_without_client = [
   "extended-document",
   "cbor",
   "validation",
+  "legacy-schema-validation",
   "identity-hashing",
   "identity-serialization",
   "ciborium",
@@ -239,6 +241,7 @@ abci = [
   "state-transitions",
   "state-transition-validation",
   "validation",
+  "legacy-schema-validation",
   "random-public-keys",
   "identity-serialization",
   "vote-serialization",
@@ -256,6 +259,11 @@ validation = [
   "value-conversion",
   "ed25519-dalek",
 ]
+# The schema checks of protocol versions 1 to 14, which held a document type's schema and its
+# documents to JSON Schema: what a node needs to decide and to replay the blocks of those
+# versions. A build with `validation` and without this one, as a client's is, refuses the full
+# validation of a schema and the validation of a document at those versions as not supported.
+legacy-schema-validation = ["validation"]
 # TODO: Tring to remove regexp
 create-contested-document = []
 json-conversion = ["value-conversion", "platform-value/json", "json-object"]

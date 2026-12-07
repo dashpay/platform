@@ -256,6 +256,12 @@ jobs:
             --test untrusted_decoder \
             --locked \
             -- --no-deps -D warnings
+          cargo clippy \
+            -p dpp-default-features-tests \
+            --features client-validation \
+            --test client_validation \
+            --locked \
+            -- --no-deps -D warnings
 
       - name: Find unused dependencies
         run: |
@@ -297,6 +303,15 @@ jobs:
                 exit 1
               fi
             done
+          done
+          # The schema checks of protocol versions 1 to 14 are a node's: no SDK
+          # build may turn them on.
+          for client_package in dash-sdk rs-sdk-ffi wasm-sdk wasm-dpp2; do
+            dpp_features=$(cargo tree -p "$client_package" -e features,normal -i dpp --locked)
+            if grep -q 'dpp feature "legacy-schema-validation"' <<<"$dpp_features"; then
+              echo "::error::dpp/legacy-schema-validation is enabled in $client_package's build"
+              exit 1
+            fi
           done
           # The published wasm-sdk must not enable SDK mocks or the mock transport.
           # `-e features,normal` skips the dev-dependency that turns mocks on
@@ -590,6 +605,10 @@ jobs:
             RUN=(cargo test)
           fi
           "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --locked
+          # dpp as an SDK builds it: with `validation`, without the schema checks
+          # of protocol versions 1 to 14 (`legacy-schema-validation`), which only
+          # a node's crates turn on. A separate invocation, for the same reason.
+          "${RUN[@]}" -p dpp-default-features-tests --features client-validation --test client_validation --locked
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"

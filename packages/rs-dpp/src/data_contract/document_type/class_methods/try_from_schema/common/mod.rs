@@ -131,7 +131,7 @@ use crate::data_contract::document_type::schema::{
 };
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
-#[cfg(all(test, feature = "validation"))]
+#[cfg(all(test, feature = "legacy-schema-validation"))]
 use crate::validation::crate_reference;
 #[cfg(feature = "validation")]
 use crate::validation::ConsensusValidationResult;
@@ -406,7 +406,10 @@ fn account_for_depth_and_size(
 /// Those versions decided it through the `jsonschema` crate, which Platform's own code
 /// replaces, deciding the same; a test of this crate can still select the crate
 /// (`crate_reference`) to compare the two.
-#[cfg(feature = "validation")]
+///
+/// A build without the `legacy-schema-validation` feature, as a client's is, holds none of
+/// it and makes no such check (below).
+#[cfg(feature = "legacy-schema-validation")]
 pub(super) fn validate_against_meta_schema_and_compile(
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
@@ -430,6 +433,24 @@ pub(super) fn validate_against_meta_schema_and_compile(
         platform_version,
     )?;
     json_schema_validator.keep_legacy_schema(compiled);
+    Ok(())
+}
+
+/// [`validate_against_meta_schema_and_compile`] of a build without the
+/// `legacy-schema-validation` feature, as a client's is: no check is made, and the schema is
+/// taken as it is, as a build without `validation` takes it. Through protocol version 14 a
+/// schema is held to JSON Schema, which only a node builds (`legacy_schema`); the checks the
+/// parser makes of a schema still run. A system contract is always built under full
+/// validation (`DataContractFactory::create_with_id`), so refusing the check here would keep
+/// a client from loading one at those versions.
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+pub(super) fn validate_against_meta_schema_and_compile(
+    _root_schema: &Value,
+    _json_schema_validator: &StatelessJsonSchemaLazyValidator,
+    _document_type_schema_version: u16,
+    _meta_schema_method_name: &str,
+    _platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
     Ok(())
 }
 
