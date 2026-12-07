@@ -3124,6 +3124,45 @@ async fn should_read_the_network_version_now_of_a_mock_from_the_version_a_test_s
     assert_eq!(mock.network_protocol_version_now().await.unwrap(), V13);
 }
 
+/// What a protocol version brought can be used by an SDK that is not pinned below the version,
+/// on a network no verified answer shows below it. An SDK pinned below cannot build it,
+/// whatever the network runs, and an unpinned one still at an older version can: the answer
+/// that shows the network's version raises its own.
+#[tokio::test]
+async fn should_say_a_protocol_version_can_be_used_only_where_the_sdk_and_the_network_have_it() {
+    for (own, pinned, network, expected) in [
+        (V13, true, V14, false),
+        (V14, true, V13, false),
+        (V14, true, V14, true),
+        (V13, false, V14, true),
+        (V13, false, V13, false),
+        (V14, false, V13, false),
+    ] {
+        let version = PlatformVersion::get(own).unwrap();
+        let builder = SdkBuilder::new_mock();
+        let sdk = if pinned {
+            builder.with_version(version)
+        } else {
+            builder.with_initial_version(version)
+        }
+        .build()
+        .unwrap();
+        sdk.mock_verified_protocol_version(network).unwrap();
+
+        assert_eq!(
+            sdk.can_use_protocol_version(V14).await.unwrap(),
+            expected,
+            "SDK at {own}, pinned {pinned}, network at {network}"
+        );
+    }
+
+    let nothing_shown = SdkBuilder::new_mock().build().unwrap();
+    assert!(
+        nothing_shown.can_use_protocol_version(V14).await.unwrap(),
+        "an SDK shown nothing is not told the network lacks it"
+    );
+}
+
 /// A private document send from an SDK at protocol version 15, seeded or pinned, on a network
 /// a verified answer shows at 14 is refused before it is built, rather than broadcast to be
 /// rejected.

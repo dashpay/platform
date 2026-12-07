@@ -55,7 +55,6 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::AssetLockOperationContext;
-use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
 
 use super::build::{AssetLockBuildAmount, AssetLockBuiltObserver};
@@ -189,6 +188,12 @@ pub enum AssetLockFunding {
         /// pooled source set. DashPay contact-receiving accounts span
         /// their own indices and are pooled in regardless.
         account_index: u32,
+        /// Highest Core miner fee the lock may pay, in duffs: the fee the
+        /// user approved. A selection that would pay more is refused before
+        /// anything is tracked or broadcast
+        /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). `None` builds
+        /// at whatever fee the selection pays.
+        max_fee_duffs: Option<u64>,
     },
 
     /// Drain all ordinary pooled funding sources without creating change.
@@ -262,6 +267,25 @@ impl AssetLockFunding {
             Self::FromExistingAssetLock { .. } => error.after_dispatch(),
         }
     }
+}
+
+/// Crate-private authority a caller holds over a tracked lock whose funding
+/// role differs from the operation about to consume it. Not part of
+/// [`AssetLockFunding`] so the public enum and every FFI/JNI caller keep their
+/// shape; only crate entry points that opt in by function name pass anything
+/// but [`ExistingLockAuthority::RoleMatch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExistingLockAuthority {
+    /// The tracked role must satisfy `validate_existing_asset_lock_role`
+    /// (or the explicit invitation-reclaim authorization).
+    RoleMatch,
+    /// Additionally admits an `AssetLockShieldedAddressTopUp` lock consumed
+    /// as an `AssetLockAddressTopUp`: recovering the remaining credit value
+    /// Platform left on a shielded-funding lock into Platform addresses. A
+    /// lock that belongs to a wallet drain (it carries an operation id), or
+    /// that this wallet did not build (it carries no recorded shielded
+    /// recipient), is not admitted.
+    ShieldedRemainderToAddresses,
 }
 
 // ---------------------------------------------------------------------------
@@ -464,8 +488,17 @@ enum TrackedLockCredits {
     /// None: an identity's registration, top-up or invitation funds an identity.
     NoAddress,
     /// An address of one of these types (one address of each): a platform-address funding's
-    /// recipients, which its flow holds to the types its recipient rule accepts
-    /// ([`funds_address_type`]).
+    /// recipients, read as P2PKH addresses.
+    ///
+    /// The flow funds a P2PKH or a P2PQKH recipient and the row does not say which. A lock
+    /// for a P2PQKH recipient is built only on a network a verified answer showed at protocol
+    /// version 16 or later (the request is refused below it,
+    /// [`AssetLockManager::refuse_uncreditable_addresses_before_funding`]), and a network's
+    /// version does not go back, so a catch-up meets such a row only where a P2PKH address is
+    /// refused as well. Reading every row as crediting a P2PKH address therefore sends
+    /// exactly the locks that credit one while their network still takes it, and leaves a
+    /// lock that credits a P2PQKH address for an explicit resume, which names its recipients
+    /// and checks those. Recording the recipients on the row would let catch-up send it too.
     OfTheseTypes(Vec<PlatformAddress>),
     /// An address of any type: a shielded funding's surplus output, which neither the row
     /// records nor its flow restricts. Every type must exist and be accepted, which no
@@ -487,7 +520,7 @@ impl TrackedLockCredits {
             AssetLockFundingType::AssetLockAddressTopUp => Self::OfTheseTypes(
                 PlatformAddress::one_of_each_type()
                     .into_iter()
-                    .filter(funds_address_type)
+                    .filter(PlatformAddress::is_p2pkh)
                     .collect(),
             ),
             AssetLockFundingType::AssetLockShieldedAddressTopUp => Self::AnyType,
@@ -734,6 +767,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::AssetLockProofWait(..)
         | E::AssetLockInputContested { .. }
         | E::AssetLockInsufficientFunds { .. }
+        | E::AssetLockFeeAboveCeiling { .. }
         | E::AssetLockFundsAwaitingFinality { .. }
         | E::AssetLockRecipientMismatch { .. }
         | E::PaymentAlreadyDispatched { .. }
@@ -1191,14 +1225,53 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
+        self.resolve_funding_with_authority(
+            funding,
+            funding_type,
+            destination_index,
+            shielded_recipient,
+            ExistingLockAuthority::RoleMatch,
+            asset_lock_signer,
+            on_built,
+            on_out_point,
+        )
+        .await
+    }
+
+    /// [`Self::resolve_funding_observing_out_point`] with an explicit
+    /// [`ExistingLockAuthority`] for the `FromExistingAssetLock` arm. The
+    /// other variants build a fresh lock of `funding_type` and ignore it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn resolve_funding_with_authority<AS>(
+        &self,
+        funding: AssetLockFunding,
+        funding_type: AssetLockFundingType,
+        destination_index: u32,
+        shielded_recipient: Option<ShieldedRecipientRaw>,
+        authority: ExistingLockAuthority,
+        asset_lock_signer: &AS,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+        on_out_point: impl FnOnce(OutPoint) + Send,
+    ) -> Result<FundingResolution, PlatformWalletError>
+    where
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
         match funding {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs,
                 account_index,
+                max_fee_duffs,
             } => {
+                let amount = match max_fee_duffs {
+                    Some(max_fee_duffs) => AssetLockBuildAmount::ExactWithFeeCeiling {
+                        amount_duffs,
+                        max_fee_duffs,
+                    },
+                    None => AssetLockBuildAmount::Exact(amount_duffs),
+                };
                 match self
                     .create_funded_asset_lock_proof_observed(
-                        amount_duffs,
+                        amount,
                         account_index,
                         funding_type,
                         destination_index,
@@ -1318,7 +1391,24 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     funding_type,
                     consume_invitation_voucher,
                 );
-                if !invitation_reclaim {
+                // A shielded-funding lock passes as an address top-up only
+                // under the shielded-remainder authority, and never while it
+                // may belong to a wallet drain: only the drain's own flow can
+                // settle such a lock, so it falls through to the role check
+                // and is refused as a funding mismatch. A drain's lock carries
+                // an operation id, but only in the wallet that built it: a row
+                // reconstructed from the chain (another wallet of the same
+                // seed) has none. So the lock must also carry the recipient
+                // this wallet recorded when it built it, which a
+                // reconstructed row never has. Both are read together: a row
+                // swept and reconstructed in between has neither, and is
+                // refused.
+                let shielded_remainder = authorized_shielded_remainder_to_addresses(
+                    actual_funding_type,
+                    funding_type,
+                    authority,
+                ) && self.built_here_for_no_wallet_drain(&out_point).await;
+                if !invitation_reclaim && !shielded_remainder {
                     validate_existing_asset_lock_role(
                         out_point,
                         funding_type,
@@ -1358,6 +1448,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
     }
+}
+
+/// The single cross-role pair [`ExistingLockAuthority::ShieldedRemainderToAddresses`]
+/// unlocks: a shielded-funding lock consumed as an address top-up.
+fn authorized_shielded_remainder_to_addresses(
+    actual_funding_type: AssetLockFundingType,
+    expected_funding_type: AssetLockFundingType,
+    authority: ExistingLockAuthority,
+) -> bool {
+    authority == ExistingLockAuthority::ShieldedRemainderToAddresses
+        && actual_funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
+        && expected_funding_type == AssetLockFundingType::AssetLockAddressTopUp
 }
 
 /// The two dedicated invitation-reclaim destinations. Explicit authority is
@@ -1613,6 +1715,7 @@ mod tests {
         let fresh = AssetLockFunding::FromWalletBalance {
             amount_duffs: 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
 
         let (failed, _) = decide_at_14(
@@ -1695,6 +1798,7 @@ mod tests {
         let fresh = AssetLockFunding::FromWalletBalance {
             amount_duffs: 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
         let resume = AssetLockFunding::FromExistingAssetLock {
             out_point: OutPoint::null(),
@@ -1794,6 +1898,43 @@ mod tests {
             ),
             Err(PlatformWalletError::AssetLockFundingMismatch { .. })
         ));
+    }
+
+    const ALL_FUNDING_TYPES: [AssetLockFundingType; 6] = [
+        AssetLockFundingType::IdentityRegistration,
+        AssetLockFundingType::IdentityTopUp,
+        AssetLockFundingType::IdentityTopUpNotBound,
+        AssetLockFundingType::IdentityInvitation,
+        AssetLockFundingType::AssetLockAddressTopUp,
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+    ];
+
+    #[test]
+    fn should_admit_only_a_shielded_lock_as_address_funding_under_the_shielded_remainder_authority()
+    {
+        for expected in ALL_FUNDING_TYPES {
+            for actual in ALL_FUNDING_TYPES {
+                let the_pair = expected == AssetLockFundingType::AssetLockAddressTopUp
+                    && actual == AssetLockFundingType::AssetLockShieldedAddressTopUp;
+                assert_eq!(
+                    authorized_shielded_remainder_to_addresses(
+                        actual,
+                        expected,
+                        ExistingLockAuthority::ShieldedRemainderToAddresses,
+                    ),
+                    the_pair,
+                    "{expected:?} <- {actual:?} under the shielded-remainder authority"
+                );
+                assert!(
+                    !authorized_shielded_remainder_to_addresses(
+                        actual,
+                        expected,
+                        ExistingLockAuthority::RoleMatch,
+                    ),
+                    "{expected:?} <- {actual:?} must stay with the role check under RoleMatch"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2008,6 +2149,7 @@ mod tests {
         let fresh = AssetLockFunding::FromWalletBalance {
             amount_duffs: 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
         for network in [15, 16] {
             let ctx = TrackedLockContext::new(

@@ -6592,6 +6592,9 @@ fn build_wallet_start_state(
     } else {
         Some(platform_wallet::PlatformAddressSyncStartState {
             per_account,
+            // The host stores no `P2pqkh` address yet: the wallet derives
+            // them again when it is handed its seed.
+            p2pqkh: Default::default(),
             sync_height: entry.platform_sync_height,
             sync_timestamp: entry.platform_sync_timestamp,
             last_known_recent_block: entry.platform_last_known_recent_block,
