@@ -157,6 +157,15 @@ pub unsafe extern "C" fn platform_wallet_flush_persist(handle: Handle) -> Platfo
 }
 
 /// Load persisted state and apply it to the in-memory wallet.
+///
+/// Stored platform address balances are taken by the block height each
+/// row carries: a row older than what the running wallet holds changes
+/// nothing, and the sync cursor never moves back.
+///
+/// Does not wait for a platform address balance sync that is running,
+/// which can take as long as its network requests: it returns
+/// `ErrorWalletOperation` (6) at once, with a message that names the
+/// cause, having loaded nothing. The host calls again later.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_load_and_apply_persisted(
     handle: Handle,
@@ -165,7 +174,14 @@ pub unsafe extern "C" fn platform_wallet_load_and_apply_persisted(
         runtime().block_on(wallet.load_and_apply_persisted())
     });
     let result = unwrap_option_or_return!(option);
-    unwrap_result_or_return!(result);
+    if let Err(error) = result {
+        // The wallet's own errors keep their code and payment class; only
+        // what is not one of them is unclassified.
+        return match error.downcast::<platform_wallet::PlatformWalletError>() {
+            Ok(error) => (*error).into(),
+            Err(other) => other.into(),
+        };
+    }
     PlatformWalletFFIResult::ok()
 }
 

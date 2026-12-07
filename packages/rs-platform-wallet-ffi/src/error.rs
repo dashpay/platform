@@ -1488,6 +1488,12 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::DocumentEraseBusy => {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             }
+            // A reload refused while the wallet's platform address state was
+            // in use: nothing was loaded, and the host loads again later. No
+            // code of its own yet; the message says what to do.
+            PlatformWalletError::PlatformAddressStateBusy => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
             PlatformWalletError::IdentityBalanceUnavailable(_) => {
                 PlatformWalletFFIResultCode::ErrorIdentityBalanceUnavailable
             }

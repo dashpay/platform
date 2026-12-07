@@ -803,6 +803,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedIdentityDebitPending { .. }
         | E::ShieldedTipPending
         | E::ShieldedBalanceBusy
+        | E::PlatformAddressStateBusy
         | E::ShieldedTipRecipientMismatch { .. }
         | E::ShieldedRecoveryCorrupted { .. }
         | E::ShieldedRecoveryKeysRequired { .. }

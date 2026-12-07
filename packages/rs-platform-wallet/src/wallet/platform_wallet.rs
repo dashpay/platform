@@ -4441,6 +4441,24 @@ impl PlatformWallet {
     ///
     /// Inherits [`load_persisted`](Self::load_persisted)'s inline read with no
     /// offload. A host that wants one must wrap this call itself.
+    ///
+    /// # Platform address state
+    ///
+    /// The stored `P2pkh` balances are taken by the height each row
+    /// carries, as [`apply`](Self::apply) takes a replayed changeset's: a
+    /// row older than the state the wallet holds of that address changes
+    /// nothing, and the sync cursor never moves back. So loading a state
+    /// stored before the wallet's last payment does not bring the balance
+    /// from before that payment back.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::PlatformAddressStateBusy`] (boxed) when the
+    /// wallet's platform address state is in use, by a balance sync pass
+    /// for instance. This call does not wait for a pass, which can take as
+    /// long as its network requests do: nothing is loaded, and the caller
+    /// loads again later. `PlatformWalletError::is_retryable` is `true`
+    /// for it.
     pub async fn load_and_apply_persisted(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -4454,7 +4472,7 @@ impl PlatformWallet {
 
         if let Some(persisted) = platform_addresses.remove(&self.wallet_id) {
             self.platform
-                .initialize_from_persisted(persisted)
+                .reload_persisted(persisted)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         }

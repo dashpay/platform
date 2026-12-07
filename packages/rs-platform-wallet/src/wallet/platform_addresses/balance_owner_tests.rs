@@ -3,7 +3,7 @@
 //! tests run those writers against each other and against a sync pass in flight.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider, AddressSyncResult};
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
@@ -19,6 +19,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformAddressBalanceEntry, PlatformAddressChangeSet,
     PlatformAddressSyncStartState, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
+use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -29,10 +30,14 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ACCOUNT: u32 = 0;
 
-/// A store that takes every write and holds nothing.
-struct NoStore;
+/// A store that takes every write, and holds only the platform address state a test hands it
+/// to be loaded.
+#[derive(Default)]
+struct TestStore {
+    stored_state: Mutex<Option<(WalletId, PlatformAddressSyncStartState)>>,
+}
 
-impl PlatformWalletPersistence for NoStore {
+impl PlatformWalletPersistence for TestStore {
     fn store(
         &self,
         _wallet_id: WalletId,
@@ -46,7 +51,11 @@ impl PlatformWalletPersistence for NoStore {
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
+        let mut state = ClientStartState::default();
+        if let Some((wallet_id, stored)) = self.stored_state.lock().expect("lock").take() {
+            state.platform_addresses.insert(wallet_id, stored);
+        }
+        Ok(state)
     }
 }
 
@@ -57,13 +66,14 @@ impl PlatformEventHandler for NoopEventHandler {}
 /// A testnet wallet registered with a manager on a mock SDK, running: its platform address
 /// provider tracks its first platform payment account.
 async fn running_wallet() -> Arc<PlatformWallet> {
+    running_wallet_on(Arc::new(TestStore::default())).await
+}
+
+/// As [`running_wallet`], on `store`.
+async fn running_wallet_on(store: Arc<TestStore>) -> Arc<PlatformWallet> {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-    let manager = Arc::new(PlatformWalletManager::new(
-        sdk,
-        Arc::new(NoStore),
-        event_handler,
-    ));
+    let manager = Arc::new(PlatformWalletManager::new(sdk, store, event_handler));
     let seed = Mnemonic::from_phrase(MNEMONIC)
         .expect("valid mnemonic")
         .to_seed("");
@@ -295,10 +305,10 @@ async fn should_keep_a_spend_replayed_while_a_lagging_pass_runs() {
 /// account. Before the pass ends, the host loads a stored state that holds a credit to that
 /// address from a later block.
 ///
-/// The load waits for the pass and is then published by the height rule: the credit is later
-/// than the checkpoint, so the wallet ends with it in the seed and in the managed account.
-/// Before, the load wrote the managed account first and waited for the pass afterwards, to
-/// replace the provider.
+/// A load that waits (`initialize_from_persisted`, as a Rust caller may use it) waits for the
+/// pass and is then published by the height rule: the credit is later than the checkpoint, so
+/// the wallet ends with it in the seed and in the managed account. Before, the load wrote the
+/// managed account first and waited for the pass afterwards, to replace the provider.
 #[tokio::test]
 async fn should_keep_a_newer_credit_loaded_while_a_pass_that_proved_the_address_absent_runs() {
     let wallet = running_wallet().await;
@@ -330,6 +340,49 @@ async fn should_keep_a_newer_credit_loaded_while_a_pass_that_proved_the_address_
     drop(pass);
 
     load.await.expect("the load task").expect("the load");
+    assert_eq!(account_balance(&wallet, &credited).await, 70);
+    assert_eq!(seed_of(&wallet, &credited).await, Some(credit));
+    assert_eq!(sync_height(&wallet).await, 81);
+}
+
+/// The host's reload (`load_and_apply_persisted`, the call behind the FFI) does not wait for
+/// a pass: a pass can take as long as its network requests, and the host's thread is blocked
+/// in the call. While the wallet's platform address state is in use it loads nothing and says
+/// so with an error that is worth a retry. Loaded again once the pass is over, the stored
+/// credit is taken.
+#[tokio::test]
+async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards() {
+    let store = Arc::new(TestStore::default());
+    let wallet = running_wallet_on(Arc::clone(&store)).await;
+    let platform = wallet.platform();
+    let credited = address_at(&wallet, 0).await;
+    let credit = funds_at(70, 0, 80);
+    let stored = stored_state(&wallet, &[(0, credited, credit)], 81).await;
+    *store.stored_state.lock().expect("lock") = Some((wallet.wallet_id(), stored));
+
+    let pass = platform.provider.write().await;
+    let refused = wallet
+        .load_and_apply_persisted()
+        .await
+        .expect_err("the state is in use");
+    let refused = refused
+        .downcast::<PlatformWalletError>()
+        .expect("the wallet's own error");
+    assert!(
+        matches!(*refused, PlatformWalletError::PlatformAddressStateBusy),
+        "{refused:?}"
+    );
+    assert!(refused.is_retryable());
+    drop(pass);
+    assert_eq!(account_balance(&wallet, &credited).await, 0);
+    assert_eq!(seed_of(&wallet, &credited).await, None);
+
+    let stored = stored_state(&wallet, &[(0, credited, credit)], 81).await;
+    *store.stored_state.lock().expect("lock") = Some((wallet.wallet_id(), stored));
+    wallet
+        .load_and_apply_persisted()
+        .await
+        .expect("nothing holds the state now");
     assert_eq!(account_balance(&wallet, &credited).await, 70);
     assert_eq!(seed_of(&wallet, &credited).await, Some(credit));
     assert_eq!(sync_height(&wallet).await, 81);
@@ -631,4 +684,71 @@ async fn should_keep_the_account_at_the_seeds_balance_whatever_the_order_of_writ
             cursor = now;
         }
     }
+}
+
+/// The rule "provider lock first, then the wallet-manager lock" was checked by reading every
+/// place that takes the provider lock, and what it holds when it does. Nothing at run time
+/// can check it: the wallet-manager lock is a plain tokio lock taken in hundreds of places,
+/// and it does not know which task holds it. So this pins the list of files that take the
+/// provider lock at all. A new file on it has to be read for the order before it is added
+/// here: it must hold no wallet-manager lock when it takes the provider lock.
+#[test]
+fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
+    fn visit(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("a source directory") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                visit(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    // Every way to the lock: the field itself, and the two functions that hand it out.
+    let ways = [
+        ".provider.write()",
+        ".provider.read()",
+        ".provider.try_write()",
+        ".provider.try_read()",
+        ".provider.blocking_write()",
+        ".provider.blocking_read()",
+        ".lock_provider_for_replay()",
+        ".provider_for_diagnostics()",
+    ];
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    visit(&source, &mut files);
+    let taking: BTreeSet<String> = files
+        .into_iter()
+        .filter(|path| {
+            let text: String = std::fs::read_to_string(path)
+                .expect("a source file")
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            ways.iter().any(|way| text.contains(way))
+        })
+        .map(|path| {
+            path.strip_prefix(&source)
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+
+    let read_for_the_order: BTreeSet<String> = [
+        // Diagnostics: a blocking read, with no other lock held.
+        "manager/accessors.rs",
+        "wallet/platform_addresses/balance_owner_tests.rs",
+        "wallet/platform_addresses/p2pqkh/wallet_tests.rs",
+        "wallet/platform_addresses/provider.rs",
+        "wallet/platform_addresses/sync.rs",
+        "wallet/platform_addresses/wallet.rs",
+        // `PlatformWallet::apply`: before its wallet-manager lock.
+        "wallet/platform_wallet.rs",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(taking, read_for_the_order);
 }
