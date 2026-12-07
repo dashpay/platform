@@ -43,6 +43,14 @@ class DashSDKException(
     constructor(code: Int, message: String) : this(code, message, null)
 
     /**
+     * The raw `PlatformWalletFFIPaymentDelivery` discriminant JNI passed, `0`
+     * (`None`) when it passed none: the index of Rust's fallback for this
+     * class (`NativeLoader.preparedFallbacks`).
+     */
+    internal var nativeDelivery: Int = 0
+        private set
+
+    /**
      * JNI entry for a failure that is a consensus rejection. [consensusKind]
      * is the discriminant of the native kind: `PlatformWalletFFIConsensusErrorKind`
      * for a platform-wallet result, `DashSDKConsensusErrorKind` for an
@@ -81,7 +89,9 @@ class DashSDKException(
         PaymentDelivery.fromNative(paymentDelivery),
         heldAssetLock?.takeIf { it.size == 36 }?.let(AssetLockBuiltOutPoint::fromRawBytes),
         retryable,
-    )
+    ) {
+        nativeDelivery = paymentDelivery
+    }
 
     companion object {
         /**

@@ -883,7 +883,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
             try result.check()
             guard outIdentityHandle != NULL_HANDLE else {
-                throw PlatformWalletError.walletOperation("identity handle not returned", payment: .maybeSent)
+                throw PlatformWalletError.walletOperation("identity handle not returned", payment: .handbackFailure)
             }
 
             let idData = withUnsafeBytes(of: outIdentityId) { Data($0) }
@@ -2639,7 +2639,7 @@ extension ManagedPlatformWallet {
             guard let p = outPtr else {
                 throw PlatformWalletError.walletOperation(
                     "register_dpns_name_with_signer returned a null full-domain-name pointer",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             return String(cString: p)
@@ -3196,7 +3196,7 @@ extension ManagedPlatformWallet {
             // `out_outpoint` is required by the FFI. The funding outpoint is not
             // returned by this wrapper (the persistence layer tracks it via the
             // asset-lock manager), and nothing here reads it: a successful call
-            // that hands back no URI throws `.maybeSent`, never a held lock.
+            // that hands back no URI throws Rust's handback class, never a held lock.
             var outOutpoint = OutPointFFI()
             let result: PlatformWalletFFIResult = withExtendedLifetime(coreSigner) {
                 () -> PlatformWalletFFIResult in
@@ -3231,10 +3231,10 @@ extension ManagedPlatformWallet {
                 // The call succeeded, so the voucher lock was funded and
                 // recorded (reclaimable from Sent invitations). Only the
                 // wallet knows whether it is still resumable, and this guard
-                // cannot ask it: `.maybeSent`, never a held lock.
+                // cannot ask it: Rust's handback class, never a held lock.
                 throw PlatformWalletError.nullPointer(
                     "createInvitation returned a null URI",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let uri = String(cString: outURI)
@@ -3340,7 +3340,7 @@ extension ManagedPlatformWallet {
             guard outManagedHandle != NULL_HANDLE else {
                 throw PlatformWalletError.walletOperation(
                     "FFI returned success but managed-identity handle was NULL",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             return ManagedIdentity(handle: outManagedHandle)
@@ -5612,7 +5612,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "create_document_with_signer returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -5700,7 +5700,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "document_replace returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -5944,7 +5944,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "document_transfer returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -6017,7 +6017,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "document_set_price returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -6090,7 +6090,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "document_purchase returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -6205,7 +6205,7 @@ extension ManagedPlatformWallet {
             guard outManagedHandle != NULL_HANDLE else {
                 throw PlatformWalletError.walletOperation(
                     "FFI returned success but managed-identity handle was NULL",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             // Copy the 32-byte tuple into a Data via withUnsafeBytes.
@@ -6331,7 +6331,7 @@ extension ManagedPlatformWallet {
             guard outManagedHandle != NULL_HANDLE else {
                 throw PlatformWalletError.walletOperation(
                     "FFI returned success but managed-identity handle was NULL",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let identityId = Swift.withUnsafeBytes(of: idTuple) { Data($0) }

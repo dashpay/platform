@@ -23,6 +23,8 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.owningPaidHandle
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
@@ -33,6 +35,7 @@ import org.dashfoundation.dashsdk.ffi.ShieldedTokenPoolNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPurchaseNative
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeWalletEventBridge
+import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.identity.KeyType
@@ -2827,7 +2830,11 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        decodeShieldedCreatePayload(packed)
+        // The identity create already went through: a payload Kotlin cannot
+        // read carries Rust's handback class.
+        readingPaidOutput("the shielded identity create result") {
+            decodeShieldedCreatePayload(packed)
+        }
     }
 
     /**
@@ -3635,7 +3642,14 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     /**
@@ -3670,7 +3684,14 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        EstablishedContactRef(handle)
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
+        )
     }
 
     /**
@@ -3720,7 +3741,14 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        EstablishedContactRef(handle)
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
+        )
     }
 
     /**

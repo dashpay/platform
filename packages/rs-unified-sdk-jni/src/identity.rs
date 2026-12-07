@@ -34,7 +34,8 @@
 use crate::decision_proposals::to_unsigned;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
-    guard, net_from_ord, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError,
+    guard, net_from_ord, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
+    throw_handback_failure, throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject};
@@ -42,7 +43,9 @@ use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::derive_connect_key::ConnectDerivedKeyFFI;
 use platform_wallet_ffi::derive_identity_key_of_type::DerivedIdentityKeyFFI;
-use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResult};
+use platform_wallet_ffi::error::{
+    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_discovery::DiscoveredIdentityIdsFFI;
 use platform_wallet_ffi::identity_key_preview::IdentityKeyPreviewsFFI;
@@ -782,10 +785,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_resume
             return ptr::null_mut();
         }
 
+        // The identity is registered: a result the JVM cannot hold is a
+        // handback failure.
         let identity_id = match env.byte_array_from_slice(&out_id) {
             Ok(value) => value,
             Err(_) => {
-                throw_sdk_exception(env, 99, "identity result byte[] allocation failed");
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result byte[] allocation failed",
+                );
                 return ptr::null_mut();
             }
         };
@@ -803,8 +812,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_resume
                 value.into_raw()
             }
             Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 99, "identity result object allocation failed");
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result object allocation failed",
+                );
                 ptr::null_mut()
             }
         }
@@ -904,9 +916,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             unsafe { platform_wallet_ffi_result_free(&mut destroy) };
         }
 
-        env.byte_array_from_slice(&out_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_id)
     })
 }
 
@@ -1009,9 +1019,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             unsafe { platform_wallet_ffi_result_free(&mut destroy) };
         }
 
-        env.byte_array_from_slice(&out_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_id)
     })
 }
 
@@ -1125,7 +1133,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
         }
 
         if out_full.is_null() {
-            throw_sdk_exception(env, 99, "DPNS register returned success but no domain name");
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                "DPNS register returned success but no domain name",
+            );
             return ptr::null_mut();
         }
         // Copy the name out, then free the Rust string.
@@ -1134,9 +1146,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_full) };
 
-        env.new_string(full)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &full)
     })
 }
 
@@ -1257,9 +1267,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
             return ptr::null_mut();
         }
 
-        env.byte_array_from_slice(&out_contract_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_contract_id)
     })
 }
 
@@ -1372,9 +1380,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
             return ptr::null_mut();
         }
 
-        env.byte_array_from_slice(&out_contract_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_contract_id)
     })
 }
 

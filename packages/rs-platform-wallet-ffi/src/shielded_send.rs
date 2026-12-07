@@ -70,6 +70,7 @@ use rs_sdk_ffi::{
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
 };
 
+use crate::asset_lock::fee_ceiling;
 use crate::asset_lock::{observer_ref, AssetLockBuiltCallback, AssetLockBuiltFn};
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
@@ -1219,6 +1220,9 @@ fn catch_plan_panic(
 ///   floor. Do not surface "try a smaller amount" for the drain form.
 ///   `AssetLockFundsAwaitingFinality` shares code 29, as it does on the
 ///   non-shielded entry points.
+/// - `AssetLockFeeAboveCeiling` -> `ErrorAssetLockFeeAboveCeiling` (94). The
+///   build would pay more than the approved fee and was abandoned before it
+///   was tracked or broadcast; the message carries the fee as JSON.
 ///
 ///   Without this arm the shortfall flattened into the generic
 ///   `ErrorWalletOperation` (6) catch-all below, hiding a typed error behind
@@ -1276,7 +1280,8 @@ fn map_asset_lock_funding_result(
         | PlatformWalletError::AssetLockInputContested { .. } => e.into(),
         PlatformWalletError::AssetLockInsufficientFunds { .. }
         | PlatformWalletError::AssetLockTooManyInputs { .. }
-        | PlatformWalletError::AssetLockFundsAwaitingFinality { .. } => e.into(),
+        | PlatformWalletError::AssetLockFundsAwaitingFinality { .. }
+        | PlatformWalletError::AssetLockFeeAboveCeiling { .. } => e.into(),
         PlatformWalletError::TransactionBroadcast(_)
         | PlatformWalletError::TransactionBroadcastUnconfirmed(_) => e.into(),
         // The fold keeps the error's own payment-delivery class: a
@@ -2969,6 +2974,11 @@ unsafe fn shielded_shield_to_recipient_inner(
 /// for a future DPP-side Orchard multi-output bundle change; today
 /// the orchestration rejects anything but a single recipient.
 ///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would pay more
+/// is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` carrying the fee it would pay.
+///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
 /// - `recipient_raw_43` must point to 43 readable bytes (raw
@@ -2990,6 +3000,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_asset_lock(
     wallet_id_bytes: *const u8,
     account_index: u32,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     recipient_raw_43: *const u8,
     surplus_output_ptr: *const u8,
     surplus_output_len: usize,
@@ -3005,6 +3016,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_asset_lock(
             wallet_id_bytes,
             account_index,
             amount_duffs,
+            max_fee_duffs,
             recipient_raw_43,
             surplus_output_ptr,
             surplus_output_len,
@@ -3028,6 +3040,7 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
     wallet_id_bytes: *const u8,
     account_index: u32,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     recipient_raw_43: *const u8,
     surplus_output_ptr: *const u8,
     surplus_output_len: usize,
@@ -3101,6 +3114,7 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index,
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
                 },
                 vec![(recipient, None)],
                 &asset_lock_signer,
@@ -6463,6 +6477,31 @@ mod tests {
         assert_eq!(
             too_many_inputs.code,
             PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs
+        );
+
+        // The fee refusal of a lock built under a ceiling crosses with its own
+        // code, the fee and the ceiling as JSON, and as not sent, so the host
+        // can show the fee and fund again with it.
+        let fee_above_ceiling = map_asset_lock_funding_result(
+            Err(PlatformWalletError::AssetLockFeeAboveCeiling {
+                fee_duffs: 37_400,
+                max_fee_duffs: 22_600,
+            }),
+            "shielded fund-from-asset-lock",
+        );
+        assert_eq!(
+            fee_above_ceiling.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling
+        );
+        assert_eq!(
+            fee_above_ceiling.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let detail: serde_json::Value =
+            serde_json::from_str(&message_of(&fee_above_ceiling)).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
 
         // The resume endpoint is where the double-spend screen fires, and
