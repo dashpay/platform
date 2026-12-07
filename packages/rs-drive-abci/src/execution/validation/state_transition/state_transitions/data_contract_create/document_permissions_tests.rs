@@ -339,11 +339,16 @@ async fn should_update_a_contract_only_keeping_its_permissions() {
     changed.set_owner_id(owner.identity.id());
     let outcome = process_update(&owner, changed, 2).await;
     // The update carries typed definitions, judged in state validation, in the block: the
-    // parsed rules differ, which document type `validate_update` 4 refuses
+    // declared rules differ, which the comparison of the two definitions refuses at the
+    // keyword, as the schema differ refuses it for a type held as its schema
     match &outcome.block {
-        StateTransitionExecutionResult::PaidConsensusError { error, .. } => assert_eq!(
-            error.code(),
-            40212,
+        StateTransitionExecutionResult::PaidConsensusError { error, .. } => assert!(
+            matches!(
+                error,
+                ConsensusError::BasicError(BasicError::IncompatibleDocumentTypeSchemaError(
+                    incompatible
+                )) if incompatible.property_path() == "/permissions"
+            ),
             "a changed rule is a refused document type update: {error:?}"
         ),
         result => panic!("expected a paid refusal of the changed rule, got {result:?}"),
