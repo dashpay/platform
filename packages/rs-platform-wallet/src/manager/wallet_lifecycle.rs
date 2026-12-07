@@ -14,12 +14,14 @@ use key_wallet::Network;
 use crate::changeset::ProviderKeyExtendedPubKey;
 use crate::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, ClientWalletStartState, CoreChangeSet,
-    PlatformWalletChangeSet, PlatformWalletPersistence, PrivateContactRequestsPosition,
-    ProviderKeyAccountEntry, WalletMetadataEntry,
+    PersistenceCapabilities, PlatformAddressChangeSet, PlatformWalletChangeSet,
+    PlatformWalletPersistence, PrivateContactRequestsPosition, ProviderKeyAccountEntry,
+    WalletMetadataEntry,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::mnemonic::parse_mnemonic_any_language;
+use crate::wallet::platform_addresses::P2pqkhAddressBook;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformWallet;
 
@@ -376,6 +378,34 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             &self.tracked_masternodes_service().known_collaterals(),
         );
 
+        // The wallet's `P2pqkh` platform addresses derive from its seed alone
+        // (every level of their path is hardened), so the first of them are
+        // derived here, the last point at which the wallet holds the seed.
+        // They are handed to the wallet and stored with the registration
+        // below. A failure is not fatal: the wallet then holds none until it
+        // is handed its seed again (`derive_p2pqkh_addresses`).
+        //
+        // Only on a backend that stores and restores them
+        // (`PLATFORM_P2PQKH_ADDRESSES`). On any other the wallet holds none:
+        // an address it showed would be one it no longer watches after a
+        // restart.
+        let stores_p2pqkh_addresses = self
+            .persister
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
+        let p2pqkh_addresses = if stores_p2pqkh_addresses {
+            P2pqkhAddressBook::derive_for_wallet(&wallet).unwrap_or_else(|e| {
+                tracing::warn!(
+                    error = %e,
+                    "failed to derive the wallet's first P2PQKH addresses at registration; \
+                     it derives them when it is handed its seed"
+                );
+                Default::default()
+            })
+        } else {
+            P2pqkhAddressBook::default()
+        };
+
         wallet.downgrade_to_external_signable();
 
         // Answer a duplicate registration before the read below, not after.
@@ -659,6 +689,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .collect(),
                 ..CoreChangeSet::default()
             }),
+            platform_addresses: (!p2pqkh_addresses.is_empty()).then(|| PlatformAddressChangeSet {
+                p2pqkh_addresses: p2pqkh_addresses.entries(wallet_id),
+                ..Default::default()
+            }),
             ..Default::default()
         };
 
@@ -720,6 +754,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&self.sync_fault),
             Arc::clone(&self.durable_cursors),
         );
+
+        // Before any restore: what the store holds for these addresses is
+        // then added to them.
+        platform_wallet
+            .platform()
+            .hold_p2pqkh_addresses(&p2pqkh_addresses);
 
         // Restore the platform-address provider from the slice read above —
         // the only area wired up today. `from_persisted` skips the live

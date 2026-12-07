@@ -500,7 +500,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     // The Rust signer FFI sends one of two payload shapes through the
     // trampoline, distinguished by the `key_type` discriminant byte:
     //
-    //   key_type 0…11  → `Signer<IdentityPublicKey>` flow. Rust decides
+    //   key_type 0…12  → `Signer<IdentityPublicKey>` flow. Rust decides
     //                    which types a stored private key signs
     //                    (`dash_sdk_identity_private_key_signs_key_type`);
     //                    any other type, 10 (ECDSA P-384) and 11

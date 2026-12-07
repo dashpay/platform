@@ -449,11 +449,10 @@ import kotlinx.serialization.Serializable
 // ── Diagnostics graph (← OptionsView's Data + Platform sections) ───────
 
 /**
- * Address balance/nonce queries (← `AddressQueriesView.swift`). The
- * backing reads (`dash_sdk_address_fetch_info`,
- * `dash_sdk_addresses_fetch_infos`) are not bridged yet; the screen
- * renders the forms plus the locally-synced Platform addresses and
- * name-defers execution.
+ * Address balance/nonce queries (← `AddressQueriesView.swift`), through
+ * `Sdk.addresses.fetchInfo` / `fetchInfos` (`dash_sdk_address_fetch_info`,
+ * `dash_sdk_addresses_fetch_infos`) for an address of any type, as bech32m
+ * or hex, plus the locally-synced Platform addresses.
  */
 @Serializable object AddressQueries
 
@@ -505,6 +504,13 @@ import kotlinx.serialization.Serializable
  * base58.
  */
 @Serializable data class DecisionProposalDetail(val proposalId: String)
+
+/**
+ * Where every emergency switch stands, read-only (protocol version 16)
+ * (← `EmergencySwitchesView.swift`). Reached from the Platform Queries list, beside
+ * [DecisionProposalsList].
+ */
+@Serializable object EmergencySwitchesList
 
 /**
  * Multiple choice proposal listings: a local identity's and the newest

@@ -156,6 +156,22 @@ version 15.
 | MultipleChoiceProposalDetailView.swift | ui/identity/MultipleChoiceProposalDetailScreen.kt · `MultipleChoiceProposalDetail` | ported: proposal, its choices with their tallies while the vote runs, the outcome and the kept choice once it ended (`vote` / `keptChoice`); masternode vote and answer lookup over `castVote` / `masternodeVote` with the contest screen's credential form (voting key masked, FLAG_SECURE held while the dialog is open, no dismissal while a call runs), the answers being the vote's choices by document id, none of the choices and abstain |
 | MultipleChoiceProposalFormViews.swift | ui/identity/MultipleChoiceProposalsScreen.kt · `CreateMultipleChoiceProposal` (create); ui/identity/MultipleChoiceProposalDetailScreen.kt (enter a choice and edit dialogs) | ported: create through `PlatformWalletManager.multipleChoiceProposals.create` (`platform_wallet_multiple_choice_proposal_create`), showing the processing fee read through `Sdk.multipleChoiceProposals.processingFee`; enter a choice through `.enterChoice` (`platform_wallet_multiple_choice_proposal_enter_choice`), showing the contest fund read through `choiceFundToJoin`; edit through `.edit` (`platform_wallet_multiple_choice_proposal_edit`), sending only the changed fields, with keep / set / remove for the url and the description document. The create and the choice entry each run in a back-stack-entry ViewModel with Back held while they run, and the dialogs cannot be dismissed while they run. Adapted: the choice entry and the edit are dialogs of the detail screen rather than pushed views. Who may enter a choice and how long the edit stays open are left to Platform, which refuses what it does not accept |
 
+## Views/EmergencySwitches/
+
+Emergency switches (protocol version 16). `Sdk.emergencySwitches.snapshot()`
+reads them through `EmergencySwitchesNative.getSwitches`
+(`dash_sdk_emergency_switches_get`), with the protocol version, height and time
+of the block that answered; Rust decides which switches exist at that block's
+protocol version, their names, and whether each is paused at that block's time.
+Compile-verified, with JVM tests of the JSON decoding and of the screen's load
+states and wording; the device run waits on a rebuilt `libdash_sdk_jni.so` and
+a network at protocol version 16.
+
+| Swift file | Android file / route | Status |
+| --- | --- | --- |
+| EmergencySwitchesView.swift | ui/voting/EmergencySwitchesScreen.kt · `EmergencySwitchesList` | ported: every switch the SDK returns, in its order, with its state (off since, paused until, not paused), the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, under an all-clear or incident summary with the block the read describes (`emergencySwitches.block`, "As of block <height> · <date> · protocol version <n>"); read-only on both; reached from the Platform Queries list (`votingQueries.emergencySwitchesLink`) as on iOS, with the iOS identifiers (`emergencySwitches.*`) as testTags. Adapted: a toolbar Refresh only (no pull to refresh); as on iOS, a refresh keeps the list, and here its block line, until the new read returns |
+| EmergencySwitchPresentation.swift | ui/voting/EmergencySwitchesViewModel.kt (`EmergencySwitchRow`, `EmergencySwitchesSummary`) | ported: the same wording, the share cut rather than rounded up; a date is the locale's medium date and short time with the zone name rather than the `yMMMdjmz` template |
+
 ## Views/Components/
 
 | Swift file | Android file | Status |

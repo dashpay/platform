@@ -112,6 +112,8 @@ hmac = { version = "0.12" }
 sha2 = { version = "0.10" }
 dpp-json-convertible-derive = { path = "../rs-dpp-json-convertible-derive" }
 wasm-dpp2 = { path = "../wasm-dpp2" }
+# Wipes the seeds and private keys the wallet bindings handle.
+zeroize = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Smaller secp256k1 precomputed tables: about 1.1 MB less of the Brotli

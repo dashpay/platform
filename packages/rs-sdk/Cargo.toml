@@ -67,6 +67,9 @@ platform-version = { path = "../rs-platform-version", features = [
 ] }
 rs-dapi-client = { path = "../rs-dapi-client" }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
+# Proof tree types (`Tree`, `Child`) that `drive::grovedb` does not re-export, to build a
+# trunk result by hand in the tree scan's tests.
+grovedb-merk = { workspace = true, features = ["verify"] }
 rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
 dash-core-proof = { path = "../rs-core-proof" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

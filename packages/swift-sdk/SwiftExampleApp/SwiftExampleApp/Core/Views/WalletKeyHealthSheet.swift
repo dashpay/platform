@@ -62,11 +62,12 @@ struct WalletKeyHealth: Identifiable {
         /// repair, no deletion.
         case unverified(reason: String)
         /// The key's type (or an unreadable stored type) is one the
-        /// wallet does not derive (Rust refuses it: BLS, ML-KEM, ECDSA
-        /// P-384, ML-DSA-65 ECDSA P-384, a script hash), so the diagnostic
-        /// can neither confirm nor rule out that the key belongs to this
-        /// wallet. No repair, no deletion. The ECDSA, EdDSA and
-        /// post-quantum signature types are derived by type and compared.
+        /// wallet does not derive (Rust refuses it: BLS, a script hash), so
+        /// the diagnostic can neither confirm nor rule out that the key
+        /// belongs to this wallet. No repair, no deletion. Every type the
+        /// wallet derives (the ECDSA and EdDSA types, the post-quantum
+        /// signature types, ML-KEM, ECDSA P-384 and ML-DSA-65 ECDSA P-384)
+        /// is derived by type and compared.
         case notSupported(reason: String)
     }
 
@@ -428,7 +429,7 @@ enum WalletKeyHealthChecker {
         // it back only when it is the stored key (its data is the row's,
         // whatever form the type stores: a compressed pubkey, a HASH160, a
         // post-quantum key or its hash). A type the wallet does not derive
-        // (BLS, ML-KEM, a script hash) is refused, so the diagnostic can
+        // (BLS, a script hash) is refused, so the diagnostic can
         // neither confirm nor rule out that the key belongs to this wallet.
         let derived: ManagedPlatformWallet.DerivedIdentityKey
         do {

@@ -16,6 +16,13 @@ final class GetAddressesPublicKeysViewModel: BaseViewModel {
     00\(String(repeating: "22", count: 20))
     """
 
+  // The same two kinds of address as bech32m strings (a P2PQKH address with
+  // a hash of 0x33 bytes, a P2PKH one with 0x11 bytes); Rust reads them.
+  static let testBech32mAddresses = """
+    tdash1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenx2m592q
+    tdash1kqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy6dv7vl
+    """
+
   private var lines: [String] {
     addressesText
       .components(separatedBy: .newlines)
@@ -39,8 +46,21 @@ final class GetAddressesPublicKeysViewModel: BaseViewModel {
 
     var addresses: [Data] = []
     for (index, line) in lines.enumerated() {
+      // A bech32m address of any type goes to Rust to read; anything else
+      // must be the hex of the storage bytes.
+      if Bech32m.looksLikePlatformAddress(line) {
+        do {
+          addresses.append(try PlatformAddressText.storageBytes(fromBech32m: line))
+        } catch {
+          errorMessage = "Line \(index + 1): \(error.localizedDescription)"
+          showResult = true
+          isLoading = false
+          return
+        }
+        continue
+      }
       guard let bytes = Data(hexString: line), bytes.count * 2 == line.count else {
-        errorMessage = "Line \(index + 1) is not hex"
+        errorMessage = "Line \(index + 1) is neither a bech32m address nor hex"
         showResult = true
         isLoading = false
         return

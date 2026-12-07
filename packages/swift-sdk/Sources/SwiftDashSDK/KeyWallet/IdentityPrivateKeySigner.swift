@@ -11,7 +11,8 @@ import Foundation
 /// which key types sign this way, checks that the private key is the key's,
 /// and signs: a 65 byte ECDSA signature for `ECDSA_SECP256K1` and
 /// `ECDSA_HASH160`, 3,309 bytes for `ML_DSA_65`, 5,261 bytes for
-/// `ML_DSA_65_HASH256` and 7,856 bytes for `SLH_DSA_SHA2_128S`. This type only
+/// `ML_DSA_65_HASH256`, 7,856 bytes for `SLH_DSA_SHA2_128S` and 2,420 bytes
+/// for `ML_DSA_44`. This type only
 /// marshals the bytes in and the signature or Rust's error out.
 enum IdentityPrivateKeySigner {
     /// Whether ``sign(data:keyType:publicKey:privateKeyBuffer:network:)``

@@ -26,8 +26,10 @@ pub use apply::ApplyError;
 pub use core_address_key::CoreAddressPrivateKey;
 pub use identity::IdentityWallet;
 pub use platform_addresses::{
-    PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
-    PlatformAddressWallet,
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, PerAccountPlatformAddressState,
+    PerWalletPlatformAddressState, PlatformAddressTag, PlatformAddressWallet,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
 };
 pub use platform_wallet::{
     PlatformWallet, PlatformWalletInfo, WalletId, WalletStateReadGuard, WalletStateWriteGuard,

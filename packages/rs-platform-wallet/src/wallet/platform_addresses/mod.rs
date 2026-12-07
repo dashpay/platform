@@ -1,6 +1,6 @@
 //! DIP-17 platform payment address wallet and provider.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -11,6 +11,7 @@ use crate::PlatformWalletError;
 
 mod balance_history;
 mod fund_from_asset_lock;
+pub mod p2pqkh;
 pub(crate) mod provider;
 mod sync;
 mod transfer;
@@ -48,6 +49,11 @@ pub use balance_history::{
     CompactedAddressBalanceChange, CompactedAddressBalanceChangeEntry,
 };
 pub(crate) use fund_from_asset_lock::funds_address_type;
+pub use p2pqkh::{
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, DEFAULT_P2PQKH_KEY_TYPE,
+    P2PQKH_GAP_LIMIT,
+};
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
 };
@@ -98,4 +104,18 @@ pub enum InputSelection {
     /// [`PlatformWalletError::WithdrawalAmountOutOfRange`] when the amount is
     /// below the protocol minimum or above what the account can withdraw.
     AutoForAmount(Credits),
+}
+
+/// `addresses` in batches of at most `limit`, the number of addresses a node answers for in
+/// one query. Every address is in exactly one batch; no address makes no batch.
+pub(crate) fn address_lookup_batches(
+    addresses: BTreeSet<PlatformAddress>,
+    limit: usize,
+) -> Vec<BTreeSet<PlatformAddress>> {
+    addresses
+        .into_iter()
+        .collect::<Vec<_>>()
+        .chunks(limit.max(1))
+        .map(|batch| batch.iter().copied().collect())
+        .collect()
 }

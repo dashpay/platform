@@ -217,9 +217,9 @@ class FfiSmokeTest {
     @Test
     fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
         NativeLoader.ensureLoaded()
-        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S and
-        // ML_DSA_65_HASH256.
-        for (keyType in listOf(0, 2, 5, 8, 9)) {
+        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
+        // ML_DSA_65_HASH256 and ML_DSA_44.
+        for (keyType in listOf(0, 2, 5, 8, 9, 12)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
