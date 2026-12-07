@@ -13,27 +13,34 @@ on:
     branches:
       - master
       - "v*-dev"
+  # Every pull request, whatever its base. A stacked pull request (one whose
+  # base is another pull request's branch) is tested against that branch, so
+  # the paths filters below see only its own changes. `edited` is for a base
+  # change: when the pull request below it merges, GitHub moves it onto that
+  # pull request's base without a push, and it is tested again there. An
+  # edit of the title or body starts a run whose jobs all skip:
+  # check-secrets, changes and js-deps-versions run on `edited` only when the
+  # base changed, and every other job waits for the first two.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    branches:
-      - master
-      - "v*-dev"
-      - "ci/*"
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   schedule:
     - cron: "0 23 * * *"
 
+# A title or body edit gets a group of its own, so the run it starts (which
+# skips every job) cannot cancel the pull request's running tests.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   check-secrets:
     name: Check secret availability
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+      ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
       || !github.event.pull_request.draft
       || (github.event.pull_request.head.repo.full_name == github.repository
-          && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')) }}
+          && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')))
+      && (github.event.action != 'edited' || github.event.changes.base) }}
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     outputs:
       has_ecr: ${{ steps.check.outputs.has_ecr }}
@@ -54,10 +61,11 @@ jobs:
   changes:
     name: Determine changed packages
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+      ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
       || !github.event.pull_request.draft
       || (github.event.pull_request.head.repo.full_name == github.repository
-          && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')) }}
+          && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')))
+      && (github.event.action != 'edited' || github.event.changes.base) }}
     # Every Rust, JS and E2E job waits for this one. On the light pool it does
     # not queue for a GitHub-hosted slot, which every repository in the
     # organization shares. It runs the PR's own scripts, so fork PRs outside
@@ -654,7 +662,9 @@ jobs:
 
   js-deps-versions:
     name: JS dependency versions check
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || !github.event.pull_request.draft }}
+    if: >-
+      ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || !github.event.pull_request.draft)
+      && (github.event.action != 'edited' || github.event.changes.base) }}
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     steps:
       - name: Check out repo
