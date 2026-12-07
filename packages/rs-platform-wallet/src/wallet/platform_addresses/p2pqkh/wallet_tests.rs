@@ -800,6 +800,7 @@ async fn should_show_and_store_a_funded_balance_again_once_the_host_asks_for_the
         .await;
     assert!(!stored, "the write failed");
     assert_eq!(platform.p2pqkh_balance().proven, 25);
+    assert_eq!(platform.p2pqkh_addresses_awaiting_storage(), vec![funded]);
 
     // The wallet restarts on what reached the store.
     let on_disk = persister.take();
@@ -837,6 +838,87 @@ async fn should_show_and_store_a_funded_balance_again_once_the_host_asks_for_the
     assert_eq!(stored.len(), 1, "the balance reached the store");
     assert_eq!(stored[0].funds, Some(proven));
     assert_eq!(recorded.p2pqkh_addresses, stored);
+}
+
+/// A proven state whose write failed is not given up: the wallet writes its row again with
+/// its next write of proven states, without being asked and without another proof for it.
+#[tokio::test]
+async fn should_write_a_proven_state_that_missed_the_store_with_the_next_write() {
+    let (wallet, persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let addresses = platform.p2pqkh_addresses();
+    let (missed, next) = (addresses[0].address(), addresses[1].address());
+    persister.take();
+
+    persister.refuse_stores(true);
+    platform
+        .reconcile_address_infos(&holds(missed, 25, 0), 9, "a transfer")
+        .await;
+    assert!(persister.take().is_empty());
+    assert_eq!(platform.p2pqkh_addresses_awaiting_storage(), vec![missed]);
+
+    // The store takes writes again. The next transition proves another address.
+    persister.refuse_stores(false);
+    platform
+        .reconcile_address_infos(&holds(next, 5, 0), 10, "another transfer")
+        .await;
+
+    let stored = persister.take();
+    let row_of = |address: PlatformAddress| {
+        stored
+            .iter()
+            .find(|entry| PlatformAddress::P2pqkh(entry.hash) == address)
+            .and_then(|entry| entry.funds)
+    };
+    assert_eq!(
+        row_of(missed),
+        Some(AddressFunds {
+            balance: 25,
+            nonce: 0,
+            as_of_height: 9,
+        }),
+        "the row that missed the store went with this write"
+    );
+    assert_eq!(row_of(next).map(|funds| funds.balance), Some(5));
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+}
+
+/// The row of a refreshed address is written also when the proof says what the wallet already
+/// held: the wallet holding a state the store lacks is how an address comes to need a refresh.
+#[tokio::test]
+async fn should_write_the_row_of_a_refreshed_address_whose_state_did_not_change() {
+    let (wallet, _persister) = registered_wallet().await;
+    let funded = wallet.platform().p2pqkh_addresses()[0].address();
+
+    let sdk = sdk_answering(&[funded], holds(funded, 25, 0), 9).await;
+    let (wallet, persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
+    let platform = wallet.platform();
+    persister.take();
+    // The wallet holds the state; the store refused it.
+    persister.refuse_stores(true);
+    platform
+        .reconcile_address_infos(&holds(funded, 25, 0), 9, "a transfer")
+        .await;
+    assert!(persister.take().is_empty());
+    persister.refuse_stores(false);
+
+    // The proof says the same, as of the same height.
+    platform
+        .refresh_p2pqkh_addresses([funded])
+        .await
+        .expect("the address is looked up");
+
+    let stored = persister.take();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].funds,
+        Some(AddressFunds {
+            balance: 25,
+            nonce: 0,
+            as_of_height: 9,
+        })
+    );
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
 }
 
 /// The lookup names addresses to a node, so it is made only for addresses the wallet holds:
