@@ -21,7 +21,7 @@ mod unique;
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
-use compile::{Compile, View};
+use compile::{Compile, Names, View};
 use evaluate::{References, Run};
 use patterns::Patterns;
 use root_keys::root_follows_the_draft_meta_schema;
@@ -32,6 +32,8 @@ use std::sync::RwLock;
 
 pub(crate) use compile::Refusal;
 pub(crate) use evaluate::Violation;
+#[cfg(test)]
+pub(crate) use evaluate::{CutShort, Measures};
 #[cfg(test)]
 pub(crate) use unique::same_json_form;
 pub(crate) use unique::unique_as_the_meta_schema_check_compared;
@@ -44,6 +46,8 @@ pub(crate) const REGISTRATION_PATTERN_SIZE_LIMIT: usize = 5 * (1 << 20);
 /// A schema compiled as the JSON Schema validator of protocol versions 1 to 14 compiled one.
 pub(crate) struct LegacySchema {
     root: JsonValue,
+    /// The base URI of the root and the objects it names, read once when it is compiled.
+    names: Names,
     patterns: Patterns,
     references: References,
 }
@@ -56,9 +60,10 @@ impl LegacySchema {
         pattern_size_limit: Option<usize>,
     ) -> Result<Self, Refusal> {
         let patterns = Patterns::new(pattern_size_limit);
-        refuse_with(&root, &patterns)?;
+        let names = refuse_with(&root, &patterns)?;
         Ok(Self {
             root,
+            names,
             patterns,
             references: RwLock::new(HashMap::new()),
         })
@@ -66,15 +71,23 @@ impl LegacySchema {
 
     /// Holds `instance` to the schema: `Err` with what it breaks first.
     pub(crate) fn validate(&self, instance: &JsonValue) -> Result<(), Violation> {
-        let view = View::new(&self.root)
-            .map_err(|refusal| Violation::new(refusal.keyword, refusal.message))?;
+        let view = View::new(&self.root, &self.names);
         if Run::new(&view, &self.patterns, &self.references, false).root(instance) {
             return Ok(());
         }
         // Checked again for what it breaks, which the first check does not keep
-        let mut noting = Run::new(&view, &self.patterns, &self.references, true);
+        let noting = Run::new(&view, &self.patterns, &self.references, true);
         noting.root(instance);
         Err(noting.into_violation())
+    }
+
+    /// Whether `instance` follows the schema, with what the check did.
+    #[cfg(test)]
+    pub(crate) fn measured(&self, instance: &JsonValue) -> (bool, Measures) {
+        let view = View::new(&self.root, &self.names);
+        let run = Run::new(&view, &self.patterns, &self.references, false);
+        let valid = run.root(instance);
+        (valid, run.measures())
     }
 }
 
@@ -89,19 +102,14 @@ impl fmt::Debug for LegacySchema {
     }
 }
 
-/// Refuses `root` where compiling it refused it, its patterns compiled under
-/// `pattern_size_limit`, without keeping what it compiles to.
-pub(crate) fn refuse_what_compiling_refuses(
-    root: &JsonValue,
-    pattern_size_limit: Option<usize>,
-) -> Result<(), Refusal> {
-    refuse_with(root, &Patterns::new(pattern_size_limit))
-}
-
-fn refuse_with(root: &JsonValue, patterns: &Patterns) -> Result<(), Refusal> {
-    let view = View::new(root)?;
+/// Compiles `root`, refusing it where compiling it refused it, and keeping only the names
+/// it is resolved with.
+fn refuse_with(root: &JsonValue, patterns: &Patterns) -> Result<Names, Refusal> {
+    let names = Names::of(root)?;
+    let view = View::new(root, &names);
     root_follows_the_draft_meta_schema(root)?;
-    Compile::new(&view, patterns).schema(root, &view.root_base()?)
+    Compile::new(&view, patterns).schema(root, &view.root_base()?)?;
+    Ok(names)
 }
 
 impl From<Refusal> for JsonSchemaError {
@@ -129,7 +137,7 @@ impl From<Violation> for JsonSchemaError {
             violation.message,
             violation.keyword,
             violation.instance_path,
-            String::new(),
+            violation.schema_path,
             JsonValue::Object(violation.params).into(),
             violation.property_name,
         )

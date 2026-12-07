@@ -399,7 +399,9 @@ fn account_for_depth_and_size(
 /// The schema check of full validation through protocol version 14: the enriched schema,
 /// converted to its validating JSON form, is held to the generation's document meta-schema,
 /// then to what compiling it refuses
-/// ([`native_schema::check_document_type_schema_as_meta_schema`]).
+/// ([`native_schema::check_document_type_schema_as_meta_schema`]). The schema as compiled is
+/// left in `json_schema_validator`, the type's, for the documents checked on the type built
+/// here: those versions checked them against the schema as registration had compiled it.
 ///
 /// Those versions decided it through the `jsonschema` crate, which Platform's own code
 /// replaces, deciding the same; a test of this crate can still select the crate
@@ -407,6 +409,7 @@ fn account_for_depth_and_size(
 #[cfg(feature = "validation")]
 pub(super) fn validate_against_meta_schema_and_compile(
     root_schema: &Value,
+    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     document_type_schema_version: u16,
     meta_schema_method_name: &str,
     platform_version: &PlatformVersion,
@@ -420,12 +423,14 @@ pub(super) fn validate_against_meta_schema_and_compile(
             platform_version,
         );
     }
-    native_schema::check_document_type_schema_as_meta_schema(
+    let compiled = native_schema::check_document_type_schema_as_meta_schema(
         root_schema,
         document_type_schema_version,
         meta_schema_method_name,
         platform_version,
-    )
+    )?;
+    json_schema_validator.keep_legacy_schema(compiled);
+    Ok(())
 }
 
 /// Read the three document-history subscription flags, or return all-`false`
@@ -629,9 +634,12 @@ pub(super) fn parse_document_type_core(
             (Some(definition), _) => {
                 validate_document_type_definition(&ctx, definition, validation_operations)?
             }
-            (None, Some(root_schema)) => {
-                validate_document_type_schema(&ctx, root_schema, validation_operations)?
-            }
+            (None, Some(root_schema)) => validate_document_type_schema(
+                &ctx,
+                root_schema,
+                &json_schema_validator,
+                validation_operations,
+            )?,
             (None, None) => return Err(no_root_schema()),
         }
     }
@@ -741,6 +749,7 @@ pub(super) fn parse_document_type_core(
 fn validate_document_type_schema(
     ctx: &CoreParseContext<'_>,
     root_schema: &Value,
+    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<(), ProtocolError> {
     // Make sure a document type name is compliant
@@ -753,7 +762,7 @@ fn validate_document_type_schema(
         ctx.platform_version,
     )?;
 
-    check_document_type_schema(ctx, root_schema)
+    check_document_type_schema(ctx, root_schema, json_schema_validator)
 }
 
 /// [`validate_document_type_schema`] for a document type built from its typed `definition`, in
@@ -962,6 +971,7 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
 fn check_document_type_schema(
     ctx: &CoreParseContext<'_>,
     root_schema: &Value,
+    json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
     // A definition is checked as one, by `validate_document_type_definition`
     match ctx
@@ -974,6 +984,7 @@ fn check_document_type_schema(
     {
         0 => validate_against_meta_schema_and_compile(
             root_schema,
+            json_schema_validator,
             ctx.generation.document_type_schema_version,
             ctx.generation.meta_schema_method_name,
             ctx.platform_version,

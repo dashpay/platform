@@ -18,8 +18,8 @@ use crate::data_contract::document_type::schema::legacy_schema::tests::{
     instance as generated_instance, schema_at_the_root, schema_below_a_member,
 };
 use crate::data_contract::document_type::schema::legacy_schema::{
-    refuse_what_compiling_refuses, same_json_form, unique_as_the_meta_schema_check_compared,
-    LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
+    same_json_form, unique_as_the_meta_schema_check_compared, LegacySchema,
+    REGISTRATION_PATTERN_SIZE_LIMIT,
 };
 use crate::data_contract::document_type::schema::validate_max_depth;
 use crate::data_contract::document_type::DocumentType;
@@ -87,7 +87,8 @@ fn held_to_meta_schema_v3_as_written(root: &Value) -> Result<(), ProtocolError> 
     meta_schema
         .validate(&root)
         .map_err(|violation| ProtocolError::ConsensusError(Box::new(violation.into())))?;
-    refuse_what_compiling_refuses(&root, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
+    LegacySchema::compile(root, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
+        .map(drop)
         .map_err(|refusal| ProtocolError::ConsensusError(Box::new(refusal.into())))
 }
 
@@ -511,12 +512,20 @@ fn should_compare_unique_lists_as_the_meta_schema_check_did() {
     long_repeat.extend([json!({ "a": [0.5] }), json!({ "a": [0.5] })]);
     assert!(!unique_as_the_meta_schema_check_compared(&long_repeat));
 
-    for (what, members) in [("short", short), ("long", long), ("long ints", long_ints)] {
-        let case = written_with(&format!("an enum, {what}"), |schema| {
+    let with_members = |what: &str, members: Vec<JsonValue>| {
+        written_with(&format!("an enum, {what}"), |schema| {
             *first_property(schema) = json!({ "type": "number", "enum": members, "position": 0 });
-        });
-        checked_alike(&case);
+        })
+    };
+    for (what, members) in [("short", short), ("long ints", long_ints)] {
+        checked_alike(&with_members(what, members));
     }
+    // A list past 15 items holding both zeros is held to the rule of this code alone, which
+    // takes the two for different members and admits the list: what the crate made of such
+    // a list is not a function of the list, so no comparison with it holds.
+    let (registered, _) = registration(&with_members("long", long), false, protocol_14())
+        .expect("expected definitions");
+    assert_eq!(registered, Outcome::Admitted);
 }
 
 #[test]
@@ -1354,6 +1363,21 @@ fn document_outcome(result: Result<SimpleConsensusValidationResult, ProtocolErro
 /// The contract holding `case`'s document type alone, built without validation at
 /// `platform_version`, as a node reads one back from state; `None` where it does not build.
 fn contract_read_back(case: &Case, platform_version: &PlatformVersion) -> Option<DataContract> {
+    contract_built(case, false, platform_version)
+}
+
+/// The contract holding `case`'s document type alone, built with full validation at
+/// `platform_version` in Platform's own code, as registration builds one: its document type
+/// keeps the schema as registration compiled it. `None` where registration refuses it.
+fn contract_registered(case: &Case, platform_version: &PlatformVersion) -> Option<DataContract> {
+    crate_reference::natively(|| contract_built(case, true, platform_version))
+}
+
+fn contract_built(
+    case: &Case,
+    full_validation: bool,
+    platform_version: &PlatformVersion,
+) -> Option<DataContract> {
     let schema_defs = case.schema_defs()?;
     let format = DataContractInSerializationFormat::V1(DataContractInSerializationFormatV1 {
         id: case.contract_id,
@@ -1373,7 +1397,13 @@ fn contract_read_back(case: &Case, platform_version: &PlatformVersion) -> Option
         keywords: Vec::new(),
         description: None,
     });
-    DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version).ok()
+    DataContract::try_from_platform_versioned(
+        format,
+        full_validation,
+        &mut vec![],
+        platform_version,
+    )
+    .ok()
 }
 
 /// A value a property schema might admit, read off its `type`, its `enum` or `const`, and its
@@ -1517,10 +1547,14 @@ fn changed_document(document: &JsonValue, rng: &mut StdRng) -> JsonValue {
 
 /// The documents `documents`, each held to the document type of `contract` named `name`
 /// through the crate and in Platform's own code: every difference, and how many the crate
-/// admitted and refused.
+/// admitted and refused. `registered` is whether `contract` is one full validation built,
+/// whose type keeps the schema as registration compiled it: the crate then holds a document
+/// to the schema compiled that way too.
+#[allow(clippy::too_many_arguments)]
 fn document_differences(
     origin: &str,
     contract: &DataContract,
+    registered: bool,
     name: &str,
     documents: &[JsonValue],
     platform_version: &PlatformVersion,
@@ -1531,6 +1565,7 @@ fn document_differences(
     for document in documents {
         let held = |through_the_crate: bool| {
             let _crate = through_the_crate.then(crate_reference::select);
+            let _as_registered = registered.then(crate_reference::as_registered);
             document_outcome(contract.validate_document_properties(
                 name,
                 Value::from(document.clone()),
@@ -1546,9 +1581,10 @@ fn document_differences(
         }
         if expected != actual {
             found.push(format!(
-                "{origin} at protocol version {}: {document} gives {actual:?} where the crate \
+                "{origin} at protocol version {}{}: {document} gives {actual:?} where the crate \
                  gave {expected:?}",
-                platform_version.protocol_version
+                platform_version.protocol_version,
+                if registered { ", as registered" } else { "" }
             ));
         }
     }
@@ -1579,6 +1615,7 @@ fn should_hold_documents_to_every_written_and_corpus_document_type_as_the_crate_
     let mut admitted = 0;
     let mut refused = 0;
     let mut built = 0;
+    let mut registered = 0;
     let mut found = Vec::new();
     for platform_version in protocol_versions_through_14() {
         let mut rng = StdRng::seed_from_u64(1400 + u64::from(platform_version.protocol_version));
@@ -1597,17 +1634,36 @@ fn should_hold_documents_to_every_written_and_corpus_document_type_as_the_crate_
             found.extend(document_differences(
                 &case.origin,
                 &contract,
+                false,
                 &case.name,
                 &documents,
                 platform_version,
                 &mut admitted,
                 &mut refused,
             ));
+            // On the type registration builds, which keeps the schema as it compiled it
+            if let Some(contract) = contract_registered(case, platform_version) {
+                registered += 1;
+                found.extend(document_differences(
+                    &case.origin,
+                    &contract,
+                    true,
+                    &case.name,
+                    &documents,
+                    platform_version,
+                    &mut admitted,
+                    &mut refused,
+                ));
+            }
         }
     }
     assert_none(&found);
-    eprintln!("corpus documents: {built} contracts built, {admitted} admitted, {refused} refused");
+    eprintln!(
+        "corpus documents: {built} contracts built, {registered} of them registered too, \
+         {admitted} admitted, {refused} refused"
+    );
     assert!(built > 2000, "{built} contracts built");
+    assert!(registered > 500, "{registered} contracts registered");
     assert!(admitted > 5000, "{admitted} documents admitted");
     assert!(refused > 5000, "{refused} documents refused");
 }
@@ -1699,6 +1755,7 @@ fn should_hold_documents_to_generated_document_types_as_the_crate_did() {
         let mut admitted = 0;
         let mut refused = 0;
         let mut built = 0;
+        let mut registered = 0;
         let mut found = Vec::new();
         for platform_version in protocol_versions_through_14() {
             let mut rng =
@@ -1718,24 +1775,122 @@ fn should_hold_documents_to_generated_document_types_as_the_crate_did() {
                     documents.push(changed_document(&likely, &mut rng));
                     documents.push(likely);
                 }
+                let origin = format!("{} {}", case.origin, case.schema);
                 found.extend(document_differences(
-                    &format!("{} {}", case.origin, case.schema),
+                    &origin,
                     &contract,
+                    false,
                     &case.name,
                     &documents,
                     platform_version,
                     &mut admitted,
                     &mut refused,
                 ));
+                if let Some(contract) = contract_registered(&case, platform_version) {
+                    registered += 1;
+                    found.extend(document_differences(
+                        &origin,
+                        &contract,
+                        true,
+                        &case.name,
+                        &documents,
+                        platform_version,
+                        &mut admitted,
+                        &mut refused,
+                    ));
+                }
             }
         }
         assert_none(&found);
         eprintln!(
-            "generated documents: {built} document types built, {admitted} admitted, {refused} \
-             refused"
+            "generated documents: {built} document types built, {registered} of them \
+             registered too, {admitted} admitted, {refused} refused"
         );
         assert!(built > 1000, "{built} document types built");
         assert!(admitted > 500, "{admitted} documents admitted");
         assert!(refused > 2000, "{refused} documents refused");
     });
+}
+
+/// A document checked on the very type registration built is held to the schema as
+/// registration compiled it, with patterns under the size limit of registration; one checked
+/// on a clone of the type, or on the type read back from state, to the schema compiled under
+/// the `regex` crate's default limit. A `format: regex` value, and a pattern a reference
+/// reaches, of a size between the two limits tell the two apart.
+#[test]
+fn should_hold_a_document_to_the_schema_as_registration_compiled_it_on_the_type_it_built() {
+    // Compiles under the default limit, not under registration's
+    let between = "^\\p{L}{175}$";
+    let mut by_format = written_cases()
+        .into_iter()
+        .next()
+        .expect("expected a written case");
+    by_format.schema = json!({
+        "type": "object",
+        "properties": {
+            "p": { "type": "string", "format": "regex", "maxLength": 64, "position": 0 },
+        },
+        "additionalProperties": false,
+    });
+    by_format.defs = None;
+    by_format.origin = "format: regex".to_string();
+    let mut by_reference = by_format.clone();
+    by_reference.schema = json!({
+        "type": "object",
+        "properties": {
+            "p": { "$ref": "#/$defs/held", "position": 0 },
+        },
+        "additionalProperties": false,
+    });
+    by_reference.defs = Some(json!({
+        "held": { "type": "string", "pattern": between, "maxLength": 300 },
+    }));
+    by_reference.origin = "a pattern a reference reaches".to_string();
+    // Of each: a document only the lower limit refuses
+    let cases = [
+        (by_format, json!({ "p": between })),
+        (by_reference, json!({ "p": "é".repeat(175) })),
+    ];
+    let mut compared = 0;
+    for platform_version in protocol_versions_through_14() {
+        for (case, document) in &cases {
+            let Some(registered) = contract_registered(case, platform_version) else {
+                continue;
+            };
+            let read_back = contract_read_back(case, platform_version)
+                .expect("expected a registered contract to build");
+            let cloned = registered.clone();
+            let held = |contract: &DataContract| {
+                document_outcome(contract.validate_document_properties(
+                    &case.name,
+                    Value::from(document.clone()),
+                    &DocumentSystemValues::default(),
+                    platform_version,
+                ))
+            };
+            let origin = &case.origin;
+            assert!(
+                matches!(held(&registered), Outcome::Refused(_)),
+                "{origin}: on the type registration built"
+            );
+            assert_eq!(held(&read_back), Outcome::Admitted, "{origin}: read back");
+            assert_eq!(held(&cloned), Outcome::Admitted, "{origin}: cloned");
+            // And the crate decided each the same
+            for (contract, as_registered) in [(&registered, true), (&read_back, false)] {
+                let found = document_differences(
+                    origin,
+                    contract,
+                    as_registered,
+                    &case.name,
+                    std::slice::from_ref(document),
+                    platform_version,
+                    &mut 0,
+                    &mut 0,
+                );
+                assert_none(&found);
+            }
+            compared += 1;
+        }
+    }
+    assert!(compared >= 2, "{compared} registered types compared");
 }

@@ -37,9 +37,11 @@ pub(crate) use json_schema_validator::JsonSchemaValidator;
 
 thread_local! {
     static SELECTED: Cell<bool> = const { Cell::new(false) };
+    /// Whether a document is checked against its type's schema as registration compiled it.
+    static AS_REGISTERED: Cell<bool> = const { Cell::new(false) };
     /// The document schemas compiled on this thread, by their JSON text: a node compiled a
     /// type's schema on its first document and kept it.
-    static COMPILED: RefCell<HashMap<String, Rc<JsonSchemaValidator>>> =
+    static COMPILED: RefCell<HashMap<(bool, String), Rc<JsonSchemaValidator>>> =
         RefCell::new(HashMap::new());
 }
 
@@ -59,6 +61,27 @@ impl Drop for Selected {
 pub(crate) fn select() -> Selected {
     Selected {
         before: SELECTED.replace(true),
+    }
+}
+
+/// While the guard returned lives, a document this thread checks through the crate is held to
+/// its type's schema as registration compiled it, patterns under the size limit of
+/// registration: as the crate checked a document on the very type full validation had built.
+/// Without it, as on a type read back from state.
+#[must_use = "documents are checked as on a registered type while the guard lives"]
+pub(crate) struct AsRegistered {
+    before: bool,
+}
+
+impl Drop for AsRegistered {
+    fn drop(&mut self) {
+        AS_REGISTERED.set(self.before);
+    }
+}
+
+pub(crate) fn as_registered() -> AsRegistered {
+    AsRegistered {
+        before: AS_REGISTERED.replace(true),
     }
 }
 
@@ -127,18 +150,25 @@ pub(crate) fn check_document_type_schema(
 
 /// The schema check of a document as the crate ran it on a node: against the type's enriched
 /// schema `root_json_schema`, compiled with the crate's default options the first time a
-/// document reaches it, as a contract read back from state was, and kept.
+/// document reaches it, as a contract read back from state was, and kept; or, under
+/// [`as_registered`], compiled as registration compiled it.
 pub(crate) fn validate_document(
     root_json_schema: &JsonValue,
     json_value: &JsonValue,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
-    let key = root_json_schema.to_string();
+    let as_registered = AS_REGISTERED.get();
+    let key = (as_registered, root_json_schema.to_string());
     if let Some(compiled) = COMPILED.with_borrow(|compiled| compiled.get(&key).cloned()) {
         return compiled.validate(json_value, platform_version);
     }
     let validator = JsonSchemaValidator::new();
-    let result = validator.compile_and_validate(root_json_schema, json_value, platform_version)?;
+    let result = if as_registered {
+        validator.compile(root_json_schema, platform_version)?;
+        validator.validate(json_value, platform_version)?
+    } else {
+        validator.compile_and_validate(root_json_schema, json_value, platform_version)?
+    };
     COMPILED.with_borrow_mut(|compiled| compiled.insert(key, Rc::new(validator)));
     Ok(result)
 }

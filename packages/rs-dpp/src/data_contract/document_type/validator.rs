@@ -20,7 +20,8 @@ use std::sync::OnceLock;
 /// schema, so there is no need to compare it.
 ///
 /// It holds the schema compiled as protocol versions 1 to 14 hold a document to it
-/// ([`LegacySchemaSlot`]): a clone resets it, and it is built again by the next document.
+/// ([`LegacySchemaSlot`]): registration under one of those versions leaves there the schema
+/// as it compiled it, a clone resets it, and the first document to find it empty builds it.
 /// Beside it, it holds the native validator of protocol version 15 and later, built on
 /// demand the same way, or the refusal of a document type's schema that has no validation schema, whose
 /// documents protocol version 15 refuses: one slot for each generation of the validation
@@ -117,12 +118,22 @@ impl StatelessJsonSchemaLazyValidator {
         self.1.get(usize::from(generation))
     }
 
+    /// Keeps `schema`, the type's schema as registration through protocol version 14 compiled
+    /// it, with patterns under the size limit of registration: the documents checked on this
+    /// very type, before any clone of it, are held to it as those versions held them. A type
+    /// read back from state has none, and compiles its own on its first document.
+    pub(crate) fn keep_legacy_schema(&self, schema: LegacySchema) {
+        // A schema kept already stays: a type is registered once
+        let _ = self.0.set(Ok(schema));
+    }
+
     /// Holds `document`, the validating JSON of a document's properties, to the type's schema
-    /// as `validate_document` 0 and 1 (protocol versions 1 to 14) hold it: to the enriched
-    /// schema `root` gives, compiled as a contract read back from state is, with patterns
-    /// under the `regex` crate's default size limit, by the first document that reaches the
-    /// type, and kept. A document that breaks the schema gets a [`JsonSchemaError`]
-    /// in the result; a schema that does not compile is an error, as it was, each time.
+    /// as `validate_document` 0 and 1 (protocol versions 1 to 14) hold it: to the schema
+    /// registration left ([`Self::keep_legacy_schema`]), or else to the enriched schema
+    /// `root` gives, compiled as a contract read back from state is, with patterns under the
+    /// `regex` crate's default size limit, by the first document that reaches the type, and
+    /// kept. A document that breaks the schema gets a [`JsonSchemaError`] in the result; a
+    /// schema that does not compile is an error, as it was, each time.
     ///
     /// [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
     pub(crate) fn check_against_legacy_schema(
@@ -149,14 +160,12 @@ impl StatelessJsonSchemaLazyValidator {
     }
 }
 
-/// Prints the schema compiled for protocol versions 1 to 14 alone: the native
-/// validator is a cache of what the document type's schema builds, which `PartialEq` leaves
-/// out too, so a document type prints the same whether or not it is built.
+/// Prints its name alone: what it holds is built of the document type's schema, which
+/// `PartialEq` leaves out too, so a document type prints the same whether or not any of it
+/// is built yet.
 impl fmt::Debug for StatelessJsonSchemaLazyValidator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("StatelessJsonSchemaLazyValidator")
-            .field(&self.0)
-            .finish()
+        f.write_str("StatelessJsonSchemaLazyValidator")
     }
 }
 

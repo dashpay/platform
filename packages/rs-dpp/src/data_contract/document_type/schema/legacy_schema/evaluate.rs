@@ -6,6 +6,23 @@
 //! value to a list of bytes in the first and admits any value in the second, and on what an
 //! `allOf` beside `unevaluatedProperties` evaluates. So a `byteArray` under `anyOf`, `oneOf`,
 //! `not`, `contains` or `if` constrains nothing.
+//!
+//! # How deep a check goes
+//!
+//! A schema holding schemas is checked through them, and a `$ref` through the schema it
+//! names, so one check waits on the next. The checks waiting on one another are kept on the
+//! heap ([`Run::drive`]), not on the call stack: one calls the next a few times over
+//! ([`CALLED`]), and past that hands it over to be made in its place, so how deep they go
+//! takes a stack no deeper than those few calls, on any platform, and is bounded by a count
+//! alone ([`MAX_DEPTH`]). A check that reaches itself again on the way, the same schema
+//! against the same value in the same way, has no end, and its value is refused
+//! ([`CutShort::WithoutEnd`]).
+//!
+//! # What a check remembers
+//!
+//! What a schema holding schemas decided of a value is kept while the value is checked, so a
+//! schema several references lead to is checked against a value once ([`MEMO_CAP`]), and so
+//! is what the keywords beside an `unevaluatedProperties` make of a property.
 
 use super::compile::{
     base_of, compilation_base, of_unevaluated, stands_for_its_properties, Compile, View,
@@ -17,24 +34,88 @@ use crate::data_contract::document_type::schema::validation_schema::{
     ValidatorFormat,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::future::Future;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{PoisonError, RwLock};
+use std::task::{Context, Poll, Waker};
 use url::Url;
 
-/// How deep the check of one value goes through schemas holding schemas, and through the
-/// references between them, before the value is refused. Registration holds a schema, with
-/// the references it follows, to a depth of 256, so no value of a registered type is brought
-/// near this: it bounds the work and the stack of a schema whose references lead back to
-/// themselves on the same value.
-const MAX_DEPTH: usize = 1024;
+/// How many checks of a value against a schema holding schemas may wait on one another, the
+/// first on the second and so on, before the value is refused.
+///
+/// A schema of protocol versions 1 to 14 and a document each fit a state transition of 20,480
+/// bytes (`max_state_transition_size`). Those sizes alone do not keep a check from going
+/// deep: a schema object takes 7 bytes at least in a transition (a map of one entry, a
+/// keyword of three letters and what it holds), so a schema holds up to some 2,900 schemas
+/// one check can pass through in turn on one value, and a value nested in a document takes 2
+/// bytes a level, so a document nests up to some 10,000 deep; a schema leading back to
+/// itself each time it passes to a member of the value is checked through all of it once a
+/// level, 29 million checks deep. No bound a machine's memory holds is out of reach of those
+/// sizes, so the bound is set by what the validator of those versions could itself complete.
+/// It checked on the call stack, 8 MiB of it on a node (the stack of the main thread and of
+/// each worker thread of `drive-abci`), which bounds how deep a check it completed: on a
+/// release build, the deepest it completed, over chains of references, of `allOf` and of
+/// `anyOf`, and over `properties`, `additionalProperties` and `items` leading back to their
+/// schema, was 14,336 checks as counted here (7,168 `anyOf`, each holding a reference to the
+/// next). This bound is more than four times that, which that validator would have needed a
+/// stack of 36 MiB to reach: no check it completed is refused here for its depth, and every
+/// check within the bound is completed here, whatever stack the caller has left.
+///
+/// Over every document type the two networks registered through protocol version 14, the
+/// checks of a schema and of a document went 14 deep at most. A waiting check takes under a
+/// kilobyte of memory, so at the bound they take some 58 MiB, given back once the value is
+/// refused.
+pub(super) const MAX_DEPTH: usize = 1 << 16;
+
+/// How many checks call one another before the next is handed over to [`Run::drive`], which
+/// makes it from where the call stack was when the first of them began. A check a few
+/// schemas deep is made by calls alone, and the stack a check takes is that of this many
+/// calls whatever its depth: under 256 KiB unoptimized.
+const CALLED: usize = 8;
+
+/// How many results the check of one value keeps: what a schema holding schemas decided of a
+/// value, and what the keywords beside an `unevaluatedProperties` made of a property. A
+/// schema holding no schema is checked in a time its own size bounds, so what it decides is
+/// not kept. Past this many, a check goes on without keeping more, deciding the same.
+///
+/// Up to the cap each of those checks is made once for a value, so the work is bounded by
+/// the number of schemas holding schemas times the number of values they are held to, and
+/// the keywords beside an `unevaluatedProperties` are read once for a property however many
+/// references lead to them. Over every document type the two networks registered through
+/// protocol version 14, the check of a schema against its document meta-schema and of a
+/// document against its type's schema kept 2,303 results at most. A check reaches the cap
+/// only with that many schemas holding schemas times values, a list of 600 items each held
+/// to 440 such schemas for one; from there it makes again what several references share,
+/// as the validator of those versions made everything again each time.
+pub(super) const MEMO_CAP: usize = 1 << 18;
+
+/// The JSON types, in the order a violation of a `type` naming several lists them.
+const JSON_TYPES: [&str; 7] = [
+    "array", "boolean", "integer", "null", "number", "object", "string",
+];
 
 /// The way the validator checked a value against a schema: reporting what it breaks, as it
 /// checked the value it was given, or only deciding whether it follows it, as `anyOf`,
 /// `oneOf`, `not`, `contains` and an `if` check the schemas they hold.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Mode {
     Reporting,
     Deciding,
+}
+
+/// Why the check of a value stopped before it was decided. Either way the value is refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CutShort {
+    /// A check reached itself again: the same schema, under the same base URI, against the
+    /// same value, in the same way, while it was still being made.
+    WithoutEnd,
+    /// More than [`MAX_DEPTH`] checks waited on one another.
+    TooDeep,
 }
 
 /// The schemas a reference resolves to and compiles, by the reference's URL: a reference was
@@ -50,11 +131,16 @@ pub(crate) struct Violation {
     pub(crate) keyword: String,
     /// Where in the value, as a JSON pointer.
     pub(crate) instance_path: String,
+    /// Where in the schema, as a JSON pointer through its keywords.
+    pub(crate) schema_path: String,
     pub(crate) message: String,
     /// What the keyword allows or misses, where that names something.
     pub(crate) params: JsonMap<String, JsonValue>,
     /// The property a `required` misses.
     pub(crate) property_name: String,
+    /// Whether it says why a schema a reference names does not compile, which a value
+    /// reaching the reference breaks, rather than what the value breaks of a keyword.
+    pub(crate) of_a_schema: bool,
 }
 
 impl Violation {
@@ -62,58 +148,316 @@ impl Violation {
         Self {
             keyword: keyword.into(),
             instance_path: String::new(),
+            schema_path: String::new(),
             message: message.into(),
             params: JsonMap::new(),
             property_name: String::new(),
+            of_a_schema: false,
         }
     }
 
+    /// The violation with `value` as what its keyword allows, under the name `param`.
+    fn with(mut self, param: &str, value: JsonValue) -> Self {
+        self.params.insert(param.to_string(), value);
+        self
+    }
+
     fn missing(name: &str) -> Self {
-        let mut violation = Self::new("required", format!("\"{name}\" is a required property"));
-        violation
-            .params
-            .insert("missingProperty".to_string(), JsonValue::from(name));
+        let mut violation = Self::new("required", format!("\"{name}\" is a required property"))
+            .with("missingProperty", JsonValue::from(name));
         violation.property_name = name.to_string();
         violation
     }
-
-    fn at(mut self, path: &[Step]) -> Self {
-        self.instance_path = pointer(path);
-        self
-    }
 }
 
-/// A step from a value to one it holds.
+/// A step from a value to one it holds, or from a schema to one it holds.
+#[derive(Clone)]
 enum Step {
     Name(String),
     Index(usize),
 }
 
+/// Where a schema a keyword holds lies in the object holding the keyword.
+#[derive(Clone, Copy)]
+enum Held<'s> {
+    /// The keyword's own value.
+    By(&'static str),
+    /// The schema of that name in the keyword's map.
+    Named(&'static str, &'s str),
+    /// The schema at that place in the keyword's list.
+    Listed(&'static str, usize),
+}
+
+/// The value a schema is checked against: a value of the one given, or the name of one of
+/// its properties, made a value for a `propertyNames`.
+#[derive(Clone)]
+enum Checked<'i> {
+    Given(&'i JsonValue),
+    Name {
+        /// Which of the names made in this run it is.
+        made: usize,
+        name: Rc<JsonValue>,
+    },
+}
+
+impl<'i> Checked<'i> {
+    fn value(&self) -> &JsonValue {
+        match self {
+            Checked::Given(value) => value,
+            Checked::Name { name, .. } => name,
+        }
+    }
+
+    /// The value, where it is one of the value given, which alone holds members.
+    fn given(&self) -> Option<&'i JsonValue> {
+        match self {
+            Checked::Given(value) => Some(value),
+            Checked::Name { .. } => None,
+        }
+    }
+
+    /// What tells this value from every other checked in the run.
+    fn mark(&self) -> (bool, usize) {
+        match self {
+            Checked::Given(value) => (false, *value as *const JsonValue as usize),
+            Checked::Name { made, .. } => (true, *made),
+        }
+    }
+}
+
+/// The check of a value against a schema holding schemas: the schema, the base URI it is held
+/// under, the value, and the way it is checked.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Place {
+    schema: usize,
+    base: usize,
+    value: (bool, usize),
+    mode: Mode,
+}
+
+/// What the keywords of an object make of a property of a value
+/// ([`Run::evaluated_within`]): the object, the schema of its unevaluated properties, its
+/// base URI, the value, the property, and the way the value is checked.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Annotation {
+    parent: usize,
+    unevaluated: usize,
+    base: usize,
+    instance: usize,
+    member: usize,
+    mode: Mode,
+}
+
+/// The hasher of the results a run keeps. Their keys are addresses and small numbers the run
+/// makes itself, and nothing reads the maps in order, so each word is folded in with a
+/// rotation and a multiplication.
+#[derive(Default)]
+struct WordHasher(u64);
+
+impl WordHasher {
+    fn word(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Hasher for WordHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.word(u64::from(*byte));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.word(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.word(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.word(value);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.word(value as u64);
+    }
+
+    fn write_isize(&mut self, value: isize) {
+        self.word(value as u64);
+    }
+}
+
+type Kept<K, V> = HashMap<K, V, BuildHasherDefault<WordHasher>>;
+
+/// What the references of a schema resolve to: by the reference and the base URI it is read
+/// under, the base URI of the schema named and that schema.
+type Targets<'a> = Kept<(usize, usize), Option<(usize, &'a JsonValue)>>;
+
+/// A check one check waits on.
+enum Asked<'a, 'i> {
+    /// A value against a schema.
+    Schema {
+        schema: &'a JsonValue,
+        base: usize,
+        checked: Checked<'i>,
+        mode: Mode,
+    },
+    /// A value against the keywords of a schema object holding schemas.
+    Keywords {
+        schema: &'a JsonValue,
+        map: &'a JsonMap<String, JsonValue>,
+        /// Whether the object holds an `$id`, which its base URI is read from.
+        names_itself: bool,
+        base: usize,
+        checked: Checked<'i>,
+        mode: Mode,
+    },
+    /// What the keywords of an object make of a property.
+    Evaluated {
+        parent: &'a JsonMap<String, JsonValue>,
+        unevaluated: &'a JsonValue,
+        base: usize,
+        instance: &'i JsonValue,
+        name: &'i str,
+        member: &'i JsonValue,
+        mode: Mode,
+    },
+}
+
+/// A check under way, kept on the heap while it waits.
+type Waiting<'r> = Pin<Box<dyn Future<Output = Option<bool>> + 'r>>;
+
+/// What [`Run::enter`] finds of a check.
+enum Entered {
+    /// Made before: what it decided.
+    Known(bool),
+    /// Being made: the check has reached itself.
+    Again,
+    First,
+}
+
+/// What a run did, for the tests that hold it to its bounds.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Measures {
+    /// The most checks that waited on one another.
+    pub(crate) deepest: usize,
+    /// The results kept.
+    pub(crate) kept: usize,
+    /// The checks begun: of a value against a schema holding schemas, and of what the
+    /// keywords of an object make of a property.
+    pub(crate) made: usize,
+    /// The bytes the largest waiting check takes.
+    pub(crate) largest: usize,
+    pub(crate) cut_short: Option<CutShort>,
+}
+
 /// The check of one value.
-pub(super) struct Run<'v, 'a> {
+pub(super) struct Run<'v, 'a, 'i> {
     view: &'v View<'a>,
     patterns: &'v Patterns,
     references: &'v References,
-    /// The base URIs met, a schema's being named by its place here.
-    bases: Vec<Url>,
-    /// What each schema decided of each value under each base URI, so that a schema reaching
-    /// a value again the same way is not checked again.
-    known: HashMap<(usize, usize, usize, Mode), bool>,
-    depth: usize,
-    /// Above zero while the value checked is one made for the check (a property's name), so
-    /// that nothing is remembered of it by where it lies.
-    made_for_the_check: usize,
-    /// Set once the check went past [`MAX_DEPTH`]: the value is refused whatever else holds.
-    too_deep: bool,
     /// Whether to note what the value breaks, and where.
     noting: bool,
+    /// The base URIs met, a schema's being named by its place here.
+    bases: RefCell<Vec<Url>>,
+    /// What each schema holding schemas decided of each value under each base URI, so that a
+    /// schema reaching a value again the same way is not checked again; `None` while the
+    /// check is being made, so that one reaching itself is known.
+    known: RefCell<Kept<Place, Option<bool>>>,
+    /// What the keywords of each object made of each property.
+    annotated: RefCell<Kept<Annotation, Option<bool>>>,
+    /// How many results `known` and `annotated` keep.
+    kept: Cell<usize>,
+    /// What each reference of the schema resolves to under each base URI it is read under:
+    /// the schema it names and the base URI that schema is held under, or nothing. The
+    /// second holds it only where that schema compiles, which a value reaching the reference
+    /// needs. There are no more of them than references times base URIs.
+    targets: RefCell<Targets<'a>>,
+    reached: RefCell<Targets<'a>>,
+    /// How many names of properties were made values.
+    names_made: Cell<usize>,
+    cut_short: Cell<Option<CutShort>>,
+    /// How many checks wait on one another, and how many of the last of them called one
+    /// another.
+    depth: Cell<usize>,
+    called: Cell<usize>,
     /// Above zero while a keyword's failure is not the value's (within `unevaluatedProperties`).
-    not_final: usize,
-    path: Vec<Step>,
-    violation: Option<Violation>,
+    not_final: Cell<usize>,
+    /// Where in the value the check is, and where in the schema, while noting.
+    path: RefCell<Vec<Step>>,
+    schema_path: RefCell<Vec<Step>>,
+    /// How long `schema_path` was at each reference the check is within, the last innermost.
+    within_references: RefCell<Vec<usize>>,
+    violation: RefCell<Option<Violation>>,
+    /// For the violation of the keyword that just failed: the properties an
+    /// `unevaluatedProperties` found nothing to evaluate, the name a `propertyNames` refused,
+    /// whether a `oneOf` failed for a second schema the value follows, and whether a
+    /// `contains` failed for more items than its most.
+    unexpected: RefCell<Vec<JsonValue>>,
+    name_refused: RefCell<Option<JsonValue>>,
+    followed_a_second: Cell<bool>,
+    past_the_most: Cell<bool>,
+    /// The check a waiting check asks for, and what the check it asked for decided.
+    asked: RefCell<Option<Asked<'a, 'i>>>,
+    answered: Cell<Option<Option<bool>>>,
+    #[cfg(test)]
+    measures: Cell<Measures>,
 }
 
-impl<'v, 'a> Run<'v, 'a> {
+/// The wait of a check for one it asks for. While few checks have called one another
+/// ([`CALLED`]), it makes the check itself, holding it; past that it hands the request to
+/// [`Run::drive`], which makes that check and wakes this one with what it decided. Past
+/// [`MAX_DEPTH`] checks waiting, the check asked for is not made, and the value is refused.
+struct Call<'r, 'v, 'a, 'i> {
+    run: &'r Run<'v, 'a, 'i>,
+    asked: Option<Asked<'a, 'i>>,
+    /// The check asked for, while this makes it.
+    held: Option<Waiting<'r>>,
+}
+
+impl Future for Call<'_, '_, '_, '_> {
+    type Output = Option<bool>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let run = self.run;
+        if let Some(asked) = self.asked.take() {
+            if run.depth.get() >= MAX_DEPTH {
+                run.cut_short.set(Some(CutShort::TooDeep));
+                return Poll::Ready(Some(false));
+            }
+            if run.called.get() >= CALLED {
+                *run.asked.borrow_mut() = Some(asked);
+                return Poll::Pending;
+            }
+            run.called.set(run.called.get() + 1);
+            self.held = Some(run.begin(asked));
+        }
+        if let Some(check) = &mut self.held {
+            return match check.as_mut().poll(context) {
+                Poll::Ready(answer) => {
+                    self.held = None;
+                    run.called.set(run.called.get().saturating_sub(1));
+                    run.depth.set(run.depth.get().saturating_sub(1));
+                    Poll::Ready(answer)
+                }
+                // The check, or one it led to, was handed over: this waits with it
+                Poll::Pending => Poll::Pending,
+            };
+        }
+        match run.answered.take() {
+            Some(answer) => Poll::Ready(answer),
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
     pub(super) fn new(
         view: &'v View<'a>,
         patterns: &'v Patterns,
@@ -124,166 +468,536 @@ impl<'v, 'a> Run<'v, 'a> {
             view,
             patterns,
             references,
-            bases: Vec::new(),
-            known: HashMap::new(),
-            depth: 0,
-            made_for_the_check: 0,
-            too_deep: false,
             noting,
-            not_final: 0,
-            path: Vec::new(),
-            violation: None,
+            bases: RefCell::new(Vec::new()),
+            known: RefCell::new(Kept::default()),
+            annotated: RefCell::new(Kept::default()),
+            kept: Cell::new(0),
+            targets: RefCell::new(Kept::default()),
+            reached: RefCell::new(Kept::default()),
+            names_made: Cell::new(0),
+            cut_short: Cell::new(None),
+            depth: Cell::new(0),
+            called: Cell::new(0),
+            not_final: Cell::new(0),
+            path: RefCell::new(Vec::new()),
+            schema_path: RefCell::new(Vec::new()),
+            within_references: RefCell::new(Vec::new()),
+            violation: RefCell::new(None),
+            unexpected: RefCell::new(Vec::new()),
+            name_refused: RefCell::new(None),
+            followed_a_second: Cell::new(false),
+            past_the_most: Cell::new(false),
+            asked: RefCell::new(None),
+            answered: Cell::new(None),
+            #[cfg(test)]
+            measures: Cell::new(Measures::default()),
         }
     }
 
     /// Whether `instance` follows the schema.
-    pub(super) fn root(&mut self, instance: &JsonValue) -> bool {
+    pub(super) fn root(&self, instance: &'i JsonValue) -> bool {
         let Ok(base) = self.view.root_base() else {
             return false;
         };
         let base = self.base(base);
-        let valid = self.node(self.view.root, base, instance, Mode::Reporting);
-        valid && !self.too_deep
+        let valid = self.drive(Asked::Schema {
+            schema: self.view.root,
+            base,
+            checked: Checked::Given(instance),
+            mode: Mode::Reporting,
+        });
+        valid == Some(true) && self.cut_short.get().is_none()
     }
 
     /// What the value broke, when the run noted it.
     pub(super) fn into_violation(self) -> Violation {
-        if self.too_deep {
-            return Violation::new(
+        match self.cut_short.get() {
+            Some(CutShort::WithoutEnd) => Violation::new(
                 "$ref",
-                "the schema leads a value through more schemas than a check goes through",
-            );
+                "the schema leads the value back to a check of it that is still being made",
+            ),
+            Some(CutShort::TooDeep) => Violation::new(
+                "$ref",
+                "the schema leads the value through more schemas than a check goes through",
+            ),
+            None => self
+                .violation
+                .into_inner()
+                .unwrap_or_else(|| Violation::new("", "the value does not follow the schema")),
         }
-        self.violation
-            .unwrap_or_else(|| Violation::new("", "the value does not follow the schema"))
+    }
+
+    #[cfg(test)]
+    pub(super) fn measures(&self) -> Measures {
+        Measures {
+            kept: self.kept.get(),
+            cut_short: self.cut_short.get(),
+            ..self.measures.get()
+        }
+    }
+
+    /// Makes the check `first`, and each check it comes to wait on, to the end. A check that
+    /// asks for another makes it itself, by a call, while few have called one another
+    /// ([`Call`]); the check asked for past that is handed over here, and made from here: the
+    /// checks handed over are kept in a list on the heap, the last the one being made, each
+    /// with the checks it called left waiting within it, and one that ends hands what it
+    /// decided to the check that asked for it. So the call stack is never deeper than
+    /// [`CALLED`] checks, however many wait on one another.
+    fn drive(&self, first: Asked<'a, 'i>) -> Option<bool> {
+        // Each with how many checks had called one another where it was handed over
+        let mut handed_over: Vec<(Waiting<'_>, usize)> = vec![(self.begin(first), 0)];
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            let (check, _) = handed_over.last_mut()?;
+            match check.as_mut().poll(&mut context) {
+                Poll::Ready(answer) => {
+                    let (_, called) = handed_over.pop()?;
+                    self.depth.set(self.depth.get().saturating_sub(1));
+                    if handed_over.is_empty() {
+                        return answer;
+                    }
+                    self.called.set(called);
+                    self.answered.set(Some(answer));
+                }
+                Poll::Pending => {
+                    // A check waits only for the one it asked for
+                    let asked = self.asked.borrow_mut().take()?;
+                    let called = self.called.replace(0);
+                    handed_over.push((self.begin(asked), called));
+                }
+            }
+        }
+    }
+
+    /// The check `asked`, not yet begun, counted among those waiting on one another.
+    fn begin<'r>(&'r self, asked: Asked<'a, 'i>) -> Waiting<'r> {
+        self.depth.set(self.depth.get() + 1);
+        #[cfg(test)]
+        {
+            let mut measures = self.measures.get();
+            measures.deepest = measures.deepest.max(self.depth.get());
+            measures.made += 1;
+            self.measures.set(measures);
+        }
+        match asked {
+            Asked::Schema {
+                schema,
+                base,
+                checked,
+                mode,
+            } => self.waiting(async move { Some(self.node(schema, base, &checked, mode).await) }),
+            Asked::Keywords {
+                schema,
+                map,
+                names_itself,
+                base,
+                checked,
+                mode,
+            } => self.waiting(async move {
+                Some(
+                    self.keywords(schema, map, names_itself, base, &checked, mode)
+                        .await,
+                )
+            }),
+            Asked::Evaluated {
+                parent,
+                unevaluated,
+                base,
+                instance,
+                name,
+                member,
+                mode,
+            } => self.waiting(self.evaluated_within(
+                parent,
+                unevaluated,
+                base,
+                instance,
+                name,
+                member,
+                mode,
+            )),
+        }
+    }
+
+    /// `check` on the heap.
+    fn waiting<'r>(&self, check: impl Future<Output = Option<bool>> + 'r) -> Waiting<'r> {
+        #[cfg(test)]
+        {
+            let mut measures = self.measures.get();
+            measures.largest = measures.largest.max(std::mem::size_of_val(&check));
+            self.measures.set(measures);
+        }
+        Box::pin(check)
+    }
+
+    /// Waits for the check `asked`.
+    fn call(&self, asked: Asked<'a, 'i>) -> Call<'_, 'v, 'a, 'i> {
+        Call {
+            run: self,
+            asked: Some(asked),
+            held: None,
+        }
     }
 
     /// The place of `url` among the base URIs met.
-    fn base(&mut self, url: Url) -> usize {
-        match self.bases.iter().position(|known| known == &url) {
+    fn base(&self, url: Url) -> usize {
+        let mut bases = self.bases.borrow_mut();
+        match bases.iter().position(|known| known == &url) {
             Some(place) => place,
             None => {
-                self.bases.push(url);
-                self.bases.len() - 1
+                bases.push(url);
+                bases.len() - 1
             }
         }
     }
 
-    /// Whether `instance` follows `schema`, held under the base URI `base`.
-    fn node(
-        &mut self,
+    /// The base URI of the schema `schema` held under `base`: `base`, or its `$id` joined to
+    /// it; `None` when that makes no URL.
+    fn base_within(&self, schema: &JsonValue, base: usize) -> Option<usize> {
+        let joined = match self
+            .bases
+            .borrow()
+            .get(base)
+            .map(|url| base_of(schema, url))
+        {
+            Some(Ok(joined)) => joined,
+            _ => return None,
+        };
+        Some(match joined {
+            Some(joined) => self.base(joined),
+            None => base,
+        })
+    }
+
+    /// Begins the check at `place`, unless it was made or is being made.
+    fn enter(&self, place: Place) -> Entered {
+        match self.known.borrow_mut().entry(place) {
+            Entry::Occupied(found) => match found.get() {
+                Some(valid) => Entered::Known(*valid),
+                None => Entered::Again,
+            },
+            Entry::Vacant(vacant) => {
+                vacant.insert(None);
+                Entered::First
+            }
+        }
+    }
+
+    /// Ends the check at `place`, which decided `valid`: kept when `keep`, while there is
+    /// room and the run was not cut short.
+    fn leave(&self, place: Place, valid: bool, keep: bool) {
+        let mut known = self.known.borrow_mut();
+        if keep && self.cut_short.get().is_none() && self.kept.get() < MEMO_CAP {
+            known.insert(place, Some(valid));
+            self.kept.set(self.kept.get() + 1);
+        } else {
+            known.remove(&place);
+        }
+    }
+
+    /// Whether `checked` follows `schema`, held under the base URI `base`.
+    async fn node(
+        &self,
         schema: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        checked: &Checked<'i>,
         mode: Mode,
     ) -> bool {
-        if self.too_deep {
+        if self.cut_short.get().is_some() {
             return false;
         }
         let map = match schema {
-            JsonValue::Bool(admits) => return *admits,
+            JsonValue::Bool(admits) => {
+                if !admits {
+                    self.note_false_schema(checked.value(), mode);
+                }
+                return *admits;
+            }
             JsonValue::Object(map) => map,
             _ => return false,
         };
-        let place = (
-            schema as *const JsonValue as usize,
-            base,
-            instance as *const JsonValue as usize,
-            mode,
-        );
-        let remembered = self.made_for_the_check == 0;
-        if remembered {
-            if let Some(known) = self.known.get(&place) {
-                return *known;
+        // A schema holding no schema is decided at once, and nothing is kept of it
+        let mut holds = false;
+        let mut names_itself = false;
+        for keyword in map.keys() {
+            holds |= holds_schemas(keyword);
+            names_itself |= keyword == "$id";
+        }
+        if !holds && !names_itself {
+            if let Some(valid) = self.alone(map, base, checked.value(), mode) {
+                return valid;
             }
         }
-        if self.depth >= MAX_DEPTH {
-            self.too_deep = true;
-            return false;
+        let place = Place {
+            schema: schema as *const JsonValue as usize,
+            base,
+            value: checked.mark(),
+            mode,
+        };
+        match self.enter(place) {
+            // What a kept refusal broke was not noted when it was made: it is made again
+            // where it is the first thing the value breaks
+            Entered::Known(false) if self.notes(mode) && self.violation.borrow().is_none() => {
+                self.known.borrow_mut().insert(place, None);
+                self.kept.set(self.kept.get().saturating_sub(1));
+            }
+            Entered::Known(valid) => return valid,
+            Entered::Again => {
+                self.cut_short.set(Some(CutShort::WithoutEnd));
+                return false;
+            }
+            Entered::First => {}
         }
-        self.depth += 1;
-        let valid = self.keywords(schema, map, base, instance, mode);
-        self.depth -= 1;
-        if remembered && !self.too_deep {
-            self.known.insert(place, valid);
-        }
+        let valid = self
+            .call(Asked::Keywords {
+                schema,
+                map,
+                names_itself,
+                base,
+                checked: checked.clone(),
+                mode,
+            })
+            .await
+            == Some(true);
+        // Nothing is kept of a name made a value, which no later check can reach again
+        self.leave(place, valid, checked.given().is_some());
         valid
     }
 
-    /// Whether `instance` follows every keyword of the schema object `map`.
-    fn keywords(
-        &mut self,
-        schema: &'a JsonValue,
+    /// Whether `instance` follows the schema object `map`, when every keyword of it is one
+    /// decided without checking another schema; `None` when one is not.
+    fn alone(
+        &self,
         map: &'a JsonMap<String, JsonValue>,
         base: usize,
         instance: &JsonValue,
         mode: Mode,
+    ) -> Option<bool> {
+        for (keyword, value) in map {
+            if !self.keyword_alone(map, keyword, value, instance, mode)? {
+                self.note(map, keyword, value, base, instance, mode);
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// Whether `checked` follows every keyword of the schema object `map`.
+    async fn keywords(
+        &self,
+        schema: &'a JsonValue,
+        map: &'a JsonMap<String, JsonValue>,
+        names_itself: bool,
+        base: usize,
+        checked: &Checked<'i>,
+        mode: Mode,
     ) -> bool {
-        let base = match self.bases.get(base).map(|url| base_of(schema, url)) {
-            Some(Ok(Some(joined))) => self.base(joined),
-            Some(Ok(None)) => base,
-            _ => return false,
+        let base = if names_itself {
+            match self.base_within(schema, base) {
+                Some(base) => base,
+                None => return false,
+            }
+        } else {
+            base
         };
         for (keyword, value) in map {
-            if !self.keyword(map, keyword, value, base, instance, mode) {
-                if self.noting
-                    && mode == Mode::Reporting
-                    && self.not_final == 0
-                    && self.violation.is_none()
-                {
-                    self.violation = Some(self.broken(map, keyword, value, base, instance));
-                }
+            if !self.keyword(map, keyword, value, base, checked, mode).await {
+                self.note(map, keyword, value, base, checked.value(), mode);
                 return false;
             }
         }
         true
     }
 
-    /// A member of the value checked, `step` from it, against `schema`.
-    fn member(
-        &mut self,
-        schema: &'a JsonValue,
-        base: usize,
-        step: impl FnOnce() -> Step,
-        member: &JsonValue,
-        mode: Mode,
-    ) -> bool {
-        if !self.noting {
-            return self.node(schema, base, member, mode);
-        }
-        self.path.push(step());
-        let valid = self.node(schema, base, member, mode);
-        self.path.pop();
-        valid
+    /// Whether what a keyword breaks is what the value breaks, to be noted.
+    fn notes(&self, mode: Mode) -> bool {
+        self.noting && mode == Mode::Reporting && self.not_final.get() == 0
     }
 
-    /// Whether `instance` follows the keyword `keyword` of the object `parent`, as the
-    /// validator built each keyword of draft 2020-12; a keyword it built nothing for admits
-    /// every value.
-    fn keyword(
-        &mut self,
-        parent: &'a JsonMap<String, JsonValue>,
+    /// Notes what `instance` breaks of `keyword`, when it is the first thing the value
+    /// breaks.
+    fn note(
+        &self,
+        map: &'a JsonMap<String, JsonValue>,
         keyword: &str,
         value: &'a JsonValue,
         base: usize,
         instance: &JsonValue,
         mode: Mode,
+    ) {
+        if !self.notes(mode) {
+            return;
+        }
+        let noted = self.violation.borrow_mut().take();
+        let violation = match noted {
+            // What a property's name broke is what the object breaks of its `propertyNames`
+            Some(within) if keyword == "propertyNames" => self.of_a_name(within),
+            Some(noted) => noted,
+            None => self.broken(map, keyword, value, base, instance),
+        };
+        *self.violation.borrow_mut() = Some(violation);
+    }
+
+    /// Notes that the schema `false` admits no value.
+    fn note_false_schema(&self, instance: &JsonValue, mode: Mode) {
+        if !self.notes(mode) || self.violation.borrow().is_some() {
+            return;
+        }
+        let violation = Violation::new(
+            "falseSchema",
+            format!("False schema does not allow {instance}"),
+        );
+        *self.violation.borrow_mut() = Some(self.placed(violation, None));
+    }
+
+    /// `violation` with where the check is in the value and in the schema, the latter ending
+    /// in `keyword` where one is given.
+    fn placed(&self, mut violation: Violation, keyword: Option<&str>) -> Violation {
+        violation.instance_path = pointer(&self.path.borrow());
+        let mut schema_path = pointer(&self.schema_path.borrow());
+        if let Some(keyword) = keyword {
+            schema_path.push('/');
+            schema_path.push_str(&escaped(keyword));
+        }
+        violation.schema_path = schema_path;
+        violation
+    }
+
+    /// Where in the schema a violation is that is reported at the reference the check is
+    /// within, or at the root of the schema within none: one of a reference that names no
+    /// schema, and one of a `byteArray`.
+    fn at_the_reference(&self) -> String {
+        let reached = self.within_references.borrow().last().copied();
+        let path = self.schema_path.borrow();
+        pointer(path.get(..reached.unwrap_or(0)).unwrap_or_default())
+    }
+
+    /// What the name of a property broke, `within`, as what the object breaks of its
+    /// `propertyNames`: reported where the name's violation is in the schema, and holding
+    /// it, with its place in the schema as it lies in the schema the reference the check is
+    /// within names.
+    fn of_a_name(&self, within: Violation) -> Violation {
+        let reference = self.at_the_reference();
+        let within_the_reference = within
+            .schema_path
+            .strip_prefix(reference.as_str())
+            .unwrap_or(within.schema_path.as_str())
+            .to_string();
+        let name = self
+            .name_refused
+            .borrow_mut()
+            .take()
+            // A reference that names no schema is not broken by a value
+            .filter(|_| !matches!(within.keyword.as_str(), "invalidReference" | "resolver"))
+            .unwrap_or(JsonValue::Null);
+        let mut violation = Violation::new("propertyNames", within.message)
+            .with(
+                "instancePath",
+                JsonValue::from(within.instance_path.clone()),
+            )
+            .with("schemaPath", JsonValue::from(within_the_reference))
+            .with("instance", name)
+            .with("params", JsonValue::Object(within.params))
+            .with("keyword", JsonValue::from(within.keyword))
+            .with("propertyName", JsonValue::from(within.property_name));
+        violation.instance_path = pointer(&self.path.borrow());
+        violation.schema_path = within.schema_path;
+        violation.of_a_schema = within.of_a_schema;
+        violation
+    }
+
+    /// Steps to the schema at `held` in the schema path, while noting: how many steps it
+    /// took, for [`Self::ascend`].
+    fn descend(&self, held: Held<'_>) -> usize {
+        if !self.noting {
+            return 0;
+        }
+        let mut path = self.schema_path.borrow_mut();
+        match held {
+            Held::By(keyword) => {
+                path.push(Step::Name(keyword.to_string()));
+                1
+            }
+            Held::Named(keyword, name) => {
+                path.push(Step::Name(keyword.to_string()));
+                path.push(Step::Name(name.to_string()));
+                2
+            }
+            Held::Listed(keyword, index) => {
+                path.push(Step::Name(keyword.to_string()));
+                path.push(Step::Index(index));
+                2
+            }
+        }
+    }
+
+    fn ascend(&self, steps: usize) {
+        if steps != 0 {
+            let mut path = self.schema_path.borrow_mut();
+            let kept = path.len().saturating_sub(steps);
+            path.truncate(kept);
+        }
+    }
+
+    /// The value checked against `schema`, which the keyword of the schema being checked
+    /// holds at `held`.
+    async fn held(
+        &self,
+        held: Held<'_>,
+        schema: &'a JsonValue,
+        base: usize,
+        checked: &Checked<'i>,
+        mode: Mode,
     ) -> bool {
-        match keyword {
+        let steps = self.descend(held);
+        let valid = self.node(schema, base, checked, mode).await;
+        self.ascend(steps);
+        valid
+    }
+
+    /// A member of the value checked, `step` from it, against `schema`, which the keyword of
+    /// the schema being checked holds at `held`.
+    async fn member(
+        &self,
+        held: Held<'_>,
+        schema: &'a JsonValue,
+        base: usize,
+        step: impl FnOnce() -> Step,
+        member: &'i JsonValue,
+        mode: Mode,
+    ) -> bool {
+        if !self.noting {
+            return self.node(schema, base, &Checked::Given(member), mode).await;
+        }
+        self.path.borrow_mut().push(step());
+        let valid = self
+            .held(held, schema, base, &Checked::Given(member), mode)
+            .await;
+        self.path.borrow_mut().pop();
+        valid
+    }
+
+    /// Whether `instance` follows the keyword `keyword` of the object `parent`, where that
+    /// is decided without checking another schema; `None` where it is not
+    /// ([`Self::keyword`]). As the validator built each keyword of draft 2020-12; a keyword
+    /// it built nothing for admits every value.
+    fn keyword_alone(
+        &self,
+        parent: &JsonMap<String, JsonValue>,
+        keyword: &str,
+        value: &JsonValue,
+        instance: &JsonValue,
+        mode: Mode,
+    ) -> Option<bool> {
+        Some(match keyword {
             // A list of bytes where the value is reported on; any value where it is decided
             "byteArray" => mode == Mode::Deciding || is_byte_array(instance),
-            "$ref" => self.reference(value, base, instance, mode),
             // Beside an `items` list: a schema for the items past it, or `false` for none
             // past it. Beside `items: false` no value is admitted, whatever it is.
             "additionalItems" => match parent.get("items") {
                 Some(JsonValue::Array(listed)) => match (value, instance) {
-                    (JsonValue::Object(_), JsonValue::Array(items)) => items
-                        .iter()
-                        .enumerate()
-                        .skip(listed.len())
-                        .all(|(index, item)| {
-                            self.member(value, base, || Step::Index(index), item, mode)
-                        }),
+                    (JsonValue::Object(_), JsonValue::Array(_)) => return None,
                     (JsonValue::Bool(false), JsonValue::Array(items)) => {
                         items.len() <= listed.len()
                     }
@@ -293,32 +1007,41 @@ impl<'v, 'a> Run<'v, 'a> {
                 _ => true,
             },
             "additionalProperties" => {
-                value == &JsonValue::Bool(true)
-                    || self.additional_properties(parent, value, base, instance, mode)
+                if value == &JsonValue::Bool(true) || !instance.is_object() {
+                    true
+                } else {
+                    return None;
+                }
             }
-            "allOf" => value.as_array().is_some_and(|schemas| {
-                schemas
-                    .iter()
-                    .all(|schema| self.node(schema, base, instance, mode))
-            }),
-            "anyOf" => value.as_array().is_some_and(|schemas| {
-                schemas
-                    .iter()
-                    .any(|schema| self.node(schema, base, instance, Mode::Deciding))
-            }),
-            "oneOf" => value.as_array().is_some_and(|schemas| {
-                let mut rest = schemas.iter();
-                rest.by_ref()
-                    .any(|schema| self.node(schema, base, instance, Mode::Deciding))
-                    && !rest.any(|schema| self.node(schema, base, instance, Mode::Deciding))
-            }),
-            "not" => !self.node(value, base, instance, Mode::Deciding),
+            "allOf" | "anyOf" | "oneOf" => {
+                if value.is_array() {
+                    return None;
+                }
+                false
+            }
             "const" => const_admits(value, instance),
-            "contains" => self.contains(parent, value, base, instance),
+            "contains" => {
+                if instance.is_array() {
+                    return None;
+                }
+                true
+            }
             // A list is the properties the named one requires; anything else a schema
-            "dependencies" => self.dependent(value, base, instance, mode, true, true),
-            "dependentRequired" => self.dependent(value, base, instance, mode, true, false),
-            "dependentSchemas" => self.dependent(value, base, instance, mode, false, true),
+            "dependencies" | "dependentSchemas" => match (value, instance) {
+                (JsonValue::Object(_), JsonValue::Object(_)) => return None,
+                (JsonValue::Object(_), _) => true,
+                _ => false,
+            },
+            "dependentRequired" => match (value, instance) {
+                (JsonValue::Object(dependencies), JsonValue::Object(object)) => {
+                    dependencies.iter().all(|(name, dependency)| {
+                        !object.contains_key(name)
+                            || (dependency.is_array() && required(dependency, instance))
+                    })
+                }
+                (JsonValue::Object(_), _) => true,
+                _ => false,
+            },
             "enum" => value
                 .as_array()
                 .is_some_and(|allowed| allowed.iter().any(|allowed| equal_json(instance, allowed))),
@@ -334,38 +1057,17 @@ impl<'v, 'a> Run<'v, 'a> {
                 (None, _) => false,
             },
             // Checked with a `then` or an `else` alone
-            "if" => match (parent.get("then"), parent.get("else")) {
-                (None, None) => true,
-                (then, otherwise) => {
-                    let branch = if self.node(value, base, instance, Mode::Deciding) {
-                        then
-                    } else {
-                        otherwise
-                    };
-                    branch.is_none_or(|branch| self.node(branch, base, instance, mode))
+            "if" => {
+                if parent.contains_key("then") || parent.contains_key("else") {
+                    return None;
                 }
-            },
+                true
+            }
             "items" => match (value, instance) {
-                (JsonValue::Array(schemas), JsonValue::Array(items)) => items
-                    .iter()
-                    .zip(schemas)
-                    .enumerate()
-                    .all(|(index, (item, schema))| {
-                        self.member(schema, base, || Step::Index(index), item, mode)
-                    }),
-                (JsonValue::Object(_) | JsonValue::Bool(false), JsonValue::Array(items)) => {
-                    let prefixed = match parent.get("prefixItems") {
-                        Some(JsonValue::Array(prefix)) => prefix.len(),
-                        _ => 0,
-                    };
-                    items
-                        .iter()
-                        .enumerate()
-                        .skip(prefixed)
-                        .all(|(index, item)| {
-                            self.member(value, base, || Step::Index(index), item, mode)
-                        })
-                }
+                (
+                    JsonValue::Array(_) | JsonValue::Object(_) | JsonValue::Bool(false),
+                    JsonValue::Array(_),
+                ) => return None,
                 _ => true,
             },
             "maxItems" => count(value, instance.as_array().map(Vec::len), |size, limit| {
@@ -393,6 +1095,7 @@ impl<'v, 'a> Run<'v, 'a> {
                 (Some(_), _) => true,
                 (None, _) => false,
             },
+            "not" | "$ref" => return None,
             "pattern" => match (value.as_str(), instance) {
                 (Some(pattern), JsonValue::String(text)) => self
                     .patterns
@@ -403,35 +1106,23 @@ impl<'v, 'a> Run<'v, 'a> {
             },
             // Beside an `additionalProperties` that is `false` or a schema, that keyword
             // checks the properties and the pattern properties with its own
-            "patternProperties" => {
-                stands_for_its_properties(parent)
-                    || self.pattern_properties(value, base, instance, mode)
-            }
-            "properties" => {
-                stands_for_its_properties(parent) || self.properties(value, base, instance, mode)
+            "patternProperties" | "properties" => {
+                if stands_for_its_properties(parent) {
+                    true
+                } else if value.is_object() && instance.is_object() {
+                    return None;
+                } else {
+                    value.is_object()
+                }
             }
             "prefixItems" => match (value, instance) {
-                (JsonValue::Array(schemas), JsonValue::Array(items)) => schemas
-                    .iter()
-                    .zip(items)
-                    .enumerate()
-                    .all(|(index, (schema, item))| {
-                        self.member(schema, base, || Step::Index(index), item, mode)
-                    }),
+                (JsonValue::Array(_), JsonValue::Array(_)) => return None,
                 (JsonValue::Array(_), _) => true,
                 _ => false,
             },
             // A schema for each name; `false` for no property at all; anything else nothing
             "propertyNames" => match (value, instance) {
-                (JsonValue::Object(_), JsonValue::Object(properties)) => {
-                    self.made_for_the_check += 1;
-                    let valid = properties.keys().all(|name| {
-                        let name = JsonValue::String(name.clone());
-                        self.node(value, base, &name, mode)
-                    });
-                    self.made_for_the_check -= 1;
-                    valid
-                }
+                (JsonValue::Object(_), JsonValue::Object(_)) => return None,
                 (JsonValue::Bool(false), JsonValue::Object(properties)) => properties.is_empty(),
                 _ => true,
             },
@@ -444,8 +1135,11 @@ impl<'v, 'a> Run<'v, 'a> {
                 _ => false,
             },
             "unevaluatedProperties" => {
-                value == &JsonValue::Bool(true)
-                    || self.unevaluated_properties(parent, value, base, instance, mode)
+                if value == &JsonValue::Bool(true) || !instance.is_object() {
+                    true
+                } else {
+                    return None;
+                }
             }
             "uniqueItems" => match (value, instance) {
                 (JsonValue::Bool(true), JsonValue::Array(items)) => {
@@ -454,22 +1148,238 @@ impl<'v, 'a> Run<'v, 'a> {
                 _ => true,
             },
             _ => true,
+        })
+    }
+
+    /// Whether `checked` follows the keyword `keyword` of the object `parent`: decided at
+    /// once where it can be ([`Self::keyword_alone`]), and otherwise through the schemas the
+    /// keyword holds.
+    async fn keyword(
+        &self,
+        parent: &'a JsonMap<String, JsonValue>,
+        keyword: &str,
+        value: &'a JsonValue,
+        base: usize,
+        checked: &Checked<'i>,
+        mode: Mode,
+    ) -> bool {
+        if let Some(valid) = self.keyword_alone(parent, keyword, value, checked.value(), mode) {
+            return valid;
+        }
+        // What is left holds schemas, and the value is one they are checked against
+        match keyword {
+            "$ref" => self.reference(value, base, checked, mode).await,
+            "additionalItems" => {
+                let (Some(JsonValue::Array(listed)), Some(JsonValue::Array(items))) =
+                    (parent.get("items"), checked.given())
+                else {
+                    return true;
+                };
+                for (index, item) in items.iter().enumerate().skip(listed.len()) {
+                    let held = Held::By("additionalItems");
+                    let step = || Step::Index(index);
+                    if !self.member(held, value, base, step, item, mode).await {
+                        return false;
+                    }
+                }
+                true
+            }
+            "additionalProperties" => match checked.given().and_then(JsonValue::as_object) {
+                Some(object) => {
+                    self.additional_properties(parent, value, base, object, mode)
+                        .await
+                }
+                None => true,
+            },
+            "allOf" => {
+                for (index, schema) in value.as_array().into_iter().flatten().enumerate() {
+                    let held = Held::Listed("allOf", index);
+                    if !self.held(held, schema, base, checked, mode).await {
+                        return false;
+                    }
+                }
+                true
+            }
+            "anyOf" => {
+                for schema in value.as_array().into_iter().flatten() {
+                    if self.node(schema, base, checked, Mode::Deciding).await {
+                        return true;
+                    }
+                }
+                false
+            }
+            "oneOf" => {
+                let mut rest = value.as_array().into_iter().flatten();
+                let mut followed = false;
+                for schema in rest.by_ref() {
+                    if self.node(schema, base, checked, Mode::Deciding).await {
+                        followed = true;
+                        break;
+                    }
+                }
+                self.followed_a_second.set(false);
+                if !followed {
+                    return false;
+                }
+                for schema in rest {
+                    if self.node(schema, base, checked, Mode::Deciding).await {
+                        self.followed_a_second.set(true);
+                        return false;
+                    }
+                }
+                true
+            }
+            "not" => !self.node(value, base, checked, Mode::Deciding).await,
+            "contains" => match checked.given().and_then(JsonValue::as_array) {
+                Some(items) => self.contains(parent, value, base, items).await,
+                None => true,
+            },
+            "dependencies" => {
+                self.dependent("dependencies", value, base, checked, mode, true)
+                    .await
+            }
+            "dependentSchemas" => {
+                self.dependent("dependentSchemas", value, base, checked, mode, false)
+                    .await
+            }
+            "if" => {
+                let branch = if self.node(value, base, checked, Mode::Deciding).await {
+                    parent.get("then").map(|then| ("then", then))
+                } else {
+                    parent.get("else").map(|otherwise| ("else", otherwise))
+                };
+                match branch {
+                    Some((branch, schema)) => {
+                        self.held(Held::By(branch), schema, base, checked, mode)
+                            .await
+                    }
+                    None => true,
+                }
+            }
+            "items" => {
+                let Some(JsonValue::Array(items)) = checked.given() else {
+                    return true;
+                };
+                match value {
+                    JsonValue::Array(schemas) => {
+                        for (index, (item, schema)) in items.iter().zip(schemas).enumerate() {
+                            let held = Held::Listed("items", index);
+                            let step = || Step::Index(index);
+                            if !self.member(held, schema, base, step, item, mode).await {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                    _ => {
+                        let prefixed = match parent.get("prefixItems") {
+                            Some(JsonValue::Array(prefix)) => prefix.len(),
+                            _ => 0,
+                        };
+                        for (index, item) in items.iter().enumerate().skip(prefixed) {
+                            let held = Held::By("items");
+                            let step = || Step::Index(index);
+                            if !self.member(held, value, base, step, item, mode).await {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                }
+            }
+            "patternProperties" => match checked.given().and_then(JsonValue::as_object) {
+                Some(object) => self.pattern_properties(value, base, object, mode).await,
+                None => true,
+            },
+            "properties" => match checked.given().and_then(JsonValue::as_object) {
+                Some(object) => self.properties(value, base, object, mode).await,
+                None => true,
+            },
+            "prefixItems" => {
+                let (JsonValue::Array(schemas), Some(JsonValue::Array(items))) =
+                    (value, checked.given())
+                else {
+                    return true;
+                };
+                for (index, (schema, item)) in schemas.iter().zip(items).enumerate() {
+                    let held = Held::Listed("prefixItems", index);
+                    let step = || Step::Index(index);
+                    if !self.member(held, schema, base, step, item, mode).await {
+                        return false;
+                    }
+                }
+                true
+            }
+            "propertyNames" => {
+                let Some(properties) = checked.given().and_then(JsonValue::as_object) else {
+                    return true;
+                };
+                for name in properties.keys() {
+                    let made = self.names_made.get();
+                    self.names_made.set(made + 1);
+                    let name = Checked::Name {
+                        made,
+                        name: Rc::new(JsonValue::String(name.clone())),
+                    };
+                    let held = Held::By("propertyNames");
+                    if !self.held(held, value, base, &name, mode).await {
+                        if self.noting {
+                            *self.name_refused.borrow_mut() = Some(name.value().clone());
+                        }
+                        return false;
+                    }
+                }
+                true
+            }
+            "unevaluatedProperties" => match checked.given() {
+                Some(instance) => {
+                    self.unevaluated_properties(parent, value, base, instance, mode)
+                        .await
+                }
+                None => true,
+            },
+            _ => true,
         }
     }
 
     /// `$ref`: the value against the schema the reference resolves to, compiled when a value
     /// first reaches it. A reference that resolves to nothing, or to a schema that does not
     /// compile, admits no value.
-    fn reference(
-        &mut self,
+    async fn reference(
+        &self,
         value: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        checked: &Checked<'i>,
         mode: Mode,
     ) -> bool {
-        let Some((url, scope, target)) = self.resolved(value, base) else {
+        let place = (value as *const JsonValue as usize, base);
+        let known = self.reached.borrow().get(&place).copied();
+        let reached = match known {
+            Some(reached) => reached,
+            None => {
+                let reached = self.reach(value, base);
+                self.reached.borrow_mut().insert(place, reached);
+                reached
+            }
+        };
+        let Some((scope, target)) = reached else {
             return false;
         };
+        // What the value breaks of the schema named is reported where the reference is
+        if !self.noting {
+            return self.node(target, scope, checked, mode).await;
+        }
+        let reached = self.schema_path.borrow().len();
+        self.within_references.borrow_mut().push(reached);
+        let valid = self.node(target, scope, checked, mode).await;
+        self.within_references.borrow_mut().pop();
+        valid
+    }
+
+    /// The schema the reference `value`, made under `base`, resolves to, where it compiles,
+    /// with the base URI it is held under.
+    fn reach(&self, value: &'a JsonValue, base: usize) -> Option<(usize, &'a JsonValue)> {
+        let (url, scope, target) = self.resolved(value, base)?;
         let known = self
             .references
             .read()
@@ -489,18 +1399,31 @@ impl<'v, 'a> Run<'v, 'a> {
                 compiles
             }
         };
-        if !compiles {
-            return false;
+        compiles.then(|| (self.base(scope), target))
+    }
+
+    /// The schema the reference `value`, made under `base`, resolves to, whether or not it
+    /// compiles, with the base URI it is held under: read once for each base URI.
+    fn target(&self, value: &'a JsonValue, base: usize) -> Option<(usize, &'a JsonValue)> {
+        let place = (value as *const JsonValue as usize, base);
+        let known = self.targets.borrow().get(&place).copied();
+        match known {
+            Some(target) => target,
+            None => {
+                let target = self
+                    .resolved(value, base)
+                    .map(|(_, scope, target)| (self.base(scope), target));
+                self.targets.borrow_mut().insert(place, target);
+                target
+            }
         }
-        let scope = self.base(scope);
-        self.node(target, scope, instance, mode)
     }
 
     /// The URL of the reference `value`, made under `base`, and the schema it resolves to,
     /// with the base URI that schema is compiled under.
     fn resolved(&self, value: &JsonValue, base: usize) -> Option<(Url, Url, &'a JsonValue)> {
         let reference = value.as_str()?;
-        let url = self.bases.get(base)?.join(reference).ok()?;
+        let url = self.bases.borrow().get(base)?.join(reference).ok()?;
         let (scope, target) = self.view.resolve(&url, reference).ok()?;
         Some((url, compilation_base(scope).ok()?, target))
     }
@@ -508,42 +1431,57 @@ impl<'v, 'a> Run<'v, 'a> {
     /// `additionalProperties` other than `true`, with the `properties` and the
     /// `patternProperties` beside it: each property against the schema of its name and the
     /// schemas of the patterns its name matches, and, with neither, against `value`.
-    fn additional_properties(
-        &mut self,
+    async fn additional_properties(
+        &self,
         parent: &'a JsonMap<String, JsonValue>,
         value: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        object: &'i JsonMap<String, JsonValue>,
         mode: Mode,
     ) -> bool {
-        let Some(object) = instance.as_object() else {
-            return true;
-        };
         let properties = parent.get("properties").and_then(JsonValue::as_object);
         let patterns = parent
             .get("patternProperties")
             .and_then(JsonValue::as_object);
+        // While noting, what a property breaks of its schema comes before a property no
+        // schema is written for
+        let mut unexpected = false;
         for (name, member) in object {
+            let step = || Step::Name(name.clone());
             let mut evaluated = false;
             if let Some(schema) = properties.and_then(|properties| properties.get(name)) {
                 evaluated = true;
-                if !self.member(schema, base, || Step::Name(name.clone()), member, mode) {
+                let held = Held::Named("properties", name);
+                if !self.member(held, schema, base, step, member, mode).await {
                     return false;
                 }
             }
             for (pattern, schema) in patterns.into_iter().flatten() {
                 if self.names(pattern, name) {
                     evaluated = true;
-                    if !self.member(schema, base, || Step::Name(name.clone()), member, mode) {
+                    let held = Held::Named("patternProperties", pattern);
+                    if !self.member(held, schema, base, step, member, mode).await {
                         return false;
                     }
                 }
             }
-            if !evaluated && !self.member(value, base, || Step::Name(name.clone()), member, mode) {
-                return false;
+            if !evaluated {
+                // `false` admits no property: it is the keyword the object breaks, not a
+                // schema the property does
+                if value == &JsonValue::Bool(false) {
+                    if !self.notes(mode) {
+                        return false;
+                    }
+                    unexpected = true;
+                    continue;
+                }
+                let held = Held::By("additionalProperties");
+                if !self.member(held, value, base, step, member, mode).await {
+                    return false;
+                }
             }
         }
-        true
+        !unexpected
     }
 
     /// Whether the name `pattern` of a `patternProperties` matches the property name `name`.
@@ -553,66 +1491,69 @@ impl<'v, 'a> Run<'v, 'a> {
             .is_some_and(|regex| regex.is_match(name))
     }
 
-    fn properties(
-        &mut self,
+    async fn properties(
+        &self,
         value: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        object: &'i JsonMap<String, JsonValue>,
         mode: Mode,
     ) -> bool {
-        let (Some(schemas), Some(object)) = (value.as_object(), instance.as_object()) else {
-            return value.is_object();
-        };
-        schemas.iter().all(|(name, schema)| {
-            object.get(name).is_none_or(|member| {
-                self.member(schema, base, || Step::Name(name.clone()), member, mode)
-            })
-        })
+        for (name, schema) in value.as_object().into_iter().flatten() {
+            if let Some(member) = object.get(name) {
+                let held = Held::Named("properties", name);
+                let step = || Step::Name(name.clone());
+                if !self.member(held, schema, base, step, member, mode).await {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
-    fn pattern_properties(
-        &mut self,
+    async fn pattern_properties(
+        &self,
         value: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        object: &'i JsonMap<String, JsonValue>,
         mode: Mode,
     ) -> bool {
-        let (Some(schemas), Some(object)) = (value.as_object(), instance.as_object()) else {
-            return value.is_object();
-        };
-        schemas.iter().all(|(pattern, schema)| {
-            object.iter().all(|(name, member)| {
-                !self.names(pattern, name)
-                    || self.member(schema, base, || Step::Name(name.clone()), member, mode)
-            })
-        })
+        for (pattern, schema) in value.as_object().into_iter().flatten() {
+            for (name, member) in object {
+                if self.names(pattern, name) {
+                    let held = Held::Named("patternProperties", pattern);
+                    let step = || Step::Name(name.clone());
+                    if !self.member(held, schema, base, step, member, mode).await {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// `contains`, with the `minContains` and `maxContains` beside it: how many items follow
     /// `value`. With neither, or `maxContains` alone, at least one must; `minContains` alone
     /// sets the least; both set the least and the most.
-    fn contains(
-        &mut self,
+    async fn contains(
+        &self,
         parent: &'a JsonMap<String, JsonValue>,
         value: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        items: &'i [JsonValue],
     ) -> bool {
-        let Some(items) = instance.as_array() else {
-            return true;
-        };
         let least = parent.get("minContains").and_then(JsonValue::as_u64);
         let most = parent.get("maxContains").and_then(JsonValue::as_u64);
-        let enough = match (least, most) {
-            (Some(least), _) => least,
-            (None, _) => 1,
-        };
+        let enough = least.unwrap_or(1);
         let mut matches = 0_u64;
         for item in items {
-            if self.node(value, base, item, Mode::Deciding) {
+            let item = Checked::Given(item);
+            if self.node(value, base, &item, Mode::Deciding).await {
                 matches += 1;
                 match most {
-                    Some(most) if matches > most => return false,
+                    Some(most) if matches > most => {
+                        self.past_the_most.set(true);
+                        return false;
+                    }
                     Some(_) => {}
                     // Without a most, enough is all that is counted
                     None if matches >= enough => return true,
@@ -620,111 +1561,160 @@ impl<'v, 'a> Run<'v, 'a> {
                 }
             }
         }
+        // Set once every item is checked: an item's own `contains` sets it too
+        self.past_the_most.set(false);
         matches >= enough
     }
 
-    /// `dependencies`, `dependentRequired` and `dependentSchemas`: for each property named
-    /// that the value has, the properties a list requires (`lists`) or the schema the value
-    /// must follow (`schemas`).
-    fn dependent(
-        &mut self,
+    /// `dependencies` and `dependentSchemas`: for each property named that the value has,
+    /// the schema the value must follow, or, of a `dependencies` (`lists`), the properties a
+    /// list requires.
+    async fn dependent(
+        &self,
+        keyword: &'static str,
         value: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        checked: &Checked<'i>,
         mode: Mode,
         lists: bool,
-        schemas: bool,
     ) -> bool {
-        let Some(dependencies) = value.as_object() else {
-            return false;
-        };
+        let instance = checked.value();
         let Some(object) = instance.as_object() else {
             return true;
         };
-        dependencies.iter().all(|(name, dependency)| {
+        for (name, dependency) in value.as_object().into_iter().flatten() {
             if !object.contains_key(name) {
-                return true;
+                continue;
             }
-            match dependency {
+            let follows = match dependency {
                 JsonValue::Array(_) if lists => required(dependency, instance),
-                _ if schemas => self.node(dependency, base, instance, mode),
-                _ => false,
+                _ => {
+                    let held = Held::Named(keyword, name);
+                    self.held(held, dependency, base, checked, mode).await
+                }
+            };
+            if !follows {
+                return false;
             }
-        })
+        }
+        true
     }
 
     /// `unevaluatedProperties` other than `true`: every property must be evaluated by a
     /// keyword of `parent`, or by `value`, and follow what evaluates it.
-    fn unevaluated_properties(
-        &mut self,
+    async fn unevaluated_properties(
+        &self,
         parent: &'a JsonMap<String, JsonValue>,
         value: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
+        instance: &'i JsonValue,
         mode: Mode,
     ) -> bool {
         let Some(object) = instance.as_object() else {
             return true;
         };
-        self.not_final += 1;
-        let valid = object.iter().all(|(name, member)| {
-            self.evaluated(parent, value, base, instance, name, member, mode) == Some(true)
-        });
-        self.not_final -= 1;
+        let noting = self.notes(mode);
+        self.not_final.set(self.not_final.get() + 1);
+        let mut valid = true;
+        let mut unexpected = Vec::new();
+        for (name, member) in object {
+            let evaluated = self
+                .evaluated(parent, value, base, instance, name, member, mode)
+                .await;
+            if evaluated != Some(true) {
+                valid = false;
+                if !noting {
+                    break;
+                }
+                // For the violation: every property nothing evaluates
+                if evaluated.is_none() {
+                    unexpected.push(JsonValue::from(name.as_str()));
+                }
+            }
+        }
+        self.not_final.set(self.not_final.get().saturating_sub(1));
+        if !valid && noting {
+            *self.unexpected.borrow_mut() = unexpected;
+        }
         valid
     }
 
     /// Whether the property `name` of `instance`, holding `member`, follows what evaluates it
     /// in the object `parent`, whose unevaluated properties follow `unevaluated`; `None` when
-    /// nothing evaluates it. What evaluates a property is the first of: its schema in
-    /// `properties`; the `patternProperties` its name matches; the `if`, then the `then` or
-    /// the `else` the value takes; a `dependentSchemas` of a property the value has; the
-    /// schema a `$ref` resolves to; the `allOf`, then the `anyOf`, then the `oneOf`
-    /// ([`Self::evaluated_among`]); `additionalProperties`; `unevaluated`. Each schema object
-    /// among those is read the same way for what it evaluates, with its own
-    /// `unevaluatedProperties` or else `unevaluated`, and under the base URI of `parent`.
+    /// nothing evaluates it ([`Self::evaluated_within`]). Kept once made, so that the
+    /// keywords of an object several others lead to are read for a property once.
     #[allow(clippy::too_many_arguments)]
-    fn evaluated(
-        &mut self,
+    async fn evaluated(
+        &self,
         parent: &'a JsonMap<String, JsonValue>,
         unevaluated: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
-        name: &str,
-        member: &JsonValue,
+        instance: &'i JsonValue,
+        name: &'i str,
+        member: &'i JsonValue,
         mode: Mode,
     ) -> Option<bool> {
-        if self.too_deep {
+        if self.cut_short.get().is_some() {
             return Some(false);
         }
-        if self.depth >= MAX_DEPTH {
-            self.too_deep = true;
-            return Some(false);
+        let annotation = Annotation {
+            parent: parent as *const JsonMap<String, JsonValue> as usize,
+            unevaluated: unevaluated as *const JsonValue as usize,
+            base,
+            instance: instance as *const JsonValue as usize,
+            member: member as *const JsonValue as usize,
+            mode,
+        };
+        let known = self.annotated.borrow().get(&annotation).copied();
+        if let Some(evaluated) = known {
+            return evaluated;
         }
-        self.depth += 1;
-        let evaluated =
-            self.evaluated_within(parent, unevaluated, base, instance, name, member, mode);
-        self.depth -= 1;
+        let evaluated = self
+            .call(Asked::Evaluated {
+                parent,
+                unevaluated,
+                base,
+                instance,
+                name,
+                member,
+                mode,
+            })
+            .await;
+        if self.cut_short.get().is_none() && self.kept.get() < MEMO_CAP {
+            self.annotated.borrow_mut().insert(annotation, evaluated);
+            self.kept.set(self.kept.get() + 1);
+        }
         evaluated
     }
 
+    /// What evaluates the property `name` of `instance` in the object `parent`, and whether
+    /// the property follows it; `None` when nothing does. It is the first of: its schema in
+    /// `properties`; the `patternProperties` its name matches; the `if`, then the `then` or
+    /// the `else` the value takes; the `dependentSchemas` of the properties the value has, in
+    /// the order the schema writes them; the schema a `$ref` resolves to; the `allOf`, then
+    /// the `anyOf`, then the `oneOf` ([`Self::evaluated_among`]); `additionalProperties`;
+    /// `unevaluated`. Each schema object among those is read the same way for what it
+    /// evaluates, with its own `unevaluatedProperties` or else `unevaluated`, and under the
+    /// base URI of `parent`.
     #[allow(clippy::too_many_arguments)]
-    fn evaluated_within(
-        &mut self,
+    async fn evaluated_within(
+        &self,
         parent: &'a JsonMap<String, JsonValue>,
         unevaluated: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
-        name: &str,
-        member: &JsonValue,
+        instance: &'i JsonValue,
+        name: &'i str,
+        member: &'i JsonValue,
         mode: Mode,
     ) -> Option<bool> {
+        let of_member = Checked::Given(member);
+        let of_instance = Checked::Given(instance);
         if let Some(schema) = parent
             .get("properties")
             .and_then(JsonValue::as_object)
             .and_then(|properties| properties.get(name))
         {
-            return Some(self.node(schema, base, member, mode));
+            return Some(self.node(schema, base, &of_member, mode).await);
         }
         if let Some(patterns) = parent
             .get("patternProperties")
@@ -735,7 +1725,7 @@ impl<'v, 'a> Run<'v, 'a> {
             for (pattern, schema) in patterns {
                 if self.names(pattern, name) {
                     matched = true;
-                    valid = self.node(schema, base, member, mode) && valid;
+                    valid = self.node(schema, base, &of_member, mode).await && valid;
                 }
             }
             if matched {
@@ -744,33 +1734,24 @@ impl<'v, 'a> Run<'v, 'a> {
         }
         if let Some(condition) = parent.get("if") {
             let mut evaluated = match condition.as_object() {
-                Some(schema) => self.evaluated(
-                    schema,
-                    of_unevaluated(schema, unevaluated),
-                    base,
-                    instance,
-                    name,
-                    member,
-                    mode,
-                ),
+                Some(schema) => {
+                    let unevaluated = of_unevaluated(schema, unevaluated);
+                    self.evaluated(schema, unevaluated, base, instance, name, member, mode)
+                        .await
+                }
                 None => None,
             };
             if evaluated.is_none() {
-                let branch = if self.node(condition, base, instance, mode) {
+                let branch = if self.node(condition, base, &of_instance, mode).await {
                     parent.get("then")
                 } else {
                     parent.get("else")
                 };
                 if let Some(schema) = branch.and_then(JsonValue::as_object) {
-                    evaluated = self.evaluated(
-                        schema,
-                        of_unevaluated(schema, unevaluated),
-                        base,
-                        instance,
-                        name,
-                        member,
-                        mode,
-                    );
+                    let unevaluated = of_unevaluated(schema, unevaluated);
+                    evaluated = self
+                        .evaluated(schema, unevaluated, base, instance, name, member, mode)
+                        .await;
                 }
             }
             if evaluated.is_some() {
@@ -782,20 +1763,16 @@ impl<'v, 'a> Run<'v, 'a> {
             .and_then(JsonValue::as_object)
         {
             let object = instance.as_object();
+            // In the order the schema writes them: the first that evaluates the property
             for (dependency, schema) in dependent {
                 if !object.is_some_and(|object| object.contains_key(dependency)) {
                     continue;
                 }
                 if let Some(schema) = schema.as_object() {
-                    let evaluated = self.evaluated(
-                        schema,
-                        of_unevaluated(schema, unevaluated),
-                        base,
-                        instance,
-                        name,
-                        member,
-                        mode,
-                    );
+                    let unevaluated = of_unevaluated(schema, unevaluated);
+                    let evaluated = self
+                        .evaluated(schema, unevaluated, base, instance, name, member, mode)
+                        .await;
                     if evaluated.is_some() {
                         return evaluated;
                     }
@@ -803,18 +1780,12 @@ impl<'v, 'a> Run<'v, 'a> {
             }
         }
         if let Some(reference) = parent.get("$ref") {
-            if let Some((_, scope, target)) = self.resolved(reference, base) {
+            if let Some((scope, target)) = self.target(reference, base) {
                 if let Some(schema) = target.as_object() {
-                    let scope = self.base(scope);
-                    let evaluated = self.evaluated(
-                        schema,
-                        of_unevaluated(schema, unevaluated),
-                        scope,
-                        instance,
-                        name,
-                        member,
-                        mode,
-                    );
+                    let unevaluated = of_unevaluated(schema, unevaluated);
+                    let evaluated = self
+                        .evaluated(schema, unevaluated, scope, instance, name, member, mode)
+                        .await;
                     if evaluated.is_some() {
                         return evaluated;
                     }
@@ -823,16 +1794,18 @@ impl<'v, 'a> Run<'v, 'a> {
         }
         for combinator in [Combinator::All, Combinator::Any, Combinator::One] {
             if let Some(JsonValue::Array(schemas)) = parent.get(combinator.keyword()) {
-                let evaluated = self.evaluated_among(
-                    combinator,
-                    schemas,
-                    unevaluated,
-                    base,
-                    instance,
-                    name,
-                    member,
-                    mode,
-                );
+                let evaluated = self
+                    .evaluated_among(
+                        combinator,
+                        schemas,
+                        unevaluated,
+                        base,
+                        instance,
+                        name,
+                        member,
+                        mode,
+                    )
+                    .await;
                 if evaluated.is_some() {
                     return evaluated;
                 }
@@ -841,12 +1814,12 @@ impl<'v, 'a> Run<'v, 'a> {
         match parent.get("additionalProperties") {
             Some(JsonValue::Bool(true)) => return Some(true),
             Some(JsonValue::Bool(false)) | None => {}
-            Some(schema) => return Some(self.node(schema, base, member, mode)),
+            Some(schema) => return Some(self.node(schema, base, &of_member, mode).await),
         }
         match unevaluated {
             JsonValue::Bool(true) => Some(true),
             JsonValue::Bool(false) => None,
-            schema => Some(self.node(schema, base, member, mode)),
+            schema => Some(self.node(schema, base, &of_member, mode).await),
         }
     }
 
@@ -861,68 +1834,63 @@ impl<'v, 'a> Run<'v, 'a> {
     /// - `oneOf`: what the one the value follows makes of the property; nothing once the value
     ///   follows a second after one that evaluates it.
     #[allow(clippy::too_many_arguments)]
-    fn evaluated_among(
-        &mut self,
+    async fn evaluated_among(
+        &self,
         combinator: Combinator,
         schemas: &'a [JsonValue],
         unevaluated: &'a JsonValue,
         base: usize,
-        instance: &JsonValue,
-        name: &str,
-        member: &JsonValue,
+        instance: &'i JsonValue,
+        name: &'i str,
+        member: &'i JsonValue,
         mode: Mode,
     ) -> Option<bool> {
-        let mut made = schemas
-            .iter()
-            .filter_map(|schema| Some((schema, schema.as_object()?)))
-            .collect::<Vec<_>>()
-            .into_iter();
-        let of =
-            |run: &mut Self, (schema, object): (&'a JsonValue, &'a JsonMap<String, JsonValue>)| {
-                let property = run.evaluated(
-                    object,
-                    of_unevaluated(object, unevaluated),
-                    base,
-                    instance,
-                    name,
-                    member,
-                    mode,
-                );
-                (property, run.node(schema, base, instance, mode))
+        let checked = Checked::Given(instance);
+        // Of an `allOf`: what each makes of the property, and whether the value follows it
+        let mut all: Vec<(Option<bool>, bool)> = Vec::new();
+        // Of a `oneOf`: what the one the value follows makes of the property
+        let mut one = None;
+        for schema in schemas {
+            let Some(object) = schema.as_object() else {
+                continue;
             };
+            let unevaluated = of_unevaluated(object, unevaluated);
+            let property = self
+                .evaluated(object, unevaluated, base, instance, name, member, mode)
+                .await;
+            let follows = self.node(schema, base, &checked, mode).await;
+            match combinator {
+                Combinator::All => all.push((property, follows)),
+                Combinator::One => {
+                    if follows {
+                        if one.is_some() {
+                            return None;
+                        }
+                        one = property;
+                    }
+                }
+                Combinator::Any => {
+                    if (property, follows) == (Some(true), true) {
+                        return Some(true);
+                    }
+                }
+            }
+        }
         match combinator {
             Combinator::All => {
-                let results: Vec<(Option<bool>, bool)> =
-                    made.map(|schema| of(self, schema)).collect();
-                if !results.iter().all(|(_, follows)| *follows) {
+                if !all.iter().all(|(_, follows)| *follows) {
                     return None;
                 }
                 match mode {
-                    Mode::Deciding => {
-                        Some(results.iter().any(|(property, _)| *property == Some(true)))
-                    }
-                    Mode::Reporting => results
+                    Mode::Deciding => Some(all.iter().any(|(property, _)| *property == Some(true))),
+                    Mode::Reporting => all
                         .iter()
                         .filter_map(|(property, _)| *property)
                         .reduce(|all, property| all && property),
                 }
             }
-            Combinator::One => {
-                let mut evaluated = None;
-                for schema in made.by_ref() {
-                    let (property, follows) = of(self, schema);
-                    if follows {
-                        if evaluated.is_some() {
-                            return None;
-                        }
-                        evaluated = property;
-                    }
-                }
-                evaluated
-            }
-            Combinator::Any => made
-                .any(|schema| of(self, schema) == (Some(true), true))
-                .then_some(true),
+            Combinator::One => one,
+            Combinator::Any => None,
         }
     }
 }
@@ -944,11 +1912,11 @@ impl Combinator {
     }
 }
 
-impl<'v, 'a> Run<'v, 'a> {
-    /// What `instance` breaks of the keyword `keyword` of `parent`, which it does not follow,
-    /// worded for a client.
+impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
+    /// What `instance` breaks of the keyword `keyword` of `parent`, which it does not follow:
+    /// the keyword, what it allows and the words, as the validator reported each.
     fn broken(
-        &mut self,
+        &self,
         parent: &'a JsonMap<String, JsonValue>,
         keyword: &str,
         value: &'a JsonValue,
@@ -958,8 +1926,20 @@ impl<'v, 'a> Run<'v, 'a> {
         let generic = || {
             Violation::new(
                 keyword,
-                format!("{} does not follow \"{keyword}\": {value}", shown(instance)),
+                format!("{instance} does not follow \"{keyword}\": {value}"),
             )
+        };
+        let limited = |more: bool, of: &str, one: &str, many: &str| match value.as_u64() {
+            Some(limit) => Violation::new(
+                keyword,
+                format!(
+                    "{instance} {} than {limit} {of}{}",
+                    if more { "has more" } else { "has less" },
+                    if limit == 1 { one } else { many }
+                ),
+            )
+            .with(keyword, JsonValue::from(limit)),
+            None => generic(),
         };
         let violation = match keyword {
             "required" => first_missing(value, instance)
@@ -976,6 +1956,22 @@ impl<'v, 'a> Run<'v, 'a> {
                 })
                 .map(Violation::missing)
                 .unwrap_or_else(generic),
+            // With no `properties` and no `patternProperties` beside it, `false` is a schema
+            // the first property does not follow
+            "additionalProperties"
+                if value == &JsonValue::Bool(false)
+                    && !parent.contains_key("properties")
+                    && !parent.contains_key("patternProperties") =>
+            {
+                let first = instance
+                    .as_object()
+                    .and_then(|object| object.values().next())
+                    .unwrap_or(instance);
+                Violation::new(
+                    "falseSchema",
+                    format!("False schema does not allow {first}"),
+                )
+            }
             "additionalProperties" if value == &JsonValue::Bool(false) => {
                 let properties = parent.get("properties").and_then(JsonValue::as_object);
                 let patterns = parent
@@ -995,93 +1991,345 @@ impl<'v, 'a> Run<'v, 'a> {
                     })
                     .map(|name| JsonValue::from(name.as_str()))
                     .collect();
-                let listed = unexpected
-                    .iter()
-                    .filter_map(JsonValue::as_str)
-                    .map(|name| format!("'{name}'"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let mut violation = Violation::new(
+                Violation::new(
                     keyword,
                     format!(
-                        "Additional properties are not allowed ({listed} {} unexpected)",
-                        if unexpected.len() == 1 { "was" } else { "were" }
+                        "Additional properties are not allowed ({})",
+                        unexpected_listed(&unexpected)
                     ),
-                );
-                violation.params.insert(
-                    "additionalProperties".to_string(),
-                    JsonValue::Array(unexpected),
-                );
-                violation
+                )
+                .with("additionalProperties", JsonValue::Array(unexpected))
             }
-            "enum" => {
-                let mut violation = Violation::new(
-                    keyword,
-                    format!("{} is not one of the values allowed", shown(instance)),
-                );
-                violation.params.insert("enum".to_string(), value.clone());
-                violation
-            }
-            "byteArray" => match instance.as_array() {
-                None => Violation::new(
-                    "type",
-                    format!("{} is not of type \"array\"", shown(instance)),
-                ),
-                Some(items) => {
-                    let broken = items
+            "additionalItems" => match (parent.get("items"), instance.as_array()) {
+                (Some(JsonValue::Array(listed)), Some(items)) => {
+                    let extras: Vec<String> = items
                         .iter()
-                        .enumerate()
-                        .find(|(_, item)| !item.as_u64().is_some_and(|byte| byte <= 255));
-                    match broken {
-                        Some((index, item)) => {
-                            self.path.push(Step::Index(index));
-                            let violation = if item.is_u64() {
-                                Violation::new(
-                                    "maximum",
-                                    format!("{item} is greater than the maximum of 255"),
-                                )
-                            } else {
-                                Violation::new(
-                                    "type",
-                                    format!("{} is not of type \"integer\"", shown(item)),
-                                )
+                        .skip(listed.len())
+                        .map(ToString::to_string)
+                        .collect();
+                    Violation::new(
+                        keyword,
+                        format!(
+                            "Additional items are not allowed ({} {} unexpected)",
+                            extras.join(", "),
+                            if extras.len() == 1 { "was" } else { "were" }
+                        ),
+                    )
+                    .with("maxItems", JsonValue::from(listed.len()))
+                }
+                // Beside `items: false`, a schema no value follows
+                _ => Violation::new(
+                    "falseSchema",
+                    format!("False schema does not allow {instance}"),
+                ),
+            },
+            "anyOf" => Violation::new(
+                keyword,
+                format!(
+                    "{instance} is not valid under any of the schemas listed in the 'anyOf' \
+                     keyword"
+                ),
+            ),
+            "oneOf" => {
+                if self.followed_a_second.get() {
+                    Violation::new(
+                        "oneOfMultipleValid",
+                        format!(
+                            "{instance} is valid under more than one of the schemas listed in \
+                             the 'oneOf' keyword"
+                        ),
+                    )
+                } else {
+                    Violation::new(
+                        "oneOfNotValid",
+                        format!(
+                            "{instance} is not valid under any of the schemas listed in the \
+                             'oneOf' keyword"
+                        ),
+                    )
+                }
+            }
+            "not" => Violation::new(keyword, format!("{value} is not allowed for {instance}"))
+                .with("not", value.clone()),
+            "contains" => {
+                let violation = Violation::new(
+                    keyword,
+                    format!("None of {instance} are valid under the given schema"),
+                );
+                // Reported at the bound beside it that is broken, where it has one
+                let least = parent.get("minContains").and_then(JsonValue::as_u64);
+                let most = parent.get("maxContains").and_then(JsonValue::as_u64);
+                let bound = match (least, most) {
+                    (None, None) => "contains",
+                    (Some(_), None) => "minContains",
+                    (None, Some(_)) => "maxContains",
+                    (Some(_), Some(_)) if self.past_the_most.get() => "maxContains",
+                    (Some(_), Some(_)) => "minContains",
+                };
+                return self.placed(violation, Some(bound));
+            }
+            "const" => Violation::new(keyword, format!("{value} was expected"))
+                .with("allowedValue", value.clone()),
+            "enum" => Violation::new(keyword, format!("{instance} is not one of {value}"))
+                .with("enum", value.clone()),
+            "maximum" => Violation::new(
+                keyword,
+                format!("{instance} is greater than the maximum of {value}"),
+            )
+            .with(keyword, value.clone()),
+            "minimum" => Violation::new(
+                keyword,
+                format!("{instance} is less than the minimum of {value}"),
+            )
+            .with(keyword, value.clone()),
+            "exclusiveMaximum" => Violation::new(
+                keyword,
+                format!("{instance} is greater than or equal to the maximum of {value}"),
+            )
+            .with(keyword, value.clone()),
+            "exclusiveMinimum" => Violation::new(
+                keyword,
+                format!("{instance} is less than or equal to the minimum of {value}"),
+            )
+            .with(keyword, value.clone()),
+            "multipleOf" => match value.as_f64() {
+                Some(divisor) => Violation::new(
+                    keyword,
+                    format!("{instance} is not a multiple of {divisor}"),
+                )
+                .with(keyword, JsonValue::from(divisor)),
+                None => generic(),
+            },
+            "maxLength" | "minLength" => match value.as_u64() {
+                Some(limit) => Violation::new(
+                    keyword,
+                    format!(
+                        "{instance} is {} than {limit} character{}",
+                        if keyword == "maxLength" {
+                            "longer"
+                        } else {
+                            "shorter"
+                        },
+                        if limit == 1 { "" } else { "s" }
+                    ),
+                )
+                .with(keyword, JsonValue::from(limit)),
+                None => generic(),
+            },
+            "maxItems" => limited(true, "item", "", "s"),
+            "minItems" => limited(false, "item", "", "s"),
+            "maxProperties" => limited(true, "propert", "y", "ies"),
+            "minProperties" => limited(false, "propert", "y", "ies"),
+            "pattern" => match value.as_str() {
+                Some(pattern) => {
+                    Violation::new(keyword, format!("{instance} does not match \"{pattern}\""))
+                        .with(keyword, value.clone())
+                }
+                None => generic(),
+            },
+            "format" => match value.as_str() {
+                Some(format) => {
+                    Violation::new(keyword, format!("{instance} is not a \"{format}\""))
+                        .with(keyword, value.clone())
+                }
+                None => generic(),
+            },
+            "type" => {
+                let names: Vec<&str> = match value {
+                    JsonValue::Array(names) => names.iter().filter_map(JsonValue::as_str).collect(),
+                    name => name.as_str().into_iter().collect(),
+                };
+                match (value, names.as_slice()) {
+                    // One type, named alone or alone in a list
+                    (JsonValue::String(_), [name]) | (JsonValue::Array(_), [name])
+                        if value.as_array().is_none_or(|listed| listed.len() == 1) =>
+                    {
+                        Violation::new(keyword, format!("{instance} is not of type \"{name}\""))
+                            .with(keyword, JsonValue::from(*name))
+                    }
+                    _ => {
+                        let listed: Vec<&str> = JSON_TYPES
+                            .into_iter()
+                            .filter(|known| names.contains(known))
+                            .collect();
+                        Violation::new(
+                            keyword,
+                            format!(
+                                "{instance} is not of types {}",
+                                listed
+                                    .iter()
+                                    .map(|name| format!("\"{name}\""))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        )
+                        .with(keyword, JsonValue::from(listed))
+                    }
+                }
+            }
+            "uniqueItems" => Violation::new(keyword, format!("{instance} has non-unique elements")),
+            "unevaluatedProperties" => {
+                let unexpected = std::mem::take(&mut *self.unexpected.borrow_mut());
+                let violation = Violation::new(
+                    keyword,
+                    format!(
+                        "Unevaluated properties are not allowed ({})",
+                        unexpected_listed(&unexpected)
+                    ),
+                )
+                .with("unexpected", JsonValue::Array(unexpected));
+                // Reported at the object holding the keyword
+                return self.placed(violation, None);
+            }
+            // `false` for no property at all
+            "propertyNames" => Violation::new(
+                "falseSchema",
+                format!("False schema does not allow {instance}"),
+            ),
+            // Reported where the value is, or the item, and nowhere in the schema
+            "byteArray" => {
+                let mut violation = match instance.as_array() {
+                    None => Violation::new("type", format!("{instance} is not of type \"array\""))
+                        .with("type", JsonValue::from("array")),
+                    Some(items) => {
+                        let broken = items
+                            .iter()
+                            .enumerate()
+                            .find(|(_, item)| !item.as_u64().is_some_and(|byte| byte <= 255));
+                        match broken {
+                            Some((index, item)) => {
+                                self.path.borrow_mut().push(Step::Index(index));
+                                let violation = if item.is_u64() {
+                                    Violation::new(
+                                        "maximum",
+                                        format!("{item} is greater than the maximum of 255"),
+                                    )
+                                    .with("maximum", JsonValue::from(255))
+                                } else {
+                                    Violation::new(
+                                        "type",
+                                        format!("{item} is not of type \"integer\""),
+                                    )
+                                    .with("type", JsonValue::from("integer"))
+                                };
+                                let mut violation = self.placed(violation, None);
+                                self.path.borrow_mut().pop();
+                                violation.schema_path = self.at_the_reference();
+                                return violation;
                             }
-                            .at(&self.path);
-                            self.path.pop();
-                            return violation;
+                            None => generic(),
                         }
-                        None => generic(),
                     }
-                }
-            },
-            // The schema a reference names, where it is that schema that does not compile
-            "$ref" => match self.resolved(value, base) {
-                Some((_, scope, target)) => {
-                    match Compile::new(self.view, self.patterns).schema(target, &scope) {
-                        Err(refusal) => Violation::new(refusal.keyword, refusal.message),
-                        Ok(()) => generic(),
-                    }
-                }
-                None => Violation::new(keyword, format!("{value} names no schema")),
-            },
-            "type" => Violation::new(
-                keyword,
-                format!("{} is not of type {value}", shown(instance)),
-            ),
-            "const" => Violation::new(keyword, format!("{value} was expected")),
-            "pattern" => Violation::new(
-                keyword,
-                format!("{} does not match {value}", shown(instance)),
-            ),
-            "format" => Violation::new(keyword, format!("{} is not a {value}", shown(instance))),
-            "uniqueItems" => Violation::new(
-                keyword,
-                format!("{} has non-unique elements", shown(instance)),
-            ),
+                };
+                violation.instance_path = pointer(&self.path.borrow());
+                violation.schema_path = self.at_the_reference();
+                return violation;
+            }
+            // A reference that names no schema, or one that does not compile: reported
+            // nowhere in the value, and in the schema at the reference the check is within
+            "$ref" => {
+                let url = value
+                    .as_str()
+                    .zip(self.bases.borrow().get(base).cloned())
+                    .and_then(|(reference, base)| Some((reference, base.join(reference).ok()?)));
+                let mut violation = match url {
+                    None => generic(),
+                    Some((reference, url)) => match self.view.resolve(&url, reference) {
+                        Ok((scope, target)) => {
+                            let compiled = compilation_base(scope).and_then(|scope| {
+                                Compile::new(self.view, self.patterns).schema(target, &scope)
+                            });
+                            match compiled {
+                                Err(refusal) => {
+                                    let mut violation =
+                                        Violation::new(refusal.keyword, refusal.message);
+                                    violation.of_a_schema = true;
+                                    violation
+                                }
+                                Ok(()) => generic(),
+                            }
+                        }
+                        Err(refusal) if refusal.keyword == "invalidReference" => {
+                            Violation::new(refusal.keyword, format!("Invalid reference: {url}"))
+                                .with("invalidReference", JsonValue::from(url.as_str()))
+                        }
+                        Err(refusal) if refusal.keyword == "resolver" => {
+                            let mut document = url;
+                            document.set_fragment(None);
+                            let cause = match document.scheme() {
+                                "http" | "https" => {
+                                    "`resolve-http` feature or a custom resolver is required to \
+                                     resolve external schemas via HTTP"
+                                        .to_string()
+                                }
+                                "file" => "`resolve-file` feature or a custom resolver is \
+                                           required to resolve external schemas via files"
+                                    .to_string(),
+                                "json-schema" => "cannot resolve relative external schema \
+                                                  without root schema ID"
+                                    .to_string(),
+                                scheme => format!("unknown scheme {scheme}"),
+                            };
+                            Violation::new(
+                                refusal.keyword,
+                                format!("failed to resolve {document}: {cause}"),
+                            )
+                            .with("url", JsonValue::from(document.as_str()))
+                        }
+                        Err(refusal) => {
+                            let mut violation = Violation::new(refusal.keyword, refusal.message);
+                            violation.of_a_schema = true;
+                            violation
+                        }
+                    },
+                };
+                violation.schema_path = self.at_the_reference();
+                return violation;
+            }
             _ => generic(),
         };
-        violation.at(&self.path)
+        self.placed(violation, Some(keyword))
     }
+}
+
+/// The names `unexpected` as a violation lists them: each in quotes, and whether one or more.
+fn unexpected_listed(unexpected: &[JsonValue]) -> String {
+    format!(
+        "{} {} unexpected",
+        unexpected
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        if unexpected.len() == 1 { "was" } else { "were" }
+    )
+}
+
+/// Whether a schema's keyword `keyword` can hold a schema a value is checked against: a
+/// schema with none of these, and no `$id` to read its base URI from, is decided without
+/// checking another ([`Run::keyword_alone`] decides each of its keywords).
+fn holds_schemas(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        "$ref"
+            | "additionalItems"
+            | "additionalProperties"
+            | "allOf"
+            | "anyOf"
+            | "contains"
+            | "dependencies"
+            | "dependentSchemas"
+            | "if"
+            | "items"
+            | "not"
+            | "oneOf"
+            | "patternProperties"
+            | "prefixItems"
+            | "properties"
+            | "propertyNames"
+            | "unevaluatedProperties"
+    )
 }
 
 /// The first name of the list `names` that `instance`, an object, has no property of.
@@ -1094,18 +2342,9 @@ fn first_missing<'n>(names: &'n JsonValue, instance: &JsonValue) -> Option<&'n s
         .find(|name| !object.contains_key(*name))
 }
 
-/// `instance` as an error shows it: as JSON, cut short where it is long.
-fn shown(instance: &JsonValue) -> String {
-    const SHOWN: usize = 200;
-    let text = instance.to_string();
-    if text.len() <= SHOWN {
-        return text;
-    }
-    let mut end = SHOWN;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &text[..end])
+/// A name as a segment of a JSON pointer.
+fn escaped(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
 }
 
 /// The JSON pointer of the place `steps` lead to.
@@ -1114,7 +2353,7 @@ fn pointer(steps: &[Step]) -> String {
     for step in steps {
         pointer.push('/');
         match step {
-            Step::Name(name) => pointer.push_str(&name.replace('~', "~0").replace('/', "~1")),
+            Step::Name(name) => pointer.push_str(&escaped(name)),
             Step::Index(index) => pointer.push_str(&index.to_string()),
         }
     }

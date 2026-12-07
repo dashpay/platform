@@ -42,8 +42,8 @@
 //! `sumOf` filter matching any element of an array (`{ "in": path }`) and the `canBeErased`
 //! key). Nor does it compile the patterns of a schema the meta-schema leaves unchecked, a
 //! `contains` or a system property's: it then refuses what compiling the schema refused
-//! ([`refuse_what_compiling_refuses`]), which reaches a definition of the contract's `$defs`
-//! only through a reference an `unevaluatedProperties` follows.
+//! ([`LegacySchema::compile`]), which reaches a definition of the contract's `$defs` only
+//! through a reference an `unevaluatedProperties` follows.
 //!
 //! [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
 
@@ -55,8 +55,7 @@ use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::schema::legacy_schema::{
-    refuse_what_compiling_refuses, unique_as_the_meta_schema_check_compared, LegacySchema,
-    REGISTRATION_PATTERN_SIZE_LIMIT,
+    unique_as_the_meta_schema_check_compared, LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
 };
 use crate::data_contract::document_type::schema::validation_schema::{
     equal_json, is_unique, validator_regex_within, DocumentSchemaValidator,
@@ -297,25 +296,36 @@ const DOCUMENT_META_SCHEMAS: [(&str, Option<usize>); 3] = [
     ),
 ];
 
-/// The document meta-schema v0, v1 or v2, compiled once.
+/// The document meta-schema v0, v1 or v2, compiled once. One that does not parse or does not
+/// compile is an error of this code, reported each time with the file and the cause.
 fn document_meta_schema(version: u16) -> Result<&'static LegacySchema, ProtocolError> {
-    static COMPILED: [OnceLock<Option<LegacySchema>>; 3] =
+    static COMPILED: [OnceLock<Result<LegacySchema, String>>; 3] =
         [OnceLock::new(), OnceLock::new(), OnceLock::new()];
     let place = usize::from(version);
-    COMPILED
+    let (compiled, (text, pattern_size_limit)) = COMPILED
         .get(place)
         .zip(DOCUMENT_META_SCHEMAS.get(place))
-        .and_then(|(compiled, (text, pattern_size_limit))| {
-            compiled
-                .get_or_init(|| {
-                    let meta_schema = serde_json::from_str(text).ok()?;
-                    LegacySchema::compile(meta_schema, *pattern_size_limit).ok()
-                })
-                .as_ref()
-        })
         .ok_or_else(|| {
             ProtocolError::CorruptedCodeExecution(format!(
-                "document meta-schema v{version} does not compile"
+                "no document meta-schema v{version} is held"
+            ))
+        })?;
+    compiled
+        .get_or_init(|| {
+            let meta_schema = serde_json::from_str(text)
+                .map_err(|error| format!("it does not parse: {error}"))?;
+            LegacySchema::compile(meta_schema, *pattern_size_limit).map_err(|refusal| {
+                format!(
+                    "it does not compile: {} ({})",
+                    refusal.message, refusal.keyword
+                )
+            })
+        })
+        .as_ref()
+        .map_err(|cause| {
+            ProtocolError::CorruptedCodeExecution(format!(
+                "document meta-schema v{version} \
+                 (schema/meta_schemas/document/v{version}/document-meta.json): {cause}"
             ))
         })
 }
@@ -323,8 +333,8 @@ fn document_meta_schema(version: u16) -> Result<&'static LegacySchema, ProtocolE
 /// Checks `root`, the enriched schema of a document type, as full validation does through
 /// protocol version 14 (`check_document_type_schema` 0, and generation 0 of the parser): against
 /// the document meta-schema `document_type_schema_version` names, then against what compiling
-/// the schema refuses, with patterns under [`REGISTRATION_PATTERN_SIZE_LIMIT`]
-/// ([`refuse_what_compiling_refuses`]).
+/// the schema refuses, with patterns under [`REGISTRATION_PATTERN_SIZE_LIMIT`]. Returns the
+/// schema as compiled, which the type keeps for the documents checked on it.
 ///
 /// Meta-schemas v0 to v2 are held as the JSON Schema they are written in, by
 /// [`LegacySchema`]; meta-schema v3 by the rules written out here
@@ -339,15 +349,14 @@ pub(super) fn check_document_type_schema_as_meta_schema(
     document_type_schema_version: u16,
     method_name: &str,
     platform_version: &PlatformVersion,
-) -> Result<(), ProtocolError> {
+) -> Result<LegacySchema, ProtocolError> {
     match document_type_schema_version {
         0..=2 => {
             let root = validating_json(root)?;
             document_meta_schema(document_type_schema_version)?
                 .validate(&root)
                 .map_err(|violation| ProtocolError::ConsensusError(Box::new(violation.into())))?;
-            refuse_what_compiling_refuses(&root, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
-                .map_err(|refusal| ProtocolError::ConsensusError(Box::new(refusal.into())))
+            compiled_as_registration_compiles(root)
         }
         3 => check_document_type_schema_as_meta_schema_v3(root, platform_version),
         version => Err(ProtocolError::UnknownVersionMismatch {
@@ -361,18 +370,24 @@ pub(super) fn check_document_type_schema_as_meta_schema(
 /// Checks `root`, the enriched schema of a document type, as full validation does at protocol
 /// version 14 with document meta-schema v3: against the rules of the meta-schema as the JSON
 /// Schema validator of that version read them, then against what compiling the schema
-/// refuses ([`refuse_what_compiling_refuses`]). Every refusal is a [`JsonSchemaError`]; a
-/// schema that does not convert to JSON is refused with a [`ValueError`].
+/// refuses, returning it as compiled. Every refusal is a [`JsonSchemaError`]; a schema that
+/// does not convert to JSON is refused with a [`ValueError`].
 ///
 /// [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
 /// [`ValueError`]: crate::consensus::basic::value_error::ValueError
 pub(super) fn check_document_type_schema_as_meta_schema_v3(
     root: &Value,
     platform_version: &PlatformVersion,
-) -> Result<(), ProtocolError> {
+) -> Result<LegacySchema, ProtocolError> {
     let root = validating_json(root)?;
     Checker::new(SchemaRules::MetaSchemaV3, platform_version).root(&root)?;
-    refuse_what_compiling_refuses(&root, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
+    compiled_as_registration_compiles(root)
+}
+
+/// `root` compiled as registration compiled a schema through protocol version 14, its
+/// patterns under [`REGISTRATION_PATTERN_SIZE_LIMIT`], or the refusal of that compile.
+fn compiled_as_registration_compiles(root: JsonValue) -> Result<LegacySchema, ProtocolError> {
+    LegacySchema::compile(root, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
         .map_err(|refusal| ProtocolError::ConsensusError(Box::new(refusal.into())))
 }
 

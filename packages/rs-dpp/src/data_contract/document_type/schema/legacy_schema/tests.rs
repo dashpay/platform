@@ -1,14 +1,21 @@
 //! Holds [`LegacySchema`] to the `jsonschema` crate it decides as: every schema here is
 //! compiled by both and every value checked by both, and the two must agree on whether the
-//! schema compiles and on whether the value follows it.
+//! schema compiles and on whether the value follows it. The tests of what this code decides
+//! by a rule of its own say so, and compare nothing: the order of several `dependentSchemas`
+//! beside an `unevaluatedProperties`, a check that reaches itself, and a check past the
+//! bounds of this code.
 
+use super::compile::stored_meta_schemas;
+use super::evaluate::{MAX_DEPTH, MEMO_CAP};
 use super::root_keys::read_root_keywords;
-use super::{LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT};
+use super::{CutShort, LegacySchema, Violation, REGISTRATION_PATTERN_SIZE_LIMIT};
+use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::validation::crate_reference::byte_array_keyword::ByteArrayKeyword;
 use jsonschema::{Draft, JSONSchema, RegexEngine, RegexOptions};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
+use std::cell::Cell;
 
 /// `schema` compiled by the crate as protocol versions 1 to 14 compiled a document schema,
 /// its patterns under `pattern_size_limit`.
@@ -62,7 +69,10 @@ fn admitted_alike(
     };
     let mut admitted = 0;
     for instance in instances {
-        let expected = theirs.validate(instance).is_ok();
+        let reported = theirs
+            .validate(instance)
+            .map_err(|mut errors| errors.next().map(JsonSchemaError::from));
+        let expected = reported.is_ok();
         admitted += usize::from(expected);
         let decided = ours.validate(instance);
         assert_eq!(
@@ -71,8 +81,59 @@ fn admitted_alike(
             "{instance} against {schema}: the crate {}, this {decided:?}",
             if expected { "admits it" } else { "refuses it" }
         );
+        if let (Err(Some(theirs)), Err(ours)) = (reported, decided) {
+            report_alike(schema, instance, theirs, ours);
+        }
     }
     Some(admitted)
+}
+
+/// How what this code reports of the values a thread refused compares with the first error
+/// the crate reported of each.
+#[derive(Clone, Copy, Default)]
+struct Reported {
+    /// The refused values compared.
+    refused: usize,
+    /// Those of them reported under the same keyword at the same place in the value, where
+    /// every field of the error is held to the crate's.
+    alike: usize,
+    /// Those of them refused for a schema a reference names that does not compile, where the
+    /// crate reported its own error of compiling that schema, which is not repeated.
+    of_a_schema: usize,
+}
+
+thread_local! {
+    static REPORTED: Cell<Reported> = const {
+        Cell::new(Reported {
+            refused: 0,
+            alike: 0,
+            of_a_schema: 0,
+        })
+    };
+}
+
+/// Holds what this code reports of `instance`, which `schema` refuses, to the first error the
+/// crate reported: where the two name the same keyword at the same place in the value, the
+/// summary, the place in the schema, what the keyword allows and the property named are the
+/// same.
+fn report_alike(
+    schema: &JsonValue,
+    instance: &JsonValue,
+    theirs: JsonSchemaError,
+    ours: Violation,
+) {
+    let mut reported = REPORTED.get();
+    reported.refused += 1;
+    if ours.of_a_schema {
+        reported.of_a_schema += 1;
+    } else {
+        let ours = JsonSchemaError::from(ours);
+        if theirs.keyword() == ours.keyword() && theirs.instance_path() == ours.instance_path() {
+            assert_eq!(theirs, ours, "{instance} against {schema}");
+            reported.alike += 1;
+        }
+    }
+    REPORTED.set(reported);
 }
 
 const NAMES: [&str; 5] = ["a", "b", "c", "ab", "$x"];
@@ -214,6 +275,7 @@ pub(crate) fn instance(rng: &mut StdRng, depth: usize) -> JsonValue {
 /// own test.
 #[derive(Clone, Copy)]
 struct Place {
+    tier: Tier,
     depth: usize,
     /// Whether a keyword that passes to a member of the value lies between the schema `#`
     /// names and here.
@@ -224,6 +286,40 @@ struct Place {
     /// and never to its root, so that no reference leads back to where it is made.
     with_unevaluated: bool,
 }
+
+/// What a schema may refer to, so that no reference leads back to where it is made: a schema
+/// of the root or of its definitions `x` and `y` refers to any tier; a schema named by an
+/// `$id` ([`MIDDLE_IDS`]) refers to the last tier alone, also by references relative to its
+/// own name; a schema of the last tier ([`LAST_IDS`]) refers to nothing in the schema.
+#[derive(Clone, Copy, PartialEq)]
+enum Tier {
+    Open,
+    Middle,
+    Last,
+}
+
+/// The `$id`s of the schemas of the middle tier, and the references that name them.
+const MIDDLE_IDS: [&str; 3] = ["mid/", "midfile", "http://example.com/mid/"];
+
+/// The `$id`s of the schemas of the last tier.
+const LAST_IDS: [&str; 5] = [
+    "leaf",
+    "mid/leaf",
+    "mid/mid/leaf",
+    "http://example.com/mid/leaf",
+    "http://example.com/mid/mid/leaf",
+];
+
+/// References to a schema of the last tier: by a name relative to the base URI they are
+/// made under, by a URL, and by a pointer within the schema that base URI names.
+const TO_THE_LAST: [&str; 6] = [
+    "leaf",
+    "mid/leaf",
+    "#/$defs/l",
+    "http://example.com/mid/leaf",
+    "mid/#/$defs/l",
+    "../leaf",
+];
 
 impl Place {
     fn below(self) -> Self {
@@ -283,10 +379,24 @@ fn schema_map(rng: &mut StdRng, place: Place, keys: &[&str]) -> JsonValue {
 
 fn reference(rng: &mut StdRng, place: Place) -> Option<JsonValue> {
     let leads_back = place.in_definitions && (place.with_unevaluated || !place.passed_to_a_member);
-    let target = match rng.gen_range(0..12) {
-        0 if place.passed_to_a_member && !place.in_definitions && !place.with_unevaluated => "#",
-        1..=3 if !leads_back => "#/$defs/x",
-        4..=5 if !leads_back => "#/$defs/y",
+    let open = place.tier == Tier::Open;
+    let target = match rng.gen_range(0..16) {
+        0 if open
+            && place.passed_to_a_member
+            && !place.in_definitions
+            && !place.with_unevaluated =>
+        {
+            "#"
+        }
+        1..=3 if open && !leads_back => "#/$defs/x",
+        4..=5 if open && !leads_back => "#/$defs/y",
+        12 if open => match rng.gen_range(0..5) {
+            0 => "#/$defs/m",
+            1 => "mid/#",
+            place => MIDDLE_IDS[place % MIDDLE_IDS.len()],
+        },
+        13..=15 if place.tier != Tier::Last => TO_THE_LAST[rng.gen_range(0..TO_THE_LAST.len())],
+        12..=15 => return None,
         6 => "https://json-schema.org/draft/2020-12/meta/validation#/$defs/stringArray",
         7 => "http://json-schema.org/draft-07/schema#/definitions/nonNegativeInteger",
         8 => "#/nowhere",
@@ -314,23 +424,25 @@ fn schema(rng: &mut StdRng, place: Place) -> JsonValue {
         return json!(5);
     }
     let mut map = JsonMap::new();
-    // An absolute `$id` makes `#` name this object
+    // An `$id` that names a document makes `#` name this object: a URL, and, where the root
+    // has an `$id` of its own, a name relative to it
     let place = if rng.gen_ratio(1, 25) {
+        let names_a_document = Place {
+            passed_to_a_member: false,
+            ..place
+        };
         match rng.gen_range(0..4) {
             0 => {
                 map.insert("$id".into(), json!("http://example.com/root/"));
-                Place {
-                    passed_to_a_member: false,
-                    ..place
-                }
+                names_a_document
             }
             1 => {
                 map.insert("$id".into(), json!("sub/"));
-                place
+                names_a_document
             }
             2 => {
                 map.insert("$id".into(), json!("relative"));
-                place
+                names_a_document
             }
             _ => {
                 map.insert("$id".into(), json!("#named"));
@@ -511,6 +623,7 @@ pub(crate) fn schema_below_a_member(
     schema(
         rng,
         Place {
+            tier: Tier::Open,
             depth,
             passed_to_a_member: true,
             in_definitions: false,
@@ -529,6 +642,7 @@ pub(crate) fn schema_at_the_root(
     schema(
         rng,
         Place {
+            tier: Tier::Open,
             depth,
             passed_to_a_member: false,
             in_definitions,
@@ -540,6 +654,7 @@ pub(crate) fn schema_at_the_root(
 /// A whole schema: a root with the definitions its references name.
 fn root_schema(rng: &mut StdRng) -> JsonValue {
     let place = Place {
+        tier: Tier::Open,
         depth: 3,
         passed_to_a_member: false,
         in_definitions: false,
@@ -547,13 +662,54 @@ fn root_schema(rng: &mut StdRng) -> JsonValue {
     };
     let mut root = schema(rng, place);
     if let JsonValue::Object(map) = &mut root {
+        if rng.gen_ratio(1, 4) {
+            map.insert("$id".into(), json!("https://example.com/"));
+        }
         let in_definitions = Place {
             in_definitions: true,
             ..place
         };
+        // A schema of the last tier, named by an `$id` or reached by its place alone
+        let last = |rng: &mut StdRng| {
+            let mut last = schema(
+                rng,
+                Place {
+                    tier: Tier::Last,
+                    depth: 2,
+                    ..in_definitions
+                },
+            );
+            if let JsonValue::Object(map) = &mut last {
+                if rng.gen_bool(0.7) {
+                    let id = LAST_IDS[rng.gen_range(0..LAST_IDS.len())];
+                    map.insert("$id".into(), json!(id));
+                }
+            }
+            last
+        };
+        // A schema named by an `$id`, holding one of the last tier and referring to that tier
+        let mut middle = schema(
+            rng,
+            Place {
+                tier: Tier::Middle,
+                ..in_definitions
+            },
+        );
+        if let JsonValue::Object(map) = &mut middle {
+            if rng.gen_bool(0.8) {
+                let id = MIDDLE_IDS[rng.gen_range(0..MIDDLE_IDS.len())];
+                map.insert("$id".into(), json!(id));
+            }
+            map.insert("$defs".into(), json!({ "l": last(rng) }));
+        }
         map.insert(
             "$defs".into(),
-            json!({ "x": schema(rng, in_definitions), "y": schema(rng, in_definitions) }),
+            json!({
+                "x": schema(rng, in_definitions),
+                "y": schema(rng, in_definitions),
+                "m": middle,
+                "l": last(rng),
+            }),
         );
     }
     root
@@ -589,6 +745,21 @@ fn should_decide_generated_schemas_as_the_crate_did() {
         }
     }
     eprintln!("{schemas} schemas, {compiled} compiled, admitting {admitted} of their values");
+    let reported = REPORTED.get();
+    let compared = reported.refused - reported.of_a_schema;
+    eprintln!(
+        "{} refused values: {} refused for a schema a reference names that does not compile; of \
+         the other {compared}, {} reported under the keyword and at the place the crate \
+         reported first, every field of the error the same",
+        reported.refused, reported.of_a_schema, reported.alike
+    );
+    // The rest are values an `unevaluatedProperties` refuses for a property that breaks the
+    // schema evaluating it, which the crate reported and this reports the keyword for
+    assert!(
+        reported.alike * 100 >= compared * 99,
+        "only {} of {compared} refused values reported as the crate reported them",
+        reported.alike
+    );
     // The generator is of use while it makes schemas of both kinds
     assert!(
         compiled * 10 > schemas,
@@ -712,8 +883,7 @@ fn should_read_a_byte_array_only_where_a_value_is_reported_on() {
     }
 }
 
-/// Runs `test` on a thread with `megabytes` of stack: a check that goes as deep as a check may
-/// go uses more of it unoptimized than a test thread has.
+/// Runs `test` on a thread with `megabytes` of stack.
 fn with_stack(megabytes: usize, test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(megabytes * 1024 * 1024)
@@ -723,41 +893,15 @@ fn with_stack(megabytes: usize, test: impl FnOnce() + Send + 'static) {
         .expect("expected the test to pass");
 }
 
+/// Where the unevaluated properties of an object are compiled through its references, one
+/// leading back to itself is refused with the schema.
 #[test]
-fn should_refuse_a_value_a_reference_leads_around_without_end() {
-    let megabytes = std::env::var("LEGACY_SCHEMA_STACK_MB")
-        .ok()
-        .and_then(|size| size.parse().ok())
-        .unwrap_or(64);
-    with_stack(megabytes, || {
-        // A reference leading back to its own schema on the same value: the value is refused
-        for schema in [
-            json!({ "$ref": "#" }),
-            json!({ "allOf": [{ "$ref": "#/allOf/0" }] }),
-            json!({ "$defs": { "a": { "$ref": "#/$defs/b" }, "b": { "$ref": "#/$defs/a" } }, "$ref": "#/$defs/a" }),
-        ] {
-            let ours = LegacySchema::compile(schema.clone(), None).expect("expected it to compile");
-            assert!(ours.validate(&json!({ "a": 1 })).is_err(), "{schema}");
-            assert!(ours.validate(&json!(1)).is_err(), "{schema}");
-        }
-    });
-    // Where the unevaluated properties of an object are compiled through its references, one
-    // leading back to itself is refused with the schema
+fn should_refuse_a_schema_whose_unevaluated_properties_are_compiled_without_end() {
     assert!(LegacySchema::compile(
         json!({ "unevaluatedProperties": false, "allOf": [{ "$ref": "#/allOf/0" }] }),
         None
     )
     .is_err());
-    // A reference that passes to a member of the value each time ends with the value
-    let tree = json!({ "properties": { "child": { "$ref": "#" } }, "required": ["name"] });
-    assert_decided_alike(
-        &tree,
-        &[
-            json!({ "name": 1, "child": { "name": 2, "child": { "name": 3 } } }),
-            json!({ "name": 1, "child": { "child": { "name": 3 } } }),
-        ],
-        None,
-    );
 }
 
 #[test]
@@ -817,10 +961,76 @@ fn should_say_what_a_value_breaks_and_where() {
         unexpected.params.get("additionalProperties"),
         Some(&json!(["c", "d"]))
     );
+
+    // A schema an `unevaluatedProperties` read first, without noting what the value breaks of
+    // it, is read again for that where the value is reported on: the `not` of the `allOf`
+    let read_twice = json!({
+        "additionalProperties": true,
+        "unevaluatedProperties": false,
+        "allOf": [{ "maxLength": 1 }, { "not": { "type": "object" } }],
+    });
+    let violation = LegacySchema::compile(read_twice.clone(), None)
+        .expect("expected it to compile")
+        .validate(&json!({ "a": 1 }))
+        .expect_err("expected the value to be refused");
+    assert_eq!(
+        (violation.keyword.as_str(), violation.schema_path.as_str()),
+        ("not", "/allOf/1/not")
+    );
+    // As the crate reported it, field for field
+    assert!(assert_decided_alike(
+        &read_twice,
+        &[json!({ "a": 1 })],
+        None
+    ));
+
+    // What a property's name breaks, in a schema a reference names: held by the violation
+    // with its place as it lies in that schema, and reported at its place from the root
+    let named = json!({
+        "allOf": [{ "$ref": "#/$defs/x" }],
+        "$defs": { "x": { "propertyNames": { "const": "z" } } },
+    });
+    let violation = LegacySchema::compile(named.clone(), None)
+        .expect("expected it to compile")
+        .validate(&json!({ "ab": 1 }))
+        .expect_err("expected the value to be refused");
+    assert_eq!(
+        (
+            violation.keyword.as_str(),
+            violation.schema_path.as_str(),
+            violation.params.get("schemaPath"),
+        ),
+        (
+            "propertyNames",
+            "/allOf/0/propertyNames/const",
+            Some(&json!("/propertyNames/const")),
+        )
+    );
+    assert!(assert_decided_alike(&named, &[json!({ "ab": 1 })], None));
+
+    // A `contains` too few items follow, each for following two schemas of a `oneOf`: reported
+    // at the least it is to hold, whatever its items broke
+    let too_few = json!({
+        "minContains": 2,
+        "maxContains": 1,
+        "contains": { "oneOf": [true, true] },
+    });
+    let violation = LegacySchema::compile(too_few.clone(), None)
+        .expect("expected it to compile")
+        .validate(&json!([1, 2]))
+        .expect_err("expected the value to be refused");
+    assert_eq!(
+        (violation.keyword.as_str(), violation.schema_path.as_str()),
+        ("contains", "/minContains")
+    );
+    assert!(assert_decided_alike(&too_few, &[json!([1, 2])], None));
 }
 
 /// Where the schemas of two `dependentSchemas` both say what evaluates a property, the first
-/// written decides.
+/// written decides. This is the rule of this code and is held to nothing else: the order the
+/// crate read them in is not set by the schema or by the value, so no rule gives it, and this
+/// case is kept out of every comparison with the crate (the generator writes one dependent
+/// schema at most).
 #[test]
 fn should_read_the_dependent_schemas_of_an_object_in_the_order_written() {
     let dependent = |first: &str, second: &str| {
@@ -1191,4 +1401,565 @@ fn should_evaluate_properties_as_the_crate_did() {
         admitted * 10 < compiled * 8 * 9,
         "{admitted} values admitted"
     );
+}
+
+/// The two patterns of [`ROOT_PATTERNS_NOT_READ_ALIKE`] are the whole of what the root of a
+/// schema is not held to as the crate held it: at the root the crate refuses them as a
+/// `pattern` and as a name of `patternProperties`, and this compiles them, as both compile
+/// them below the root.
+#[test]
+fn should_read_a_pattern_at_the_root_in_the_dialect_it_is_read_in_below_it() {
+    for pattern in ROOT_PATTERNS_NOT_READ_ALIKE {
+        for schema in [
+            json!({ "pattern": pattern }),
+            json!({ "patternProperties": { pattern: {} } }),
+        ] {
+            assert!(
+                crate_compiled(&schema, None).is_none(),
+                "the crate compiles {schema}"
+            );
+            assert!(
+                LegacySchema::compile(schema.clone(), None).is_ok(),
+                "{schema} does not compile"
+            );
+            // Below the root the two read it alike
+            assert!(assert_decided_alike(
+                &json!({ "properties": { "a": schema } }),
+                &[json!({ "a": "a" }), json!({ "a": { "a": 1 } })],
+                None
+            ));
+        }
+    }
+}
+
+/// A schema named by a relative `$id`, and a relative `$ref` within it. A reference that
+/// reaches the schema by its name compiles it under that name and then joins its `$id` to
+/// it again, so a relative reference within it is read one folder deeper than the same
+/// reference when the schema is reached by its place; without an `$id` at the root, every
+/// base URI is the root's.
+#[test]
+fn should_read_a_relative_reference_within_a_schema_named_by_a_relative_id_as_the_crate_did() {
+    let definitions = json!({
+        "s": { "$id": "sub/", "$ref": "leaf" },
+        "at_the_root": { "$id": "leaf", "const": "at the root" },
+        "one_deep": { "$id": "sub/leaf", "const": "one deep" },
+        "two_deep": { "$id": "sub/sub/leaf", "const": "two deep" },
+    });
+    let instances = [
+        json!("at the root"),
+        json!("one deep"),
+        json!("two deep"),
+        json!({ "a": "at the root" }),
+        json!({ "a": "one deep" }),
+        json!({ "a": "two deep" }),
+    ];
+    // Which of the three the reference within `s` reaches: by the name of `s`, by its place
+    let cases = [
+        (Some("https://example.com/"), "sub/", "two deep"),
+        (Some("https://example.com/"), "#/$defs/s", "one deep"),
+        (
+            Some("https://example.com/"),
+            "https://example.com/sub/",
+            "two deep",
+        ),
+        (None, "sub/", "at the root"),
+        (None, "#/$defs/s", "at the root"),
+    ];
+    for (id, reference, reached) in cases {
+        let mut root = JsonMap::new();
+        if let Some(id) = id {
+            root.insert("$id".into(), json!(id));
+        }
+        root.insert("$defs".into(), definitions.clone());
+        // At the root, below a keyword passing to a member, and where the unevaluated
+        // properties of an object are compiled through the reference
+        let mut direct = root.clone();
+        direct.insert("$ref".into(), json!(reference));
+        let mut below = root.clone();
+        below.insert("properties".into(), json!({ "a": { "$ref": reference } }));
+        let mut eager = root.clone();
+        eager.insert("$ref".into(), json!(reference));
+        eager.insert("unevaluatedProperties".into(), json!(false));
+        for schema in [direct.clone(), below, eager] {
+            assert!(assert_decided_alike(
+                &JsonValue::Object(schema),
+                &instances,
+                None
+            ));
+        }
+        let ours =
+            LegacySchema::compile(JsonValue::Object(direct), None).expect("expected it to compile");
+        for instance in &instances[..3] {
+            assert_eq!(
+                ours.validate(instance).is_ok(),
+                instance == &json!(reached),
+                "{instance} by {reference} under {id:?}"
+            );
+        }
+    }
+    // One value reaching the schema both ways: the reference within it is read under each
+    // base URI for itself
+    let both_ways = json!({
+        "$id": "https://example.com/",
+        "$defs": definitions,
+        "properties": {
+            "by_name": { "$ref": "sub/" },
+            "by_place": { "$ref": "#/$defs/s" },
+        },
+    });
+    assert!(assert_decided_alike(
+        &both_ways,
+        &[
+            json!({ "by_name": "two deep", "by_place": "one deep" }),
+            json!({ "by_place": "one deep", "by_name": "two deep" }),
+            json!({ "by_name": "one deep", "by_place": "one deep" }),
+            json!({ "by_name": "two deep", "by_place": "two deep" }),
+        ],
+        None
+    ));
+    let ours = LegacySchema::compile(both_ways, None).expect("expected it to compile");
+    assert!(ours
+        .validate(&json!({ "by_name": "two deep", "by_place": "one deep" }))
+        .is_ok());
+    assert!(ours
+        .validate(&json!({ "by_name": "one deep", "by_place": "one deep" }))
+        .is_err());
+
+    // A reference within the schema that no schema is named by: compiled where the
+    // unevaluated properties of the object are, and refused there by both
+    for id in [Some("https://example.com/"), None] {
+        let mut root = JsonMap::new();
+        if let Some(id) = id {
+            root.insert("$id".into(), json!(id));
+        }
+        root.insert(
+            "$defs".into(),
+            json!({ "s": { "$id": "sub/", "$ref": "nothing" } }),
+        );
+        root.insert("$ref".into(), json!("sub/"));
+        assert!(assert_decided_alike(
+            &JsonValue::Object(root.clone()),
+            &instances,
+            None
+        ));
+        root.insert("unevaluatedProperties".into(), json!(false));
+        assert!(!assert_decided_alike(
+            &JsonValue::Object(root),
+            &instances,
+            None
+        ));
+    }
+}
+
+/// A chain of `links` schemas, each made by `link` of the reference to the next, the last
+/// `{"type": "integer"}`, and a schema referring to the first.
+fn chain(links: usize, link: impl Fn(JsonValue) -> JsonValue) -> JsonValue {
+    let mut definitions = JsonMap::new();
+    for index in 0..links {
+        let next = json!({ "$ref": format!("#/$defs/d{}", index + 1) });
+        definitions.insert(format!("d{index}"), link(next));
+    }
+    definitions.insert(format!("d{links}"), json!({ "type": "integer" }));
+    json!({ "$ref": "#/$defs/d0", "$defs": definitions })
+}
+
+/// `value` nested `levels` deep: in lists of one item, or in objects of one property `a`.
+/// Built without the `json!` macro, which copies the value it is given, as deep as it nests.
+fn nested(levels: usize, value: JsonValue, in_lists: bool) -> JsonValue {
+    (0..levels).fold(value, |below, _| {
+        if in_lists {
+            JsonValue::Array(vec![below])
+        } else {
+            JsonValue::Object(JsonMap::from_iter([("a".to_string(), below)]))
+        }
+    })
+}
+
+/// What a check goes deep in: its name, the schema, and values with whether it admits each.
+type DeepCheck = (&'static str, JsonValue, Vec<(JsonValue, bool)>);
+
+/// Schemas a check goes `checks` deep in, to within a few, without leading back to itself,
+/// each with values and whether it admits them: through references alone, through references
+/// within `allOf`, `anyOf`, `not`, `if` and `dependentSchemas`, and through `properties`,
+/// `additionalProperties` and `items` leading back to their schema for each member of a
+/// value nested as deep.
+fn deep_checks(checks: usize) -> Vec<DeepCheck> {
+    // Two checks wait for each link holding its reference in a schema of its own
+    let two = checks / 2 - 8;
+    let one = checks - 8;
+    let objects = |within| nested(two, within, false);
+    let lists = |within| nested(two, within, true);
+    let integer = || vec![(json!(1), true), (json!("a"), false)];
+    vec![
+        ("references", chain(one, |next| next), integer()),
+        (
+            "allOf",
+            chain(two, |next| json!({ "allOf": [next] })),
+            integer(),
+        ),
+        (
+            "anyOf",
+            chain(two, |next| json!({ "anyOf": [next] })),
+            integer(),
+        ),
+        // Each link checks a schema of its own before the next link: where that schema is
+        // handed over, the link is back at the same depth of calls for the next
+        (
+            "allOf after a schema of its own",
+            chain(
+                two,
+                |next| json!({ "allOf": [{ "not": { "type": "string" } }, next] }),
+            ),
+            vec![(json!(1), true), (json!(1.5), false)],
+        ),
+        // An even number of them
+        ("not", chain(two, |next| json!({ "not": next })), integer()),
+        (
+            "if",
+            chain(two, |next| json!({ "if": true, "then": next })),
+            integer(),
+        ),
+        (
+            "dependentSchemas",
+            chain(two, |next| json!({ "dependentSchemas": { "a": next } })),
+            vec![(json!({ "a": 1 }), false)],
+        ),
+        (
+            "properties",
+            json!({ "type": "object", "properties": { "a": { "$ref": "#" } } }),
+            vec![(objects(json!({})), true), (objects(json!(1)), false)],
+        ),
+        (
+            "additionalProperties",
+            json!({ "type": "object", "additionalProperties": { "$ref": "#" } }),
+            vec![(objects(json!({})), true), (objects(json!(1)), false)],
+        ),
+        (
+            "items",
+            json!({ "type": "array", "items": { "$ref": "#" } }),
+            vec![(lists(json!([])), true), (lists(json!(1)), false)],
+        ),
+    ]
+}
+
+/// Checks each of `deep_checks(checks)` on a thread with a stack of 256 KiB, which a value
+/// nested this deep could not be checked on by calls: each is completed, going as deep as
+/// asked, and decides what the schema says; with `against_the_crate`, what the crate decides
+/// on a stack large enough for it. Building, compiling and dropping a value recurse as deep
+/// as it nests, as does the crate's check: all of that runs on a thread with the stack for
+/// it.
+fn complete_deep_checks(checks: usize, against_the_crate: bool) {
+    with_stack(1024, move || {
+        for (shape, schema, instances) in deep_checks(checks) {
+            let theirs = against_the_crate
+                .then(|| crate_compiled(&schema, None).expect("expected the crate to compile it"));
+            let ours = LegacySchema::compile(schema, None).expect("expected it to compile");
+            for (instance, admitted) in &instances {
+                let (decided, measures) = std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .stack_size(256 * 1024)
+                        .spawn_scoped(scope, || ours.measured(instance))
+                        .expect("expected a thread")
+                        .join()
+                        .expect("expected the check to end")
+                });
+                assert_eq!(decided, *admitted, "{shape}");
+                if let Some(theirs) = &theirs {
+                    assert_eq!(theirs.validate(instance).is_ok(), *admitted, "{shape}");
+                }
+                assert_eq!(measures.cut_short, None, "{shape}");
+                // What they take while they wait, at most
+                assert!(
+                    measures.largest * measures.deepest < 96 * 1024 * 1024,
+                    "{shape}: {measures:?}"
+                );
+                assert!(
+                    measures.deepest > checks - 32 && measures.deepest <= checks,
+                    "{shape}: {} checks waited on one another, of {checks}",
+                    measures.deepest
+                );
+            }
+        }
+    });
+}
+
+/// A check that goes deep without leading back to itself is completed as the crate completes
+/// it, past the depth the crate reaches on the stack of a node: 16,384 checks waiting on one
+/// another by default, where the crate completed 14,336 on a stack of 8 MiB; as many as
+/// `LEGACY_SCHEMA_DEPTH` says for a longer run, up to [`MAX_DEPTH`], which takes the crate
+/// two minutes unoptimized.
+#[test]
+fn should_complete_a_deep_check_as_the_crate_did() {
+    let checks = std::env::var("LEGACY_SCHEMA_DEPTH")
+        .ok()
+        .and_then(|checks| checks.parse().ok())
+        .unwrap_or(MAX_DEPTH / 4);
+    complete_deep_checks(checks, true);
+}
+
+/// A check as deep as [`MAX_DEPTH`] allows is completed, whatever stack the caller has.
+#[test]
+fn should_complete_a_check_as_deep_as_the_bound() {
+    complete_deep_checks(MAX_DEPTH, false);
+}
+
+/// Past [`MAX_DEPTH`] checks waiting on one another the value is refused, where the same
+/// chain a few links shorter is completed.
+#[test]
+fn should_refuse_a_value_a_check_goes_deeper_for_than_the_bound() {
+    with_stack(1024, || {
+        for (links, completed) in [(MAX_DEPTH - 8, true), (MAX_DEPTH + 8, false)] {
+            let schema = LegacySchema::compile(chain(links, |next| next), None)
+                .expect("expected it to compile");
+            let (valid, measures) = schema.measured(&json!(1));
+            assert_eq!(valid, completed, "{links} links");
+            assert_eq!(
+                measures.cut_short,
+                (!completed).then_some(CutShort::TooDeep),
+                "{links} links"
+            );
+            assert!(measures.deepest <= MAX_DEPTH);
+            let refused = schema.validate(&json!(1));
+            assert_eq!(refused.is_ok(), completed);
+        }
+    });
+}
+
+/// A check that reaches itself again, the same schema against the same value in the same
+/// way, has no end: its value is refused, however short the way round. One that passes to a
+/// member of the value each time round ends with the value.
+#[test]
+fn should_refuse_a_value_whose_check_reaches_itself() {
+    let round = [
+        json!({ "$ref": "#" }),
+        json!({ "allOf": [{ "$ref": "#" }] }),
+        json!({ "anyOf": [{ "$ref": "#/anyOf/0" }] }),
+        json!({ "oneOf": [{ "$ref": "#/oneOf/0" }] }),
+        json!({ "not": { "$ref": "#/not" } }),
+        json!({ "if": { "$ref": "#/if" }, "then": true }),
+        json!({ "if": true, "then": { "$ref": "#" } }),
+        json!({ "dependentSchemas": { "a": { "$ref": "#" } } }),
+        json!({ "dependencies": { "a": { "$ref": "#" } } }),
+        json!({ "propertyNames": { "$ref": "#/propertyNames" } }),
+        json!({ "contains": { "$ref": "#/contains" } }),
+        json!({
+            "$defs": { "a": { "$ref": "#/$defs/b" }, "b": { "not": { "$ref": "#/$defs/a" } } },
+            "$ref": "#/$defs/a",
+        }),
+        // Round by a name, and round through a schema named by an `$id`
+        json!({ "$id": "https://example.com/", "allOf": [{ "$ref": "https://example.com/" }] }),
+        json!({ "$defs": { "a": { "$id": "#named", "$ref": "#named" } }, "$ref": "#named" }),
+    ];
+    for schema in round {
+        let ours = LegacySchema::compile(schema.clone(), None).expect("expected it to compile");
+        for instance in [json!({ "a": 1 }), json!([1])] {
+            // A keyword that does not read this kind of value never goes round
+            let (valid, measures) = ours.measured(&instance);
+            if measures.cut_short.is_none() {
+                assert!(
+                    assert_decided_alike(&schema, std::slice::from_ref(&instance), None),
+                    "{schema}"
+                );
+                continue;
+            }
+            assert!(!valid, "{instance} against {schema}");
+            assert_eq!(measures.cut_short, Some(CutShort::WithoutEnd), "{schema}");
+            assert!(measures.deepest < 8, "{schema}: {measures:?}");
+            assert!(ours.validate(&instance).is_err(), "{schema}");
+        }
+        // Each goes round on one of the two values
+        assert!(
+            [json!({ "a": 1 }), json!([1])].iter().any(|instance| ours
+                .measured(instance)
+                .1
+                .cut_short
+                .is_some()),
+            "{schema}"
+        );
+    }
+    // The same schema reached twice, the second time not on the way to itself, is no round
+    let twice = json!({
+        "$defs": { "a": { "type": "integer" } },
+        "allOf": [{ "$ref": "#/$defs/a" }, { "$ref": "#/$defs/a" }],
+        "anyOf": [{ "$ref": "#/$defs/a" }],
+    });
+    assert!(assert_decided_alike(&twice, &[json!(1), json!("a")], None));
+    // Round only through a member of the value: ends with the value
+    let tree = json!({ "properties": { "child": { "$ref": "#" } }, "required": ["name"] });
+    assert_decided_alike(
+        &tree,
+        &[
+            json!({ "name": 1, "child": { "name": 2, "child": { "name": 3 } } }),
+            json!({ "name": 1, "child": { "child": { "name": 3 } } }),
+        ],
+        None,
+    );
+}
+
+/// A check keeps no more results than [`MEMO_CAP`], and goes on past it deciding the same:
+/// a list of many items, each held to many schemas holding a schema, makes more checks than
+/// the cap. Past it, a schema two references lead to is checked twice, neither check taken
+/// for one still being made, and what evaluates a property is read without being kept.
+#[test]
+fn should_keep_no_more_results_than_the_cap_and_decide_the_same_past_it() {
+    let items = 620;
+    let alternatives = 440;
+    // The properties are checked in the order written: the list, then the object
+    let schema = json!({
+        "properties": {
+            "list": {
+                "items": {
+                    "allOf": (0..alternatives)
+                        .map(|index| json!({ "not": { "const": format!("not {index}") } }))
+                        .collect::<Vec<_>>(),
+                },
+            },
+            "object": {
+                "unevaluatedProperties": false,
+                "allOf": [
+                    { "properties": { "a": {} } },
+                    { "$ref": "#/$defs/shared" },
+                    { "$ref": "#/$defs/shared" },
+                ],
+            },
+        },
+        "$defs": { "shared": { "not": { "type": "string" } } },
+    });
+    let list: Vec<JsonValue> = (0..items).map(|index| json!(index)).collect();
+    let admitted = json!({ "list": list, "object": { "a": 1 } });
+    let unevaluated = json!({ "list": list, "object": { "a": 1, "b": 2 } });
+    let mut with_a_refused_item = list;
+    with_a_refused_item.push(json!(format!("not {}", alternatives - 1)));
+    let refused = json!({ "list": with_a_refused_item, "object": { "a": 1 } });
+
+    let theirs = crate_compiled(&schema, None).expect("expected the crate to compile it");
+    let ours = LegacySchema::compile(schema, None).expect("expected it to compile");
+    for (instance, follows) in [(admitted, true), (unevaluated, false), (refused, false)] {
+        let (valid, measures) = ours.measured(&instance);
+        assert_eq!(valid, follows);
+        assert_eq!(theirs.validate(&instance).is_ok(), follows);
+        assert!(
+            measures.made > MEMO_CAP,
+            "only {} checks made, which the cap of {MEMO_CAP} holds",
+            measures.made
+        );
+        assert_eq!(measures.kept, MEMO_CAP);
+        assert_eq!(measures.cut_short, None);
+    }
+}
+
+/// The keywords beside an `unevaluatedProperties` are read once for a property however many
+/// references lead to them: each of 24 levels holds two references to the level below, which
+/// read over again for each would be 16 million readings of the last.
+#[test]
+fn should_read_what_evaluates_a_property_once_however_many_references_lead_to_it() {
+    let graph = |levels: usize| {
+        let mut definitions = JsonMap::new();
+        definitions.insert(
+            "l0".into(),
+            json!({ "properties": { "a": { "type": "integer" } } }),
+        );
+        for level in 1..=levels {
+            let below = json!({ "$ref": format!("#/$defs/l{}", level - 1) });
+            definitions.insert(
+                format!("l{level}"),
+                json!({ "allOf": [below.clone(), below] }),
+            );
+        }
+        json!({
+            "$ref": format!("#/$defs/l{levels}"),
+            "unevaluatedProperties": false,
+            "$defs": definitions,
+        })
+    };
+    let instances = [
+        json!({ "a": 1 }),
+        json!({ "a": "not an integer" }),
+        json!({ "a": 1, "b": 2 }),
+        json!({}),
+    ];
+    // As the crate decides it, where the crate can: it compiles every reading of every level
+    assert!(assert_decided_alike(&graph(8), &instances, None));
+
+    let ours = LegacySchema::compile(graph(24), None).expect("expected it to compile");
+    for (instance, admitted) in instances.iter().zip([true, false, false, true]) {
+        let (valid, measures) = ours.measured(instance);
+        assert_eq!(valid, admitted, "{instance}");
+        assert!(
+            measures.made < 1_000,
+            "{instance}: {} checks made",
+            measures.made
+        );
+        assert_eq!(ours.validate(instance).is_ok(), admitted, "{instance}");
+    }
+}
+
+/// The unevaluated properties of an object are compiled through each reference beside them,
+/// one after another: a chain of references as long as a state transition of 20,480 bytes
+/// holds (13 bytes a reference at the least, so under 1,600) compiles on a stack of 512 KiB,
+/// and a property is read through it on the same stack.
+#[test]
+fn should_compile_unevaluated_properties_through_as_many_references_as_a_transition_holds() {
+    let mut schema = chain(1_600, |next| next);
+    if let JsonValue::Object(map) = &mut schema {
+        map.insert("unevaluatedProperties".into(), json!(false));
+    }
+    let (compiled, admitted) = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn_scoped(scope, || {
+                let compiled = LegacySchema::compile(schema.clone(), None);
+                let admitted = compiled
+                    .as_ref()
+                    .map(|compiled| compiled.validate(&json!({ "a": 1 })).is_ok());
+                (compiled.is_ok(), admitted.ok())
+            })
+            .expect("expected a thread")
+            .join()
+            .expect("expected the compile to end")
+    });
+    assert!(compiled);
+    // The last of the chain is `{"type": "integer"}`, which no object follows
+    assert_eq!(admitted, Some(false));
+}
+
+/// Each meta-schema the validator held is held here and parses, and a value a reference
+/// leads to one is held to it as the crate held it: to the whole of it, which for most does
+/// not compile as draft 2020-12 with formats checked, so that the reference admits nothing,
+/// and to a schema within it that does.
+#[test]
+fn should_reach_each_meta_schema_held_by_its_url() {
+    let mut held = 0;
+    for (url, parses) in stored_meta_schemas() {
+        assert!(parses, "{url}");
+        for reference in [
+            url.to_string(),
+            format!("{url}#/properties/title"),
+            format!("{url}#/properties/maxLength"),
+            format!("{url}#/properties/nothing"),
+        ] {
+            assert!(assert_decided_alike(
+                &json!({ "properties": { "a": { "$ref": reference } } }),
+                &[
+                    json!({ "a": {} }),
+                    json!({ "a": { "type": "string", "maxLength": 3 } }),
+                    json!({ "a": { "type": 5, "maxLength": "3" } }),
+                    json!({ "a": "a title" }),
+                    json!({ "a": 5 }),
+                    json!({}),
+                ],
+                None
+            ));
+        }
+        held += 1;
+    }
+    assert_eq!(held, 11);
+    // One of them reached, and followed
+    let title = LegacySchema::compile(
+        json!({ "$ref": "http://json-schema.org/draft-07/schema#/properties/title" }),
+        None,
+    )
+    .expect("expected it to compile");
+    assert!(title.validate(&json!("a title")).is_ok());
+    assert!(title.validate(&json!(5)).is_err());
 }
