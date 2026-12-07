@@ -7,6 +7,13 @@
 //! UTF-8 JSON document allocated on the Rust side; callers free it with
 //! `platform_wallet_free_string`.
 //!
+//! A read blocks the calling thread on this crate's runtime until the page
+//! arrives. Called from a thread already inside a Tokio runtime (a callback
+//! the wallet invokes runs on one), it returns `ErrorWalletOperation`
+//! instead of blocking; the host moves the call to a thread of its own. The
+//! wallet's handle is looked up and released before the request goes out, so
+//! a slow read does not hold the handle registry.
+//!
 //! Which (kind, role) pairs the token history contract can serve is the
 //! wallet's rule, not this file's: an unsupported pair comes back as the
 //! wallet's error, and two more entry points hand a host the wallet's answer
@@ -57,7 +64,7 @@ use serde_json::{json, Value};
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -303,6 +310,8 @@ unsafe fn emit_page(
 /// - `out_json` must be a writable `*mut *mut c_char`. On success the
 ///   caller owns the string and must free it via
 ///   `platform_wallet_free_string`.
+/// - Call it from a thread outside any Tokio runtime; inside one (a wallet
+///   callback) it returns `ErrorWalletOperation`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_token_history_by_date(
     wallet_handle: Handle,
@@ -314,18 +323,23 @@ pub unsafe extern "C" fn platform_wallet_token_history_by_date(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_json);
     *out_json = std::ptr::null_mut();
+    if let Err(result) = ensure_not_on_runtime("token history by date") {
+        return result;
+    }
 
     let token_id = unwrap_result_or_return!(read_identifier(token_id));
     let kind = unwrap_result_or_return!(decode_kind(kind));
     let page = unwrap_result_or_return!(read_page(start_after_document_id, limit));
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let sdk = wallet.sdk_arc();
+    // Only the lookup runs under the registry's lock: the request and its
+    // retries must not hold up another wallet's handle.
+    let sdk = unwrap_option_or_return!(
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.sdk_arc())
+    );
+    let result =
         block_on_worker(
             async move { token_history_by_date(sdk.as_ref(), token_id, kind, page).await },
-        )
-    });
-    let result = unwrap_option_or_return!(option);
+        );
     let page = unwrap_result_or_return!(result);
     emit_page(&page, out_json)
 }
@@ -347,6 +361,8 @@ pub unsafe extern "C" fn platform_wallet_token_history_by_date(
 /// - `out_json` must be a writable `*mut *mut c_char`. On success the
 ///   caller owns the string and must free it via
 ///   `platform_wallet_free_string`.
+/// - Call it from a thread outside any Tokio runtime; inside one (a wallet
+///   callback) it returns `ErrorWalletOperation`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_token_history_by_identity(
@@ -361,6 +377,9 @@ pub unsafe extern "C" fn platform_wallet_token_history_by_identity(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_json);
     *out_json = std::ptr::null_mut();
+    if let Err(result) = ensure_not_on_runtime("token history by identity") {
+        return result;
+    }
 
     let token_id = unwrap_result_or_return!(read_identifier(token_id));
     let kind = unwrap_result_or_return!(decode_kind(kind));
@@ -368,13 +387,14 @@ pub unsafe extern "C" fn platform_wallet_token_history_by_identity(
     let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
     let page = unwrap_result_or_return!(read_page(start_after_document_id, limit));
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let sdk = wallet.sdk_arc();
-        block_on_worker(async move {
-            token_history_by_identity(sdk.as_ref(), token_id, kind, role, identity_id, page).await
-        })
+    // Only the lookup runs under the registry's lock: the request and its
+    // retries must not hold up another wallet's handle.
+    let sdk = unwrap_option_or_return!(
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.sdk_arc())
+    );
+    let result = block_on_worker(async move {
+        token_history_by_identity(sdk.as_ref(), token_id, kind, role, identity_id, page).await
     });
-    let result = unwrap_option_or_return!(option);
     let page = unwrap_result_or_return!(result);
     emit_page(&page, out_json)
 }
@@ -391,6 +411,8 @@ pub unsafe extern "C" fn platform_wallet_token_history_by_identity(
 /// - `out_json` must be a writable `*mut *mut c_char`. On success the
 ///   caller owns the string and must free it via
 ///   `platform_wallet_free_string`.
+/// - Call it from a thread outside any Tokio runtime; inside one (a wallet
+///   callback) it returns `ErrorWalletOperation`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_token_emergency_action_history(
     wallet_handle: Handle,
@@ -402,18 +424,22 @@ pub unsafe extern "C" fn platform_wallet_token_emergency_action_history(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_json);
     *out_json = std::ptr::null_mut();
+    if let Err(result) = ensure_not_on_runtime("token emergency action history") {
+        return result;
+    }
 
     let token_id = unwrap_result_or_return!(read_identifier(token_id));
     let action = unwrap_result_or_return!(decode_emergency_action(action));
     let page = unwrap_result_or_return!(read_page(start_after_document_id, limit));
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let sdk = wallet.sdk_arc();
-        block_on_worker(async move {
-            token_emergency_action_history(sdk.as_ref(), token_id, action, page).await
-        })
+    // Only the lookup runs under the registry's lock: the request and its
+    // retries must not hold up another wallet's handle.
+    let sdk = unwrap_option_or_return!(
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.sdk_arc())
+    );
+    let result = block_on_worker(async move {
+        token_emergency_action_history(sdk.as_ref(), token_id, action, page).await
     });
-    let result = unwrap_option_or_return!(option);
     let page = unwrap_result_or_return!(result);
     emit_page(&page, out_json)
 }
@@ -432,6 +458,8 @@ pub unsafe extern "C" fn platform_wallet_token_emergency_action_history(
 /// - `out_json` must be a writable `*mut *mut c_char`. On success the
 ///   caller owns the string and must free it via
 ///   `platform_wallet_free_string`.
+/// - Call it from a thread outside any Tokio runtime; inside one (a wallet
+///   callback) it returns `ErrorWalletOperation`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_token_config_update_history(
     wallet_handle: Handle,
@@ -443,17 +471,21 @@ pub unsafe extern "C" fn platform_wallet_token_config_update_history(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_json);
     *out_json = std::ptr::null_mut();
+    if let Err(result) = ensure_not_on_runtime("token config update history") {
+        return result;
+    }
 
     let token_id = unwrap_result_or_return!(read_identifier(token_id));
     let page = unwrap_result_or_return!(read_page(start_after_document_id, limit));
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let sdk = wallet.sdk_arc();
-        block_on_worker(async move {
-            token_config_update_history(sdk.as_ref(), token_id, change_item_type, page).await
-        })
+    // Only the lookup runs under the registry's lock: the request and its
+    // retries must not hold up another wallet's handle.
+    let sdk = unwrap_option_or_return!(
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.sdk_arc())
+    );
+    let result = block_on_worker(async move {
+        token_config_update_history(sdk.as_ref(), token_id, change_item_type, page).await
     });
-    let result = unwrap_option_or_return!(option);
     let page = unwrap_result_or_return!(result);
     emit_page(&page, out_json)
 }
@@ -933,6 +965,64 @@ mod tests {
             assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
         }
         assert!(out.is_null());
+    }
+
+    /// A wallet callback runs on this crate's runtime, where blocking on it
+    /// again panics; every read refuses there before it looks anything up.
+    #[test]
+    fn should_refuse_every_read_called_from_inside_a_tokio_runtime() {
+        let codes = crate::runtime::runtime().block_on(async {
+            tokio::task::spawn_blocking(|| {
+                let token = [2u8; 32];
+                let identity = [1u8; 32];
+                let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
+                let results = unsafe {
+                    [
+                        platform_wallet_token_history_by_date(
+                            NULL_HANDLE,
+                            token.as_ptr(),
+                            0,
+                            ptr::null(),
+                            0,
+                            &mut out,
+                        ),
+                        platform_wallet_token_history_by_identity(
+                            NULL_HANDLE,
+                            token.as_ptr(),
+                            0,
+                            0,
+                            identity.as_ptr(),
+                            ptr::null(),
+                            0,
+                            &mut out,
+                        ),
+                        platform_wallet_token_emergency_action_history(
+                            NULL_HANDLE,
+                            token.as_ptr(),
+                            0,
+                            ptr::null(),
+                            0,
+                            &mut out,
+                        ),
+                        platform_wallet_token_config_update_history(
+                            NULL_HANDLE,
+                            token.as_ptr(),
+                            4,
+                            ptr::null(),
+                            0,
+                            &mut out,
+                        ),
+                    ]
+                };
+                assert!(out.is_null());
+                results.map(|result| result.code)
+            })
+            .await
+            .expect("blocking task")
+        });
+        for code in codes {
+            assert_eq!(code, PlatformWalletFFIResultCode::ErrorWalletOperation);
+        }
     }
 
     #[test]

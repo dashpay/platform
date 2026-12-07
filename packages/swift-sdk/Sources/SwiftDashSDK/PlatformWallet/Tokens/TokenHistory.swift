@@ -561,6 +561,10 @@ extension ManagedPlatformWallet {
     /// `TokenHistoryEvent.configUpdate` carries; a number no update has reads
     /// as an empty page. Pages as
     /// `tokenHistory(tokenId:kind:startAfter:limit:)` does.
+    ///
+    /// This number is not the `ffiTag` a configuration update is sent with:
+    /// the two numberings differ (max supply is 4 here), so pass a number
+    /// read from a history entry or from rs-dpp, never a write tag.
     public func tokenConfigUpdateHistory(
         tokenId: Identifier,
         changeItemType: UInt8,

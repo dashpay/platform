@@ -1910,11 +1910,17 @@ impl PlatformWalletFFIResult {
                 ..
             } => PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
             PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                pinned: false,
                 cause: None,
                 ..
             })
             | PlatformWalletError::TokenOperationFailed {
-                source: dash_sdk::Error::ProtocolVersionNotActive { cause: None, .. },
+                source:
+                    dash_sdk::Error::ProtocolVersionNotActive {
+                        pinned: false,
+                        cause: None,
+                        ..
+                    },
                 ..
             } => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
             _ => PlatformWalletFFIResultCode::ErrorUnknown,
