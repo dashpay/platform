@@ -90,6 +90,28 @@ fn derive_sign_and_verify_a_p2pqsh_witness(key_type: KeyType) {
         .expect("expected the witness to verify");
 }
 
+/// The key types below are every key type an address may use. One added to dpp fails here until
+/// it has a test of its own beside them.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn should_have_a_test_for_every_key_type_an_address_may_use() {
+    let allowed: Vec<KeyType> = KeyType::all_key_types()
+        .into_iter()
+        .filter(|key_type| AddressPublicKey::is_allowed_key_type(*key_type))
+        .collect();
+    assert_eq!(
+        allowed,
+        [
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_ECDSA_P384
+        ]
+    );
+    for key_type in allowed {
+        assert!(AddressKeySet::is_allowed_key_type(key_type), "{key_type}");
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn should_spend_from_a_p2pqkh_address_of_an_ml_dsa_65_key() {
