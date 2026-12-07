@@ -330,6 +330,79 @@ mod signing_tests {
         }
     }
 
+    /// The key a deposit into a token's shielded pool is signed with is chosen for the token
+    /// being deposited (`PlatformWallet::token_pool_deposit_keys`). The signer holds only a key
+    /// bound to one contract: that key signs a deposit of that contract's token, and no key
+    /// signs a deposit of another contract's token, which is refused before anything is built.
+    #[cfg(feature = "shielded")]
+    #[tokio::test]
+    async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_deposited() {
+        use crate::wallet::shielded::OrchardKeySet;
+
+        const SHIELDED_ACCOUNT: u32 = 0;
+        let bound_to = Identifier::from(TOKEN_CONTRACT);
+        let wallet = wallet_with_signing_keys().await;
+        {
+            let identity_wallet = wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            let managed = wm
+                .get_wallet_info_mut(&identity_wallet.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .unwrap();
+            managed.identity.add_public_key(
+                IdentityPublicKeyV0 {
+                    id: 3,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::CRITICAL,
+                    key_type: KeyType::ECDSA_SECP256K1,
+                    data: vec![3; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                    contract_bounds: Some(ContractBounds::SingleContract { id: bound_to }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            managed.identity.set_revision(1);
+        }
+        let keys =
+            OrchardKeySet::from_seed(&[0x42; 32], key_wallet::Network::Testnet, SHIELDED_ACCOUNT)
+                .unwrap()
+                .viewing_keys();
+        *wallet.shielded_keys.write().await = Some(BTreeMap::from([(SHIELDED_ACCOUNT, keys)]));
+        let only_the_bound_key = KeyFilter(|key: &IdentityPublicKey| key.id() == 3);
+
+        let signing_key = wallet
+            .token_pool_deposit_keys(
+                SHIELDED_ACCOUNT,
+                &Identifier::default(),
+                &bound_to,
+                0,
+                &only_the_bound_key,
+            )
+            .await
+            .map(|(_, signing_key)| signing_key.id())
+            .map_err(|error| error.to_string());
+        assert_eq!(signing_key, Ok(3));
+
+        let refused = wallet
+            .token_pool_deposit_keys(
+                SHIELDED_ACCOUNT,
+                &Identifier::default(),
+                &Identifier::from([0x32; 32]),
+                0,
+                &only_the_bound_key,
+            )
+            .await
+            .map(|(_, signing_key)| signing_key.id())
+            .expect_err("a key bound to another contract does not sign");
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{refused:?}"
+        );
+    }
+
     const TOKEN_CONTRACT: [u8; 32] = [0x31; 32];
 
     /// A contract holding one token at position 0.
