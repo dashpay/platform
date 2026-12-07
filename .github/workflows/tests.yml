@@ -553,6 +553,11 @@ jobs:
       # Code coverage runs nightly only. PR and push runs execute the same
       # test phases without instrumentation and upload nothing to Codecov.
       coverage: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.coverage == true) }}
+      # Every chain simulation runs on a pull request that changes drive-abci
+      # or anything its paths filter builds from (drive, dpp, the fee and
+      # version tables of rs-platform-version, strategy-tests,
+      # simple-signer...), the root Cargo files, or these workflows.
+      chain-simulations: ${{ contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'drive-abci') || needs.changes.outputs.rs-root-changed == 'true' || needs.changes.outputs.rs-workflows-changed == 'true' }}
 
   # The AMD64 candidate publisher cannot prove an ARM64 image. Changes to
   # its separate manifest need a real full workspace job on that architecture,

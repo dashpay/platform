@@ -41,6 +41,16 @@ on:
         description: Instrument the test phases with cargo-llvm-cov and upload the reports to Codecov
         type: boolean
         default: false
+      chain-simulations:
+        # Computed by the `changes` job in tests.yml: true when the pull
+        # request changes drive-abci or anything it builds from. A pull
+        # request then runs every chain simulation, not only the two the
+        # nextest phase keeps by default. Push, nightly and dispatch runs
+        # always run them all, in a phase of their own. Defaults to true so
+        # a caller that doesn't compute it gets the full suite.
+        description: Whether a pull request runs every drive-abci chain simulation
+        type: boolean
+        default: true
 
 jobs:
   select-runner:
@@ -503,9 +513,17 @@ jobs:
       # for what it covers — plus the process_proposal collision module,
       # which pins a consensus-halt regression and runs in under a second
       # combined. The remaining simulations run in their own phase
-      # below on push and nightly only, so a regression in one of them is
+      # below on push and nightly, so a regression in one of them is
       # caught minutes after merge — the same safety-net pattern as the
       # shielded phase.
+      #
+      # A pull request that changes drive-abci or anything it builds from
+      # (`chain-simulations`) runs them all here instead: a fee change in
+      # rs-platform-version broke a chain simulation that only the push run
+      # caught (#6589, fixed by #6623). They join this phase rather than the
+      # one below because this phase has already built their test binary;
+      # the phase below builds drive-abci again, with other features, which
+      # took most of its 2 to 6 minutes on push runs.
       #
       # Every test phase runs under cargo-llvm-cov only when `coverage` is
       # set (the nightly); otherwise it is a plain nextest run of the very
@@ -532,6 +550,13 @@ jobs:
             RUN=(cargo llvm-cov nextest --no-report)
           else
             RUN=(cargo nextest run)
+          fi
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ inputs.chain-simulations }}" = "true" ]; then
+            CHAIN='all()'
+            echo "Running every chain simulation: drive-abci or what it builds from changed"
+          else
+            CHAIN='not binary_id(=drive-abci::strategy_tests) or test(~comprehensive_mixed_operations) or test(~process_proposal_collision)'
+            echo "Running the comprehensive and process_proposal collision chain simulations only"
           fi
           "${RUN[@]}" \
             --package drive \
@@ -579,7 +604,7 @@ jobs:
             --package wasm-drive-verify \
             --all-features \
             --locked \
-            -E 'not (((package(=dpp) or package(=drive) or package(=drive-abci) or package(=dash-sdk) or package(=drive-proof-verifier)) and test(~shield)) or test(~wallet::shielded::)) and (not binary_id(=drive-abci::strategy_tests) or test(~comprehensive_mixed_operations) or test(~process_proposal_collision))'
+            -E "not (((package(=dpp) or package(=drive) or package(=drive-abci) or package(=dash-sdk) or package(=drive-proof-verifier)) and test(~shield)) or test(~wallet::shielded::)) and ($CHAIN)"
         env:
           RUST_MIN_STACK: 4194304
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -621,7 +646,9 @@ jobs:
           cargo llvm-cov clean --profraw-only
 
       # The chain simulations excluded from the phase above. PR runs skip
-      # them; push, nightly, and dispatch runs execute them all.
+      # this phase (a PR with `chain-simulations` ran them all above); push,
+      # nightly, and dispatch runs execute them here, where the nightly
+      # reports their coverage under a flag of their own.
       - name: Run full chain-simulation suite (push and nightly only)
         id: strategy-tests
         if: >-
