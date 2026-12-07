@@ -13,9 +13,10 @@
   the protocol version the contract was built or read at. Before, they always
   serialized at protocol version 1, which dropped what version 1 cannot hold,
   such as `sizedIntegerTypes`, tokens, groups, keywords and description. Bytes
-  and hashes of contracts built at later versions change; to get a contract's
-  bytes at another version, read it with a `DashPlatformProtocol` at that
-  version. `DataContractFacade.createFromObject` now validates unless
+  and hashes of contracts built at later versions change. A contract read with
+  a `DashPlatformProtocol` at an earlier version than the one it was built at
+  is written as that earlier version writes it, so what that version cannot
+  hold is still left out. `DataContractFacade.createFromObject` now validates unless
   `skipValidation` is set, and parses at the facade's protocol version, and
   `DataContract.setConfig` parses the config at the contract's protocol
   version.
