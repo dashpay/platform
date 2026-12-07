@@ -73,21 +73,29 @@ jobs:
       - name: Build the wasm-sdk tests on wasm32
         run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib --no-run
 
-      # The run's peak memory grows with the test module (see
-      # CARGO_PROFILE_DEV_DEBUG above); it is printed, failed run or not, with
-      # a warning while the runner still has room, so the next squeeze shows
-      # before it hangs. After a failed command `time` writes a line of its
-      # own before the figure, hence `tail`.
+      # The run's memory grows with the test module (see
+      # CARGO_PROFILE_DEV_DEBUG above). Printed, failed run or not: the peak
+      # of its largest process (the test runner; Node runs beside it) and the
+      # least memory the runner had available, sampled every second, with a
+      # warning while there is still room, so the next squeeze shows before
+      # it hangs. After a failed command `time` writes a line of its own
+      # before the figure, hence `tail`.
       - name: Test wasm-sdk on wasm32
         timeout-minutes: 10
         run: |
+          available="$RUNNER_TEMP/wasm-sdk-tests-available-mib"
+          ( while :; do awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo; sleep 1; done ) > "$available" &
+          sampler=$!
           status=0
           /usr/bin/time -o "$RUNNER_TEMP/wasm-sdk-tests-peak-kib" -f %M \
             cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib || status=$?
+          kill "$sampler" || true
+          wait "$sampler" 2>/dev/null || true
           peak_mib=$(( $(tail -n 1 "$RUNNER_TEMP/wasm-sdk-tests-peak-kib") / 1024 ))
-          echo "Peak memory of the test run: ${peak_mib} MiB"
-          if [ "$peak_mib" -gt 12288 ]; then
-            echo "::warning title=wasm-sdk tests near the runner's memory::The wasm32 test run peaked at ${peak_mib} MiB of the runner's 15,700 MiB. Past it the runner stops answering and the job dies at its time limit with no log."
+          lowest_mib=$(sort -n "$available" | head -n 1)
+          echo "Largest process of the test run peaked at ${peak_mib} MiB; the runner had ${lowest_mib} MiB available at the least."
+          if [ "$lowest_mib" -lt 4096 ]; then
+            echo "::warning title=wasm-sdk tests near the runner's memory::During the wasm32 test run the runner had as little as ${lowest_mib} MiB of its 15,700 MiB available (largest process ${peak_mib} MiB). Out of memory the runner stops answering and the job dies at its time limit with no log."
           fi
           exit "$status"
 
