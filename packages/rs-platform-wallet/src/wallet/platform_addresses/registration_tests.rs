@@ -147,6 +147,49 @@ async fn should_write_nothing_for_a_wallet_that_was_removed() {
     assert_eq!(store.address_writes(), writes);
 }
 
+/// A handle whose provider holds nothing of its wallet finds nothing to reconcile, which is
+/// reported as done (`persisted = true`). That must not be the answer for a wallet that was
+/// removed: a handle rebuilt after the removal has such a provider, and a funding that got
+/// `true` would mark its asset lock consumed over a proof nobody recorded.
+#[tokio::test]
+async fn should_not_report_a_proof_as_recorded_for_a_removed_wallet_whose_provider_is_empty() {
+    let (manager, store) = manager();
+    let old = register(&manager).await;
+    let address = address_at(&old, 0).await;
+    manager
+        .remove_wallet(&old.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    // Rebuilt with its wallet gone: a provider that tracks nothing.
+    old.platform().initialize().await;
+    let current = register(&manager).await;
+    let writes = store.address_writes();
+
+    let (_, persisted) = old
+        .platform()
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds_at(5, 2, 70)),
+            70,
+            "test",
+        )
+        .await;
+    assert!(!persisted);
+    assert_eq!(store.address_writes(), writes);
+    assert_eq!(account_balance(&current, &address).await, 0);
+
+    // And with no provider at all.
+    *old.platform().provider.write().await = None;
+    let (_, persisted) = old
+        .platform()
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds_at(5, 2, 70)),
+            70,
+            "test",
+        )
+        .await;
+    assert!(!persisted);
+}
+
 /// A removal of the wallet waits for a payment that holds the wallet's lifecycle gate, and
 /// may never happen: the wait can be given up. While it waits the wallet is registered, and
 /// nothing is refused: a proof is recorded and stored, a sync pass ends and stores, a reset

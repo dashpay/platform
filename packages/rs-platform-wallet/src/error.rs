@@ -1530,8 +1530,9 @@ pub enum PlatformWalletError {
     /// not commit any wipe it was about to pair with this call.
     /// Also returned by SPV start, stop and storage clear while an SPV
     /// teardown is still running: stop SPV again. And by a platform address
-    /// sync-state reset that found a wallet being registered under an id it
-    /// was to reset, with no handle published to reset it through yet. In
+    /// sync-state reset that ended with a wallet it had not reset: one
+    /// registered while the reset ran, or one being registered with no
+    /// handle published to reset it through yet. In
     /// that case, unlike the others, part of the work was done: the wallets
     /// the reset could reach are reset in memory, and in their store where
     /// the backend implements the reset, and that one is not. The host still

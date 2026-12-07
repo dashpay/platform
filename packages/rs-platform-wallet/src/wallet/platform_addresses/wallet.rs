@@ -607,6 +607,16 @@ impl PlatformAddressWallet {
             );
             NotRegistered
         };
+        // A proof for a wallet that is no longer the registered one is not
+        // recorded, whatever this handle's provider holds. Asked here, in
+        // front of the returns below that find nothing to do: they answer
+        // `persisted = true`, which a removed wallet must not get (a
+        // funding would mark its asset lock consumed on it). The check
+        // under the write lock further down still covers a removal between
+        // here and the write.
+        if !self.is_registered(&*self.wallet_manager.read().await) {
+            return Err(not_registered());
+        }
         let Some(provider) = guard.as_mut() else {
             tracing::warn!(
                 wallet_id = ?self.wallet_id,
