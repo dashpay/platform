@@ -8838,7 +8838,7 @@ mod pending_enqueue_tests {
 
 #[cfg(test)]
 mod contact_request_key_tests {
-    use super::super::key_selection::tests::{bound_key, identity, key};
+    use super::super::key_selection::tests::{bound_key, identity, key, typed_key};
     use super::super::signing_key::tests::KeyFilter;
     use super::*;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -8846,6 +8846,69 @@ mod contact_request_key_tests {
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
     use dpp::identity::SecurityLevel;
     use dpp::system_data_contracts::load_system_data_contract;
+
+    /// The key [`contact_request_signing_requirement`] picks from `identity` for the bundled
+    /// DashPay `contactRequest` type, with a signer that can sign with every key.
+    fn pick_for_contact_request(identity: &Identity) -> Option<u32> {
+        let contract = load_system_data_contract(
+            SystemDataContract::Dashpay,
+            dpp::version::PlatformVersion::latest(),
+        )
+        .expect("bundled DashPay contract");
+        let contact_request = contract
+            .document_type_for_name("contactRequest")
+            .expect("the contactRequest type");
+        contact_request_signing_requirement(contact_request)
+            .select(identity, &KeyFilter(|_| true))
+            .unwrap()
+            .map(|key| key.id())
+    }
+
+    #[test]
+    fn should_select_high_and_critical_contact_request_keys_of_either_ecdsa_type() {
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160] {
+            for level in [SecurityLevel::HIGH, SecurityLevel::CRITICAL] {
+                let subject =
+                    identity(vec![typed_key(1, Purpose::AUTHENTICATION, key_type, level)]);
+                assert_eq!(
+                    pick_for_contact_request(&subject),
+                    Some(1),
+                    "{key_type:?}/{level:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_select_a_high_hash160_key_over_master_transfer_and_encryption_keys() {
+        let subject = identity(vec![
+            typed_key(
+                0,
+                Purpose::AUTHENTICATION,
+                KeyType::ECDSA_HASH160,
+                SecurityLevel::MASTER,
+            ),
+            typed_key(
+                1,
+                Purpose::TRANSFER,
+                KeyType::ECDSA_HASH160,
+                SecurityLevel::CRITICAL,
+            ),
+            typed_key(
+                2,
+                Purpose::ENCRYPTION,
+                KeyType::ECDSA_SECP256K1,
+                SecurityLevel::MEDIUM,
+            ),
+            typed_key(
+                3,
+                Purpose::AUTHENTICATION,
+                KeyType::ECDSA_HASH160,
+                SecurityLevel::HIGH,
+            ),
+        ]);
+        assert_eq!(pick_for_contact_request(&subject), Some(3));
+    }
 
     #[test]
     fn should_sign_a_contact_request_with_a_key_bound_to_contact_requests_or_unbound() {
@@ -8860,22 +8923,8 @@ mod contact_request_key_tests {
                 }),
             )
         };
-        let contract = load_system_data_contract(
-            SystemDataContract::Dashpay,
-            dpp::version::PlatformVersion::latest(),
-        )
-        .expect("bundled DashPay contract");
-        let contact_request = contract
-            .document_type_for_name("contactRequest")
-            .expect("the contactRequest type");
-        let pick = |identity: &Identity| {
-            contact_request_signing_requirement(contact_request)
-                .select(identity, &KeyFilter(|_| true))
-                .unwrap()
-                .map(|key| key.id())
-        };
         assert_eq!(
-            pick(&identity(vec![
+            pick_for_contact_request(&identity(vec![
                 bound_to(1, "contactInfo"),
                 key(2, SecurityLevel::HIGH)
             ])),
@@ -8883,7 +8932,7 @@ mod contact_request_key_tests {
             "a key bound to contactInfo cannot sign a contact request"
         );
         assert_eq!(
-            pick(&identity(vec![bound_to(1, "contactRequest")])),
+            pick_for_contact_request(&identity(vec![bound_to(1, "contactRequest")])),
             Some(1)
         );
     }
