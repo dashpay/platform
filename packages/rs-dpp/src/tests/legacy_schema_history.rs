@@ -126,10 +126,10 @@ enum Shape {
     /// expression dialect before it compiled them.
     RootPattern,
     /// A `dependentSchemas` anywhere in a contract's schemas: beside an
-    /// `unevaluatedProperties`, the order the crate read several in was not set by the schema.
+    /// `unevaluatedProperties`, this code reads several in the order written, a rule of its own.
     DependentSchemas,
     /// A list of more than 15 items holding both `0.0` and `-0.0`, in a contract's schemas or
-    /// in a document: whether the crate took the two for a repeat was not set by the list.
+    /// in a document: this code takes the two for different members, a rule of its own.
     BothZeros,
 }
 

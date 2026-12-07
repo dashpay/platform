@@ -1027,10 +1027,9 @@ fn should_say_what_a_value_breaks_and_where() {
 }
 
 /// Where the schemas of two `dependentSchemas` both say what evaluates a property, the first
-/// written decides. This is the rule of this code and is held to nothing else: the order the
-/// crate read them in is not set by the schema or by the value, so no rule gives it, and this
-/// case is kept out of every comparison with the crate (the generator writes one dependent
-/// schema at most).
+/// written decides. This is the rule of this code and is held to nothing else: the case is
+/// kept out of every comparison with the crate (the generator writes one dependent schema at
+/// most).
 #[test]
 fn should_read_the_dependent_schemas_of_an_object_in_the_order_written() {
     let dependent = |first: &str, second: &str| {

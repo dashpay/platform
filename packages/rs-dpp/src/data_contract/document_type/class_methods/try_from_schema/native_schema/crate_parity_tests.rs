@@ -521,8 +521,8 @@ fn should_compare_unique_lists_as_the_meta_schema_check_did() {
         checked_alike(&with_members(what, members));
     }
     // A list past 15 items holding both zeros is held to the rule of this code alone, which
-    // takes the two for different members and admits the list: what the crate made of such
-    // a list is not a function of the list, so no comparison with it holds.
+    // takes the two for different members and admits the list. It is kept out of the
+    // comparisons with the crate.
     let (registered, _) = registration(&with_members("long", long), false, protocol_14())
         .expect("expected definitions");
     assert_eq!(registered, Outcome::Admitted);
