@@ -267,7 +267,8 @@ pub(in crate::data_contract) enum SchemaRules {
     /// rules of its own and the grammar it adds.
     Protocol15,
     /// Protocol version 15's with document permissions (`check_document_type_schema` 3):
-    /// `permissions` among the keys of a document schema.
+    /// `permissions` among the keys of a document schema, and `$actorId` naming the writer
+    /// wherever a reference may name `$ownerId`.
     Protocol15WithPermissions,
 }
 
@@ -283,7 +284,8 @@ pub(super) fn check_document_type_schema(
 }
 
 /// [`check_document_type_schema`] of `check_document_type_schema` 3: the same rules, with
-/// `permissions` among the keys of a document schema ([`SchemaRules::Protocol15WithPermissions`]).
+/// `permissions` among the keys of a document schema and `$actorId` naming the writer wherever
+/// a reference may name `$ownerId` ([`SchemaRules::Protocol15WithPermissions`]).
 pub(super) fn check_document_type_schema_admitting_permissions(
     root: &Value,
     platform_version: &PlatformVersion,
@@ -389,9 +391,6 @@ struct Checker<'a> {
     /// The longest string a slot's `when` is written with, in characters
     /// (`max_document_type_requirement_condition_text_length`).
     max_requirement_condition_text_length: usize,
-    /// Whether a reference may name the writer `$actorId` wherever it may name it `$ownerId`:
-    /// where the version reads references through `apply_property_reference` 2 or later.
-    actor_names_the_writer: bool,
 }
 
 type Checked = Result<(), ProtocolError>;
@@ -411,20 +410,16 @@ impl Checker<'_> {
                     .system_limits
                     .max_document_type_requirement_condition_text_length,
             ),
-            actor_names_the_writer: platform_version
-                .dpp
-                .contract_versions
-                .document_type_versions
-                .schema
-                .apply_property_reference
-                .is_some_and(|version| version >= 2),
         }
     }
 
-    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` where the
-    /// version reads it.
+    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` under
+    /// [`SchemaRules::Protocol15WithPermissions`], the rules of the generation that admits it.
+    /// The entry points of generations 1 and 2 never hold a schema to those rules, so they read
+    /// `$ownerId` alone, as before generation 3 existed.
     fn is_writer_name(&self, text: &str) -> bool {
-        text == "$ownerId" || (self.actor_names_the_writer && text == ACTOR_ID)
+        text == "$ownerId"
+            || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
     }
 }
 
@@ -440,7 +435,6 @@ impl Checker<'_> {
             rules: self.rules,
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
-            actor_names_the_writer: self.actor_names_the_writer,
         })
     }
 
