@@ -27,6 +27,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID, TimestampMillis};
 use dpp::prelude::Identifier;
 
 use super::contact_requests::{GatedSigner, SigningGate};
+use super::signing_key::SigningAttempts;
 use super::update::SignerRef;
 use super::*;
 use crate::error::PlatformWalletError;
@@ -249,16 +250,57 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let (identity, proved_time) = self.held_identity(identity_id).await?;
-        let preview = preview_to_submit(
-            &identity,
-            key_id,
-            add_budget,
-            expires_at,
-            proved_time,
-            None,
-            signer,
-        )?;
-        self.submit_key_limits_update(identity, identity_id, key_id, preview, signer, settings)
+        // A key the signer reports unavailable when asked to sign is passed over and the next
+        // key allowed to raise limits signs (`SigningAttempts`, the innermost signer, below
+        // `GatedSigner`): the refused signature took no gate, and the SDK signs before it
+        // broadcasts, so nothing was sent with a key passed over. Only this path: a reviewed
+        // update commits to the signing key the user was shown, and keeps it.
+        let attempts = SigningAttempts::new(signer);
+        let select_preview = || {
+            preview_to_submit(
+                &identity,
+                key_id,
+                add_budget,
+                expires_at,
+                proved_time,
+                None,
+                &attempts,
+            )
+        };
+        let signing_key_of = |preview: IdentityKeyLimitsUpdatePreview| {
+            identity
+                .public_keys()
+                .get(&preview.signing_key_id)
+                .cloned()
+                .ok_or_else(|| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "the identity holds no key {} to sign the update with",
+                        preview.signing_key_id
+                    ))
+                })
+        };
+        let preview = select_preview()?;
+        let (identity, signing_key_of, select_preview) =
+            (&identity, &signing_key_of, &select_preview);
+        attempts
+            .sign_with_a_usable_key_after(
+                signing_key_of(preview)?,
+                || async move { select_preview().and_then(signing_key_of) },
+                |signing_key| {
+                    let preview = IdentityKeyLimitsUpdatePreview {
+                        signing_key_id: signing_key.id(),
+                        ..preview
+                    };
+                    self.submit_key_limits_update(
+                        identity.clone(),
+                        identity_id,
+                        key_id,
+                        preview,
+                        &attempts,
+                        settings,
+                    )
+                },
+            )
             .await
     }
 
@@ -891,5 +933,71 @@ mod tests {
         let signed = signing.await;
         assert!(signed.is_err(), "{signed:?}");
         assert!(gated.removed());
+    }
+
+    /// An update whose first signing key the host reports unavailable when asked to sign is
+    /// signed with the next key allowed to raise limits (#6588): one transition is signed, so
+    /// one is sent (see `assert_sent_once_with_the_next_key`). A reviewed update keeps the key
+    /// the user was shown: the signer's refusal is its result, and no other key is asked.
+    #[tokio::test]
+    async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, sdk_answering_the_identity_nonce,
+            wallet_with_signing_keys_on, MismatchedStoredKeys,
+        };
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        // Keys 1 and 2 are CRITICAL authentication keys without limits; key 3 has a budget.
+        let wallet = wallet_with_signing_keys_on(
+            sdk_answering_the_identity_nonce().await,
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
+        {
+            let identity_wallet = wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+                .expect("wallet info")
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .expect("the identity")
+                .identity
+                .add_public_key(
+                    authentication_key(3, SecurityLevel::HIGH).with_limits(Some(1_000), None),
+                );
+        }
+        let identity_wallet = wallet.identity();
+
+        let signer = MismatchedStoredKeys::new(&[1]);
+        let error = identity_wallet
+            .update_identity_key_limits_with_external_signer(
+                &Identifier::default(),
+                3,
+                Some(100),
+                None,
+                &signer,
+                None,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+
+        let reviewed = identity_wallet
+            .preview_identity_key_limits_update(
+                &Identifier::default(),
+                3,
+                Some(100),
+                None,
+                &MismatchedStoredKeys::new(&[]),
+            )
+            .await
+            .expect("the preview");
+        assert_eq!(reviewed.signing_key_id, 1);
+        let signer = MismatchedStoredKeys::new(&[1]);
+        let error = identity_wallet
+            .update_identity_key_limits_as_reviewed_with_external_signer(&reviewed, &signer, None)
+            .await
+            .expect_err("the reviewed key is unavailable");
+        assert_eq!(signer.asked(), vec![1], "{error:?}");
     }
 }

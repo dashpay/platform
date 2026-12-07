@@ -1152,3 +1152,55 @@ async fn should_give_up_with_an_ecdsa_hash160_key() {
         );
     }
 }
+
+/// A give-up whose first signing key the host reports unavailable when asked to sign is signed
+/// with the owner's next eligible key (#6588), each way: one transition is signed, so one is
+/// sent (see `assert_sent_once_with_the_next_key`). The refused signature took no hold, and
+/// the mock's refusal of the broadcast releases the one the signature took, so nothing is held
+/// and nothing stored changes.
+#[tokio::test]
+async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
+    use super::super::super::signing_key::tests::{
+        assert_sent_once_with_the_next_key, MismatchedStoredKeys,
+    };
+
+    let owner = Identifier::from(OWNER);
+    for method in [
+        DpnsNameGiveUpMethod::Delete,
+        DpnsNameGiveUpMethod::Tombstone,
+    ] {
+        let mut sdk = sdk_holding(
+            PLAIN_LABEL,
+            Some(domain_document(
+                PLAIN_LABEL,
+                Identifier::from(DOCUMENT),
+                owner,
+            )),
+        )
+        .await;
+        sdk.mock()
+            .expect_fetch(
+                (owner, dpns_contract_id()),
+                Some(IdentityContractNonceFetcher(STORED_NONCE)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let (wallet, mirror) = wallet_holding(sdk, &[PLAIN_LABEL, KEPT_LABEL]).await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+
+        let error = wallet
+            .give_up_dpns_name(
+                &owner,
+                PLAIN_LABEL,
+                &Identifier::from(DOCUMENT),
+                method,
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &(method, error));
+        assert!(wallet.dpns_operation_gate.holds_nothing(), "{method:?}");
+        assert!(mirror.stored_dpns_removals().is_empty(), "{method:?}");
+    }
+}

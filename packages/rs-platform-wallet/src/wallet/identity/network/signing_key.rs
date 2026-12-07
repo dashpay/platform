@@ -1544,7 +1544,7 @@ pub(super) mod tests {
     }
 
     /// A mock SDK that answers the read of the default identity's nonce and no broadcast.
-    async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
+    pub(crate) async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
             .with_version(PlatformVersion::latest())
             .build()
