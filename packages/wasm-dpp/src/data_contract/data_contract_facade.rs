@@ -100,7 +100,10 @@ impl DataContractFacadeWasm {
                 skip_validation,
             )
             .map(|data_contract| {
-                DataContractWasm::from_data_contract(data_contract, self.platform_version)
+                // rs-dpp's factory builds the object at the latest version unless
+                // `skipValidation` is set (#6628). The latest version writes any contract
+                // whole, so the contract is recorded at it
+                DataContractWasm::from_data_contract(data_contract, PlatformVersion::latest())
             })
             .map_err(from_protocol_error)
     }

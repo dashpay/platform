@@ -13,7 +13,9 @@
   the protocol version the contract was built or read at. Before, they always
   serialized at protocol version 1, which dropped what version 1 cannot hold,
   such as `sizedIntegerTypes`, tokens, groups, keywords and description. Bytes
-  and hashes of contracts built at later versions change. A contract that
+  and hashes of contracts built at later versions change. A contract from
+  `DataContractFacade.createFromObject` is written at the latest protocol
+  version, the version rs-dpp builds it at. A contract that
   holds more than the version it was built or read at can write (one read by
   a `DashPlatformProtocol` at an earlier version than it was built at, or
   given a later config through `setConfig`) is written as that version writes

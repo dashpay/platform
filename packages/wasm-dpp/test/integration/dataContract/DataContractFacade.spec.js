@@ -67,6 +67,23 @@ describe('DataContractFacade', () => {
 
       expect(result.toObject()).to.deep.equal(dataContract.toObject());
     });
+
+    it('should write a contract created from a plain object whole, at the latest protocol version', async () => {
+      const latestDataContract = await getDataContractFixture();
+
+      const result = await dpp.dataContract.createFromObject(latestDataContract.toObject());
+
+      const latestDpp = new DashPlatformProtocol(
+        { generate: () => crypto.randomBytes(32) },
+        getLatestProtocolVersion(),
+      );
+      const restored = await latestDpp.dataContract.createFromBuffer(result.toBuffer());
+
+      expect(restored.toObject().config).to.include({
+        $formatVersion: '2',
+        sizedIntegerTypes: true,
+      });
+    });
   });
 
   describe('createFromBuffer', () => {
