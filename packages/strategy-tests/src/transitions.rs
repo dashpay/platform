@@ -470,8 +470,9 @@ pub fn make_keys_addable(
 }
 
 /// [`make_keys_addable`] for the keys of `identity`: each replaced key takes its place in the
-/// identity, and `signer` gets its private key. The identity's keys are filed again under their
-/// ids, which callers may have changed after the keys were filed.
+/// identity, and `signer` gets its private key in place of the replaced key's. The identity's
+/// keys are filed again under their ids, which callers may have changed after the keys were
+/// filed.
 pub fn make_identity_keys_addable(
     identity: &mut Identity,
     signer: &mut SimpleSigner,
@@ -488,6 +489,13 @@ pub fn make_identity_keys_addable(
         .partition(|key| key_type_may_be_added(key, platform_version));
     let mut public_keys: BTreeMap<KeyID, IdentityPublicKey> =
         kept.into_iter().map(|key| (key.id(), key)).collect();
+    // A replaced key leaves the identity, so its private key leaves the signer too: the signer
+    // holds the keys of the identities it signs for, and no others.
+    for key in &to_replace {
+        signer.private_keys.remove(key);
+        signer.private_keys_in_creation.remove(key);
+        signer.private_keys_of_other_sizes.remove(key);
+    }
     let to_replace = to_replace.into_iter().map(|key| (key, [0u8; 32])).collect();
     for (key, private_key) in make_keys_addable(to_replace, rng, platform_version) {
         signer.add_identity_public_key(key.clone(), private_key);
