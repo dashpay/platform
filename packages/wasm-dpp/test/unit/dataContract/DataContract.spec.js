@@ -17,7 +17,6 @@ describe('DataContract', () => {
   let schemaDefs;
 
   let DataContract;
-  let DashPlatformProtocol;
   let Identifier;
 
   const doubleSha256 = (bytes) => crypto.createHash('sha256')
@@ -26,7 +25,7 @@ describe('DataContract', () => {
 
   before(async () => {
     ({
-      DataContract, DashPlatformProtocol, Identifier,
+      DataContract, Identifier,
     } = await loadWasmDpp());
   });
 
@@ -318,24 +317,6 @@ describe('DataContract', () => {
       const result = latestDataContract.hash();
 
       expect(Buffer.from(result)).to.deep.equal(doubleSha256(latestDataContract.toBuffer()));
-    });
-  });
-
-  describe('#setConfig at the contract protocol version', () => {
-    it('should keep a later config to what the contract protocol version writes', async () => {
-      const latestDataContract = await getDataContractFixture();
-
-      dataContract.setConfig(latestDataContract.getConfig());
-
-      const config = dataContract.getConfig();
-      expect(config.$formatVersion).to.equal('0');
-      expect(config.keepsHistory).to.be.true();
-      expect(config).to.not.have.property('sizedIntegerTypes');
-
-      const dpp = new DashPlatformProtocol({ generate: () => crypto.randomBytes(32) }, 1);
-      const result = await dpp.dataContract.createFromBuffer(dataContract.toBuffer());
-
-      expect(result.toObject()).to.deep.equal(dataContract.toObject());
     });
   });
 

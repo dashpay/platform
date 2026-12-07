@@ -369,10 +369,10 @@ impl DataContractWasm {
     pub fn set_config(&mut self, config: JsValue) -> Result<(), JsValue> {
         let value = config.with_serde_to_platform_value()?;
 
-        // The config the contract's own version parses, so the contract never holds one its
-        // version cannot write
+        let platform_version = PlatformVersion::latest();
+
         let data_contract_config =
-            DataContractConfig::from_value(value, self.platform_version).with_js_error()?;
+            DataContractConfig::from_value(value, platform_version).with_js_error()?;
 
         self.inner.set_config(data_contract_config);
 

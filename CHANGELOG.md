@@ -13,13 +13,11 @@
   the protocol version the contract was built or read at. Before, they always
   serialized at protocol version 1, which dropped what version 1 cannot hold,
   such as `sizedIntegerTypes`, tokens, groups, keywords and description. Bytes
-  and hashes of contracts built at later versions change. A contract read with
-  a `DashPlatformProtocol` at an earlier version than the one it was built at
-  is written as that earlier version writes it, so what that version cannot
-  hold is still left out. `DataContractFacade.createFromObject` now validates unless
-  `skipValidation` is set, and parses at the facade's protocol version, and
-  `DataContract.setConfig` parses the config at the contract's protocol
-  version.
+  and hashes of contracts built at later versions change. A contract that
+  holds more than the version it was built or read at can write (one read by
+  a `DashPlatformProtocol` at an earlier version than it was built at, or
+  given a later config through `setConfig`) is written as that version writes
+  it, still without what that version cannot hold.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 
