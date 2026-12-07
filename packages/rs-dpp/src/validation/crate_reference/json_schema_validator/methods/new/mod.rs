@@ -1,7 +1,7 @@
 mod v0;
 
 use crate::data_contract::JsonValue;
-use crate::validation::JsonSchemaValidator;
+use crate::validation::crate_reference::JsonSchemaValidator;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 use std::sync::RwLock;

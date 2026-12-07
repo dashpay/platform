@@ -18,6 +18,9 @@ pub use member_position_order::*;
 pub mod validation_schema;
 
 #[cfg(feature = "validation")]
+pub(crate) mod legacy_schema;
+
+#[cfg(feature = "validation")]
 mod recursive_schema_validator;
 
 #[cfg(feature = "validation")]

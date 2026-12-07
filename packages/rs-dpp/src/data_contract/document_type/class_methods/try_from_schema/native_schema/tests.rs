@@ -3,7 +3,6 @@
 //! check (0), on hand-written document types, on every document type of the contract corpus
 //! and on schemas generated from both.
 
-use super::super::common::select_document_meta_schema;
 use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
@@ -38,6 +37,7 @@ use crate::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     PlatformSerializable,
 };
+use crate::validation::crate_reference::select_document_meta_schema;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};

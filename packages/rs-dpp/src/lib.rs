@@ -156,8 +156,6 @@ pub use bincode::enc::Encode;
 pub use data_contracts;
 #[cfg(feature = "ed25519-dalek")]
 pub use ed25519_dalek;
-#[cfg(feature = "jsonschema")]
-pub use jsonschema;
 pub use platform_serialization;
 pub use platform_serialization::de::{BorrowDecode, Decode, DefaultBorrowDecode, DefaultDecode};
 pub use platform_value;

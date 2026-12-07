@@ -171,12 +171,12 @@ pub(in crate::data_contract::document_type::class_methods) fn check_shared_defin
         .schema
         .check_document_type_schema
     {
-        0..=2 => SchemaRules::Protocol15,
+        0 | 1 => SchemaRules::Protocol15,
         3 => SchemaRules::Protocol15WithPermissions,
         version => {
             return Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentType::check_document_type_schema (shared definitions)".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 3],
                 received: version,
             })
         }

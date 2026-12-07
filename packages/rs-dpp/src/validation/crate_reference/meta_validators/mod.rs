@@ -1,55 +1,55 @@
-use super::byte_array_keyword::ByteArrayKeyword;
+use crate::validation::crate_reference::byte_array_keyword::ByteArrayKeyword;
 use jsonschema::{Draft, JSONSchema, RegexEngine, RegexOptions};
 use lazy_static::lazy_static;
 use serde_json::Value;
 
 lazy_static! {
     static ref DRAFT202012: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schema/meta_schemas/draft2020-12/schema.json"
+        "../../../../schema/meta_schemas/draft2020-12/schema.json"
     ))
     .expect("Valid schema!");
     static ref DRAFT202012_CORE: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schema/meta_schemas/draft2020-12/meta/core.json"
+        "../../../../schema/meta_schemas/draft2020-12/meta/core.json"
     ))
     .expect("Valid schema!");
     static ref DRAFT202012_APPLICATOR: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schema/meta_schemas/draft2020-12/meta/applicator.json"
+        "../../../../schema/meta_schemas/draft2020-12/meta/applicator.json"
     ))
     .expect("Valid schema!");
     static ref DRAFT202012_UNEVALUATED: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schema/meta_schemas/draft2020-12/meta/unevaluated.json"
+        "../../../../schema/meta_schemas/draft2020-12/meta/unevaluated.json"
     ))
     .expect("Valid schema!");
     static ref DRAFT202012_VALIDATION: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schema/meta_schemas/draft2020-12/meta/validation.json"
+        "../../../../schema/meta_schemas/draft2020-12/meta/validation.json"
     ))
     .expect("Valid schema!");
     static ref DRAFT202012_META_DATA: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schema/meta_schemas/draft2020-12/meta/meta-data.json"
+        "../../../../schema/meta_schemas/draft2020-12/meta/meta-data.json"
     ))
     .expect("Valid schema!");
     static ref DRAFT202012_FORMAT_ANNOTATION: serde_json::Value = serde_json::from_str(
-        include_str!("../../../schema/meta_schemas/draft2020-12/meta/format-annotation.json")
+        include_str!("../../../../schema/meta_schemas/draft2020-12/meta/format-annotation.json")
     )
     .expect("Valid schema!");
     static ref DRAFT202012_CONTENT: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schema/meta_schemas/draft2020-12/meta/content.json"
+        "../../../../schema/meta_schemas/draft2020-12/meta/content.json"
     ))
     .expect("Valid schema!");
     static ref DOCUMENT_META_JSON_V0: Value = serde_json::from_str::<Value>(include_str!(
-        "../../../schema/meta_schemas/document/v0/document-meta.json"
+        "../../../../schema/meta_schemas/document/v0/document-meta.json"
     ))
     .expect("v0 document meta-schema JSON must be valid");
     static ref DOCUMENT_META_JSON_V1: Value = serde_json::from_str::<Value>(include_str!(
-        "../../../schema/meta_schemas/document/v1/document-meta.json"
+        "../../../../schema/meta_schemas/document/v1/document-meta.json"
     ))
     .expect("v1 document meta-schema JSON must be valid");
     static ref DOCUMENT_META_JSON_V2: Value = serde_json::from_str::<Value>(include_str!(
-        "../../../schema/meta_schemas/document/v2/document-meta.json"
+        "../../../../schema/meta_schemas/document/v2/document-meta.json"
     ))
     .expect("v1 document meta-schema JSON must be valid");
     static ref DOCUMENT_META_JSON_V3: Value = serde_json::from_str::<Value>(include_str!(
-        "../../../schema/meta_schemas/document/v3/document-meta.json"
+        "../../../../schema/meta_schemas/document/v3/document-meta.json"
     ))
     .expect("v3 document meta-schema JSON must be valid");
 

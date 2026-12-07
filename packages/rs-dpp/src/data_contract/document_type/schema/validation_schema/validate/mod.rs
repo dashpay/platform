@@ -19,7 +19,7 @@ use pattern::PatternCell;
 /// Registration's native schema checks compare values and read list uniqueness as
 /// generation 0 does.
 #[cfg(feature = "validation")]
-pub(crate) use v0::{equal_json, is_unique};
+pub(crate) use v0::{equal_json, format_admits, is_multiple_of, is_unique, num_gt, num_lt, Num};
 
 /// How much of an `enum`'s allowed values a violation lists, in its parameters and its
 /// message: the longest run of them, from the first the schema writes, of at most

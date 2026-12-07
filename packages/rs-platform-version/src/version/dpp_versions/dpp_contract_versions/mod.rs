@@ -214,18 +214,17 @@ pub struct DocumentTypeSchemaVersions {
     /// (`DocumentQuery::required_protocol_version` in `dash-platform-queries`).
     pub document_type_schema: FeatureVersion,
     /// How full validation checks a document type's schema at registration. 0: against the
-    /// document meta-schema `document_type_schema` names, through the `jsonschema` crate,
-    /// which also compiles the schema. 1 (protocol version 15): with the rules of document
-    /// meta-schema v3 in Platform's own code, an index property name held to 255 bytes, and
-    /// the type required to have a typed validation schema, which its documents are checked
-    /// against natively (`validate_document` 2). 2: as 0 decides, in Platform's own code
-    /// where `document_type_schema` is 3 (the rules of document meta-schema v3 as the
-    /// `jsonschema` crate read them, then what compiling the schema refused), and through the
-    /// crate for the earlier meta-schemas; every other rule keyed on this choice reads 2 as
-    /// it reads 0. No protocol version selects it yet. 3: the rules of 1, with `permissions`
+    /// document meta-schema `document_type_schema` names, as the JSON Schema it is written
+    /// in, then against what compiling the schema as JSON Schema refuses (protocol versions 1
+    /// to 14 decided both through the `jsonschema` crate; Platform's own code decides the
+    /// same). 1 (protocol version 15): with the rules of document meta-schema v3 and those of
+    /// that version, an index property name held to 255 bytes, and the type required to have
+    /// a typed validation schema, which its documents are checked against
+    /// (`validate_document` 2). 3: the rules of 1, with `permissions`
     /// among the keys of a document schema and `$actorId` naming the writer wherever a
     /// reference may name `$ownerId`; every other rule keyed on this choice reads 3 as it
-    /// reads 1. No protocol version selects it yet.
+    /// reads 1. No protocol version selects it yet. (2 was a generation no protocol version
+    /// selected; 0 now decides what it decided.)
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
