@@ -59,8 +59,10 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   moderation team can delete any document of at any time (the team holds
 ///   `DeleteDocuments`, the interim is not `NoModeration`, the owner is not protected from
 ///   the team, and the type sets no `deleteWithin`), except the values a deletion keeps
-///   public, and `max_field_value_size` (5,120) on any other, as before. The rest of the
-///   checks are generation 2's.
+///   public, and `max_field_value_size` (5,120) on any other, as before; a byte array the
+///   type declares is measured as one value whether it arrives as bytes or as a list of
+///   bytes, where generation 2 measures a list one element at a time. The rest of the checks
+///   are generation 2's.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {

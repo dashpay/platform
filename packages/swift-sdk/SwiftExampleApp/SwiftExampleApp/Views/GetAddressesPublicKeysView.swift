@@ -16,7 +16,7 @@ struct GetAddressesPublicKeysView: View {
             .fontWeight(.bold)
 
           Text(
-            "Query the public keys Platform addresses have stored (protocol version 16). Enter one address per line as the hex of its storage bytes: 21 bytes for P2PKH or P2SH, 33 for P2PQKH or P2PQSH."
+            "Query the public keys Platform addresses have stored (protocol version 16). Enter one address per line, as bech32m (tdash1.../dash1...) or as the hex of its storage bytes: 21 bytes for P2PKH or P2SH, 33 for P2PQKH or P2PQSH."
           )
           .font(.body)
           .foregroundColor(.secondary)
@@ -25,7 +25,7 @@ struct GetAddressesPublicKeysView: View {
         .padding()
 
         VStack(alignment: .leading, spacing: 8) {
-          Text("Addresses (one per line, hex)")
+          Text("Addresses (one per line, bech32m or hex)")
             .font(.subheadline)
             .fontWeight(.medium)
 
@@ -37,11 +37,22 @@ struct GetAddressesPublicKeysView: View {
             )
             .accessibilityIdentifier("addressPublicKeys.addressesInput")
 
-          Button("Use Hex Test") {
-            viewModel.addressesText = GetAddressesPublicKeysViewModel.testHexAddresses
+          HStack {
+            Button("Use Bech32m Test") {
+              viewModel.addressesText = GetAddressesPublicKeysViewModel.testBech32mAddresses
+            }
+            .font(.caption)
+            .foregroundColor(.blue)
+
+            Text("•")
+              .foregroundColor(.secondary)
+
+            Button("Use Hex Test") {
+              viewModel.addressesText = GetAddressesPublicKeysViewModel.testHexAddresses
+            }
+            .font(.caption)
+            .foregroundColor(.blue)
           }
-          .font(.caption)
-          .foregroundColor(.blue)
         }
         .padding(.horizontal)
 

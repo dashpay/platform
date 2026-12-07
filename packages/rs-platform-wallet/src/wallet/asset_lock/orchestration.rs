@@ -55,7 +55,6 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::AssetLockOperationContext;
-use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
 
 use super::build::{AssetLockBuildAmount, AssetLockBuiltObserver};
@@ -470,8 +469,17 @@ enum TrackedLockCredits {
     /// None: an identity's registration, top-up or invitation funds an identity.
     NoAddress,
     /// An address of one of these types (one address of each): a platform-address funding's
-    /// recipients, which its flow holds to the types its recipient rule accepts
-    /// ([`funds_address_type`]).
+    /// recipients, read as P2PKH addresses.
+    ///
+    /// The flow funds a P2PKH or a P2PQKH recipient and the row does not say which. A lock
+    /// for a P2PQKH recipient is built only on a network a verified answer showed at protocol
+    /// version 16 or later (the request is refused below it,
+    /// [`AssetLockManager::refuse_uncreditable_addresses_before_funding`]), and a network's
+    /// version does not go back, so a catch-up meets such a row only where a P2PKH address is
+    /// refused as well. Reading every row as crediting a P2PKH address therefore sends
+    /// exactly the locks that credit one while their network still takes it, and leaves a
+    /// lock that credits a P2PQKH address for an explicit resume, which names its recipients
+    /// and checks those. Recording the recipients on the row would let catch-up send it too.
     OfTheseTypes(Vec<PlatformAddress>),
     /// An address of any type: a shielded funding's surplus output, which neither the row
     /// records nor its flow restricts. Every type must exist and be accepted, which no
@@ -493,7 +501,7 @@ impl TrackedLockCredits {
             AssetLockFundingType::AssetLockAddressTopUp => Self::OfTheseTypes(
                 PlatformAddress::one_of_each_type()
                     .into_iter()
-                    .filter(funds_address_type)
+                    .filter(PlatformAddress::is_p2pkh)
                     .collect(),
             ),
             AssetLockFundingType::AssetLockShieldedAddressTopUp => Self::AnyType,

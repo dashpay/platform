@@ -37,7 +37,8 @@ pub(super) fn may_be_added(
         | KeyType::SLH_DSA_SHA2_128S
         | KeyType::ML_DSA_65_HASH256
         // Post-quantum while its ML-DSA-65 half holds, whatever becomes of its P-384 half.
-        | KeyType::ML_DSA_65_ECDSA_P384 => true,
+        | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_44 => true,
         KeyType::ECDSA_SECP256K1 => {
             has_expiry || matches!(purpose, Purpose::ENCRYPTION | Purpose::DECRYPTION)
         }
@@ -384,7 +385,25 @@ mod tests {
                 SecurityLevel::HIGH,
                 None,
             ),
+            key(
+                3,
+                KeyType::ML_DSA_44,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                None,
+            ),
         ]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+
+        // An ML_DSA_44 key is post-quantum, so it is a new identity's master key as an
+        // ML_DSA_65 key is.
+        let result = validate(&[key(
+            0,
+            KeyType::ML_DSA_44,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            None,
+        )]);
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 
@@ -498,6 +517,22 @@ mod tests {
                 KeyType::ML_DSA_65_ECDSA_P384,
                 Purpose::TRANSFER,
                 SecurityLevel::CRITICAL,
+                false,
+                false,
+                true,
+            ),
+            (
+                KeyType::ML_DSA_44,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                false,
+                false,
+                true,
+            ),
+            (
+                KeyType::ML_DSA_44,
+                Purpose::VOTING,
+                SecurityLevel::HIGH,
                 false,
                 false,
                 true,

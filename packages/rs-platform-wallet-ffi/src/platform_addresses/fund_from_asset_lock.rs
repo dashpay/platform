@@ -962,9 +962,9 @@ mod tests {
 
     /// A P2PQKH recipient passes the typed export and reaches
     /// `platform-wallet`'s recipient pre-flight, which is where the rules
-    /// live: today it accepts P2PKH recipients only, so it refuses this one
-    /// with its own error, before any lock is built and without the signers
-    /// being asked for anything.
+    /// live: it takes a P2PQKH recipient, and refuses this remainder because
+    /// the wallet does not hold it, with its own error, before any lock is
+    /// built and without the signers being asked for anything.
     #[test]
     fn should_hand_a_p2pqkh_recipient_to_the_wallet_pre_flight() {
         let manager = crate::test_fixtures::mock_manager();
@@ -1011,7 +1011,7 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains("Only P2PKH addresses are supported"),
+            message.contains("Remainder (change) address P2PQKH("),
             "{message}"
         );
     }
