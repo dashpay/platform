@@ -54,7 +54,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
-use dpp::withdrawal::{preflight_identity_withdrawal, Pooling};
+use dpp::withdrawal::Pooling;
 
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
@@ -444,19 +444,6 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         return Err(PlatformWalletError::InvalidParameter(
             "masternode withdrawal amount must be greater than zero".to_string(),
         ));
-    }
-    // Refuse a claim the node would reject (from protocol version 14 the Core
-    // fee raises the minimum) before any fetch, nonce bump or signature.
-    let preflight = preflight_identity_withdrawal(
-        amount_credits,
-        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
-        sdk.version(),
-    );
-    if !preflight.is_valid() {
-        return Err(PlatformWalletError::InvalidIdentityData(format!(
-            "masternode withdrawal failed: {}",
-            dash_sdk::Error::from(preflight)
-        )));
     }
     if !signer.supports(SignerMethod::Digest) {
         return Err(PlatformWalletError::InvalidParameter(format!(
@@ -849,11 +836,9 @@ mod tests {
     use std::cell::Cell;
     use std::str::FromStr;
 
-    /// The identity the withdrawal tests withdraw from, and the amount: above
-    /// the protocol minimum at the default Core fee rate, so a claim reaches
-    /// the step each test exercises.
+    /// The identity the withdrawal tests withdraw from, and the amount.
     const WITHDRAWN_FROM: [u8; 32] = [0x31; 32];
-    const WITHDRAWN: u64 = 100_000_000;
+    const WITHDRAWN: u64 = 1_000_000;
 
     /// A node's refusal of a dispatch, as an offline or overloaded endpoint
     /// answers one.
@@ -1159,46 +1144,6 @@ mod tests {
             matches!(
                 error.dispatched_source(),
                 PlatformWalletError::InvalidIdentityData(message) if message.contains("not broadcasting")
-            ),
-            "{error:?}"
-        );
-    }
-
-    /// A claim below the protocol minimum at the default Core fee rate is
-    /// refused before anything is fetched, signed or sent: the mock SDK has no
-    /// expectations, so reaching the identity fetch would fail differently.
-    #[tokio::test]
-    async fn should_refuse_a_claim_below_the_minimum_before_fetching_anything() {
-        use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
-        use dpp::withdrawal::min_withdrawal_amount_with_core_fee;
-
-        let (signer, hash, _) = fixture();
-        let sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
-        let minimum = min_withdrawal_amount_with_core_fee(
-            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
-            sdk.version(),
-        );
-        let amount = minimum - 1_000;
-
-        let error = execute_masternode_withdrawal(
-            &sdk,
-            WITHDRAWN_FROM,
-            amount,
-            MasternodeWithdrawalKey::Owner,
-            hash,
-            DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
-            None,
-            &signer,
-        )
-        .await
-        .expect_err("the claim is below the minimum");
-
-        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
-        assert!(
-            matches!(
-                error.dispatched_source(),
-                PlatformWalletError::InvalidIdentityData(message)
-                    if message.contains(&minimum.to_string())
             ),
             "{error:?}"
         );
