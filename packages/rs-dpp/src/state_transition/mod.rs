@@ -4294,6 +4294,67 @@ mod tests {
         ));
     }
 
+    // The chain the legacy JavaScript SDK signs a withdrawal through with a composite key its
+    // wallet derives: the key derived from the mnemonic (wasm-dpp's
+    // `deriveHardenedIdentityPrivateKey`), its public key data (`publicKeyDataFromPrivateKey`),
+    // and the transition signed with the key (`StateTransition.sign`). The signature verifies
+    // under the key; the key at another slot is refused before anything is signed.
+    #[cfg(all(feature = "state-transition-signing", feature = "core_key_wallet"))]
+    #[test]
+    fn should_sign_a_withdrawal_with_the_composite_key_a_wallet_derives() {
+        use crate::dashcore::Network;
+        use crate::identity::identity_public_key::hardened_derivation::derive_hardened_identity_private_key;
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use key_wallet::Mnemonic;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let seed = Mnemonic::from_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .expect("valid mnemonic")
+        .to_seed("");
+        let derive = |key_index| {
+            derive_hardened_identity_private_key(
+                &seed,
+                Network::Testnet,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                0,
+                key_index,
+            )
+            .expect("the wallet derives the composite key")
+        };
+        let private_key = derive(3);
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 3,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            data: KeyType::ML_DSA_65_ECDSA_P384
+                .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                .expect("the composite public key")
+                .into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut withdrawal = sample_withdrawal_st();
+        withdrawal
+            .sign(&key, &private_key, &bls)
+            .expect("the derived key signs the withdrawal");
+        assert_eq!(
+            withdrawal.signature().expect("signed").len(),
+            ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE
+        );
+        withdrawal
+            .verify_identity_signed_signature(&key, &bls, PlatformVersion::latest())
+            .expect("the signature verifies under the key");
+
+        assert!(matches!(
+            sample_withdrawal_st().sign(&key, &derive(4), &bls),
+            Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+        ));
+    }
+
     // An ECDSA_P384 key signs the SHA-384 of the signable bytes, and only its own signature
     // over them verifies, in the form with the lower `s`. The private key is the 48 byte
     // scalar.
