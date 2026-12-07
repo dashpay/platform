@@ -12,6 +12,7 @@ use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 use tokio::sync::Mutex;
+use web_time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,45 +37,11 @@ const STALE_TIMESTAMP: u64 = 0;
 /// Long enough for a transition to be signed, broadcast, included in a block
 /// and seen by the node the cache asks, with margin for a signer that waits
 /// for the user.
-const RESERVATION_SETTLE_TIME: Duration = Duration::from_secs(60);
-
-/// When the cache handed out a nonce, for the settle check.
 ///
-/// Natively a monotonic clock, so a change of the wall clock cannot make a
-/// recent nonce look settled. `std::time::Instant` panics in the browser, so
-/// on wasm32 it is JavaScript's `Date.now()` in milliseconds, as the SDK reads
-/// time there elsewhere.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReservationTime(
-    #[cfg(not(target_arch = "wasm32"))] std::time::Instant,
-    #[cfg(target_arch = "wasm32")] u64,
-);
-
-impl ReservationTime {
-    fn now() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Self(std::time::Instant::now())
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Self(js_sys::Date::now() as u64)
-        }
-    }
-
-    /// Whether [`RESERVATION_SETTLE_TIME`] has passed since this time.
-    fn has_settled(self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.0.elapsed() >= RESERVATION_SETTLE_TIME
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            (js_sys::Date::now() as u64).saturating_sub(self.0)
-                >= RESERVATION_SETTLE_TIME.as_millis() as u64
-        }
-    }
-}
+/// Measured on a monotonic clock, so a change of the wall clock cannot make a
+/// recent nonce look settled. [`Instant`] is `web_time`'s: the standard one
+/// natively, and `performance.now()` on wasm32, where the standard one panics.
+const RESERVATION_SETTLE_TIME: Duration = Duration::from_secs(60);
 
 /// Cached nonce state for a single identity or identity-contract pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +52,7 @@ pub(crate) struct NonceCacheEntry {
     pub(crate) last_fetched_platform_nonce: IdentityNonce,
     /// When the cache last handed out a nonce Platform could accept; `None`
     /// if it never did.
-    pub(crate) last_reservation: Option<ReservationTime>,
+    pub(crate) last_reservation: Option<Instant>,
 }
 
 /// Compound key for identity-contract nonce lookups.
@@ -378,7 +345,7 @@ impl NonceCache {
                         let insert_nonce = bump_nonce(entry.current_nonce)?;
                         entry.current_nonce = insert_nonce;
                         // Inside the window, as `drifted` is false.
-                        entry.last_reservation = Some(ReservationTime::now());
+                        entry.last_reservation = Some(Instant::now());
                         // Do NOT update last_fetch_timestamp on cache-only bumps
                         return Ok(insert_nonce);
                     } else {
@@ -422,14 +389,15 @@ impl NonceCache {
                 let last_reservation = if confirmed_nonce > previous_platform_nonce
                     && entry.current_nonce > highest_accepted_nonce(previous_platform_nonce)
                 {
-                    Some(ReservationTime::now())
+                    Some(Instant::now())
                 } else {
                     entry.last_reservation
                 };
                 // Platform refuses every nonce above the cached one.
                 let window_full = entry.current_nonce >= highest_accepted_nonce(confirmed_nonce);
                 // A nonce handed out recently may still be on its way.
-                let settled = last_reservation.is_none_or(ReservationTime::has_settled);
+                let settled =
+                    last_reservation.is_none_or(|at| at.elapsed() >= RESERVATION_SETTLE_TIME);
                 let base_nonce = if window_full && settled {
                     tracing::debug!(key = ?key, "nonce cache: reusing nonces platform has not seen");
                     confirmed_nonce
@@ -452,7 +420,7 @@ impl NonceCache {
         // it unless it catches up first, and then the window moves with it.
         let last_reservation =
             if bump_first && insert_nonce <= highest_accepted_nonce(effective_platform_nonce) {
-                Some(ReservationTime::now())
+                Some(Instant::now())
             } else {
                 last_reservation
             };
@@ -466,28 +434,6 @@ impl NonceCache {
             },
         );
         Ok(insert_nonce)
-    }
-}
-
-#[cfg(test)]
-impl ReservationTime {
-    /// This time, moved back by the settle time.
-    fn moved_back_by_settle_time(self) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Self(
-                self.0
-                    .checked_sub(RESERVATION_SETTLE_TIME)
-                    .expect("the monotonic clock started more than a minute ago"),
-            )
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Self(
-                self.0
-                    .saturating_sub(RESERVATION_SETTLE_TIME.as_millis() as u64),
-            )
-        }
     }
 }
 
@@ -582,32 +528,32 @@ mod nonce_cache_tests {
         }
     }
 
+    /// `at`, moved back by the settle time.
+    fn moved_back_by_settle_time(at: Instant) -> Instant {
+        at.checked_sub(RESERVATION_SETTLE_TIME)
+            .expect("the monotonic clock started more than a minute ago")
+    }
+
     /// Dates every nonce `cache` handed out back by the settle time, as if it
     /// had handed out none since.
     async fn let_reservations_settle(cache: &NonceCache) {
         for (_, entry) in cache.identity_nonces.lock().await.iter_mut() {
-            entry.last_reservation = entry
-                .last_reservation
-                .map(ReservationTime::moved_back_by_settle_time);
+            entry.last_reservation = entry.last_reservation.map(moved_back_by_settle_time);
         }
         for (_, entry) in cache.contract_nonces.lock().await.iter_mut() {
-            entry.last_reservation = entry
-                .last_reservation
-                .map(ReservationTime::moved_back_by_settle_time);
+            entry.last_reservation = entry.last_reservation.map(moved_back_by_settle_time);
         }
     }
 
     /// Sets when the entry under key 1 last handed out a usable nonce.
     async fn set_last_reservation(
         cache: &Mutex<LruCache<u32, NonceCacheEntry>>,
-        last_reservation: Option<ReservationTime>,
+        last_reservation: Option<Instant>,
     ) {
         cache.lock().await.peek_mut(&1).unwrap().last_reservation = last_reservation;
     }
 
-    async fn last_reservation(
-        cache: &Mutex<LruCache<u32, NonceCacheEntry>>,
-    ) -> Option<ReservationTime> {
+    async fn last_reservation(cache: &Mutex<LruCache<u32, NonceCacheEntry>>) -> Option<Instant> {
         cache.lock().await.peek(&1).unwrap().last_reservation
     }
 
@@ -753,7 +699,7 @@ mod nonce_cache_tests {
         let platform_nonce = 10;
         let full = platform_nonce + MAX_MISSING_IDENTITY_REVISIONS;
         let cache = seeded_cache(1, full, 0, platform_nonce);
-        let handed_out_at = ReservationTime::now();
+        let handed_out_at = Instant::now();
         set_last_reservation(&cache, Some(handed_out_at)).await;
 
         // Counts up as before; Platform refuses this one.
@@ -764,7 +710,7 @@ mod nonce_cache_tests {
         assert_eq!(last_reservation(&cache).await, Some(handed_out_at));
 
         // Once settled, the first nonce Platform has not seen comes back.
-        set_last_reservation(&cache, Some(handed_out_at.moved_back_by_settle_time())).await;
+        set_last_reservation(&cache, Some(moved_back_by_settle_time(handed_out_at))).await;
         let reused = fetch(&cache, true, &PutSettings::default(), platform_nonce).await;
         assert_eq!(reused, platform_nonce + 1);
         assert!(accepted_by_platform(Some(platform_nonce), reused));
@@ -789,10 +735,10 @@ mod nonce_cache_tests {
         let counted_at = last_reservation(&cache)
             .await
             .expect("the move counts as a nonce handed out");
-        assert!(!counted_at.has_settled());
+        assert!(counted_at.elapsed() < RESERVATION_SETTLE_TIME);
 
         // A minute later with Platform still there, the unseen nonces come back.
-        set_last_reservation(&cache, Some(counted_at.moved_back_by_settle_time())).await;
+        set_last_reservation(&cache, Some(moved_back_by_settle_time(counted_at))).await;
         let reused = fetch(&cache, true, &PutSettings::default(), moved).await;
         assert_eq!(reused, moved + 1);
         assert!(accepted_by_platform(Some(moved), reused));
