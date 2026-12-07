@@ -14,6 +14,14 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      # No DWARF in the test modules. With it, wasm-sdk's test module is about
+      # 920 MB, 740 MB of it DWARF, and wasm-bindgen-test-runner parses and
+      # rewrites the DWARF too: it peaked at about 18 GB, past the runner's
+      # 16 GB, and a runner short of memory stops answering, so the job ran
+      # into its time limit and GitHub kept no log. Without DWARF it peaks at
+      # about 8 GB. Node shows wasm stack traces from the name section, which
+      # stays, so the tests lose nothing they print.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -59,8 +67,25 @@ jobs:
       - name: Check the mock-free wasm-sdk library on wasm32
         run: cargo check --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
 
+      # Built apart from the run below, so the run can have a short limit: a
+      # test that never settles fails that step with its log, which lists the
+      # tests that finished, instead of running into the job's limit.
+      - name: Build the wasm-sdk tests on wasm32
+        run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib --no-run
+
+      # The run's peak memory grows with the test module (see
+      # CARGO_PROFILE_DEV_DEBUG above); it is printed, with a warning while
+      # the runner still has room, so the next squeeze shows before it hangs.
       - name: Test wasm-sdk on wasm32
-        run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
+        timeout-minutes: 10
+        run: |
+          /usr/bin/time -o "$RUNNER_TEMP/wasm-sdk-tests-peak-kib" -f %M \
+            cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
+          peak_mib=$(( $(cat "$RUNNER_TEMP/wasm-sdk-tests-peak-kib") / 1024 ))
+          echo "Peak memory of the test run: ${peak_mib} MiB"
+          if [ "$peak_mib" -gt 12288 ]; then
+            echo "::warning title=wasm-sdk tests near the runner's memory::The wasm32 test run peaked at ${peak_mib} MiB of the runner's 16 GiB. Past it the runner stops answering and the job dies at its time limit with no log."
+          fi
 
       # The npm package's bindings, built as its release builds them up to the JS bundle: the
       # crate, with the features of drive and dpp it selects, which no other crate here selects
