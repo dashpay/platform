@@ -24,8 +24,7 @@ use super::*;
 
 /// The key that signs both DPNS registration documents, `preorder` then `domain`: an
 /// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting `requirement` whose bounds
-/// cover the whole DPNS contract
-/// `dpns_contract_id`. MASTER is reserved for identity operations and refused on document
+/// cover both document types of the DPNS contract `dpns_contract_id`. MASTER is reserved for identity operations and refused on document
 /// writes. Both come from the
 /// [`DpnsNameRegistration`](dash_sdk::platform::dpns_usernames::DpnsNameRegistration) the key
 /// will sign, so the key is judged by the contract the documents are built against.
@@ -59,10 +58,11 @@ fn check_dpns_registration_signing_key(
     )
 }
 
-/// Registration writes `preorder` and then `domain`, so its key must cover the whole contract.
+/// Registration writes `preorder` and then `domain`, so its key must cover both types.
 fn dpns_registration_scope(dpns_contract_id: Identifier) -> SigningScope<'static> {
-    SigningScope::Contract {
+    SigningScope::DocumentTypes {
         contract_id: dpns_contract_id,
+        document_type_names: &["preorder", "domain"],
     }
 }
 
@@ -574,6 +574,33 @@ mod signing_key_tests {
     use dpp::platform_value::Value;
     use dpp::system_data_contracts::load_system_data_contract;
     use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
+
+    /// Platform checks the preorder and the domain each as its own document type, so a key
+    /// bound to a contract group needs DPNS to hold those two types in the group (or the whole
+    /// contract), not the whole contract alone.
+    #[test]
+    fn should_ask_a_group_bound_key_only_for_the_memberships_platform_checks() {
+        use dpp::contract_group::ContractGroupMember;
+
+        let dpns = SystemDataContract::DPNS.id();
+        let group_id = Identifier::from([0x77; 32]);
+        let group_bound = bound_key(
+            1,
+            SecurityLevel::CRITICAL,
+            Some(ContractBounds::ContractGroup { id: group_id }),
+        );
+        assert_eq!(
+            dpns_registration_scope(dpns).bounds_check(&group_bound),
+            SigningBoundsCheck::RequiresContractGroupMemberships {
+                contract_group_id: group_id,
+                contract_id: dpns,
+                members: vec![
+                    ContractGroupMember::DocumentType("preorder".to_string()),
+                    ContractGroupMember::DocumentType("domain".to_string()),
+                ],
+            }
+        );
+    }
 
     #[test]
     fn should_register_with_a_key_that_covers_both_dpns_document_types() {

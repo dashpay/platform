@@ -18,7 +18,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::identity_public_key::contract_bounds::{
-    BatchedTransitionBoundsCheck, ContractBounds, ContractBoundsScope,
+    BatchedTransitionBoundsCheck, ContractBounds, DocumentTypeBoundsCheck,
 };
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -29,7 +29,6 @@ use dpp::ProtocolError;
 
 use super::signing_key::{first_available, require_available};
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The key types Platform verifies an identity signature by (Drive's
@@ -78,9 +77,12 @@ pub enum SigningScope<'a> {
         contract_id: Identifier,
         document_type_name: &'a str,
     },
-    /// A batch acting on all of `contract_id`: a flow that writes more than one of its
-    /// document types.
-    Contract { contract_id: Identifier },
+    /// Batches acting on each of `document_type_names` of `contract_id`, all signed by one
+    /// key: a flow that writes more than one document type. Platform checks each type alone.
+    DocumentTypes {
+        contract_id: Identifier,
+        document_type_names: &'a [&'a str],
+    },
     /// A batch acting on the token at `position` of `contract_id`.
     Token {
         contract_id: Identifier,
@@ -115,70 +117,93 @@ impl SigningScope<'_> {
     /// Bounds limit only AUTHENTICATION keys, as in consensus, and a contract-bound
     /// AUTHENTICATION key is `Denied` outside a batch ([`IdentityPublicKey::can_sign_non_batch`]).
     pub fn bounds_check(&self, key: &IdentityPublicKey) -> SigningBoundsCheck {
-        let (contract_id, bounds_scope) = match *self {
-            SigningScope::NonBatch if key.can_sign_non_batch() => {
-                return SigningBoundsCheck::Allowed
-            }
-            SigningScope::NonBatch => return SigningBoundsCheck::Denied,
-            SigningScope::DocumentType {
-                contract_id,
-                document_type_name,
-            } => (
-                contract_id,
-                ContractBoundsScope::DocumentType(document_type_name),
-            ),
-            SigningScope::DocumentCreate { ref document_type } => (
-                document_type.data_contract_id(),
-                ContractBoundsScope::DocumentType(document_type.name()),
-            ),
-            SigningScope::Contract { contract_id } => (contract_id, ContractBoundsScope::Contract),
-            SigningScope::Token {
-                contract_id,
-                position,
-            } => (contract_id, ContractBoundsScope::Token(position)),
-        };
-        let Some(bounds) = key
+        let bounds = key
             .contract_bounds()
-            .filter(|_| key.purpose() == Purpose::AUTHENTICATION)
-        else {
-            return SigningBoundsCheck::Allowed;
-        };
-        // Drive's batch structure validation: a create deletes the documents it consumes with
-        // the key that signs it, so the bounds must allow each consumed type too.
-        let consumed = match *self {
-            SigningScope::DocumentCreate { ref document_type } => {
-                document_type.consumable_document_type_names()
+            .filter(|_| key.purpose() == Purpose::AUTHENTICATION);
+        match (*self, bounds) {
+            (SigningScope::NonBatch, _) if key.can_sign_non_batch() => SigningBoundsCheck::Allowed,
+            (SigningScope::NonBatch, _) => SigningBoundsCheck::Denied,
+            (_, None) => SigningBoundsCheck::Allowed,
+            (
+                SigningScope::DocumentType {
+                    contract_id,
+                    document_type_name,
+                },
+                Some(bounds),
+            ) => document_types_bounds_check(bounds, contract_id, [document_type_name]),
+            // Drive's batch structure validation: a create deletes the documents it consumes
+            // with the key that signs it, so the bounds must allow each consumed type too.
+            (SigningScope::DocumentCreate { document_type }, Some(bounds)) => {
+                document_types_bounds_check(
+                    bounds,
+                    document_type.data_contract_id(),
+                    std::iter::once(document_type.name().as_str())
+                        .chain(document_type.consumable_document_type_names()),
+                )
             }
-            _ => BTreeSet::new(),
-        };
-        match bounds.check_scope(contract_id, bounds_scope) {
-            BatchedTransitionBoundsCheck::Allowed
-                if consumed.iter().all(|&consumed| {
-                    bounds.check_scope(contract_id, ContractBoundsScope::DocumentType(consumed))
-                        == BatchedTransitionBoundsCheck::Allowed
-                }) =>
-            {
-                SigningBoundsCheck::Allowed
-            }
-            BatchedTransitionBoundsCheck::Allowed | BatchedTransitionBoundsCheck::Denied => {
-                SigningBoundsCheck::Denied
-            }
-            BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
-                contract_group_id,
+            (
+                SigningScope::DocumentTypes {
+                    contract_id,
+                    document_type_names,
+                },
+                Some(bounds),
+            ) => document_types_bounds_check(
+                bounds,
                 contract_id,
-                member,
-            } => {
-                SigningBoundsCheck::RequiresContractGroupMemberships {
+                document_type_names.iter().copied(),
+            ),
+            (
+                SigningScope::Token {
+                    contract_id,
+                    position,
+                },
+                Some(bounds),
+            ) => match bounds.check_token_operation(contract_id, position) {
+                BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
+                BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
+                BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
                     contract_group_id,
                     contract_id,
-                    members: std::iter::once(member)
-                        .chain(consumed.into_iter().map(|consumed| {
-                            ContractGroupMember::DocumentType(consumed.to_string())
-                        }))
-                        .collect(),
-                }
+                    member,
+                } => SigningBoundsCheck::RequiresContractGroupMemberships {
+                    contract_group_id,
+                    contract_id,
+                    members: vec![member],
+                },
+            },
+        }
+    }
+}
+
+/// What `bounds` say about signing for every one of `document_type_names` of `contract_id`, by
+/// dpp's `ContractBounds::check_document_type`: `Denied` when any type lies outside them, and
+/// for a group bound the membership of each type.
+fn document_types_bounds_check<'n>(
+    bounds: &ContractBounds,
+    contract_id: Identifier,
+    document_type_names: impl IntoIterator<Item = &'n str>,
+) -> SigningBoundsCheck {
+    let mut group = None;
+    let mut members = Vec::new();
+    for document_type_name in document_type_names {
+        match bounds.check_document_type(&contract_id, document_type_name) {
+            DocumentTypeBoundsCheck::Allowed => {}
+            DocumentTypeBoundsCheck::Denied => return SigningBoundsCheck::Denied,
+            DocumentTypeBoundsCheck::RequiresContractGroupMembership { contract_group_id } => {
+                group = Some(contract_group_id);
+                members.push(ContractGroupMember::DocumentType(
+                    document_type_name.to_string(),
+                ));
             }
         }
+    }
+    match group {
+        None => SigningBoundsCheck::Allowed,
+        Some(contract_group_id) => SigningBoundsCheck::RequiresContractGroupMemberships {
+            contract_group_id,
+            contract_id,
+            members,
+        },
     }
 }
 
@@ -739,7 +764,7 @@ pub(super) mod tests {
             for scope in [
                 SigningScope::NonBatch,
                 document_scope(),
-                whole_contract(),
+                two_document_types(),
                 SigningScope::Token {
                     contract_id: Identifier::from(CONTRACT),
                     position: 0,
@@ -1004,9 +1029,10 @@ pub(super) mod tests {
         .map(|key| key.id())
     }
 
-    fn whole_contract() -> SigningScope<'static> {
-        SigningScope::Contract {
+    fn two_document_types() -> SigningScope<'static> {
+        SigningScope::DocumentTypes {
             contract_id: Identifier::from(CONTRACT),
+            document_type_names: &[DOCUMENT_TYPE, "contactInfo"],
         }
     }
 
@@ -1135,13 +1161,13 @@ pub(super) mod tests {
             Some(1)
         );
         assert_eq!(
-            pick_in(&identity, Purpose::TRANSFER, whole_contract()),
+            pick_in(&identity, Purpose::TRANSFER, two_document_types()),
             Some(1)
         );
     }
 
     #[test]
-    fn should_cover_a_whole_contract_only_with_unbound_or_whole_contract_keys() {
+    fn should_cover_several_document_types_only_with_unbound_or_whole_contract_keys() {
         let identity = identity(vec![
             bound_key(
                 1,
@@ -1160,7 +1186,7 @@ pub(super) mod tests {
             ),
         ]);
         assert_eq!(
-            pick_in(&identity, Purpose::AUTHENTICATION, whole_contract()),
+            pick_in(&identity, Purpose::AUTHENTICATION, two_document_types()),
             Some(2),
             "a document-type bound key cannot act on the rest of the contract"
         );
@@ -1401,7 +1427,7 @@ pub(super) mod tests {
             RequiresContractGroupMemberships { contract_group_id, .. } if contract_group_id == group_id
         ));
         assert!(matches!(
-            whole_contract().bounds_check(&group_bound),
+            two_document_types().bounds_check(&group_bound),
             RequiresContractGroupMemberships { contract_id, .. } if contract_id == contract
         ));
     }
@@ -2103,8 +2129,9 @@ pub(super) mod tests {
             Purpose::AUTHENTICATION,
             &LEVELS,
             &WALLET_SIGNING_KEY_TYPES,
-            SigningScope::Contract {
+            SigningScope::DocumentTypes {
                 contract_id: Identifier::from(CONTRACT),
+                document_type_names: &["preorder", "domain"],
             },
         )
         .unwrap()
