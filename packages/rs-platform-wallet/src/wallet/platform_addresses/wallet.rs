@@ -763,47 +763,88 @@ impl PlatformAddressWallet {
     ///     balances until the next full sync re-zeroed them via the
     ///     absent diff.
     ///
+    /// The proven states of the wallet's `P2pqkh` addresses go with them;
+    /// the addresses and their used markers stay.
+    ///
+    /// The store is reset first
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
+    /// in one step that happens whole or not at all, and memory is cleared
+    /// only when it did. So a reset that returns `Ok` is in the store and
+    /// in memory, and a wallet opened again does not come back with what
+    /// the reset dropped; one that returns an error reset neither.
+    ///
+    /// A backend that keeps the trait's default does nothing in that step.
+    /// The FFI callbacks carry no reset, so for a host that stores through
+    /// them this clears what Rust holds and the host clears its own rows
+    /// after it returns, as the example apps do; until it has, a restart
+    /// reloads them.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::PersisterStore`] when the store refused the
+    /// reset, with the backend's own error kind: no part of the reset was
+    /// applied or kept for later, and nothing was cleared in memory, so
+    /// the call can be made again, and a transient failure says it is
+    /// worth making again. Writes that were pending in the store may have
+    /// been committed or dropped on the way, by the store's rules for a
+    /// flush.
+    ///
     /// Does NOT route through [`apply_sync_state`] — that helper's
     /// all-None early-return guard is meant for persisted-state replay
     /// and is irrelevant here. The wallet-manager write is nested
     /// INSIDE the provider write (provider → wallet-manager, the same
-    /// order `reconcile_address_infos` uses) so the two clears are
-    /// atomic with respect to a concurrent sync or reconciliation.
-    pub async fn reset_sync_state(&self) {
-        // Hold the provider write lock across BOTH the managed-account
-        // balance clear AND the provider reset, so the whole reset is
-        // atomic: without it, a sync pass or a reconciliation could
-        // interleave between the two steps and repopulate the managed
-        // balances (or the provider seed) we just cleared, leaving the
-        // "Clear" half-applied. The wallet-manager write is nested
-        // INSIDE the provider write — the same provider → wallet-manager
-        // lock order `reconcile_address_infos` uses — so the two paths
-        // can't deadlock.
+    /// order `reconcile_address_infos` uses) so the store's reset and the
+    /// two clears are atomic with respect to a concurrent sync or
+    /// reconciliation.
+    pub async fn reset_sync_state(&self) -> Result<(), PlatformWalletError> {
+        // Hold the provider write lock across the store's reset, the
+        // managed-account balance clear AND the provider reset, so the
+        // whole reset is atomic. A sync pass holds this lock from before
+        // it reads the balances it is compared with until it has stored
+        // its rows, and a reconciliation holds it around its commit and
+        // its store. So each of them has either stored everything it will
+        // store before the reset begins, or begins after the reset with
+        // memory cleared: none can write a balance from before the reset
+        // after it, and none can repopulate what was just cleared. The
+        // wallet-manager write is nested INSIDE the provider write — the
+        // same provider → wallet-manager lock order
+        // `reconcile_address_infos` uses — so the paths can't deadlock.
+        // Stores run under both locks elsewhere too
+        // (`reconcile_address_infos_with_persistence`).
         let mut guard = self.provider.write().await;
-        {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-                for account in info.core_wallet.all_platform_payment_managed_accounts_mut() {
-                    account.clear_balances();
-                }
+        let mut wm = self.wallet_manager.write().await;
+        // The store first, whole or not at all. A refusal is definite:
+        // no part of the reset was applied or kept for later, so memory
+        // keeps what it holds. The backend's error kind is kept as it is
+        // for that reason: a plain `store` that fails transiently may have
+        // kept its changeset, which is why such a failure is otherwise not
+        // offered for a retry, and this operation keeps nothing.
+        self.persister
+            .reset_platform_address_state()
+            .map_err(PlatformWalletError::from_unstaged_store_failure)?;
+        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            for account in info.core_wallet.all_platform_payment_managed_accounts_mut() {
+                account.clear_balances();
             }
-            // The `P2pqkh` addresses stay, their proven states go, like
-            // every other cached balance: a host resets when what Platform
-            // was proven to hold no longer counts (a chain started again),
-            // and a state kept from before would stand against every later
-            // proof at a lower height. A sync pass does not cover these
-            // addresses, so they read as not proven until the wallet's next
-            // transition proves them, or the host refreshes them.
-            //
-            // Under the wallet-manager write lock, which `total_credits`
-            // reads both kinds of balances under: a reader sees both
-            // cleared or neither.
-            self.p2pqkh_book_mut().clear_funds();
-            self.p2pqkh_unstored().clear();
         }
+        // The `P2pqkh` addresses stay, their proven states go, like
+        // every other cached balance: a host resets when what Platform
+        // was proven to hold no longer counts (a chain started again),
+        // and a state kept from before would stand against every later
+        // proof at a lower height. A sync pass does not cover these
+        // addresses, so they read as not proven until the wallet's next
+        // transition proves them, or the host refreshes them.
+        //
+        // Under the wallet-manager write lock, which `total_credits`
+        // reads both kinds of balances under: a reader sees both
+        // cleared or neither.
+        self.p2pqkh_book_mut().clear_funds();
+        self.p2pqkh_unstored().clear();
+        drop(wm);
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
         }
+        Ok(())
     }
 
     /// Internal accessor for the diagnostic snapshot path on

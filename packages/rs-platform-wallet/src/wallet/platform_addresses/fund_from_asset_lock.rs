@@ -228,9 +228,9 @@ impl PlatformAddressWallet {
     ///
     /// | | `fund_from_asset_lock` | `fund_from_asset_lock_external` |
     /// |---|---|---|
-    /// | explicit-amount outputs (`Some(credits)`) | must belong to `platform_account_index` | **any valid P2PKH address** |
+    /// | explicit-amount outputs (`Some(credits)`) | must belong to `platform_account_index` | **any valid P2PKH or P2PQKH address** |
     /// | remainder output (`None`) | must belong to `platform_account_index` | must belong to `platform_account_index` |
-    /// | address type | P2PKH only | P2PKH only |
+    /// | address type | P2PKH or P2PQKH | P2PKH or P2PQKH |
     ///
     /// Why this is a separate entry point rather than a relaxation of
     /// the existing one: for every current caller, a typo'd recipient
@@ -514,7 +514,11 @@ impl PlatformAddressWallet {
                 // gets Platform's deterministic "lock already consumed"
                 // rejection — the same benign recovery path as a failed
                 // consume below — while the next platform-address sync
-                // repairs the stale rows. Consuming here would strand the
+                // repairs the stale rows. No sync covers a `P2pqkh`
+                // recipient yet: its row is repaired when the host asks for
+                // it (`refresh_p2pqkh_addresses`), which this path does not
+                // do by itself, since that names the address to a node.
+                // Consuming here would strand the
                 // lock as Consumed over durable balances that under-report
                 // the credit.
                 tracing::error!(
@@ -583,8 +587,8 @@ pub(super) enum RecipientOwnership {
     /// alike — must be a member of the platform-payment account. This
     /// is the legacy "fund my own addresses" behaviour.
     AllOwned,
-    /// Explicit-amount (`Some(credits)`) outputs may be any valid P2PKH
-    /// address, including addresses this wallet knows nothing about.
+    /// Explicit-amount (`Some(credits)`) outputs may be any valid P2PKH or
+    /// P2PQKH address, including addresses this wallet knows nothing about.
     /// The single remainder (`None`) output must still be owned,
     /// because it is the change.
     ExternalExplicitOutputs,
@@ -598,8 +602,9 @@ pub(super) enum RecipientOwnership {
 /// `AddressFundsFeeStrategyStep::ReduceOutput(i)` is POSITIONAL, and
 /// consensus resolves `i` against the transition's `outputs`
 /// `BTreeMap<PlatformAddress, Option<Credits>>` — i.e. against
-/// `PlatformAddress`'s derived `Ord` (P2PKH before P2SH, then the
-/// 20-byte hash ascending). See
+/// `PlatformAddress`'s derived `Ord` (the address types in the order
+/// the enum declares them, then the hash bytes ascending within a
+/// type). See
 /// `deduct_fee_from_outputs_or_remaining_balance_of_inputs_v0`, which
 /// snapshots `outputs.keys()` before mutating, and
 /// `AddressFundingFromAssetLockTransitionActionV0::resolved_outputs`,
@@ -720,7 +725,7 @@ fn ceil_credits_to_duffs(credits: Credits) -> u64 {
 /// Pre-flight check for the recipient address map:
 /// - Non-empty
 /// - Exactly one `None`-amount entry (the remainder recipient)
-/// - All addresses are P2PKH
+/// - All addresses are P2PKH or P2PQKH
 /// - Ownership per `ownership` (see [`RecipientOwnership`])
 ///
 /// Resolves the managed account once and delegates the actual rules to
@@ -760,20 +765,39 @@ async fn validate_recipient_addresses(
             ))
         })?;
 
-    validate_recipient_map(addresses, ownership, platform_account_index, |p2pkh| {
-        account.contains_platform_address(p2pkh)
-    })
+    // A P2PKH address is the account's when its pool holds it; a P2PQKH one
+    // when the wallet's book holds it under this account. Read after the
+    // last `.await`: the book's guard is not held across one.
+    let p2pqkh_book = wallet.p2pqkh_book();
+    validate_recipient_map(
+        addresses,
+        ownership,
+        platform_account_index,
+        |address| match address {
+            PlatformAddress::P2pkh(hash) => {
+                account.contains_platform_address(&PlatformP2PKHAddress::new(*hash))
+            }
+            PlatformAddress::P2pqkh(hash) => p2pqkh_book
+                .slot_of(hash)
+                .is_some_and(|slot| slot.branch.account_index == platform_account_index),
+            PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_) => false,
+        },
+    )
 }
 
 /// Ownership-independent half of the pre-flight: cardinality and
 /// address-type rules that hold for every funding mode.
 ///
-/// P2SH stays rejected for ALL recipients, including pure third-party
-/// payees under [`RecipientOwnership::ExternalExplicitOutputs`].
-/// Relaxing that for recipient-only outputs is a deliberate follow-up:
-/// the FFI's `TryFrom<PlatformAddressFFI> for PlatformAddress` rejects
-/// the P2SH discriminant outright, so lifting the restriction here
-/// alone would not actually make P2SH reachable from the SDKs.
+/// A recipient is a single-key address: P2PKH, or the post-quantum P2PQKH
+/// that replaces it as a receiver from protocol version 16. Which of the
+/// two Platform credits at the network's version is not decided here but
+/// by `refuse_uncreditable_addresses_before_funding`.
+///
+/// The script and key-set types, P2SH and P2PQSH, stay rejected for ALL
+/// recipients, including pure third-party payees under
+/// [`RecipientOwnership::ExternalExplicitOutputs`]: the wallet owns no
+/// address of either, and relaxing that for recipient-only outputs is a
+/// deliberate follow-up.
 fn validate_recipient_shape(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
 ) -> Result<(), PlatformWalletError> {
@@ -794,7 +818,7 @@ fn validate_recipient_shape(
     for addr in addresses.keys() {
         if !funds_address_type(addr) {
             return Err(PlatformWalletError::AddressOperation(
-                "Only P2PKH addresses are supported".to_string(),
+                "Only P2PKH and P2PQKH addresses are supported".to_string(),
             ));
         }
     }
@@ -803,11 +827,12 @@ fn validate_recipient_shape(
 }
 
 /// Whether this flow may credit an address of `address`'s type: the type rule
-/// [`validate_recipient_shape`] holds every recipient to, P2PKH only today. A
-/// catch-up reads it to learn which address types a tracked platform-address
-/// funding can credit, as the lock's row does not record its recipients.
-pub(crate) fn funds_address_type(address: &PlatformAddress) -> bool {
-    matches!(address, PlatformAddress::P2pkh(_))
+/// [`validate_recipient_shape`] holds every recipient to, P2PKH or P2PQKH.
+fn funds_address_type(address: &PlatformAddress) -> bool {
+    match address {
+        PlatformAddress::P2pkh(_) | PlatformAddress::P2pqkh(_) => true,
+        PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_) => false,
+    }
 }
 
 /// Pure recipient-map pre-flight, generic over the ownership oracle so
@@ -815,7 +840,8 @@ pub(crate) fn funds_address_type(address: &PlatformAddress) -> bool {
 ///
 /// `is_owned` answers "is this address a member of
 /// `platform_account_index`?"; in production it is
-/// `ManagedPlatformAccount::contains_platform_address`.
+/// `ManagedPlatformAccount::contains_platform_address` for a P2PKH address
+/// and the wallet's `P2pqkh` address book for a P2PQKH one.
 fn validate_recipient_map<F>(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
     ownership: RecipientOwnership,
@@ -823,40 +849,29 @@ fn validate_recipient_map<F>(
     is_owned: F,
 ) -> Result<(), PlatformWalletError>
 where
-    F: Fn(&PlatformP2PKHAddress) -> bool,
+    F: Fn(&PlatformAddress) -> bool,
 {
     validate_recipient_shape(addresses)?;
 
     for (addr, amount) in addresses {
-        let PlatformAddress::P2pkh(hash) = addr else {
-            // Unreachable: `validate_recipient_shape` already rejected
-            // every non-P2PKH address above. Kept as a total match
-            // rather than an `unwrap` so a future third variant is a
-            // compile-time prompt, not a panic.
-            return Err(PlatformWalletError::AddressOperation(
-                "Only P2PKH addresses are supported".to_string(),
-            ));
-        };
-        let p2pkh = PlatformP2PKHAddress::new(*hash);
-
         // `None` == the remainder/change bucket. It must be ours in
         // BOTH modes: the asset lock is consumed in full, so this
         // output receives everything left over after the explicit
         // outputs and the fee.
         let is_remainder = amount.is_none();
         let must_be_owned = is_remainder || ownership == RecipientOwnership::AllOwned;
-        if must_be_owned && !is_owned(&p2pkh) {
+        if must_be_owned && !is_owned(addr) {
             return Err(PlatformWalletError::AddressNotFound(if is_remainder {
                 format!(
                     "Remainder (change) address {} does not belong to platform account index {}; \
                      the remainder output absorbs the asset lock's leftover value and must be \
                      owned by the sender",
-                    p2pkh, platform_account_index
+                    addr, platform_account_index
                 )
             } else {
                 format!(
                     "Address {} does not belong to platform account index {}",
-                    p2pkh, platform_account_index
+                    addr, platform_account_index
                 )
             }));
         }
@@ -913,9 +928,11 @@ mod tests {
     use super::*;
     use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
     use crate::test_support::{
-        cold_mock_sdk_on_network_at, fund_test_platform_wallet, platform_address_wallet_in,
-        test_platform_wallet_manager,
+        cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
+        platform_address_wallet_in, test_platform_wallet_manager,
+        test_platform_wallet_manager_with, P2pqkhStoringTestPersister,
     };
+    use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
     use crate::PaymentDelivery;
     use dash_sdk::query_types::AddressInfo;
     use dash_sdk::SdkBuilder;
@@ -1009,11 +1026,15 @@ mod tests {
     /// Ownership oracle standing in for
     /// `ManagedPlatformAccount::contains_platform_address`: the byte
     /// tags in `owned` are the addresses the sender's account holds.
-    fn owned(tags: &[u8]) -> impl Fn(&PlatformP2PKHAddress) -> bool + '_ {
-        move |addr: &PlatformP2PKHAddress| {
+    fn owned(tags: &[u8]) -> impl Fn(&PlatformAddress) -> bool + '_ {
+        move |addr: &PlatformAddress| {
             tags.iter()
-                .any(|t| PlatformP2PKHAddress::new([*t; 20]) == *addr)
+                .any(|t| p2pkh(*t) == *addr || p2pqkh(*t) == *addr)
         }
+    }
+
+    fn p2pqkh(b: u8) -> PlatformAddress {
+        PlatformAddress::P2pqkh([b; 32])
     }
 
     fn check(
@@ -1136,10 +1157,78 @@ mod tests {
             let err = check(&addresses, ownership, &[0xAA])
                 .expect_err("P2SH recipients must be rejected in every mode");
             assert!(
-                format!("{err}").contains("Only P2PKH addresses are supported"),
+                format!("{err}").contains("Only P2PKH and P2PQKH addresses are supported"),
                 "{ownership:?}: unexpected error: {err}"
             );
         }
+    }
+
+    /// The key-set type is refused like the script type, whoever owns what.
+    #[test]
+    fn rejects_p2pqsh_recipient_in_both_modes() {
+        let mut addresses = BTreeMap::new();
+        addresses.insert(PlatformAddress::P2pqsh([0xBB; 32]), Some(500));
+        addresses.insert(p2pqkh(0xAA), None);
+        for ownership in [
+            RecipientOwnership::AllOwned,
+            RecipientOwnership::ExternalExplicitOutputs,
+        ] {
+            let err = check(&addresses, ownership, &[0xAA, 0xBB])
+                .expect_err("P2PQSH recipients must be rejected in every mode");
+            assert!(
+                format!("{err}").contains("Only P2PKH and P2PQKH addresses are supported"),
+                "{ownership:?}: unexpected error: {err}"
+            );
+        }
+    }
+
+    /// A P2PQKH recipient follows the ownership rules a P2PKH one does: the remainder is
+    /// the sender's in both modes, and an explicit output is too unless the mode lets it
+    /// be anyone's.
+    #[test]
+    fn holds_a_p2pqkh_recipient_to_the_ownership_rules() {
+        let mut own = BTreeMap::new();
+        own.insert(p2pqkh(0xAA), None);
+        for ownership in [
+            RecipientOwnership::AllOwned,
+            RecipientOwnership::ExternalExplicitOutputs,
+        ] {
+            check(&own, ownership, &[0xAA]).expect("the sender's own P2PQKH remainder");
+            let err = check(&own, ownership, &[]).expect_err("a remainder that is not ours");
+            assert!(
+                format!("{err}").contains("Remainder (change) address P2PQKH("),
+                "{ownership:?}: unexpected error: {err}"
+            );
+        }
+
+        // An explicit P2PQKH output of someone else, with our remainder of either kind.
+        for remainder in [p2pqkh(0xAA), p2pkh(0xAA)] {
+            let mut addresses = BTreeMap::new();
+            addresses.insert(p2pqkh(0xBB), Some(500));
+            addresses.insert(remainder, None);
+            check(
+                &addresses,
+                RecipientOwnership::ExternalExplicitOutputs,
+                &[0xAA],
+            )
+            .expect("an external explicit P2PQKH recipient");
+            let err = check(&addresses, RecipientOwnership::AllOwned, &[0xAA])
+                .expect_err("legacy mode must reject a third-party recipient");
+            assert!(
+                format!("{err}").contains("does not belong to platform account index"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn funds_single_key_address_types_only() {
+        let funded: Vec<_> = PlatformAddress::one_of_each_type()
+            .into_iter()
+            .filter(funds_address_type)
+            .map(|address| address.type_name())
+            .collect();
+        assert_eq!(funded, ["P2PKH", "P2PQKH"]);
     }
 
     #[test]
@@ -1618,19 +1707,44 @@ mod tests {
     async fn fund_own_p2pkh_address_on(
         sdk: dash_sdk::Sdk,
     ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
-        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        fund_own_address_on(sdk, false).await
+    }
+
+    /// As [`fund_own_p2pkh_address_on`], for the wallet's own first `P2pqkh` address, one of
+    /// those derived when the wallet was registered.
+    async fn fund_own_p2pqkh_address_on(
+        sdk: dash_sdk::Sdk,
+    ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
+        fund_own_address_on(sdk, true).await
+    }
+
+    async fn fund_own_address_on(
+        sdk: dash_sdk::Sdk,
+        post_quantum: bool,
+    ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
+        // A wallet holds `P2pqkh` addresses only on a backend that stores them.
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
         let signer =
             fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
-        let address = wallet
-            .platform()
-            .next_unused_receive_address(PlatformPaymentAccountKey {
-                account: ChildIndex::ZERO,
-                key_class: ChildIndex::ZERO,
-            })
-            .await
-            .expect("owned platform payment address");
-        assert!(matches!(address, PlatformAddress::P2pkh(_)), "{address}");
+        let address = if post_quantum {
+            wallet
+                .platform()
+                .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+                .expect("an address derived at registration")
+        } else {
+            wallet
+                .platform()
+                .next_unused_receive_address(PlatformPaymentAccountKey {
+                    account: ChildIndex::ZERO,
+                    key_class: ChildIndex::ZERO,
+                })
+                .await
+                .expect("owned platform payment address")
+        };
+        assert_eq!(address.is_p2pqkh(), post_quantum, "{address}");
+        assert_eq!(address.is_p2pkh(), !post_quantum, "{address}");
         // The floor of the newest version the SDK may build at, which covers the older ones.
         let amount_duffs = minimum_address_funding_asset_lock_duffs(1, PlatformVersion::latest())
             .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()));
@@ -1639,6 +1753,10 @@ mod tests {
             Arc::clone(wallet.wallet_manager()),
             wallet_id,
         );
+        // The handle on `sdk` is a new one: it is handed the addresses the registered
+        // wallet holds.
+        let held = wallet.platform().p2pqkh_book().clone();
+        platform.hold_p2pqkh_addresses(&held);
         let mut addresses = BTreeMap::new();
         addresses.insert(address, None);
         let seen = Mutex::new(Vec::new());
@@ -1709,6 +1827,159 @@ mod tests {
         let (error, _address, seen, tracked) =
             fund_own_p2pkh_address_on(cold_mock_sdk_on_network_at(15)).await;
 
+        assert_eq!(seen.len(), 1, "one lock is built: {error:?}");
+        assert!(!tracked, "a lock that was never sent is untracked again");
+        assert!(
+            !matches!(
+                error.dispatched_source(),
+                PlatformWalletError::Sdk(source) if source.consensus_error().is_some()
+            ),
+            "the request is not refused by a consensus rule: {error:?}"
+        );
+    }
+
+    /// From protocol version 16 the wallet's own P2PQKH address is a recipient Platform
+    /// credits: on an SDK pinned at the latest version, facing a network a verified answer
+    /// shows at 16, the request passes the recipient rule and the version rule, the lock is
+    /// built, and the call fails only when the never-started SPV client refuses to send it.
+    #[tokio::test]
+    async fn should_build_the_asset_lock_for_an_own_p2pqkh_recipient_at_the_latest_version() {
+        let (error, _address, seen, tracked) =
+            fund_own_p2pqkh_address_on(pinned_mock_sdk_on_network_at(16)).await;
+
+        assert_built_and_not_refused_by_a_rule(&error, &seen, tracked);
+    }
+
+    /// The same pinned SDK admits a P2PQKH recipient by its own version. A verified answer
+    /// showing the network still at 15 refuses it before any lock is built: a node there
+    /// cannot decode the transition.
+    #[tokio::test]
+    async fn should_refuse_a_p2pqkh_recipient_from_a_pinned_sdk_on_a_network_proven_at_protocol_version_15(
+    ) {
+        let (error, _address, seen, tracked) =
+            fund_own_p2pqkh_address_on(pinned_mock_sdk_on_network_at(15)).await;
+
+        assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+        assert!(!tracked, "no lock may be tracked");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
+    /// A cold SDK, still at its starting protocol version (14), does not have the P2PQKH type
+    /// yet. A verified answer showing the network at protocol version 16 admits it all the
+    /// same, and the lock is built.
+    #[tokio::test]
+    async fn should_build_the_asset_lock_for_an_own_p2pqkh_recipient_on_a_network_proven_at_protocol_version_16(
+    ) {
+        let (error, _address, seen, tracked) =
+            fund_own_p2pqkh_address_on(cold_mock_sdk_on_network_at(16)).await;
+
+        assert_built_and_not_refused_by_a_rule(&error, &seen, tracked);
+    }
+
+    /// On a network a verified answer shows at protocol version 15, a P2PQKH address is of a
+    /// type the network does not have: a node could not decode the transition. The request is
+    /// refused before any lock is built, with the error Platform gives for a transition that
+    /// is not active yet, and nothing was sent.
+    #[tokio::test]
+    async fn should_refuse_a_p2pqkh_recipient_before_building_an_asset_lock_on_a_network_proven_at_protocol_version_15(
+    ) {
+        let (error, _address, seen, tracked) =
+            fund_own_p2pqkh_address_on(cold_mock_sdk_on_network_at(15)).await;
+
+        assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+        assert!(!tracked, "no lock may be tracked");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+            panic!("expected the SDK's consensus refusal, got {error:?}");
+        };
+        assert!(
+            matches!(
+                source.consensus_error(),
+                Some(ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                ))
+            ),
+            "{error:?}"
+        );
+    }
+
+    /// A host whose persistence does not store `P2pqkh` addresses would take the funding's
+    /// changeset and keep nothing of the credited address, then reopen with a consumed lock and
+    /// no record of what it paid. A wallet on such a backend holds no `P2pqkh` address, so an
+    /// address of that type cannot be its remainder: the request is refused before any lock is
+    /// built, also on a network that would credit it.
+    #[tokio::test]
+    async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_addresses() {
+        // The address the same seed derives, taken from a wallet on a backend that stores it.
+        let derived = {
+            let (manager, wallet_id) =
+                test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
+            manager
+                .get_wallet(&wallet_id)
+                .await
+                .expect("wallet handle")
+                .platform()
+                .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+                .expect("an address derived at registration")
+        };
+
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+        assert!(wallet.platform().p2pqkh_addresses().is_empty());
+        let signer =
+            fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
+        let platform = platform_address_wallet_in(
+            Arc::new(pinned_mock_sdk_on_network_at(16)),
+            Arc::clone(wallet.wallet_manager()),
+            wallet_id,
+        );
+        let seen = Mutex::new(Vec::new());
+        let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+        let error = platform
+            .fund_from_asset_lock(
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs: minimum_address_funding_asset_lock_duffs(
+                        1,
+                        PlatformVersion::latest(),
+                    ),
+                    account_index: 0,
+                },
+                0,
+                BTreeMap::from([(derived, None)]),
+                vec![],
+                &NullAddressSigner,
+                &signer,
+                None,
+                Some(&observer),
+            )
+            .await
+            .expect_err("the wallet does not hold the address");
+
+        assert!(
+            matches!(&error, PlatformWalletError::AddressNotFound(message)
+                if message.contains("Remainder (change) address P2PQKH(")),
+            "{error:?}"
+        );
+        assert!(
+            seen.into_inner().unwrap().is_empty(),
+            "no lock may be built"
+        );
+        let wm = wallet.wallet_manager().read().await;
+        assert!(wm
+            .get_wallet_info(&wallet_id)
+            .expect("wallet registered")
+            .tracked_asset_locks
+            .is_empty());
+    }
+
+    /// One lock was built, was never sent and is untracked again, and no consensus rule
+    /// refused the request.
+    fn assert_built_and_not_refused_by_a_rule(
+        error: &PlatformWalletError,
+        seen: &[OutPoint],
+        tracked: bool,
+    ) {
         assert_eq!(seen.len(), 1, "one lock is built: {error:?}");
         assert!(!tracked, "a lock that was never sent is untracked again");
         assert!(
