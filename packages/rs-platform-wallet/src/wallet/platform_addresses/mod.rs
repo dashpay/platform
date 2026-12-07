@@ -11,6 +11,8 @@ use crate::PlatformWalletError;
 
 mod balance_history;
 mod fund_from_asset_lock;
+#[cfg(test)]
+mod lock_order_tests;
 pub mod p2pqkh;
 pub(crate) mod provider;
 mod sync;

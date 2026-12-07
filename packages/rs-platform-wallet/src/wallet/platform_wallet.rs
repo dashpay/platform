@@ -3103,10 +3103,13 @@ impl PlatformWallet {
     /// What a deposit `identity_id` signs into a token's shielded pool needs
     /// of this wallet: the viewing keys of `shielded_account`, which address
     /// the note, and the key the identity signs its token transitions with
-    /// through `signer` for `action` on the token at `token_contract_position`
-    /// of `data_contract_id`.
+    /// through `signer` for `action`.
+    ///
+    /// The key is chosen for the token being deposited, the one at
+    /// `token_contract_position` of `data_contract_id`: which keys may sign
+    /// depends on the token (a key bound to another contract may not).
     #[cfg(feature = "shielded")]
-    async fn token_pool_deposit_keys<S>(
+    pub(crate) async fn token_pool_deposit_keys<S>(
         &self,
         shielded_account: u32,
         identity_id: &Identifier,

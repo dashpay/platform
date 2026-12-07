@@ -454,13 +454,20 @@ impl PlatformAddressWallet {
             out
         };
 
+        // The wallet-manager write lock is taken BEFORE the seed is
+        // written, and held until the managed accounts are. A caller that
+        // drops this call while it waits for the lock has written nothing;
+        // were the seed written first, it could hold a balance the
+        // accounts never got, which a later pass that only confirms it
+        // would not repair.
+        let mut wm = self.wallet_manager.write().await;
         let outcome = provider.commit_reconciliation(
             &self.wallet_id,
             address_infos,
             &pool_indexes,
             as_of_height,
         );
-        // Both kinds of addresses are written under one hold of the
+        // Both kinds of addresses are written under this one hold of the
         // wallet-manager write lock: the wallet's `P2pqkh` addresses among
         // the proof's, into their book, and the `P2pkh` entries, into the
         // managed accounts. A transfer from one kind to the other is one
@@ -485,7 +492,6 @@ impl PlatformAddressWallet {
             })
             .collect();
         let p2pqkh = {
-            let mut wm = self.wallet_manager.write().await;
             let p2pqkh = self.p2pqkh_book_mut().apply_address_infos(
                 self.wallet_id,
                 address_infos,
@@ -509,6 +515,7 @@ impl PlatformAddressWallet {
             }
             p2pqkh
         };
+        drop(wm);
 
         if outcome.resolved == 0 && p2pqkh.resolved == 0 {
             tracing::warn!(

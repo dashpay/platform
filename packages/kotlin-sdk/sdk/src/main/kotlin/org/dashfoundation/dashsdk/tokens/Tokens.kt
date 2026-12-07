@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.tokens
 
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 
 import kotlinx.coroutines.Dispatchers
@@ -325,8 +326,14 @@ class Tokens internal constructor(private val walletHandle: Long,
                 g.kind, g.position, g.actionId, g.actionIsProposer,
                 signingKeyId, signerHandle,
             )
-        } ?: throw IllegalStateException("token config update returned no outcome")
-        TokenConfigUpdateOutcome.fromJson(outcome)
+        }
+        // The update already went through: an outcome Kotlin cannot read
+        // carries Rust's handback class.
+        readingPaidOutput("token config update outcome") {
+            TokenConfigUpdateOutcome.fromJson(
+                outcome ?: throw IllegalStateException("token config update returned no outcome"),
+            )
+        }
     }
 
     /**
