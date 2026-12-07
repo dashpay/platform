@@ -33,9 +33,7 @@
   before 14) or the schemas cannot be built under is refused, the contract
   left unchanged. An edit is made at the contract's own protocol version, so
   to use a later version's config features (moderation, `sizedIntegerTypes`),
-  read or build the contract at that version first.
-  `DataContract.setDocumentSchemas` without `defs` keeps the contract's
-  `$defs` and compiles the schemas against them. A contract read by a
+  read or build the contract at that version first. A contract read by a
   `DashPlatformProtocol` at an earlier version than it was built at is written
   as that earlier version writes it, still without what that version cannot
   hold.

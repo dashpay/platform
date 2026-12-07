@@ -214,7 +214,7 @@ impl DataContractWasm {
         let platform_version = PlatformVersion::first();
 
         self.inner
-            .replace_document_schemas(
+            .set_document_schemas(
                 document_schemas_map,
                 defs,
                 !skip_validation,
