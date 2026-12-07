@@ -11,8 +11,8 @@ use grovedb_merk::proofs::tree::{Child, Tree};
 use rs_dapi_client::RequestSettings;
 
 use super::{
-    get_privacy_adjusted_leaves, run_full_tree_scan, BranchQueryParams, BranchQueryPlan,
-    KeyLeafTracker, TrunkBranchSyncOps, TrunkQueryResponse,
+    get_privacy_adjusted_leaves, plan_branch_queries, run_full_tree_scan, BranchQueryParams,
+    BranchQueryPlan, KeyLeafTracker, TrunkBranchSyncOps, TrunkQueryResponse,
 };
 use crate::{Error, Sdk, SdkBuilder};
 
@@ -280,8 +280,7 @@ fn should_name_every_leaf_an_ancestor_is_asked_for_in_place_of() {
     let trunk = trunk(5);
     let tracker = tracker_of(&trunk);
 
-    let queries =
-        get_privacy_adjusted_leaves(&tracker, &trunk, MIN_PRIVACY_COUNT, 1, 8, &BTreeSet::new());
+    let queries = plan_branch_queries(&tracker, &trunk, MIN_PRIVACY_COUNT, 1, 8, &BTreeSet::new());
 
     let ancestor = trunk
         .get_ancestor(&[10], MIN_PRIVACY_COUNT)
@@ -310,6 +309,15 @@ fn should_name_every_leaf_an_ancestor_is_asked_for_in_place_of() {
         },
         "the query carries the ancestor's hash and count, not a leaf's"
     );
+
+    // The older form of the plan: the same subtrees to ask for, without the leaves.
+    assert_eq!(
+        get_privacy_adjusted_leaves(&tracker, &trunk, MIN_PRIVACY_COUNT, 1, 8),
+        queries
+            .iter()
+            .map(|query| (query.key.clone(), query.info, query.depth))
+            .collect::<Vec<_>>()
+    );
 }
 
 /// A leaf an ancestor's branch was tried for without moving its targets is asked for by its
@@ -319,7 +327,7 @@ fn should_ask_directly_for_a_leaf_it_is_told_to() {
     let trunk = trunk(5);
     let tracker = tracker_of(&trunk);
 
-    let queries = get_privacy_adjusted_leaves(
+    let queries = plan_branch_queries(
         &tracker,
         &trunk,
         MIN_PRIVACY_COUNT,

@@ -255,7 +255,7 @@ pub async fn run_full_tree_scan<Ops: TrunkBranchSyncOps>(
         iterations += 1;
         Ops::on_iteration(context, iterations);
 
-        let queries = get_privacy_adjusted_leaves(
+        let queries = plan_branch_queries(
             &tracker,
             &trunk_result,
             min_privacy_count,
@@ -296,7 +296,7 @@ pub async fn run_full_tree_scan<Ops: TrunkBranchSyncOps>(
                 Ops::process_branch_result(&branch_result, leaf_key, context, &mut tracker).await?;
                 // An ancestor's branch can end before it reaches below the
                 // leaf, and then leaves the leaf's targets where they were.
-                if *leaf_key != query.key && !tracker.keys_for_leaf(leaf_key).is_empty() {
+                if *leaf_key != query.key && tracker.has_keys_for_leaf(leaf_key) {
                     ask_directly.insert(leaf_key.clone());
                 }
             }
@@ -355,6 +355,38 @@ pub struct BranchQueryPlan {
 ///
 /// For leaves with element count below `min_privacy_count`, find an ancestor
 /// in the trunk result that has sufficient count, so the server cannot
+/// distinguish which specific key is being queried.
+///
+/// Returns `(leaf_key, leaf_info, clamped_depth)` tuples: the subtree to ask
+/// for, which is the leaf's own or an ancestor's. It does not say which
+/// leaves an ancestor query stands for, which a caller needs to apply the
+/// answer to them; [`plan_branch_queries`] does.
+pub fn get_privacy_adjusted_leaves(
+    tracker: &KeyLeafTracker,
+    trunk_result: &GroveTrunkQueryResult,
+    min_privacy_count: u64,
+    min_query_depth: u8,
+    max_query_depth: u8,
+) -> Vec<(LeafBoundaryKey, LeafInfo, u8)> {
+    plan_branch_queries(
+        tracker,
+        trunk_result,
+        min_privacy_count,
+        min_query_depth,
+        max_query_depth,
+        &BTreeSet::new(),
+    )
+    .into_iter()
+    .map(|query| (query.key, query.info, query.depth))
+    .collect()
+}
+
+/// Plans the branch queries of one scan iteration: one for each leaf that
+/// still has unresolved target keys, with the privacy adjustment of
+/// [`get_privacy_adjusted_leaves`].
+///
+/// For leaves with element count below `min_privacy_count`, find an ancestor
+/// in the trunk result that has sufficient count, so the server cannot
 /// distinguish which specific key is being queried. Several leaves under one
 /// ancestor make one query, which names each of them
 /// ([`BranchQueryPlan::leaves`]).
@@ -362,7 +394,7 @@ pub struct BranchQueryPlan {
 /// A leaf in `ask_directly` is asked for by its own key whatever its count:
 /// an ancestor's branch was tried for it and left its targets where they
 /// were.
-pub fn get_privacy_adjusted_leaves(
+pub fn plan_branch_queries(
     tracker: &KeyLeafTracker,
     trunk_result: &GroveTrunkQueryResult,
     min_privacy_count: u64,
