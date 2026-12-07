@@ -51,7 +51,7 @@ pub(crate) fn compute_address_balance_diff(
             // Skip when unchanged, or when the scanned pin is OLDER than
             // the committed pin — a stale-but-valid proof from a lagging
             // node must not clobber a row a fresher reconcile committed
-            // (mirrors `commit_entries`'s height-freshness rule,
+            // (mirrors `commit_reconciliation`'s height-freshness rule,
             // and `sync_finished`'s scratch merge applies the same guard
             // so memory and disk stay in agreement).
             if existing == &funds || existing.as_of_height > funds.as_of_height {
@@ -180,7 +180,6 @@ impl PlatformAddressWallet {
         }
 
         provider.update_sync_state(&result);
-        provider.settle_absences(&before, &result);
 
         // Persist BEFORE releasing the provider lock. The reconciliation
         // seam (`reconcile_address_infos`) serializes on this lock and
