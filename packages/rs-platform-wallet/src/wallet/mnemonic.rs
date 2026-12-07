@@ -9,7 +9,7 @@ use std::fmt::Display;
 use dashcore::{Address, Network};
 use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::StandardAccountType;
-use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
 use key_wallet::{Account, AccountType, Mnemonic, Wallet};
@@ -39,12 +39,10 @@ pub fn first_receive_address_for_mnemonic(
     network: Network,
 ) -> Result<Address, PlatformWalletError> {
     let account_type = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
-    let path = account_type
-        .derivation_path(network)
-        .map_err(key_derivation)?;
+    let path = account_type.derivation_path(network);
     let mut master = master_key_for_mnemonic(mnemonic, network)?;
     let account_xpriv = master.derive_priv(&path);
     master.private_key.zeroize();

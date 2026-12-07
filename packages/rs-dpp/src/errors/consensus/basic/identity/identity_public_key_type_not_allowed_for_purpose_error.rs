@@ -8,8 +8,10 @@ use platform_serialization_derive::{
 };
 use thiserror::Error;
 
-/// A key registered for a purpose its key type cannot serve: an ML_DSA_65 key signs, so it is
-/// refused for ENCRYPTION and DECRYPTION.
+/// A key registered for a purpose its key type cannot serve: an ML_DSA_65 or an
+/// SLH_DSA_SHA2_128S key signs, so it is refused for ENCRYPTION and DECRYPTION, and an
+/// ML_KEM_768 or ML_KEM_1024 key is a key to encrypt to, so it is refused for every purpose but
+/// those two.
 #[derive(
     Error,
     Debug,

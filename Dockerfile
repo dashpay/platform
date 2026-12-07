@@ -432,6 +432,7 @@ COPY --parents \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -565,6 +566,7 @@ COPY --parents \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -714,6 +716,7 @@ COPY --parents \
     packages/rs-sdk \
     packages/rs-sdk-trusted-context-provider \
     # Common
+    packages/simple-signer \
     packages/wasm-dpp \
     packages/wasm-dpp2 \
     packages/wasm-sdk \
@@ -1008,6 +1011,7 @@ COPY --parents \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \

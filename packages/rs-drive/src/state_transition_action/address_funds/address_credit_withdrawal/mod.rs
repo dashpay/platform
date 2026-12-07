@@ -5,7 +5,7 @@ pub mod v0;
 
 use crate::state_transition_action::address_funds::address_credit_withdrawal::v0::AddressCreditWithdrawalTransitionActionV0;
 use derive_more::From;
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
 use dpp::document::Document;
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
@@ -19,6 +19,14 @@ pub enum AddressCreditWithdrawalTransitionAction {
 }
 
 impl AddressCreditWithdrawalTransitionAction {
+    /// The public keys to store for input addresses, by address
+    pub fn input_public_keys_to_store(&self) -> &BTreeMap<PlatformAddress, AddressPublicKey> {
+        match self {
+            AddressCreditWithdrawalTransitionAction::V0(transition) => {
+                &transition.input_public_keys_to_store
+            }
+        }
+    }
     /// Get inputs with remaining balance
     pub fn inputs_with_remaining_balance(
         &self,
@@ -117,6 +125,7 @@ mod tests {
 
         let v0 = AddressCreditWithdrawalTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             output: Some((addr_b, 2000)),
             fee_strategy,
             user_fee_increase: 4,
@@ -160,6 +169,7 @@ mod tests {
     fn test_output_none() {
         let v0 = AddressCreditWithdrawalTransitionActionV0 {
             inputs_with_remaining_balance: BTreeMap::new(),
+            input_public_keys_to_store: BTreeMap::new(),
             output: None,
             fee_strategy: vec![],
             user_fee_increase: 0,

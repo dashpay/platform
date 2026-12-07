@@ -53,11 +53,13 @@ python3 ./scripts/analyze-size-matrix.py
 - `module-size-analysis/analysis_report.json` - Full analysis data
 - `module-size-analysis/*.png` - Visualization plots (if dependencies installed)
 
-### 5. `build-modules.sh`
-Builds ES module wrappers for the package.
+### 5. `bundle.cjs`
+Writes the package's `dist/` from the wasm-bindgen output in `pkg/`: the bindings with the wasm
+inlined, and an `async` wrapper for each binding under its entry point. `yarn build` runs it
+after `./build.sh`; it is not a size analysis.
 
 ```bash
-./scripts/build-modules.sh
+node ./scripts/bundle.cjs
 ```
 
 ### 6. `build-separate-modules.sh`

@@ -51,12 +51,12 @@ describe('stopNodeTaskFactory', () => {
    * Run the stop task as a command would, collecting what the DKG wait
    * prints. `ctx` holds the flags of the running command.
    */
-  function run(ctx) {
+  function run(ctx, options) {
     const state = { outputs: [] };
 
     new Listr([{
       task: () => {
-        const listr = stopNodeTask(config);
+        const listr = stopNodeTask(config, options);
         listr.tasks
           .find(({ title }) => title === 'Wait for DKG window to pass')
           .subscribe(({ type, data }) => {
@@ -90,6 +90,26 @@ describe('stopNodeTaskFactory', () => {
 
     expect(stopped).to.be.true();
     expect(dockerCompose.stop).to.have.been.calledOnce();
+  });
+
+  it('should run the final refusal check after the DKG wait and before stopping', async function it() {
+    core.dkgStatus = {
+      session: [{ llmqType: 'llmq_100_67', quorumIndex: 0, status: { quorumHeight: 1008 } }],
+    };
+    const beforeStop = this.sinon.stub().throws(new Error('Configuration changed'));
+    const state = run({ isForce: undefined, isSafe: true }, { beforeStop });
+
+    await clock.tickAsync(CHECK_INTERVAL_MS * 2);
+    expect(state.outputs[0]).to.include('waiting for');
+    expect(beforeStop).not.to.have.been.called();
+    expect(dockerCompose.stop).not.to.have.been.called();
+
+    core.height = 1018;
+    await clock.tickAsync(CHECK_INTERVAL_MS);
+
+    expect(beforeStop).to.have.been.calledOnce();
+    expect(state.error?.message).to.equal('Configuration changed');
+    expect(dockerCompose.stop).not.to.have.been.called();
   });
 
   it('should refuse to stop a masternode during its DKG session and say until when', async () => {

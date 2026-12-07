@@ -1580,7 +1580,7 @@ mod plan_withdrawal_seam_tests {
 
     use dpp::address_funds::PlatformAddress;
     use dpp::version::PlatformVersion;
-    use key_wallet::bip32::{ChildNumber, DerivationPath};
+    use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
     use key_wallet::managed_account::address_pool::{
         AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType,
     };
@@ -1608,11 +1608,11 @@ mod plan_withdrawal_seam_tests {
     fn pool_entry(byte: u8, index: u32) -> PoolAddressInfo {
         let address = address_for(byte);
         let base_path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).expect("purpose"),
-            ChildNumber::from_hardened_idx(1).expect("coin type"),
-            ChildNumber::from_hardened_idx(17).expect("feature"),
-            ChildNumber::from_hardened_idx(0).expect("subfeature"),
-            ChildNumber::from_hardened_idx(0).expect("account"),
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Hardened(ChildIndex::ZERO),
         ]);
         PoolAddressInfo::new_from_script_pubkey_p2pkh(
             address.script_pubkey(),
@@ -1690,11 +1690,11 @@ mod plan_withdrawal_seam_tests {
         {
             let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
             let base_path = DerivationPath::from(vec![
-                ChildNumber::from_hardened_idx(9).expect("purpose"),
-                ChildNumber::from_hardened_idx(1).expect("coin type"),
-                ChildNumber::from_hardened_idx(17).expect("feature"),
-                ChildNumber::from_hardened_idx(0).expect("subfeature"),
-                ChildNumber::from_hardened_idx(0).expect("account"),
+                ChildNumber::Hardened(ChildIndex::new_const(9)),
+                ChildNumber::Hardened(ChildIndex::new_const(1)),
+                ChildNumber::Hardened(ChildIndex::new_const(17)),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+                ChildNumber::Hardened(ChildIndex::ZERO),
             ]);
             let mut pool = AddressPool::new_without_generation(
                 base_path,
@@ -1707,7 +1707,12 @@ mod plan_withdrawal_seam_tests {
             pool.insert(pool_entry(origin_byte, 1))
                 .expect("store origin row");
 
-            let mut platform_account = ManagedPlatformAccount::new(ACCOUNT, 0, pool, false);
+            let mut platform_account = ManagedPlatformAccount::new(
+                ChildIndex::new_const(ACCOUNT),
+                ChildIndex::ZERO,
+                pool,
+                false,
+            );
             // Seed the cache to DISAGREE with the chain: recipient doubled.
             platform_account.set_address_credit_balance(
                 PlatformP2PKHAddress::new([recipient_byte; 20]),
@@ -1731,7 +1736,7 @@ mod plan_withdrawal_seam_tests {
                 .get_wallet_info(&wallet_id)
                 .expect("wallet info")
                 .core_wallet
-                .platform_payment_managed_account_at_index(ACCOUNT)
+                .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
                 .expect("platform account");
             assert_eq!(
                 account.address_credit_balance(&PlatformP2PKHAddress::new([recipient_byte; 20])),
@@ -1837,11 +1842,11 @@ mod plan_withdrawal_seam_tests {
         {
             let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
             let base_path = DerivationPath::from(vec![
-                ChildNumber::from_hardened_idx(9).expect("purpose"),
-                ChildNumber::from_hardened_idx(1).expect("coin type"),
-                ChildNumber::from_hardened_idx(17).expect("feature"),
-                ChildNumber::from_hardened_idx(0).expect("subfeature"),
-                ChildNumber::from_hardened_idx(0).expect("account"),
+                ChildNumber::Hardened(ChildIndex::new_const(9)),
+                ChildNumber::Hardened(ChildIndex::new_const(1)),
+                ChildNumber::Hardened(ChildIndex::new_const(17)),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+                ChildNumber::Hardened(ChildIndex::ZERO),
             ]);
             // Empty pool: no `pool.addresses.insert(..)` — the derived pool
             // has not been repopulated by a sync yet.
@@ -1851,7 +1856,12 @@ mod plan_withdrawal_seam_tests {
                 20,
                 Network::Testnet,
             );
-            let mut platform_account = ManagedPlatformAccount::new(ACCOUNT, 0, pool, false);
+            let mut platform_account = ManagedPlatformAccount::new(
+                ChildIndex::new_const(ACCOUNT),
+                ChildIndex::ZERO,
+                pool,
+                false,
+            );
             // Hydrate ONLY the balance map (key_source None ⇒ pool untouched),
             // mirroring `initialize_from_persisted`.
             platform_account.set_address_credit_balance(
@@ -1870,7 +1880,7 @@ mod plan_withdrawal_seam_tests {
                 .get_wallet_info(&wallet_id)
                 .expect("wallet info")
                 .core_wallet
-                .platform_payment_managed_account_at_index(ACCOUNT)
+                .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
                 .expect("platform account");
             assert!(
                 account.addresses.addresses().is_empty(),

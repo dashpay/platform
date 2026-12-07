@@ -92,7 +92,7 @@ class AssetLockIdentityRecipientPersistenceTest {
     @Test
     fun shouldAttestTheIdentityRecipientCapability() {
         val bits = handler.persistenceCapabilitiesBits()
-        assertEquals(0x20000L, NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS)
+        assertEquals(0x40000L, NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS)
         assertEquals(
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS,
             bits and NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS,

@@ -45,6 +45,53 @@ class IdentityKeysTest {
     }
 
     @Test
+    fun `should name the post-quantum key types by their rs-dpp numbers`() {
+        assertEquals("ML_DSA_65", IdentityKeys.keyTypeName("5"))
+        assertEquals("ML_KEM_768", IdentityKeys.keyTypeName("6"))
+        assertEquals("ML_KEM_1024", IdentityKeys.keyTypeName("7"))
+        assertEquals("SLH_DSA_SHA2_128S", IdentityKeys.keyTypeName("8"))
+        assertEquals("ML-DSA-65", IdentityKeys.keyTypeLabel("5"))
+        assertEquals("ML-KEM-768", IdentityKeys.keyTypeLabel("6"))
+        assertEquals("ML-KEM-1024", IdentityKeys.keyTypeLabel("ml_kem_1024"))
+        assertEquals(6, KeyType.ML_KEM_768.ffiValue)
+        assertEquals(7, KeyType.ML_KEM_1024.ffiValue)
+        assertEquals("SLH-DSA-SHA2-128s", IdentityKeys.keyTypeLabel("8"))
+        assertEquals("SLH-DSA-SHA2-128s", IdentityKeys.keyTypeLabel("slh_dsa_sha2_128s"))
+        assertEquals(8, KeyType.SLH_DSA_SHA2_128S.ffiValue)
+        assertEquals("ML_DSA_65_HASH256", IdentityKeys.keyTypeName("9"))
+        assertEquals("ML-DSA-65 Hash256", IdentityKeys.keyTypeLabel("9"))
+        assertEquals("ML-DSA-65 Hash256", IdentityKeys.keyTypeLabel("ml_dsa_65_hash256"))
+        assertEquals(9, KeyType.ML_DSA_65_HASH256.ffiValue)
+    }
+
+    @Test
+    fun `should name the ECDSA P-384 key type by its rs-dpp number`() {
+        assertEquals("ECDSA_P384", IdentityKeys.keyTypeName("10"))
+        assertEquals("ECDSA P-384", IdentityKeys.keyTypeLabel("10"))
+        assertEquals("ECDSA P-384", IdentityKeys.keyTypeLabel("ecdsa_p384"))
+        assertEquals(10, KeyType.ECDSA_P384.ffiValue)
+    }
+
+    @Test
+    fun `should name the ML-DSA-65 ECDSA P-384 key type by its rs-dpp number`() {
+        assertEquals("ML_DSA_65_ECDSA_P384", IdentityKeys.keyTypeName("11"))
+        assertEquals("ML-DSA-65 ECDSA P-384", IdentityKeys.keyTypeLabel("11"))
+        assertEquals("ML-DSA-65 ECDSA P-384", IdentityKeys.keyTypeLabel("ml_dsa_65_ecdsa_p384"))
+        assertEquals(11, KeyType.ML_DSA_65_ECDSA_P384.ffiValue)
+    }
+
+    @Test
+    fun `should name the ML-DSA-44 key type by its rs-dpp number`() {
+        assertEquals("ML_DSA_44", IdentityKeys.keyTypeName("12"))
+        assertEquals("ML-DSA-44", IdentityKeys.keyTypeLabel("12"))
+        assertEquals("ML-DSA-44", IdentityKeys.keyTypeLabel("ml_dsa_44"))
+        assertEquals(12, KeyType.ML_DSA_44.ffiValue)
+        assertEquals(KeyType.ML_DSA_44, KeyType.entries.single { it.ffiValue == 12 })
+        // The next number names no key type yet.
+        assertEquals("Type 13", IdentityKeys.keyTypeLabel("13"))
+    }
+
+    @Test
     fun securityLevelRankOrdersMasterStrongest() {
         assertEquals(0, IdentityKeys.securityLevelRank("MASTER"))
         assertEquals(1, IdentityKeys.securityLevelRank("1"))

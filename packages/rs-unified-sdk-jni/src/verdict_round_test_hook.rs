@@ -28,6 +28,7 @@ use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JObject, JObjectAr
 use jni::sys::jint;
 use jni::JNIEnv;
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{
     OutputDetail, OutputRole, TransactionDirection, TransactionRecord,
 };
@@ -70,7 +71,7 @@ fn build_round(outputs: &[FixtureOutput], block_height: u32) -> Result<CoreChang
         }
     }
     let account = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     let context = TransactionContext::InBlock(BlockInfo::new(

@@ -748,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "5f97170ce6b962966014d7572fadf7b8fa5fcd4ff3249cd3812d4174e33369a4"
+        "1c7af88c2756c369027fa85f2f93f0f40c61eabd424144f26107d112e46deb26"
     );
     assert_eq!(
         pool.platform
@@ -2246,43 +2246,47 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // before. The validation hashes of the cases that fetch that token contract cover the
         // cost of the fetch, which reads one stored byte fewer: the empty list of compiled
         // document types is no longer stored. With that byte put back in the text they are the
-        // hashes pinned before.
+        // hashes pinned before. The system contracts of a chain born at protocol version 16
+        // are stored as typed definitions too, as a system contract is held from that version:
+        // that moved every root, and so every settled hash, and no validation hash. The tree of
+        // the stored public keys of addresses, created under `[AddressBalances]` from protocol
+        // version 16 (#6536), moved every root again, and again no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "70c6d3fc514c0ba3fe81134d272c44f4d941a72a4cebf6d7cdf09a74755e6695",
+                "658967a5d2038cd5a9d665dfab7c06a3a65d0ce329e4ed62670066cb2ff134aa",
             ),
             "valid-payment" => (
                 "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
-                "ad20a9598a72f4528662d81a815414fd0b0465da17dd04e34318f7dcb44e30bd",
+                "b655e6a4218acc551c807ce7ccd26aa7633d4b4262708741802cd4db41aedcd1",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "21b56c6408a730e41d6343be9be66b49b4d720807c11b6310386f09c3f425393",
+                "f242e9f0f5f37058f0a8b52a01720c659b783e21d32d7b98b20d980f5984542c",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "f22a4e6206d6e0016f29a1c6d48a0880a98165a0157b2a045bac1cdaa74a8ed7",
+                "389c4ec15f5014f613c2386c39cb33e991e766dc7b321d147563ad81a7a83e33",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "2f748e74c565163756f9229b89ad5d4c7abc798defa908ccf94a0798cea0d8ea",
+                "4b5679d12d119c1b62898f1bf9c2a03404dda9ec6a1036b2dffe4340a01fae13",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "b5689fd2a8dca6c2de1161b57bf7bef7b47b77717f0ee83f5b2db42f6fa47eb4",
+                "c565f52116c1b97f05d479c08bd616d87e024686c70c79c67a79300bb70e2f99",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "3920eea630f8de5c5da49d9d0335915daa6a6e2f93daca0312a9d685c3462e37",
+                "1a48a70d007ad8294fa6e5461fbff16f2ad13331764ad8cbd966db0c7fbd66f7",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "26c46b8205659bcdc1ae1380c88c43ca13204f373bd1c443b403906deb99dbd6",
+                "618ab39715b1c5665dc26e0dac3e6033858c48f5df1f9dbe8ede9d30e7a49a53",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "9fb2ab768ec9de3136b1a6ad479c7e520d8841cd14b0d80cdd11484d8074fcb8",
+                "0dd87adc67949ce2b4d35e9218b33c33a1f596df35c6536e28495a6087180052",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

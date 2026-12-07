@@ -13,6 +13,7 @@ use crate::common;
 use common::{ensure_wallet_meta, fresh_persister, fresh_recovery_persister, wid};
 use dashcore::Txid;
 use dpp::identity::accessors::IdentityGettersV0;
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, CoreChangeSet, IdentityEntry, PersistenceError,
     PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
@@ -126,7 +127,7 @@ fn confirmed_record() -> key_wallet::managed_account::transaction_record::Transa
             special_transaction_payload: None,
         },
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -161,7 +162,7 @@ fn seed_registered_wallet(
     )
     .expect("test wallet");
     let info = ManagedWalletInfo::from_wallet(&wallet, 1);
-    let address = info.accounts.standard_bip44_accounts[&0]
+    let address = info.accounts.standard_bip44_accounts[&ChildIndex::ZERO]
         .managed_account_type()
         .address_pools()
         .into_iter()
@@ -396,9 +397,13 @@ fn account_registration_drift_is_strictly_fatal_and_recovery_drops_only_that_row
         .wallet
         .accounts
         .standard_bip32_accounts
-        .contains_key(&0));
-    assert!(loaded.wallet.accounts.coinjoin_accounts.contains_key(&0));
-    let fallback = &loaded.wallet_info.accounts.standard_bip32_accounts[&0];
+        .contains_key(&ChildIndex::ZERO));
+    assert!(loaded
+        .wallet
+        .accounts
+        .coinjoin_accounts
+        .contains_key(&ChildIndex::ZERO));
+    let fallback = &loaded.wallet_info.accounts.standard_bip32_accounts[&ChildIndex::ZERO];
     assert!(fallback.utxos.contains_key(&outpoint));
     assert_eq!(fallback.balance.total(), 7_000);
     assert_eq!(loaded.wallet_info.balance.total(), 7_000);

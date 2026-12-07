@@ -87,8 +87,10 @@
 //! type once the parse is done, and the contract keeps its definitions (`DataContractV1` from
 //! format version 3). A reader of the schema is given the one the definition writes back to,
 //! written when first asked for (`HeldDefinition`); nothing a node runs on such a contract asks
-//! for it. Here the definition and the contract's definitions are written back only for their
-//! refusal of a definition that does not write back, and what they write is dropped.
+//! for it. Here the definition and the contract's definitions are held to writing back, for
+//! the refusal of a definition that does not, and no schema is written
+//! (`DocumentTypeDefinition::ensure_writes_as_schema`,
+//! `SchemaDefinitions::ensure_write_as_schema_defs`).
 //!
 //! The validator of documents is built from the definition: at registration
 //! (`ValidationSchema::try_from_definition`), and, for a document type built without full
@@ -135,28 +137,27 @@ impl DocumentType {
         // records the size of the definition it was given all the same, as that depth check
         // records the size it measured before it refuses
         //
-        // The contract's definitions are written back here under the rules of registration
-        // only, where the order of its refusals is this one. A build without them is run for
-        // every document type of a contract each time a node reads the contract from its
-        // state, and writing every definition of the contract back once per document type
-        // would cost it the number of document types times the size of the definitions: the
-        // build of the contract writes them back once, after its document types
-        // (`create_document_types_from_definitions`), and a caller building one document type
-        // without those rules vouches for the definitions it passes
-        let written = definition.to_schema(platform_version).and_then(|schema| {
-            let schema_defs = if full_validation {
-                schema_definitions
-                    .map(|definitions| definitions.to_schema_defs(platform_version))
-                    .transpose()?
-            } else {
-                None
-            };
-            Ok((schema, schema_defs))
-        });
-        // The definition and the contract's definitions are written back for the refusal of
-        // those that do not write: nothing reads what they write, and nothing keeps it
-        match written {
-            Ok(_written) => {}
+        // The contract's definitions are held to writing back here under the rules of
+        // registration only, where the order of its refusals is this one. A build without
+        // them is run for every document type of a contract each time a node reads the
+        // contract from its state, and going through every definition of the contract once
+        // per document type would cost it the number of document types times the size of the
+        // definitions: the build of the contract holds them to it once, after its document
+        // types (`create_document_types_from_definitions`), and a caller building one
+        // document type without those rules vouches for the definitions it passes
+        //
+        // Neither is written: nothing reads the schema a definition writes back to, so the
+        // build asks only whether it would write (`ensure_writes_as_schema`)
+        let writes = definition
+            .ensure_writes_as_schema(platform_version)
+            .and_then(|()| match schema_definitions {
+                Some(definitions) if full_validation => {
+                    definitions.ensure_write_as_schema_defs(platform_version)
+                }
+                _ => Ok(()),
+            });
+        match writes {
+            Ok(()) => {}
             Err(error) => {
                 if full_validation {
                     // A definition too deep to encode has no size to record

@@ -232,6 +232,12 @@ jobs:
       - name: Verify wallet reverse-dependency closure
         run: python3 .github/scripts/check-wallet-closure.py
 
+      # Fails the PR that makes any crate depend on ml-dsa, ml-kem, slh-dsa
+      # or p384 other than through dashcore-crypto: Platform verifies those
+      # signature schemes with the library's code only.
+      - name: Verify post-quantum primitives come from dashcore-crypto
+        run: python3 .github/scripts/check-crypto-wrappers.py
+
       # `--all-targets` keeps test/bench/example code in scope. Without it
       # clippy only sees the lib/bin targets, so lints in `#[cfg(test)]` code
       # merge unnoticed and only surface for whoever runs clippy locally.
@@ -241,6 +247,13 @@ jobs:
             --workspace \
             --all-targets \
             --all-features \
+            --locked \
+            -- --no-deps -D warnings
+          # Kept out of `--all-targets` by `test = false`; see "Test dpp without
+          # its validation feature" below.
+          cargo clippy \
+            -p dpp-default-features-tests \
+            --test untrusted_decoder \
             --locked \
             -- --no-deps -D warnings
 
@@ -558,6 +571,28 @@ jobs:
       - name: Run native WASM SDK regression tests
         if: steps.coverage-cache.outputs.reuse == 'false'
         run: cargo test -p wasm-sdk --lib --locked -j 2
+
+      # dpp's own tests always build it with `validation` (its dev-dependency
+      # on itself turns the feature on), and so does every invocation above,
+      # where other packages ask for it: cargo builds one dpp per invocation,
+      # with every feature any selected package asks for. What dpp does
+      # without the feature, as a client builds it, is tested here, in an
+      # invocation that selects nothing else. The crate refuses to compile
+      # against a dpp with `validation`, so adding a package to this command
+      # fails the step rather than testing the wrong build. Its target has
+      # `test = false`, which keeps it out of the workspace runs above.
+      - name: Test dpp without its validation feature
+        if: steps.coverage-cache.outputs.reuse == 'false'
+        run: |
+          if [ "${{ inputs.coverage }}" = "true" ]; then
+            RUN=(cargo llvm-cov test --no-report)
+          else
+            RUN=(cargo test)
+          fi
+          "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --locked
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
 
       # Each phase gets its own lcov file (upload steps below tag each with
       # its codecov flag), so profraw files are dropped between phases to

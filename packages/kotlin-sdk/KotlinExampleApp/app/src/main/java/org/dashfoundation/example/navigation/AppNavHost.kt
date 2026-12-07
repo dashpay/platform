@@ -106,6 +106,7 @@ import org.dashfoundation.example.ui.storage.StorageModelListScreen
 import org.dashfoundation.example.ui.storage.StorageRecordDetailScreen
 import org.dashfoundation.example.ui.scanner.QrScannerScreen
 import org.dashfoundation.example.ui.sync.SyncStatusScreen
+import org.dashfoundation.example.ui.voting.EmergencySwitchesScreen
 import org.dashfoundation.example.ui.wallet.AccountDetailScreen
 import org.dashfoundation.example.ui.wallet.CoreAddressDetailScreen
 import org.dashfoundation.example.ui.wallet.CreateWalletScreen
@@ -567,6 +568,8 @@ fun AppNavHost(
                 navController,
             )
         }
+
+        composable<EmergencySwitchesList> { EmergencySwitchesScreen(navController) }
 
         composable<MultipleChoiceProposalsList> { MultipleChoiceProposalsScreen(navController) }
 

@@ -149,8 +149,8 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE: Long = 1L shl 15
 
         /**
-         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 17,
-         * `0x20000`): the identity an unbound identity top-up was built or
+         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 18,
+         * `0x40000`): the identity an unbound identity top-up was built or
          * assigned to pay survives store and load with its row, consumed
          * rows included, so a resume after a restart pays that identity and
          * refuses another. Required, not reported: together with
@@ -161,7 +161,7 @@ abstract class NativePersistenceBridge {
          * [onLoadAssetLockIdentityRecipient]. The one Kotlin home of this
          * bit.
          */
-        const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long = 1L shl 17
+        const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long = 1L shl 18
 
         /** Bytes of an identity id. */
         const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
