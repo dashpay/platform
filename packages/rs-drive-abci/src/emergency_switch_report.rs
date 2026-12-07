@@ -18,7 +18,9 @@ use dapi_grpc::tonic::transport::Endpoint;
 use dpp::prelude::TimestampMillis;
 use dpp::version::PlatformVersion;
 use dpp::voting::emergency_switch::status::v0::EmergencySwitchStatusV0;
-use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
+use dpp::voting::emergency_switch::{
+    EmergencySwitch, EmergencySwitchEffect, EmergencySwitchStatus,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -83,6 +85,7 @@ impl SwitchReport {
         status: &EmergencySwitchStatus,
         block_time_ms: TimestampMillis,
     ) -> Self {
+        let effect = status.effect_at(block_time_ms);
         SwitchReport {
             emergency_switch,
             id: emergency_switch.id(),
@@ -91,8 +94,8 @@ impl SwitchReport {
             pause_tiers_fired: status.pause_tiers_fired(),
             paused_until_ms: status.paused_until_ms(),
             off_since_ms: status.off_since_ms(),
-            off: status.is_off(),
-            paused: !status.is_off() && status.is_paused_at(block_time_ms),
+            off: matches!(effect, EmergencySwitchEffect::Off { .. }),
+            paused: matches!(effect, EmergencySwitchEffect::Paused { .. }),
         }
     }
 }
