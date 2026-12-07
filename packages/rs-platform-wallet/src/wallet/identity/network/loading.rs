@@ -281,10 +281,23 @@ impl IdentityWallet {
         {
             let mut wm = self.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
+            // Checked again under the write lock: a registration or a scan may
+            // have put another identity at this index while this one's keys
+            // were derived. This one is then not the index's, whether the
+            // manager is new to it or already holds it elsewhere (an identity
+            // it watches): its keys must not be stored with the breadcrumbs of
+            // an index it does not hold.
+            if info
+                .identity_manager
+                .identity_id_at_index(&wallet_id, identity_index)
+                .is_some_and(|holder| holder != identity_id)
+            {
+                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                    "identity index {identity_index} came to hold another identity while \
+                     this one was loaded; this one is not loaded over it"
+                )));
+            }
             if info.identity_manager.identity(&identity_id).is_none() {
-                // The manager refuses an index that holds another identity: a
-                // registration or a scan may have put one there while this
-                // one's keys were derived.
                 // Stored below, with its verified keys, as one changeset.
                 info.identity_manager.add_identity_unstored(
                     identity.clone(),

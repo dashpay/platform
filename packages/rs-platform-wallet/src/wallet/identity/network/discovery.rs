@@ -525,13 +525,17 @@ impl IdentityWallet {
                         let info_guard = self.current_wallet_info_mut(&mut wm_guard)?;
                         let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
                         // Checked again under the write lock: a registration or
-                        // another scan may have put an identity at this index
-                        // while this one's keys were derived, and adding this
-                        // one would replace it.
-                        let holder_now = info_guard
+                        // another scan may have put another identity at this
+                        // index while this one's keys were derived. This one is
+                        // then not the index's, whether the manager is new to it
+                        // or already holds it elsewhere (an identity it watches):
+                        // adding it would replace the holder, and storing its
+                        // keys would give them the breadcrumbs of an index it
+                        // does not hold.
+                        let index_taken = info_guard
                             .identity_manager
-                            .identity_id_at_index(&wallet_id, identity_index);
-                        let index_taken = is_new && holder_now.is_some();
+                            .identity_id_at_index(&wallet_id, identity_index)
+                            .is_some_and(|holder| holder != identity_id);
                         if index_taken {
                             warn_of_identities_left_out(
                                 &wallet_id,
