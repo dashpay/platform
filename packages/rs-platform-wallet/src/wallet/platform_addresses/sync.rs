@@ -57,7 +57,9 @@ pub(crate) struct AcceptedPassBalance {
 /// 2. **Absent.** Taken, as zero funds pinned at the checkpoint, unless
 ///    `before` holds the address at a pin later than the checkpoint (an
 ///    address funded seconds ago legitimately does not exist yet at an
-///    older checkpoint). `changed` only when `before` held a balance or a
+///    older checkpoint). At the same pin the absence stands, nonce
+///    included: an address that is not in Platform's state has no nonce
+///    there, so there is none to keep, unlike for a find. `changed` only when `before` held a balance or a
 ///    nonce for it: an address that was already empty, or never cached,
 ///    needs no zeroing write. A proven-absent address has no balance and
 ///    no nonce in state, so both are reset — without this the store never

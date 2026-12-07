@@ -393,6 +393,14 @@ impl PlatformAddressWallet {
             out
         };
 
+        // The wallet-manager write lock is taken BEFORE the seed is
+        // written, and held until the managed accounts are: from here to
+        // the store there is no point to wait at. A caller that drops this
+        // call while it waits for the lock has written nothing; were the
+        // seed written first, it could hold a balance the accounts never
+        // got, which a later pass that only confirms it would not repair
+        // in every case.
+        let mut wm = self.wallet_manager.write().await;
         let outcome = provider.commit_reconciliation(
             &self.wallet_id,
             address_infos,
@@ -422,9 +430,6 @@ impl PlatformAddressWallet {
                  identical to) the committed sync seed"
             );
         }
-        if outcome.entries.is_empty() {
-            return (crate::PlatformAddressChangeSet::default(), true);
-        }
 
         // Apply the proof-attested balances to the managed accounts while
         // STILL holding the provider write lock, so a background sync can't
@@ -444,7 +449,6 @@ impl PlatformAddressWallet {
                         .map(|ks| (account_index, ks))
                 })
                 .collect();
-            let mut wm = self.wallet_manager.write().await;
             if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
                 for entry in &outcome.entries {
                     if let Some(account) =
@@ -462,6 +466,8 @@ impl PlatformAddressWallet {
                 }
             }
         }
+        drop(wm);
+
         // Persist BEFORE releasing the provider lock, mirroring
         // `sync_balances`. Both writers persisting inside the same
         // critical section totally orders the stores with the lock: a
@@ -479,7 +485,19 @@ impl PlatformAddressWallet {
         // The store also gets the rows an earlier store did not take
         // (`PlatformPaymentAddressProvider::rows_to_store`), and keeps
         // owing these if it does not take them.
+        //
+        // That holds when this proof changed nothing as well. A pass can
+        // have taken the very state the proof shows and failed to store
+        // it: the proof's entry is then dropped above as identical to the
+        // seed while its row is still owed. `persisted` has to say whether
+        // the store holds what the wallet holds, since a caller pairs it
+        // with a step it cannot undo (marking an asset lock consumed), so
+        // the owed rows are stored here and decide the answer. Only with
+        // nothing changed and nothing owed is there nothing to store.
         let rows = provider.rows_to_store(&cs.addresses);
+        if rows.is_empty() {
+            return (cs, true);
+        }
         let to_store = crate::PlatformAddressChangeSet {
             addresses: rows.clone(),
             ..Default::default()

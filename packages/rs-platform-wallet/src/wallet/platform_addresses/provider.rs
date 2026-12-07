@@ -217,6 +217,15 @@ pub(crate) struct PlatformPaymentAddressProvider {
     /// not taken yet: each address's latest such row. See
     /// [`Self::rows_to_store`].
     unstored: BTreeMap<(WalletId, PlatformP2PKHAddress), PlatformAddressBalanceEntry>,
+    /// The addresses the pass in flight has spoken for itself: those the
+    /// SDK called [`on_address_found`](AddressProvider::on_address_found)
+    /// or [`on_address_absent`](AddressProvider::on_address_absent) for,
+    /// from its scan or from a change it applied. A pass's result also
+    /// holds the balances this provider handed it and it learned nothing
+    /// about; those are not here. [`Self::commit_pass`] writes a managed
+    /// account only for an address in this set. Emptied when a pass is
+    /// prepared and when one is committed.
+    spoken_for: BTreeSet<(WalletId, PlatformP2PKHAddress)>,
 }
 
 impl PlatformPaymentAddressProvider {
@@ -304,6 +313,7 @@ impl PlatformPaymentAddressProvider {
             sync_timestamp: 0,
             last_known_recent_block: 0,
             unstored: BTreeMap::new(),
+            spoken_for: BTreeSet::new(),
         })
     }
 
@@ -387,6 +397,7 @@ impl PlatformPaymentAddressProvider {
             sync_timestamp,
             last_known_recent_block,
             unstored: BTreeMap::new(),
+            spoken_for: BTreeSet::new(),
         })
     }
 
@@ -417,6 +428,9 @@ impl PlatformPaymentAddressProvider {
     ///
     /// Call before each sync round.
     pub(crate) async fn prepare_for_sync(&mut self) -> Result<(), PlatformWalletError> {
+        // What a pass that failed spoke for is not what the next one does.
+        self.spoken_for.clear();
+
         let wallet_ids: Vec<WalletId> = self.per_wallet.keys().copied().collect();
 
         // Refresh provider-level pending and merge in any new
@@ -522,6 +536,7 @@ impl PlatformPaymentAddressProvider {
         self.sync_timestamp = 0;
         self.last_known_recent_block = 0;
         self.unstored.clear();
+        self.spoken_for.clear();
         for state in self.per_wallet.values_mut() {
             for account_state in state.values_mut() {
                 account_state.found.clear();
@@ -635,6 +650,7 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             return;
         }
         let key_source = KeySource::Public(committed.extended_public_key);
+        self.spoken_for.insert((wallet_id, p2pkh));
 
         // No balance is written here: what the pass says is taken, or
         // not, once it has succeeded (`commit_pass`). A balance written
@@ -706,11 +722,7 @@ impl AddressProvider for PlatformPaymentAddressProvider {
         }
     }
 
-    async fn on_address_absent(
-        &mut self,
-        tag: PlatformAddressTag,
-        _address: &PlatformP2PKHAddress,
-    ) {
+    async fn on_address_absent(&mut self, tag: PlatformAddressTag, address: &PlatformP2PKHAddress) {
         let (wallet_id, account_index, address_index) = tag;
 
         self.pending.remove_by_left(&tag);
@@ -736,9 +748,11 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             );
             return;
         }
-        // Nothing else to do: the address is no longer pending, and that
-        // it is absent is taken, or not, once the pass has succeeded
-        // (`commit_pass`), together with every other balance of the pass.
+        // The address is no longer pending and the pass has spoken for
+        // it. That it is absent is taken, or not, once the pass has
+        // succeeded (`commit_pass`), together with every other balance of
+        // the pass.
+        self.spoken_for.insert((wallet_id, *address));
     }
 
     fn current_balances(
@@ -950,38 +964,44 @@ impl PlatformPaymentAddressProvider {
     }
 
     /// Writes what the wallet takes of a sync pass that has succeeded:
-    /// the entries of `accepted` that changed what this provider held
-    /// before the pass, as decided by
-    /// [`accept_pass_balances`](super::sync::accept_pass_balances).
+    /// `accepted`, as decided by
+    /// [`accept_pass_balances`](super::sync::accept_pass_balances) against
+    /// the balances this provider held before the pass.
     ///
-    /// Both in-memory holders of a `P2pkh` balance are written here, from
-    /// the same entries, and nowhere else for a pass:
+    /// Both in-memory holders of a `P2pkh` balance are written here, and
+    /// nowhere else for a pass:
     ///
     /// * the committed `found` seed, which
     ///   [`current_balances`](AddressProvider::current_balances) hands the
-    ///   SDK for the next pass: an address found is recorded with its
-    ///   funds, and one proven absent is REMOVED. The removal is what
-    ///   stops a balance from an earlier chain (a devnet started again)
-    ///   from seeding the next incremental pass;
+    ///   SDK for the next pass: every accepted address found is recorded
+    ///   with its funds, and every accepted address proven absent is
+    ///   REMOVED. The removal is what stops a balance from an earlier chain
+    ///   (a devnet started again) from seeding the next incremental pass;
     /// * each managed account's balance, which `total_credits` and the
-    ///   spend paths read: the balance found, or zero for an address
-    ///   proven absent.
+    ///   spend paths read: the balance found, or zero for an address proven
+    ///   absent, for the accepted addresses the pass itself spoke for
+    ///   (`spoken_for`: the ones the SDK called back for).
     ///
-    /// These are the entries the caller hands the store. An entry the
-    /// wallet did not take (it holds a state attested at a later block) is
-    /// in none of the three, so they agree.
+    /// The second set is narrower on purpose. A pass's result also holds
+    /// the balances the provider handed it and it learned nothing about.
+    /// A managed account can hold another state than the seed for such an
+    /// address (a replayed changeset writes the account and not the seed),
+    /// and writing the seed's copy back would undo it. And the pass can
+    /// speak for an address the seed holds nothing for, or holds the same
+    /// state for, where the account still has to be written: an address
+    /// proven absent that a replay had funded, a balance a scan confirms
+    /// after a reconciliation that never reached the account. So the
+    /// account is written exactly where the SDK's callbacks used to write
+    /// it, with two differences: after the pass instead of during it, and
+    /// not where the wallet holds a state from a later block.
+    ///
+    /// An entry the wallet did not take is in neither holder, and is not
+    /// handed to the store.
     ///
     /// Everything is written under one hold of the wallet-manager lock,
     /// taken first: a caller whose future is dropped while it waits for
     /// that lock has written nothing, and after it there is no point to
     /// wait at until the caller has handed the rows to the store.
-    ///
-    /// An entry that changed nothing is not written to the managed account
-    /// either. A pass hands back every balance the provider gave it, also
-    /// for an address it learned nothing about, and a managed account can
-    /// hold a later state than the seed (a replayed changeset writes the
-    /// account and not the seed): writing the seed's copy back would undo
-    /// it.
     ///
     /// `absent` is replaced by the addresses this pass proved absent: it
     /// is point-in-time per pass.
@@ -991,24 +1011,13 @@ impl PlatformPaymentAddressProvider {
     /// `sync_balances` does, so that no reconciliation interleaves.
     pub(crate) async fn commit_pass(&mut self, accepted: &[AcceptedPassBalance]) {
         let mut wm = self.wallet_manager.write().await;
+        let spoken_for = std::mem::take(&mut self.spoken_for);
         for AcceptedPassBalance {
             entry,
             proven_absent,
-            changed,
+            ..
         } in accepted
         {
-            if !*changed {
-                if *proven_absent {
-                    if let Some(account_state) = self
-                        .per_wallet
-                        .get_mut(&entry.wallet_id)
-                        .and_then(|state| state.get_mut(&entry.account_index))
-                    {
-                        account_state.absent.insert(entry.address);
-                    }
-                }
-                continue;
-            }
             let Some(account_state) = self
                 .per_wallet
                 .get_mut(&entry.wallet_id)
@@ -1023,6 +1032,9 @@ impl PlatformPaymentAddressProvider {
                 account_state.found.insert(entry.address, entry.funds);
             }
 
+            if !spoken_for.contains(&(entry.wallet_id, entry.address)) {
+                continue;
+            }
             let Some(account) = wm.get_wallet_info_mut(&entry.wallet_id).and_then(|info| {
                 let index = ChildIndex::new(entry.account_index).ok()?;
                 info.core_wallet
@@ -1037,8 +1049,7 @@ impl PlatformPaymentAddressProvider {
             };
             // The key source lets an address that became funded be marked
             // used and the gap limit kept. `on_address_found` has done
-            // both for the addresses it was called for; this covers the
-            // rest, and changes nothing where it was done.
+            // both already; this changes nothing where it was done.
             let key_source = KeySource::Public(account_state.extended_public_key);
             account.set_address_credit_balance(
                 entry.address,
@@ -1398,6 +1409,7 @@ mod tests {
             sync_timestamp: 0,
             last_known_recent_block: 0,
             unstored: BTreeMap::new(),
+            spoken_for: BTreeSet::new(),
         }
     }
 
@@ -1508,9 +1520,30 @@ mod tests {
             .set_address_credit_balance(address, balance, None);
     }
 
-    /// What `sync_balances` does with a finished pass: decide once, from
-    /// the provider's balances before the pass, and commit what is taken.
+    /// What `sync_balances` does with a finished pass that spoke for every
+    /// address in `found` and `absent` itself (the SDK called back for
+    /// each, as a scan does): decide once, from the provider's balances
+    /// before the pass, and commit what is taken.
     async fn commit_a_pass(
+        provider: &mut PlatformPaymentAddressProvider,
+        found: &[(PlatformAddressTag, PlatformP2PKHAddress, AddressFunds)],
+        absent: &[(PlatformAddressTag, PlatformP2PKHAddress)],
+        checkpoint: u64,
+    ) -> Vec<AcceptedPassBalance> {
+        for (tag, address) in found
+            .iter()
+            .map(|(tag, address, _)| (tag, address))
+            .chain(absent.iter().map(|(tag, address)| (tag, address)))
+        {
+            provider.spoken_for.insert((tag.0, *address));
+        }
+        commit_a_carried_pass(provider, found, absent, checkpoint).await
+    }
+
+    /// As [`commit_a_pass`], for a pass that did not speak for what its
+    /// result holds: the result only carries balances the provider handed
+    /// it, as an incremental pass does for every address without a change.
+    async fn commit_a_carried_pass(
         provider: &mut PlatformPaymentAddressProvider,
         found: &[(PlatformAddressTag, PlatformP2PKHAddress, AddressFunds)],
         absent: &[(PlatformAddressTag, PlatformP2PKHAddress)],
@@ -1829,6 +1862,143 @@ mod tests {
         );
     }
 
+    /// The one rule of the commit: the managed account is written for the
+    /// addresses the pass spoke for, where the wallet takes what it said.
+    /// "The entry changed the seed" is a different question (it decides
+    /// what is stored), and the two differ in both directions. Every row
+    /// below is one address in one pass:
+    ///
+    /// | the pass                                   | changed | account written |
+    /// | ------------------------------------------ | ------- | --------------- |
+    /// | carried the seed's balance                 | no      | no              |
+    /// | carried it under a pin the SDK filled in   | yes     | no              |
+    /// | found what the seed already holds          | no      | yes             |
+    /// | proved absent what the seed never held     | no      | yes, to zero    |
+    /// | found another balance                      | yes     | yes             |
+    /// | found a balance from before the seed's pin | not taken | no            |
+    #[tokio::test]
+    async fn should_write_the_account_for_what_the_pass_spoke_for_not_for_what_changed() {
+        struct Case {
+            name: &'static str,
+            /// What the seed holds of the address, if anything.
+            seed: Option<AddressFunds>,
+            /// What the pass's result holds: funds found, or `None` for an
+            /// address proven absent at the checkpoint.
+            result: Option<AddressFunds>,
+            spoken_for: bool,
+            /// Whether the wallet takes it, and whether it then changes the
+            /// seed.
+            taken_and_changed: Option<bool>,
+            /// The managed account afterwards. It held 999 before.
+            account: u64,
+        }
+        const CHECKPOINT: u64 = 60;
+        let cases = [
+            Case {
+                name: "carried the seed's balance",
+                seed: Some(funds_at(100, 1, 50)),
+                result: Some(funds_at(100, 1, 50)),
+                spoken_for: false,
+                taken_and_changed: Some(false),
+                account: 999,
+            },
+            Case {
+                name: "carried it under a pin the SDK filled in",
+                seed: Some(funds_at(100, 1, 0)),
+                result: Some(funds_at(100, 1, 50)),
+                spoken_for: false,
+                taken_and_changed: Some(true),
+                account: 999,
+            },
+            Case {
+                name: "found what the seed already holds",
+                seed: Some(funds_at(100, 1, 50)),
+                result: Some(funds_at(100, 1, 50)),
+                spoken_for: true,
+                taken_and_changed: Some(false),
+                account: 100,
+            },
+            Case {
+                name: "proved absent what the seed never held",
+                seed: None,
+                result: None,
+                spoken_for: true,
+                taken_and_changed: Some(false),
+                account: 0,
+            },
+            Case {
+                name: "found another balance",
+                seed: Some(funds_at(100, 1, 50)),
+                result: Some(funds_at(40, 2, 55)),
+                spoken_for: true,
+                taken_and_changed: Some(true),
+                account: 40,
+            },
+            Case {
+                name: "found a balance from before the seed's pin",
+                seed: Some(funds_at(100, 1, 50)),
+                result: Some(funds_at(70, 0, 45)),
+                spoken_for: true,
+                taken_and_changed: None,
+                account: 999,
+            },
+        ];
+
+        for case in cases {
+            let (wallet_manager, wallet_id) = manager_with_platform_account();
+            let addr = pool_address(&wallet_manager, &wallet_id, 0).await;
+            let tag = (wallet_id, ACCOUNT, 0);
+            let mut provider = provider_tracking_address(
+                Arc::clone(&wallet_manager),
+                wallet_id,
+                addr,
+                case.seed.unwrap_or(funds(1, 0)),
+            );
+            if case.seed.is_none() {
+                provider
+                    .per_wallet
+                    .get_mut(&wallet_id)
+                    .and_then(|state| state.get_mut(&ACCOUNT))
+                    .expect("account state")
+                    .found
+                    .clear();
+            }
+            set_managed_balance(&wallet_manager, &wallet_id, addr, 999).await;
+            let found: Vec<_> = case
+                .result
+                .iter()
+                .map(|funds| (tag, addr, *funds))
+                .collect();
+            let absent: Vec<_> = case
+                .result
+                .is_none()
+                .then_some((tag, addr))
+                .into_iter()
+                .collect();
+
+            let accepted = if case.spoken_for {
+                commit_a_pass(&mut provider, &found, &absent, CHECKPOINT).await
+            } else {
+                commit_a_carried_pass(&mut provider, &found, &absent, CHECKPOINT).await
+            };
+
+            assert_eq!(
+                accepted.first().map(|accepted| accepted.changed),
+                case.taken_and_changed,
+                "{}: taken, and changed",
+                case.name
+            );
+            assert_eq!(
+                managed_account_state(&wallet_manager, &wallet_id, &addr)
+                    .await
+                    .0,
+                case.account,
+                "{}: the managed account",
+                case.name
+            );
+        }
+    }
+
     /// A pass hands back every balance the provider gave it, also for an
     /// address it learned nothing about. Such an entry is not written to
     /// the managed account: the account can hold a later state than the
@@ -1847,7 +2017,7 @@ mod tests {
         // later block: the account says so, the seed does not.
         set_managed_balance(&wallet_manager, &wallet_id, addr, 0).await;
 
-        let accepted = commit_a_pass(&mut provider, &[(tag, addr, seed)], &[], 0).await;
+        let accepted = commit_a_carried_pass(&mut provider, &[(tag, addr, seed)], &[], 0).await;
 
         assert_eq!(accepted.len(), 1);
         assert!(!accepted[0].changed);
@@ -1857,6 +2027,153 @@ mod tests {
                 .0,
             0,
             "the pass said nothing new about the address"
+        );
+    }
+
+    /// The SDK hands a balance the wallet stored without a height pin back
+    /// with one it filled in (the block before the pass's start). That is
+    /// the same balance, not news about the address, although its funds now
+    /// differ from the seed's. The seed takes the pin; the managed account
+    /// is not written, so a state a replayed changeset put there stands.
+    #[tokio::test]
+    async fn should_not_write_a_carried_balance_whose_pin_the_sdk_filled_in() {
+        let (wallet_manager, wallet_id) = manager_with_platform_account();
+        let addr = pool_address(&wallet_manager, &wallet_id, 0).await;
+        let tag = (wallet_id, ACCOUNT, 0);
+        let mut provider = provider_tracking_address(
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            addr,
+            funds_at(100, 1, 0),
+        );
+        set_managed_balance(&wallet_manager, &wallet_id, addr, 0).await;
+
+        let pinned = funds_at(100, 1, 50);
+        let accepted = commit_a_carried_pass(&mut provider, &[(tag, addr, pinned)], &[], 0).await;
+
+        assert!(accepted[0].changed, "the pin is new, and is stored");
+        assert_eq!(provider.current_balances().next().expect("seed").2, pinned);
+        assert_eq!(
+            managed_account_state(&wallet_manager, &wallet_id, &addr)
+                .await
+                .0,
+            0
+        );
+    }
+
+    /// A pass that speaks for an address writes the managed account also
+    /// where the seed has nothing to change:
+    ///
+    /// * an address the seed holds nothing for, which a replayed changeset
+    ///   funded in the account, proven absent: the account goes to zero;
+    /// * a balance the seed already holds (a reconciliation wrote the seed
+    ///   and never reached the account), confirmed by a scan: the account
+    ///   gets it.
+    ///
+    /// Both are what the SDK's callbacks used to write while the pass ran.
+    #[tokio::test]
+    async fn should_write_the_account_for_what_the_pass_spoke_for_though_the_seed_does_not_change()
+    {
+        let (wallet_manager, wallet_id) = manager_with_platform_account();
+        let confirmed = pool_address(&wallet_manager, &wallet_id, 0).await;
+        let gone = pool_address(&wallet_manager, &wallet_id, 1).await;
+        let held = funds_at(30, 2, 70);
+        let mut provider =
+            provider_tracking_address(Arc::clone(&wallet_manager), wallet_id, confirmed, held);
+        provider
+            .per_wallet
+            .get_mut(&wallet_id)
+            .and_then(|state| state.get_mut(&ACCOUNT))
+            .expect("account state")
+            .addresses
+            .insert(1, gone);
+        set_managed_balance(&wallet_manager, &wallet_id, confirmed, 100).await;
+        set_managed_balance(&wallet_manager, &wallet_id, gone, 100).await;
+
+        let accepted = commit_a_pass(
+            &mut provider,
+            &[((wallet_id, ACCOUNT, 0), confirmed, held)],
+            &[((wallet_id, ACCOUNT, 1), gone)],
+            70,
+        )
+        .await;
+
+        assert!(
+            accepted.iter().all(|accepted| !accepted.changed),
+            "nothing for the store: the seed held the one and knew nothing of the other"
+        );
+        assert_eq!(
+            managed_account_state(&wallet_manager, &wallet_id, &confirmed)
+                .await
+                .0,
+            30
+        );
+        assert_eq!(
+            managed_account_state(&wallet_manager, &wallet_id, &gone)
+                .await
+                .0,
+            0
+        );
+    }
+
+    /// An address proven absent leaves the seed whether or not the store
+    /// has anything to hear of it: a row that already held nothing would
+    /// otherwise be handed to the next pass as found.
+    #[tokio::test]
+    async fn should_remove_an_absent_address_from_the_seed_though_nothing_changed() {
+        let (wallet_manager, wallet_id) = manager_with_platform_account();
+        let addr = pool_address(&wallet_manager, &wallet_id, 0).await;
+        let tag = (wallet_id, ACCOUNT, 0);
+        let mut provider = provider_tracking_address(
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            addr,
+            funds_at(100, 1, 50),
+        );
+        provider
+            .per_wallet
+            .get_mut(&wallet_id)
+            .and_then(|state| state.get_mut(&ACCOUNT))
+            .expect("account state")
+            .found
+            .insert(addr, funds_at(0, 0, 50));
+
+        let accepted = commit_a_pass(&mut provider, &[], &[(tag, addr)], 60).await;
+
+        assert_eq!(accepted.len(), 1);
+        assert!(!accepted[0].changed, "already empty: no zeroing row");
+        assert_eq!(provider.current_balances().count(), 0);
+    }
+
+    /// What a pass spoke for is forgotten when the pass is over, committed
+    /// or not: a later pass that only carries a balance does not write the
+    /// account because an earlier one, or one that failed, spoke for the
+    /// address.
+    #[tokio::test]
+    async fn should_forget_what_a_pass_spoke_for_when_it_is_over() {
+        let (wallet_manager, wallet_id) = manager_with_platform_account();
+        let addr = pool_address(&wallet_manager, &wallet_id, 0).await;
+        let tag = (wallet_id, ACCOUNT, 0);
+        let seed = funds_at(100, 1, 50);
+        let mut provider =
+            provider_tracking_address(Arc::clone(&wallet_manager), wallet_id, addr, seed);
+
+        // A pass that fails after its callbacks ran.
+        provider.on_address_found(tag, &addr, seed).await;
+        assert!(!provider.spoken_for.is_empty());
+        provider.prepare_for_sync().await.expect("prepare");
+        assert!(provider.spoken_for.is_empty());
+
+        // A pass that is committed.
+        commit_a_pass(&mut provider, &[(tag, addr, seed)], &[], 0).await;
+        assert!(provider.spoken_for.is_empty());
+        set_managed_balance(&wallet_manager, &wallet_id, addr, 0).await;
+        commit_a_carried_pass(&mut provider, &[(tag, addr, seed)], &[], 0).await;
+        assert_eq!(
+            managed_account_state(&wallet_manager, &wallet_id, &addr)
+                .await
+                .0,
+            0
         );
     }
 
@@ -2319,6 +2636,77 @@ mod tests {
 
         assert_eq!(seed_of(&provider)[&addr], after_spend);
         assert_eq!(store.on_disk(), (BTreeMap::from([(addr, after_spend)]), 61));
+    }
+
+    /// A pass can take the very state a transition's proof later shows and
+    /// fail to store it. The proof then changes nothing, and its row is
+    /// still owed to the store. The reconciliation stores the owed row and
+    /// says whether the store took it: its caller marks an asset lock
+    /// consumed on that answer, which cannot be undone, so "nothing
+    /// changed" must not read as "stored" while the balance is only in
+    /// memory.
+    #[tokio::test]
+    async fn should_store_owed_rows_and_say_so_when_a_proof_changes_nothing() {
+        use dash_sdk::query_types::AddressInfo;
+
+        let store = Arc::new(ModelStore::default());
+        let (wallet, wallet_manager) = reconcile_seam_wallet(store.clone()).await;
+        let addr = p2pkh(0x11);
+        let tag = (WALLET, ACCOUNT, 0);
+        let provider = provider_tracking_address(
+            Arc::clone(&wallet_manager),
+            WALLET,
+            addr,
+            funds_at(100, 0, 50),
+        );
+        *wallet.provider.write().await = Some(provider);
+        let credited = funds_at(160, 0, 70);
+        let recipient = PlatformAddress::P2pkh([0x11; 20]);
+        let mut proof = AddressInfos::new();
+        proof.insert(
+            recipient,
+            Some(AddressInfo {
+                address: recipient,
+                nonce: credited.nonce,
+                balance: credited.balance,
+            }),
+        );
+
+        // The pass sees the credit first, and the store refuses its write.
+        store.answer_with(StoreMode::RefuseAndDrop);
+        {
+            let mut guard = wallet.provider.write().await;
+            let provider = guard.as_mut().expect("provider");
+            take_a_pass(
+                &wallet,
+                provider,
+                &pass_result(&[(tag, addr, credited)], 71),
+            )
+            .await;
+        }
+
+        // The proof shows the same state while the store still refuses.
+        let (changed, persisted) = wallet
+            .reconcile_address_infos_with_persistence(&proof, 70, "top-up")
+            .await;
+        assert!(changed.addresses.is_empty(), "the proof changed nothing");
+        assert!(!persisted, "the credited balance is not in the store");
+        assert_eq!(store.on_disk().0, BTreeMap::new());
+
+        // Asked again once the store takes writes.
+        store.answer_with(StoreMode::Accept);
+        let (_, persisted) = wallet
+            .reconcile_address_infos_with_persistence(&proof, 70, "top-up")
+            .await;
+        assert!(persisted);
+        assert_eq!(store.on_disk().0, BTreeMap::from([(addr, credited)]));
+
+        // With nothing changed and nothing owed there is nothing to store.
+        store.answer_with(StoreMode::RefuseAndDrop);
+        let (_, persisted) = wallet
+            .reconcile_address_infos_with_persistence(&proof, 70, "top-up")
+            .await;
+        assert!(persisted);
     }
 
     /// The rows of a transition's proof that the store did not take go
