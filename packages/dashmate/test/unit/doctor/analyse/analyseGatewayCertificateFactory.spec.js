@@ -1361,6 +1361,24 @@ describe('analyseGatewayCertificateFactory', () => {
       expect(text).to.not.contain('ssl obtain');
     });
 
+    // With no public address set the probe cannot tell whether this node's
+    // gateway answered, so the certificate it sampled is no evidence about
+    // the node - and no request is built on it. What the files on disk show
+    // is still reported.
+    it('should not advise on a served certificate whose identity was not checked', () => {
+      config.set('externalIp', null);
+      installedValid({ fingerprint256: 'AA:BB', validTo: validTo(5) });
+
+      const text = asText(analyse(served({
+        certificate: { fingerprint256: 'CC:DD', validTo: validTo(-1) },
+        identityVerified: null,
+        matchesOnDisk: false,
+      })));
+
+      expect(text).to.not.contain('expired on');
+      expect(text).to.not.contain('ssl obtain');
+    });
+
     it('should request a certificate for an outdated helper when the served one has expired', () => {
       renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
 

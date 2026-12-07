@@ -346,27 +346,64 @@ describe('renderCertificateGuidance', () => {
     });
 
     // After `dashmate stop --platform` nothing of Platform runs, and
-    // `restart --platform` refuses for that reason.
-    it('should start Platform alone when none of it runs', () => {
+    // `restart --platform` refuses for that reason. The certificate is
+    // expired, so starting the gateway before replacing it would only serve
+    // the expired one: the command comes after the repair.
+    it('should start Platform alone, after the repair, when none of it runs', () => {
       const output = render({ nodeState: NODE_STATE.PLATFORM_STOPPED });
 
       expect(output).to.contain('The gateway is stopped while Core runs');
+      expect(output).to.contain('Once a certificate is installed, start the gateway');
       expect(output).to.contain('dashmate start --config base --platform');
       expect(output).to.not.contain('Your node is stopped');
+      expect(output).to.not.contain('does not prevent it starting');
       expect(output).to.not.match(/dashmate start --config base\n/);
       expect(output).to.not.contain('dashmate restart');
+      expect(output.indexOf('dashmate start --config base --platform'))
+        .to.be.greaterThan(output.indexOf('ssl obtain'));
     });
 
-    it('should restart Platform when other Platform services run', () => {
+    it('should restart Platform, after the repair, when other Platform services run', () => {
       const output = render({ nodeState: NODE_STATE.GATEWAY_STOPPED });
 
       expect(output).to.contain('The gateway is stopped while Core runs');
       expect(output).to.contain(renderGatewayRestartCommand(config));
       expect(output).to.not.contain('Your node is stopped');
       expect(output).to.not.contain('dashmate start --config base');
-      // Said where the node's state is, before the certificate repair.
       expect(output.indexOf(renderGatewayRestartCommand(config)))
-        .to.be.lessThan(output.indexOf('ssl obtain'));
+        .to.be.greaterThan(output.indexOf('ssl obtain'));
+      expect(output.match(new RegExp(renderGatewayRestartCommand(config), 'g'))).to.have.lengthOf(1);
+    });
+
+    // An interrupted switch needs no certificate, only the setting saved and
+    // the gateway started on the pair that is already there - by the command
+    // that works in this state, not a restart that finds nothing to stop.
+    it('should finish an interrupted switch with the command that starts the gateway', () => {
+      const output = render({
+        nodeState: NODE_STATE.PLATFORM_STOPPED,
+        verdict: verdict({
+          reasons: [{ code: CERTIFICATE_REASONS.SWITCH_INCOMPLETE, message: 'a switch was interrupted' }],
+        }),
+      });
+
+      expect(output).to.contain('dashmate config set --config base platform.gateway.ssl.provider letsencrypt');
+      expect(output).to.contain('dashmate start --config base --platform');
+      expect(output).to.not.contain('dashmate restart');
+    });
+
+    // With the request withheld, nothing here replaces the certificate, and
+    // starting the gateway on the one it has changes nothing for clients.
+    it('should not offer to start the gateway beside a withheld request', () => {
+      config.set('platform.gateway.ssl.provider', 'letsencrypt');
+
+      const output = render({
+        nodeState: NODE_STATE.PLATFORM_STOPPED,
+        renewal: guidanceFor({ code: 'UNKNOWN' }),
+      });
+
+      expect(output).to.contain('The gateway is stopped while Core runs');
+      expect(output).to.not.contain('dashmate start --config base --platform');
+      expect(output).to.not.contain('ssl obtain');
     });
 
     // Files the gateway cannot load keep it down whatever runs it, so the

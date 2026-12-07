@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import getBaseConfigFactory from '../../../../configs/defaults/getBaseConfigFactory.js';
+import Config from '../../../../src/config/Config.js';
 import { PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
 import analyseConfigFactory from '../../../../src/doctor/analyse/analyseConfigFactory.js';
 import { SEVERITY } from '../../../../src/doctor/Prescription.js';
@@ -128,7 +129,7 @@ describe('analyseConfigFactory', () => {
 
     expect(problems).to.have.lengthOf(1);
     expect(problems[0].getDescription()).to.include('ZeroSSL API key is not set');
-    expect(problems[0].getSolution()).to.include('dashmate config set platform.gateway.ssl.providerConfigs.zerossl.apiKey');
+    expect(problems[0].getSolution()).to.include('dashmate config set --config base platform.gateway.ssl.providerConfigs.zerossl.apiKey');
   });
 
   it('should report a problem when the external IP is not set', () => {
@@ -139,7 +140,7 @@ describe('analyseConfigFactory', () => {
 
     expect(problems).to.have.lengthOf(1);
     expect(problems[0].getDescription()).to.include('External IP is not set');
-    expect(problems[0].getSolution()).to.include('dashmate config set externalIp');
+    expect(problems[0].getSolution()).to.include('dashmate config set --config base externalIp');
   });
 
   it('should report a problem when certificate files are not found', () => {
@@ -386,11 +387,11 @@ describe('analyseConfigFactory', () => {
 
       [
         ['the ZeroSSL API key', 'zerossl', ZEROSSL_ERRORS.API_KEY_IS_NOT_SET,
-          'dashmate config set platform.gateway.ssl.providerConfigs.zerossl.apiKey'],
+          'dashmate config set --config base platform.gateway.ssl.providerConfigs.zerossl.apiKey'],
         ['the address, on ZeroSSL', 'zerossl', ZEROSSL_ERRORS.EXTERNAL_IP_IS_NOT_SET,
-          'dashmate config set externalIp'],
+          'dashmate config set --config base externalIp'],
         ["the address, on Let's Encrypt", 'letsencrypt', LETSENCRYPT_ERRORS.EXTERNAL_IP_IS_NOT_SET,
-          'dashmate config set externalIp'],
+          'dashmate config set --config base externalIp'],
         ['certificate files that are not valid', 'file', 'not-valid', 'Certificate chain file path'],
         ['certificate files that are missing', 'file', 'not-exist', 'Certificate chain file path'],
       ].forEach(([name, provider, error, expected]) => {
@@ -433,6 +434,77 @@ describe('analyseConfigFactory', () => {
       const [problem] = analyseWithRecord({ state: 'ABSENT' });
 
       expect(problem.getSolution()).to.contain('ssl obtain');
+    });
+  });
+
+  // Doctor can be run for any config, and a command that leaves the config
+  // out runs against the default node instead - repairing one node while the
+  // operator reads about another. A name other than the default makes a
+  // missing --config visible.
+  describe('the commands it prints for a certificate', () => {
+    const COMMAND = /dashmate (?:ssl obtain|config set)[^\n}]*/g;
+
+    /**
+     * @param {Problem[]} problems
+     * @return {string[]}
+     */
+    const commandsIn = (problems) => problems
+      .flatMap((problem) => [...problem.getSolution().matchAll(COMMAND)].map(([command]) => command));
+
+    beforeEach(() => {
+      config = new Config('testnet_2', config.getOptions());
+      samples.setDashmateConfig(config);
+    });
+
+    [
+      ['zerossl', Object.values(ZEROSSL_ERRORS)],
+      ['letsencrypt', Object.values(LETSENCRYPT_ERRORS)],
+    ].forEach(([provider, errors]) => {
+      errors.forEach((error) => {
+        it(`should name the node in every command for ${provider} ${error}`, () => {
+          const problems = analyseSslSample({
+            error,
+            data: { certificate: { expires: '2026-01-01' }, error: { message: 'refused' } },
+          }, provider);
+
+          const commands = commandsIn(problems);
+
+          expect(commands, error).to.have.length.greaterThan(0);
+          commands.forEach((command) => {
+            expect(command, `${error}: ${command}`).to.contain('--config testnet_2');
+          });
+        });
+      });
+    });
+
+    // A broken certificate an outdated helper left behind may be replaced, so
+    // the legacy repair is printed rather than withheld - and it has to name
+    // the node too.
+    it('should name the node in the repair for a broken certificate an outdated helper left', () => {
+      samples.setServiceInfo('gateway', 'installedCertificate', {
+        status: 'INVALID',
+        validFrom: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+      samples.setServiceInfo('gateway', 'certificateRenewal', {
+        state: 'PRESENT',
+        provider: 'zerossl',
+        outcome: 'failed',
+        code: 'HELPER_OUTDATED',
+        attemptedAt: new Date().toISOString(),
+        consecutiveFailures: 1,
+      });
+
+      const problems = analyseSslSample({
+        error: ZEROSSL_ERRORS.CERTIFICATE_IS_NOT_VALID,
+        data: {},
+      }, 'zerossl');
+
+      const commands = commandsIn(problems);
+
+      expect(commands.some((command) => command.startsWith('dashmate ssl obtain'))).to.be.true();
+      commands.forEach((command) => {
+        expect(command).to.contain('--config testnet_2');
+      });
     });
   });
 

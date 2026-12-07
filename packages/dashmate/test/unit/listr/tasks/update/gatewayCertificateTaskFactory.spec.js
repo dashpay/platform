@@ -287,6 +287,34 @@ describe('gatewayCertificateTaskFactory', () => {
         .to.contain('once the node runs the newer dashmate');
     });
 
+    // ZeroSSL rejected the account, so the switch is what is offered - and the
+    // operator weighing it has to see why, both in the prompt and in the
+    // warning left when it is declined or not asked.
+    it('should name why ZeroSSL stopped issuing beside the switch it offers', async function it() {
+      config.set('platform.gateway.ssl.enabled', true);
+      const cause = "ZeroSSL rejected this node's account details";
+
+      const { context } = await run.call(this, {
+        checkGatewayCertificate: () => expiringSoon(),
+        interactive: false,
+        renewalRecord: failedRenewal('PROVIDER_AUTH'),
+      });
+
+      const warnings = context.certificateWarnings.join('\n');
+
+      expect(warnings).to.contain(`Renewal is failing: ${cause}`);
+      expect(warnings).to.contain('ssl obtain');
+      expect(warnings.indexOf(cause)).to.be.lessThan(warnings.indexOf('ssl obtain'));
+
+      await run.call(this, {
+        checkGatewayCertificate: () => expiringSoon(),
+        renewalRecord: failedRenewal('PROVIDER_AUTH'),
+        answers: [false],
+      });
+
+      expect(enquirer.options[0].header).to.contain(`Renewal is failing: ${cause}`);
+    });
+
     // A status this build does not recognise says nothing about whether the
     // certificate works, so the derivation is not told that it does.
     it('should not treat a certificate it cannot judge as working', async function it() {

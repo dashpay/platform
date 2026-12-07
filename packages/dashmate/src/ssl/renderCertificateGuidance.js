@@ -114,15 +114,17 @@ function renderPortEightyPermanence() {
  *
  * @param {Config} config
  * @param {string} cfg
+ * @param {string} loadCommand - the command that has the gateway load the
+ *   pair in the state the node is in
  * @return {string}
  */
-function renderSwitchIncompleteGuidance(config, cfg) {
+function renderSwitchIncompleteGuidance(config, cfg, loadCommand) {
   return `  A Let's Encrypt certificate is installed, but the configuration still says
   ${config.get('platform.gateway.ssl.provider')}. Nothing needs to be obtained - save the setting,
   then load the certificate that is already there:
 
       dashmate config set ${cfg} platform.gateway.ssl.provider letsencrypt
-      ${renderGatewayRestartCommand(config)}
+      ${loadCommand}
 `;
 }
 
@@ -374,23 +376,24 @@ ${obtainAttemptFailed
 
   // A gateway down beside a running Core is not started by `dashmate start`,
   // which refuses while anything runs, nor by a new certificate, whose signal
-  // a stopped gateway never receives.
+  // a stopped gateway never receives. Its own command comes once, after the
+  // repair: starting it first would only serve the certificate being replaced.
   const gatewayStart = renderGatewayStartCommand(config, nodeState);
 
   if (gatewayStart !== null) {
     blocks.push(isGatewayLoadable
-      ? `  The gateway is stopped while Core runs. The certificate does not prevent it
-  starting:
-
-      ${gatewayStart}
-`
+      ? '  The gateway is stopped while Core runs.\n'
       : `  The gateway is stopped while Core runs, and it cannot start until the
   certificate files are repaired.
 `);
   }
 
   if (isSwitchIncomplete) {
-    blocks.push(renderSwitchIncompleteGuidance(config, cfg));
+    blocks.push(renderSwitchIncompleteGuidance(
+      config,
+      cfg,
+      gatewayStart ?? renderGatewayRestartCommand(config),
+    ));
   } else {
     if (provider === SSL_PROVIDERS.ZEROSSL) {
       blocks.push(renderZeroSslExplanation(guidance));
@@ -425,12 +428,13 @@ ${obtainAttemptFailed
       ));
     }
 
-    // Only after a request this guidance offers: a gateway that cannot load
-    // its files stays down until a certificate replaces them, and installing
-    // one signals a running gateway only. This is not the restart a running
-    // node is spared after obtaining - this gateway is not running to be
-    // signalled.
-    if (gatewayStart !== null && !isGatewayLoadable && heldRequest === null) {
+    // Only after a request this guidance offers: installing a certificate
+    // signals a running gateway only, so this one has to be started on it.
+    // This is not the restart a running node is spared after obtaining - this
+    // gateway is not running to be signalled. With the request withheld
+    // nothing replaces the certificate, and starting the gateway on the one it
+    // has changes nothing for clients.
+    if (gatewayStart !== null && heldRequest === null) {
       blocks.push(`  Once a certificate is installed, start the gateway:
 
       ${gatewayStart}

@@ -60,11 +60,13 @@ ${verdict.warnings.map(({ message }) => `    - ${message}\n`).join('')}`;
  * @param {Object} [options]
  * @param {Object} [options.verdict] - decides what declining leaves behind, and
  *   carries the warnings the operator is being asked to weigh
+ * @param {string|null} [options.cause] - why renewal is failing, when that is
+ *   recorded: often the reason the switch is worth making
  * @return {string}
  */
-function renderSwitchOffer(config, externalIp, { verdict } = {}) {
+function renderSwitchOffer(config, externalIp, { verdict, cause = null } = {}) {
   return `  Switch to Let's Encrypt and get a free certificate for ${externalIp}.
-
+${cause ? `\n  Renewal is failing: ${cause}.\n` : ''}
   You need inbound port 80 reachable from the internet permanently, for
   certificate reissue. Answer No if it is not open yet.
 ${renderDeclining(verdict ?? { status: CERTIFICATE_STATUS.INVALID, warnings: [] })}`;
@@ -382,14 +384,14 @@ export default function gatewayCertificateTaskFactory(
         const mayAsk = guidance.safeAction !== SAFE_ACTION.DO_NOT_OBTAIN
           && guidance.safeAction !== SAFE_ACTION.WAIT_AFTER_LOCAL_FIX;
 
-        // Without a request to offer: the recorded cause first, so the ending
-        // below has something to refer to, and the ending itself from the same
-        // place the expired-certificate report takes it. Indented to sit under
-        // the warning's first line.
-        const renderWithheld = () => [
-          guidance.cause ? `  Renewal is failing: ${guidance.cause}.\n` : null,
-          renderHeldRequest(cfg, guidance),
-        ].filter(Boolean).join('\n').trimEnd().split('\n')
+        // The recorded cause first, whatever follows it: beside a request it is
+        // often the reason to make it, and beside a withheld one it is what the
+        // ending refers to. Indented to sit under the warning's first line.
+        const cause = guidance.cause ? `    Renewal is failing: ${guidance.cause}.\n\n` : '';
+
+        // Without a request to offer, the ending comes from the same place the
+        // expired-certificate report takes it.
+        const renderWithheld = () => renderHeldRequest(cfg, guidance).trimEnd().split('\n')
           .map((line) => (line ? `  ${line}` : line))
           .join('\n');
 
@@ -398,7 +400,7 @@ export default function gatewayCertificateTaskFactory(
             ...(ctx.certificateWarnings ?? []),
             `This node uses ZeroSSL and its certificate expires ${remaining}.`
             + ' A free ZeroSSL account allows three certificates in total, so renewals'
-            + ` stop working after about 270 days.\n\n${mayAsk
+            + ` stop working after about 270 days.\n\n${cause}${mayAsk
               ? `    ${renderObtainCommand({ configName: config.getName(), guidance })}`
               : renderWithheld()}`,
           ];
@@ -413,7 +415,10 @@ export default function gatewayCertificateTaskFactory(
 
         const accepted = await promptOrThrow(task, {
           type: 'toggle',
-          header: renderSwitchOffer(config, config.get('externalIp'), { verdict }),
+          header: renderSwitchOffer(config, config.get('externalIp'), {
+            verdict,
+            cause: guidance.cause,
+          }),
           message: "Switch to Let's Encrypt and obtain a certificate now?",
           enabled: 'Yes',
           disabled: 'Not now',

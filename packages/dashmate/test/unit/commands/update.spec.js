@@ -449,6 +449,33 @@ describe('Update command', () => {
       expect(deps.restartNodeTask).to.have.been.calledOnce();
     });
 
+    // The repair installed a certificate for a gateway that is stopped beside
+    // a running Core, and the restart refuses a node with a stopped service -
+    // so the operator is told the command that starts it, without which the
+    // apply cannot go ahead.
+    it('should say how to start a stopped gateway the apply refused to restart', async () => {
+      dockerCompose.getContainersList.resolves([
+        core,
+        ...platform.map((service) => (service.Service === 'gateway'
+          ? { ...service, State: 'exited' }
+          : service)),
+        helper('dashpay/dashmate-helper:5.0.0'),
+      ]);
+      dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+      checkCertificate.callsFake(async (ctx) => {
+        ctx.certificateSuccess = 'Certificate obtained for 1.2.3.4.';
+        ctx.isGatewayReloadSkipped = true;
+      });
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(stderr).to.contain('The new certificate was installed, but the gateway is stopped'
+        + ' while Core runs, so it is not serving the new certificate. Start it:');
+      expect(stderr).to.contain(renderGatewayRestartCommand(config));
+      expect(deps.restartNodeTask).not.to.have.been.called();
+    });
+
     it('should leave the node running if any pull fails', async () => {
       updateNode.resolves([{ ...images[0], updated: 'error', error: 'registry down' }]);
 
@@ -2260,12 +2287,16 @@ describe('Update command', () => {
       ...options,
     });
 
-    it('should say the helper cannot renew until the node runs this dashmate', async () => {
+    // The image tag says which dashmate started the node, not whether that
+    // one refuses the configuration - releases before the refusal existed, and
+    // patch releases sharing a config format, renew regardless - so the
+    // consequence is stated as the risk it is.
+    it('should say the helper may not renew until the node runs this dashmate', async () => {
       await update();
 
       expect(stderr).to.contain(`Node ${config.getName()} still runs services started by dashmate`
-        + ` 5.0.0, and its helper cannot renew the gateway certificate until it runs dashmate`
-        + ` ${DASHMATE_VERSION}.`);
+        + ` 5.0.0, so its helper may not be able to renew the gateway certificate until it runs`
+        + ` dashmate ${DASHMATE_VERSION}.`);
       expect(stderr).to.contain('Apply the update with a DKG-safe restart:\n    dashmate update --apply --config base');
       expect(process.exitCode).to.equal(0);
     });
@@ -2353,6 +2384,23 @@ describe('Update command', () => {
       });
     });
 
+    // The update restart refuses a node with a stopped service, so with the
+    // gateway down beside a running Core the command that starts it comes
+    // first, or the advised apply fails.
+    it('should start a stopped gateway before the apply it advises', async () => {
+      dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+
+      await update();
+
+      const start = stderr.indexOf(renderGatewayRestartCommand(config));
+
+      expect(stderr).to.contain('Start the gateway first, since the restart refuses a node whose'
+        + ' gateway is stopped:');
+      expect(start).to.be.greaterThan(-1);
+      expect(start).to.be.lessThan(stderr.indexOf('dashmate update --apply --config base'));
+      expect(stderr).to.contain('Then apply the update with a DKG-safe restart:');
+    });
+
     // A node with nothing to renew is still behind, but the certificate is no
     // reason to hurry it.
     it('should not mention the certificate for a node whose gateway it does not manage', async () => {
@@ -2362,7 +2410,7 @@ describe('Update command', () => {
 
       expect(stderr).to.contain(`still runs services started by dashmate 5.0.0, not dashmate`
         + ` ${DASHMATE_VERSION}. Apply the update with a DKG-safe restart:`);
-      expect(stderr).to.not.contain('cannot renew');
+      expect(stderr).to.not.contain('renew');
     });
 
     // A newer helper is not one to apply this dashmate over: the restart would
@@ -2377,12 +2425,15 @@ describe('Update command', () => {
         Service: 'dashmate_helper', State: 'running', ID: 'helper-container', Image: DASHMATE_HELPER_DOCKER_IMAGE,
       }]],
     ].forEach(([name, containers]) => {
-      it(`should say nothing for ${name}`, async () => {
+      it(`should say nothing for ${name}`, async function it() {
         dockerCompose.getContainersList.resolves(containers());
+        dockerCompose.isNodeRunning = this.sinon.stub().resolves(true);
 
         await update();
 
         expect(stderr).to.not.contain('still runs services started by');
+        // Nothing to advise, so the node's state is not read either.
+        expect(dockerCompose.isNodeRunning).to.not.have.been.called();
       });
     });
 

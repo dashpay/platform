@@ -9,12 +9,12 @@
  * The files on disk failing their checks settle it. So does a certificate the
  * gateway serves that has already expired, which matters most when the sample
  * of the files is missing: the wire shows the node is dark whatever that sample
- * would have said. A served sample whose identity check failed is ignored:
- * something else answering on the port says nothing about this node. One whose
- * identity was not checked - no public address is set, or the report predates
- * the check - is still read. Its expiry counts only once it is a date: a missing
- * one is no evidence of anything. Anything not shown to be broken counts as
- * working.
+ * would have said. A served sample is read only once its identity check has
+ * passed: one that failed may be something else answering on the port, and one
+ * never checked - no public address is set, or the report predates the check -
+ * could be either, so neither says anything about this node. Its expiry counts
+ * only once it is a date: a missing one is no evidence of anything. Anything not
+ * shown to be broken counts as working.
  *
  * @param {Samples} samples
  * @return {boolean}
@@ -28,7 +28,7 @@ export default function isCertificateInUseUsable(samples) {
 
   const served = samples.getServiceInfo('gateway', 'servedCertificate');
 
-  if (served?.state !== 'served' || served.identityVerified === false) {
+  if (served?.state !== 'served' || served.identityVerified !== true) {
     return true;
   }
 

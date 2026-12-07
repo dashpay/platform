@@ -40,14 +40,23 @@ describe('isCertificateInUseUsable', () => {
     expect(isCertificateInUseUsable(samples)).to.equal(false);
   });
 
-  // Something else answering on the port says nothing about this node.
-  it('should not judge by a certificate that did not come from this node', () => {
-    served({
-      identityVerified: false,
-      certificate: { fingerprint256: 'AA:BB', validTo: new Date(Date.now() - DAY_MS).toUTCString() },
-    });
+  // Only a certificate known to come from this node's gateway says anything
+  // about it: something else may be answering on the port, and with no public
+  // address set - or in a report from before the check existed - nothing
+  // established which it was.
+  [
+    ['did not come from this node', false],
+    ['was not checked against this node\'s address', null],
+    ['predates the identity check', undefined],
+  ].forEach(([name, identityVerified]) => {
+    it(`should not judge by a certificate that ${name}`, () => {
+      served({
+        identityVerified,
+        certificate: { fingerprint256: 'AA:BB', validTo: new Date(Date.now() - DAY_MS).toUTCString() },
+      });
 
-    expect(isCertificateInUseUsable(samples)).to.equal(true);
+      expect(isCertificateInUseUsable(samples)).to.equal(true);
+    });
   });
 
   // A missing date is no evidence of expiry. Parsed as it is, null becomes the

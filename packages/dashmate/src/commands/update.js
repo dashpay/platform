@@ -754,12 +754,13 @@ export default class UpdateCommand extends ConfigBaseCommand {
    * @param {Object} options
    * @param {Docker} options.docker
    * @param {DockerCompose} options.dockerCompose
+   * @param {getConfigProfiles} options.getConfigProfiles
    * @param {boolean} options.isGated - the certificate is enforced on this node
    * @param {boolean} options.isCertificateUnresolved
    * @return {Promise<void>}
    */
   async reportOutdatedHelper(config, {
-    docker, dockerCompose, isGated, isCertificateUnresolved,
+    docker, dockerCompose, getConfigProfiles, isGated, isCertificateUnresolved,
   }) {
     // A local network is not restarted by --apply, so there is nothing to offer.
     if (config.get('network') === NETWORK_LOCAL) {
@@ -785,8 +786,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
       && [SSL_PROVIDERS.ZEROSSL, SSL_PROVIDERS.LETSENCRYPT]
         .includes(config.get('platform.gateway.ssl.provider'));
 
+    // A risk rather than a certainty: the image tag says which dashmate started
+    // the node, not whether that one refuses the configuration - a release
+    // before the refusal existed, or a patch release sharing the config
+    // format, renews regardless.
     const state = isRenewalManaged
-      ? `, and its helper cannot renew the gateway certificate until it runs dashmate ${DASHMATE_VERSION}`
+      ? `, so its helper may not be able to renew the gateway certificate until it runs dashmate ${DASHMATE_VERSION}`
       : `, not dashmate ${DASHMATE_VERSION}`;
 
     // The restart reloads the gateway from the files on disk, and with images
@@ -797,12 +802,54 @@ export default class UpdateCommand extends ConfigBaseCommand {
       this.hasPullFailed() ? 'the images pull' : null,
       isCertificateUnresolved ? 'the certificate above is repaired' : null,
     ].filter(Boolean);
-    const apply = waitsFor.length > 0
-      ? `Once ${waitsFor.join(' and ')}, apply the update with a DKG-safe restart`
-      : 'Apply the update with a DKG-safe restart';
+    const once = waitsFor.length > 0 ? `Once ${waitsFor.join(' and ')}, ` : '';
+    const applyCommand = `    ${formatApplyCommand(config.getName())}`;
+
+    // The update restart refuses a node with a stopped service, so a gateway
+    // down beside a running Core is started first. Read only now, once there is
+    // something to apply.
+    const gatewayStart = config.get('platform.enable') === true
+      ? renderGatewayStartCommand(
+        config,
+        await readNodeState(config, { dockerCompose, getConfigProfiles }),
+      )
+      : null;
+
+    const steps = gatewayStart === null
+      ? `${once ? `${once}apply` : 'Apply'} the update with a DKG-safe restart:\n${applyCommand}`
+      : `${once ? `${once}start` : 'Start'} the gateway first, since the restart refuses a node whose`
+        + ` gateway is stopped:\n    ${gatewayStart}\n`
+        + `Then apply the update with a DKG-safe restart:\n${applyCommand}`;
 
     process.stderr.write(`Node ${config.getName()} still runs services started by dashmate`
-      + ` ${running}${state}. ${apply}:\n    ${formatApplyCommand(config.getName())}\n\n`);
+      + ` ${running}${state}. ${steps}\n\n`);
+  }
+
+  /**
+   * Say how to start a gateway that was stopped when a certificate was
+   * installed for it, while Core runs.
+   *
+   * It never received the signal to load the certificate, and beside a
+   * running Core neither `dashmate start` nor the certificate brings it back.
+   * A stopped node is left alone: the documented upgrade starts it afterwards.
+   *
+   * @param {Config} config
+   * @param {Object} options
+   * @param {DockerCompose} options.dockerCompose
+   * @param {getConfigProfiles} options.getConfigProfiles
+   * @return {Promise<void>}
+   */
+  async reportStoppedGateway(config, { dockerCompose, getConfigProfiles }) {
+    const gatewayStart = renderGatewayStartCommand(
+      config,
+      await readNodeState(config, { dockerCompose, getConfigProfiles }),
+    );
+
+    if (gatewayStart !== null) {
+      process.stderr.write('The new certificate was installed, but the gateway is stopped while'
+        + ' Core runs, so it is not serving the new certificate. Start it:'
+        + `\n    ${gatewayStart}\n\n`);
+    }
   }
 
   async updateNodeSoftware(config, {
@@ -1000,24 +1047,15 @@ export default class UpdateCommand extends ConfigBaseCommand {
       process.stderr.write(`${context.certificateSuccess}\n`);
     }
 
-    // A certificate was installed for a gateway that was not running, so it
-    // never received the signal to load it. Beside a running Core neither
-    // `dashmate start` nor the new certificate brings it back. Not said before
-    // an apply, whose restart starts the gateway anyway, nor for a stopped
-    // node, which the documented upgrade starts afterwards - nor when the run
-    // failed, a pull included, whose own report comes first.
-    if (context.isGatewayReloadSkipped && !apply && !unresolved && !unexpected
-      && !this.hasPullFailed()) {
-      const gatewayStart = renderGatewayStartCommand(
-        config,
-        await readNodeState(config, { dockerCompose, getConfigProfiles }),
-      );
+    // Only when a stopped gateway is all that stands between the new
+    // certificate and the wire: not when the run failed, a pull included,
+    // whose own report comes first. An apply says it only if its restart did
+    // not happen - the restart starts the gateway anyway.
+    const isStoppedGatewayReportable = context.isGatewayReloadSkipped === true
+      && !unresolved && !unexpected && !this.hasPullFailed();
 
-      if (gatewayStart !== null) {
-        process.stderr.write('The new certificate was installed, but the gateway is stopped while'
-          + ' Core runs, so it is not serving the new certificate. Start it:'
-          + `\n    ${gatewayStart}\n\n`);
-      }
+    if (isStoppedGatewayReportable && !apply) {
+      await this.reportStoppedGateway(config, { dockerCompose, getConfigProfiles });
     }
 
     // A lost lock, a failed reload or a programming error is a real failure and
@@ -1079,6 +1117,15 @@ export default class UpdateCommand extends ConfigBaseCommand {
             );
           }
         }
+
+        // The restart refuses a node with a stopped service, so a gateway
+        // stopped for the repair can be what stopped the apply - and then the
+        // command that starts it is the way forward. Not for a certificate the
+        // re-check before the restart found broken, whose report comes first.
+        if (isStoppedGatewayReportable && this.appliedNode?.state !== 'restarted'
+          && preStopCertificate?.status !== CERTIFICATE_STATUS.INVALID) {
+          await this.reportStoppedGateway(config, { dockerCompose, getConfigProfiles });
+        }
       }
       const certificateFailed = preStopCertificate
         ? preStopCertificate.status === CERTIFICATE_STATUS.INVALID
@@ -1092,7 +1139,11 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // Before either failure is raised, so a muted certificate error cannot
     // swallow it.
     await this.reportOutdatedHelper(config, {
-      docker, dockerCompose, isGated, isCertificateUnresolved: unresolved !== undefined,
+      docker,
+      dockerCompose,
+      getConfigProfiles,
+      isGated,
+      isCertificateUnresolved: unresolved !== undefined,
     });
 
     // A pull that fetched nothing is what this command exists to do, so it

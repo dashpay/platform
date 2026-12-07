@@ -827,6 +827,14 @@ ${certificateRequest(' --force')}`,
       return problems;
     }
 
+    // Nothing established that this node's gateway answered - no public address
+    // is set, or the report predates the check - so what it served is no
+    // evidence about the node, and no advice below is built on it. What the
+    // files on disk show was already reported above.
+    if (served.identityVerified !== true) {
+      return problems;
+    }
+
     const servedExpiresAt = new Date(served.certificate.validTo).getTime();
     const now = sampledAt;
     const isServedExpired = servedExpiresAt <= now;
