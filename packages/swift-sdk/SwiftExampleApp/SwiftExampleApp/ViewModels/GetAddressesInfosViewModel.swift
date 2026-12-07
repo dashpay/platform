@@ -8,6 +8,10 @@ final class GetAddressesInfosViewModel: BaseViewModel {
 
   @Published var addressesText = ""
   @Published var result: PlatformAddressInfosResult?
+  /// The network whose HRP labels `result`, chosen from the text that was
+  /// queried: the field stays editable while the query runs, so the live
+  /// text may name another network by the time the result shows.
+  @Published var resultNetwork: Network = .mainnet
 
   static let testBech32mAddresses = """
     tdash1kzdl4c3apkekqevkqrzctgagv2v2ng5hysegt5x4
@@ -41,8 +45,9 @@ final class GetAddressesInfosViewModel: BaseViewModel {
     result = nil
     showResult = false
 
+    let queried = addressesText
     let addresses =
-      addressesText
+      queried
       .components(separatedBy: .newlines)
       .map { $0.trimmingCharacters(in: .whitespaces) }
       .filter { !$0.isEmpty }
@@ -56,6 +61,10 @@ final class GetAddressesInfosViewModel: BaseViewModel {
 
     do {
       let infosResult = try await sdk.addresses.getInfos(addresses: addresses)
+      // Testnet HRP (tdash) contains the mainnet HRP (dash) as a substring,
+      // so check for the testnet prefix first.
+      resultNetwork =
+        queried.lowercased().contains(Bech32m.platformHrpTestnet + "1") ? .testnet : .mainnet
       result = infosResult
       showResult = true
     } catch {

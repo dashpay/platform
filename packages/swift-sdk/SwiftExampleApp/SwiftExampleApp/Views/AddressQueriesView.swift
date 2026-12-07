@@ -232,11 +232,7 @@ struct GetAddressInfoView: View {
               .cornerRadius(8)
             } else if let info = viewModel.result {
               VStack(alignment: .leading, spacing: 8) {
-                let network: Network =
-                  viewModel.addressInput.lowercased().hasPrefix(Bech32m.platformHrpMainnet + "1")
-                  ? .mainnet
-                  : .testnet
-                let bech32mAddress = info.toBech32m(network: network) ?? info.addressHex
+                let bech32mAddress = info.toBech32m(network: viewModel.resultNetwork) ?? info.addressHex
 
                 ResultRow(label: "Address", value: bech32mAddress)
                 BalanceRow(label: "Balance", credits: info.balance)
@@ -369,11 +365,8 @@ struct GetAddressesInfosView: View {
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
             } else if let result = viewModel.result {
-              // Testnet HRP (tdash) contains the mainnet HRP (dash) as a
-              // substring, so check for the testnet prefix first.
-              let lowered = viewModel.addressesText.lowercased()
-              let isTestnet = lowered.contains(Bech32m.platformHrpTestnet + "1")
-              let network: Network = isTestnet ? .testnet : .mainnet
+              // The network chosen from the text that was queried, not the live text
+              let network = viewModel.resultNetwork
 
               VStack(alignment: .leading, spacing: 12) {
                 HStack {

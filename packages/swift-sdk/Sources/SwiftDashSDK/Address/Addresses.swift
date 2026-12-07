@@ -62,7 +62,9 @@ public class Addresses: @unchecked Sendable {
     /// the hex of its storage bytes (42 characters for a P2PKH or P2SH
     /// address, 66 for a P2PQKH or P2PQSH one).
     ///
-    /// - Parameter addressHex: Hex of the address's storage bytes
+    /// - Parameter addressHex: Hex of the address's storage bytes, two hex
+    ///   digits per byte (`Data(hexString:)` refuses an odd count or any
+    ///   other character)
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
     /// - Throws: SDKError if the hex is invalid, the bytes are not an address, or the query fails
     public nonisolated func getInfo(addressHex: String) async throws -> PlatformAddressInfo? {
@@ -153,7 +155,9 @@ public class Addresses: @unchecked Sendable {
     /// Fetch the balances and nonces of several Platform addresses given as
     /// the hex of their storage bytes, of any address type
     ///
-    /// - Parameter addressHexList: Array of hex-encoded addresses
+    /// - Parameter addressHexList: Array of hex-encoded addresses, two hex
+    ///   digits per byte (`Data(hexString:)` refuses an odd count or any
+    ///   other character)
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
     /// - Throws: SDKError if the query fails or any hex is invalid
     public nonisolated func getInfos(addressHexList: [String]) async throws -> PlatformAddressInfosResult {

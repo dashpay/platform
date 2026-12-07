@@ -157,6 +157,31 @@ final class AddressQueryMarshallingTests: XCTestCase {
         XCTAssertFalse(message.contains("Invalid address bytes"), message)
     }
 
+    /// 66 hex digits and a stray character are not the 33 bytes before it:
+    /// every hex overload refuses them before anything reaches Rust.
+    func testShouldRefuseOddLengthHexInEveryHexOverload() async throws {
+        let sdk = try SDK(mockVectorsDirectory: nil)
+        let stray = p2pqkh.toHexString() + "4"
+        let refusals: [(String, () async throws -> Void)] = [
+            ("Invalid hex string for address", { _ = try await sdk.addresses.getInfo(addressHex: stray) }),
+            ("Invalid hex string for address", { _ = try await sdk.addresses.getInfo(address: stray) }),
+            ("Invalid hex string at index 1", {
+                _ = try await sdk.addresses.getInfos(addressHexList: [self.p2pkh.toHexString(), stray])
+            }),
+            ("Invalid address format at index 1", {
+                _ = try await sdk.addresses.getInfos(addresses: [self.p2pkh.toHexString(), stray])
+            }),
+        ]
+        for (expected, call) in refusals {
+            do {
+                try await call()
+                XCTFail("\(expected): odd-length hex was accepted")
+            } catch SDKError.invalidParameter(let reason) {
+                XCTAssertEqual(reason, expected)
+            }
+        }
+    }
+
     func testShouldAnswerAnEmptyListWithoutAQuery() async throws {
         let sdk = try SDK(mockVectorsDirectory: nil)
         let result = try await sdk.addresses.getInfos(addressesBytesList: [])

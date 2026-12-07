@@ -180,7 +180,7 @@ class Addresses internal constructor(private val sdk: Sdk) {
     suspend fun fetchInfos(addresses: List<ByteArray>): String? = sdk.queryGate.op {
         if (addresses.isEmpty()) return@op "[]"
         val rows = encodeAddressRows(addresses)
-        mapNativeErrors { QueriesNative.addressesFetchInfos(sdk.handle, rows) }
+        mapNativeErrors { QueriesNative.addressesFetchInfosRows(sdk.handle, rows) }
     }
 
     /**

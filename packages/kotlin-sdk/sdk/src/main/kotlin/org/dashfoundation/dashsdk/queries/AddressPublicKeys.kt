@@ -49,7 +49,7 @@ class AddressPublicKeyEntry(addressBytes: ByteArray, val publicKey: AddressStore
 
 /**
  * The address rows `AddressPublicKeysNative.fetchPublicKeys` and
- * `QueriesNative.addressesFetchInfos` read: `u32 rowCount` then per row
+ * `QueriesNative.addressesFetchInfosRows` read: `u32 rowCount` then per row
  * `u8 addressLen, u8[addressLen] address`, in the caller's order. The only check is the
  * wire's: a row carries its length in one byte. Which bytes form an address is Rust's.
  */

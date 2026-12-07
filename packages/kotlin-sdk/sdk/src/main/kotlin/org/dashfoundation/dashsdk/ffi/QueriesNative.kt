@@ -313,9 +313,11 @@ internal object QueriesNative {
      * then per row `u8 addressLen, u8[addressLen] address` (big-endian), each
      * address in storage form, of any type and mixed, as
      * `queries/AddressPublicKeys.kt` `encodeAddressRows` frames them. Null
-     * after throwing.
+     * after throwing. Renamed from `addressesFetchInfos` when its
+     * `addressLen` argument was dropped, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
-    external fun addressesFetchInfos(sdk: Long, addresses: ByteArray): String?
+    external fun addressesFetchInfosRows(sdk: Long, addresses: ByteArray): String?
 
     // ── Contested resources / voting (read-only) ──────────────────────────
 

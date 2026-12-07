@@ -8,6 +8,10 @@ final class GetAddressInfoViewModel: BaseViewModel {
 
   @Published var addressInput = ""
   @Published var result: PlatformAddressInfo?
+  /// The network whose HRP labels `result`, chosen from the input that was
+  /// queried: the field stays editable while the query runs, so the live
+  /// text may name another network by the time the result shows.
+  @Published var resultNetwork: Network = .testnet
 
   static let testBech32m = "tdash1kzdl4c3apkekqevkqrzctgagv2v2ng5hysegt5x4"
   // Hex field feeds the FFI directly, which expects the storage-form type byte
@@ -56,8 +60,14 @@ final class GetAddressInfoViewModel: BaseViewModel {
     result = nil
     showResult = false
 
+    let queried = addressInput
     do {
-      let info = try await sdk.addresses.getInfo(address: addressInput)
+      let info = try await sdk.addresses.getInfo(address: queried)
+      resultNetwork =
+        queried.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          .hasPrefix(Bech32m.platformHrpMainnet + "1")
+        ? .mainnet
+        : .testnet
       result = info
       showResult = true
     } catch {

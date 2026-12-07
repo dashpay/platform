@@ -75,23 +75,21 @@ unsafe fn dash_sdk_address_fetch_info_inner(
 
     let wrapper = &*(sdk_handle as *const SDKWrapper);
 
-    // Convert address bytes to PlatformAddress
+    // Convert address bytes to PlatformAddress. Nothing reads the bytes before they are
+    // decoded, so bytes that are no address are refused without being formatted.
     let address_slice = std::slice::from_raw_parts(address_bytes, address_len);
-
-    // Log the address bytes for debugging
-    let address_hex: String = address_slice.iter().map(|b| format!("{:02x}", b)).collect();
-    tracing::debug!(address_hex = %address_hex, address_len = address_len, "Attempting to fetch address info");
-
     let address = match PlatformAddress::from_bytes_exact(address_slice) {
         Ok(addr) => addr,
         Err(e) => {
-            tracing::error!(error = %e, address_hex = %address_hex, "Failed to parse PlatformAddress");
+            tracing::error!(error = %e, address_len, "Failed to parse PlatformAddress");
             return DashSDKResult::error(DashSDKError::new(
                 DashSDKErrorCode::InvalidParameter,
                 format!("Invalid address bytes (len={}): {}", address_len, e),
             ));
         }
     };
+    // The decoded address is formatted only when debug logging is on.
+    tracing::debug!(address = %address, "Attempting to fetch address info");
 
     // `try_block_on`, not `block_on`: a worker thread the OS will not create comes back as an
     // error instead of a panic, which aborts the host app on iOS.

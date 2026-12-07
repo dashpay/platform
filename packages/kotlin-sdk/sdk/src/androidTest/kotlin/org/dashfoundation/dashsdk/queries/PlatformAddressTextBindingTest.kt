@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 
 /**
  * Binding-level coverage without a network for `PlatformAddressTextNative.storageBytes`
- * (`(Ljava/lang/String;)[B`) and the row-framed `QueriesNative.addressesFetchInfos`
+ * (`(Ljava/lang/String;)[B`) and the row-framed `QueriesNative.addressesFetchInfosRows`
  * (`(J[B)Ljava/lang/String;`): a symbol or descriptor mismatch surfaces as
  * `UnsatisfiedLinkError`.
  *
@@ -59,7 +59,7 @@ class PlatformAddressTextBindingTest {
     fun shouldCarryMixedAddressRowsIntoTheInfosFfi() {
         val rows = encodeAddressRows(listOf(byteArrayOf(0x02) + ByteArray(32) { 0x33 }, byteArrayOf(0x00) + ByteArray(20)))
         val e = assertThrows(DashSDKException::class.java) {
-            QueriesNative.addressesFetchInfos(0L, rows)
+            QueriesNative.addressesFetchInfosRows(0L, rows)
         }
         assertTrue(e.message.orEmpty(), e.message.orEmpty().contains("SDK handle"))
     }
@@ -67,7 +67,7 @@ class PlatformAddressTextBindingTest {
     @Test
     fun shouldRefuseATruncatedInfosFrameInJni() {
         val e = assertThrows(DashSDKException::class.java) {
-            QueriesNative.addressesFetchInfos(0L, byteArrayOf(0, 0, 0, 1, 33))
+            QueriesNative.addressesFetchInfosRows(0L, byteArrayOf(0, 0, 0, 1, 33))
         }
         assertEquals(1, e.code)
         assertTrue(e.message.orEmpty(), e.message.orEmpty().startsWith("addresses"))

@@ -47,6 +47,21 @@ final class PlatformAddressTextTests: XCTestCase {
         }
     }
 
+    /// Rust reads a C string up to its first NUL, so a valid address with
+    /// text after a NUL must not decode as that address.
+    func testShouldRefuseAStringHoldingANulBeforeItCrossesToRust() {
+        let valid = Self.pinned[2].text
+        for text in [valid + "\0junk", valid + "\0", "\0" + valid] {
+            XCTAssertThrowsError(try PlatformAddressText.storageBytes(fromBech32m: text)) { error in
+                guard case SDKError.invalidParameter(let reason) = error else {
+                    return XCTFail("expected invalidParameter, got \(error)")
+                }
+                XCTAssertTrue(reason.contains("NUL"), reason)
+            }
+        }
+        XCTAssertEqual(try PlatformAddressText.storageBytes(fromBech32m: valid), Self.pinned[2].storage)
+    }
+
     func testShouldRefuseAnEmptyStringAndAnotherChainsAddress() {
         XCTAssertThrowsError(try PlatformAddressText.storageBytes(fromBech32m: ""))
         let other = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"

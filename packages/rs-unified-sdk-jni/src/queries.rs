@@ -889,8 +889,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_address
 /// (21 or 33 bytes, types may be mixed), as the typed destination rows frame
 /// them. The frame reads no type byte; Rust decodes each address and refuses
 /// a malformed one.
+///
+/// Renamed from `addressesFetchInfos` when its `addressLen` argument was
+/// dropped: a JNI short symbol does not encode the arguments, so the new name
+/// makes a stale native library fail with `UnsatisfiedLinkError` instead of
+/// receiving mismatched arguments.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfos(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfosRows(
     mut env: JNIEnv,
     _class: JClass,
     sdk: jlong,
