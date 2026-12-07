@@ -1090,6 +1090,72 @@ async fn should_write_a_proven_state_that_missed_the_store_with_the_next_write()
     assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
 }
 
+/// A transfer between the wallet's two kinds of addresses is one proof with both sides in it.
+/// When the store refuses its write, the rows of both kinds await storage, and the next write
+/// carries both, also when that write is a sync pass's. A pass says nothing of a `P2pqkh`
+/// address; were it to resend the `P2pkh` side alone, the store would hold one side of the
+/// transfer without the other, and a wallet opened again would count the credits twice or not
+/// at all.
+#[tokio::test]
+async fn should_send_the_p2pqkh_rows_the_store_refused_with_the_next_sync_pass() {
+    use dash_sdk::platform::address_sync::AddressSyncResult;
+    use std::collections::BTreeMap;
+
+    let (wallet, persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let paid = platform.p2pqkh_addresses()[0].address();
+    persister.take();
+    let pass_ending_at = |height| {
+        let mut result = AddressSyncResult::new();
+        result.new_sync_height = height;
+        result
+    };
+
+    persister.refuse_stores(true);
+    platform
+        .reconcile_address_infos(&holds(paid, 25, 0), 9, "a transfer")
+        .await;
+    assert_eq!(platform.p2pqkh_addresses_awaiting_storage(), vec![paid]);
+
+    // A pass the store refuses as well leaves the row awaiting storage.
+    {
+        let mut guard = platform.provider.write().await;
+        let provider = guard.as_mut().expect("provider");
+        platform.take_pass(provider, &BTreeMap::new(), &pass_ending_at(10));
+    }
+    assert!(persister.take().is_empty());
+    assert_eq!(platform.p2pqkh_addresses_awaiting_storage(), vec![paid]);
+
+    // The store takes writes again, and the next pass changes no balance.
+    persister.refuse_stores(false);
+    {
+        let mut guard = platform.provider.write().await;
+        let provider = guard.as_mut().expect("provider");
+        platform.take_pass(provider, &BTreeMap::new(), &pass_ending_at(11));
+    }
+
+    let stored = persister.take();
+    assert_eq!(stored.len(), 1, "the pass carried the row");
+    assert_eq!(PlatformAddress::P2pqkh(stored[0].hash), paid);
+    assert_eq!(
+        stored[0].funds,
+        Some(AddressFunds {
+            balance: 25,
+            nonce: 0,
+            as_of_height: 9,
+        })
+    );
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+
+    // With nothing awaiting storage a pass sends no `P2pqkh` row.
+    {
+        let mut guard = platform.provider.write().await;
+        let provider = guard.as_mut().expect("provider");
+        platform.take_pass(provider, &BTreeMap::new(), &pass_ending_at(12));
+    }
+    assert!(persister.take().is_empty());
+}
+
 /// The row of a refreshed address is written also when the proof says what the wallet already
 /// held: the wallet holding a state the store lacks is how an address comes to need a refresh.
 #[tokio::test]

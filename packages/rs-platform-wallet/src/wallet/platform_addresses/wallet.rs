@@ -21,7 +21,7 @@ use key_wallet_manager::WalletManager;
 
 use crate::wallet::persister::WalletPersister;
 
-use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressHash};
+use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash};
 use super::provider::PlatformPaymentAddressProvider;
 
 use dash_sdk::query_types::AddressInfos;
@@ -133,6 +133,36 @@ impl PlatformAddressWallet {
     /// states, whether or not that write changes them.
     pub(crate) fn await_storage_of(&self, hashes: impl IntoIterator<Item = P2pqkhAddressHash>) {
         self.p2pqkh_unstored().extend(hashes);
+    }
+
+    /// The rows of the `P2pqkh` addresses whose proven state awaits
+    /// storage, as the book holds them now. Every write of platform
+    /// address rows carries them, a sync pass's as well as a transition
+    /// proof's, together with the `P2pkh` rows that await storage
+    /// ([`PlatformPaymentAddressProvider::rows_to_store`]): a transfer
+    /// between the wallet's two kinds of addresses is one proof with both
+    /// sides in it, and a store that took one side without the other
+    /// would count the credits twice, or not at all, after a restart.
+    ///
+    /// Call [`Self::p2pqkh_rows_stored`] when the store took them.
+    pub(crate) fn p2pqkh_rows_awaiting_storage(&self) -> Vec<P2pqkhAddressEntry> {
+        let unstored = self.p2pqkh_unstored().clone();
+        if unstored.is_empty() {
+            return Vec::new();
+        }
+        self.p2pqkh_book()
+            .entries(self.wallet_id)
+            .into_iter()
+            .filter(|entry| unstored.contains(&entry.hash))
+            .collect()
+    }
+
+    /// The store took `rows`: they no longer await storage.
+    pub(crate) fn p2pqkh_rows_stored(&self, rows: &[P2pqkhAddressEntry]) {
+        let mut unstored = self.p2pqkh_unstored();
+        for entry in rows {
+            unstored.remove(&entry.hash);
+        }
     }
 
     /// The wallet's `P2pqkh` address book, for reading. A panic while the
@@ -546,21 +576,15 @@ impl PlatformAddressWallet {
             );
         }
         // The rows of earlier proven states that did not reach the store go
-        // with this write: no sync rewrites a `P2pqkh` row, so the wallet
-        // keeps trying until one write takes them.
+        // with this write, as they go with a sync pass's: the wallet keeps
+        // trying until one write takes them.
         let mut p2pqkh_entries = p2pqkh.entries;
         let recorded_now: BTreeSet<P2pqkhAddressHash> =
             p2pqkh_entries.iter().map(|entry| entry.hash).collect();
-        let earlier: BTreeSet<P2pqkhAddressHash> = self
-            .p2pqkh_unstored()
-            .difference(&recorded_now)
-            .copied()
-            .collect();
         p2pqkh_entries.extend(
-            self.p2pqkh_book()
-                .entries(self.wallet_id)
+            self.p2pqkh_rows_awaiting_storage()
                 .into_iter()
-                .filter(|entry| earlier.contains(&entry.hash)),
+                .filter(|entry| !recorded_now.contains(&entry.hash)),
         );
 
         // Persist BEFORE releasing the provider lock, mirroring
@@ -587,11 +611,17 @@ impl PlatformAddressWallet {
         // have taken the very state the proof shows and failed to store
         // it: the proof's entry is then dropped above as identical to the
         // seed while its row is still owed. `persisted` has to say whether
-        // the store holds what the wallet holds, since a caller pairs it
-        // with a step it cannot undo (marking an asset lock consumed), so
-        // the owed rows are stored here and decide the answer. Only with
-        // nothing changed and nothing owed, of either kind, is there
-        // nothing to store.
+        // the store holds what the wallet holds of this proof's addresses,
+        // since a caller pairs it with a step it cannot undo (marking an
+        // asset lock consumed), so the owed rows are stored here and
+        // decide the answer. A row owed for another address counts as
+        // well, which errs on the side of saying no. Only with nothing
+        // changed and nothing owed, of either kind, is there nothing to
+        // store.
+        //
+        // A proof none of whose addresses is the wallet's returned above:
+        // nothing of it can be owed, and the rows owed for the wallet's
+        // own addresses go with the next write.
         let rows = provider.rows_to_store(&cs.addresses);
         if rows.is_empty() && cs.p2pqkh_addresses.is_empty() {
             return (cs, true);
@@ -604,10 +634,7 @@ impl PlatformAddressWallet {
         let persisted = match self.persister.store(to_store.into()) {
             Ok(()) => {
                 provider.rows_stored();
-                let mut unstored = self.p2pqkh_unstored();
-                for entry in &cs.p2pqkh_addresses {
-                    unstored.remove(&entry.hash);
-                }
+                self.p2pqkh_rows_stored(&cs.p2pqkh_addresses);
                 true
             }
             Err(e) => {

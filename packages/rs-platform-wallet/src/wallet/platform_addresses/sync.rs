@@ -256,10 +256,17 @@ impl PlatformAddressWallet {
         // Found-and-changed entries plus zeroing entries for addresses
         // proven absent this pass that previously carried cached funds.
         // The latter is what zeroes a stale balance after a chain reset.
-        // With them go the rows an earlier store did not take.
+        // With them go the rows an earlier store did not take, of both
+        // kinds of addresses. A pass says nothing of a `P2pqkh` address,
+        // but a transfer between the two kinds is one proof with both
+        // sides in it: were its `P2pkh` row sent again here and its
+        // `P2pqkh` row left for the next proof, the store would hold one
+        // side of the transfer without the other.
         let rows = provider.rows_to_store(&changed_entries(&accepted));
+        let p2pqkh_rows = self.p2pqkh_rows_awaiting_storage();
         let mut cs = PlatformAddressChangeSet {
             addresses: rows.clone(),
+            p2pqkh_addresses: p2pqkh_rows.clone(),
             ..Default::default()
         };
         if result.new_sync_height > 0 {
@@ -275,12 +282,16 @@ impl PlatformAddressWallet {
             return;
         }
         match self.persister.store(cs.into()) {
-            Ok(()) => provider.rows_stored(),
+            Ok(()) => {
+                provider.rows_stored();
+                self.p2pqkh_rows_stored(&p2pqkh_rows);
+            }
             Err(error) => {
                 tracing::error!(
                     %error,
                     "Failed to persist address sync changeset; its rows go with the next write"
                 );
+                // The `P2pqkh` rows stay awaiting storage as they were.
                 provider.rows_not_stored(&rows);
             }
         }
