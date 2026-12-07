@@ -53,16 +53,12 @@ private val Context.secretsStore: DataStore<Preferences> by preferencesDataStore
  *   types can hold the same data (an EdDSA and an `ECDSA_HASH160` key with
  *   the same 20 bytes) and so share the entry; a verdict for one type says
  *   nothing about another.
- * - `privkeyuncheckedtypes.<pubkeyHex>`: the key types for which the persist
- *   path's check of the stored private key could not finish for a passing
- *   reason (Rust could not check it, or the device was locked or wanted a
- *   user authentication) while the key asked for no repair. The persist path
- *   leaves such a key as it was: no repair is asked for, and nothing newly
- *   reports it usable. The record only keeps the restart reconstruction from
- *   asking for a repair of a key the persist path left unresolved with no
- *   identifier on its row (see [isPrivateKeyLeftUnchecked]). A key already
- *   pending repair gets no record from such a check, so it stays pending
- *   across a restart
+ *
+ * Everything recorded here is a fact about a stored copy, keyed by public-key
+ * hex (and key type for a verdict). Whether an identity key asks for a repair
+ * is not: that is the identity key's own repair record, kept by
+ * `PlatformWalletPersistenceHandler` on the key's row, which reads the
+ * outcome [checkStoredPrivateKey] returns and never looks at another row.
  *
  * Consuming apps should exclude this DataStore from Android's default app-data
  * backup — Keystore keys are device-bound and never restored, so a backed-up
@@ -988,8 +984,8 @@ class WalletStorage(
 
         /**
          * The stored private key is the key's: Rust matched it, the owner's
-         * claim on it is recorded, and the checked key type's rejected and
-         * unchecked markers are cleared.
+         * claim on it is recorded, and the checked key type's rejected marker
+         * is cleared.
          */
         USABLE,
 
@@ -1008,23 +1004,26 @@ class WalletStorage(
         /**
          * The stored entry decrypts, but Rust cannot check whether it is the
          * key's private key (a key type it cannot check, an argument it could
-         * not read). Never a mismatch: the entry is left as it is, any
-         * rejected marker stays, and, when the caller asked for it, the
-         * checked key type is recorded in its unchecked marker (see
-         * [isPrivateKeyLeftUnchecked]). The persist path leaves the key as it
-         * was.
+         * not read). Never a mismatch: the entry is left as it is and any
+         * rejected marker stays. The persist path leaves the key as it was.
          */
         UNCHECKED,
 
         /**
-         * The stored entry could not be read now: a closed auth window, a
-         * locked device, an invalidated or replaced Keystore key, or an entry
-         * rewritten while it was checked. Left as it is, and any rejected
-         * marker stays. When the read was refused for a passing reason (the
-         * device was locked, or a user authentication was needed) and the
-         * caller asked for it, the checked key type is recorded in its
-         * unchecked marker (see [isPrivateKeyLeftUnchecked]). The persist
-         * path leaves the key as it was.
+         * The stored entry could not be read for a passing reason: the device
+         * is locked, or a user authentication is needed (a closed
+         * authentication window). A read after an unlock or an authentication
+         * can check it. Left as it is, and any rejected marker stays. The
+         * persist path leaves the key as it was.
+         */
+        LOCKED,
+
+        /**
+         * The stored entry could not be read, and waiting does not change
+         * that: its Keystore key was invalidated or replaced, no present key
+         * opens its blob, or it was rewritten while it was checked. Left as it
+         * is, and any rejected marker stays. The persist path leaves the key
+         * as it was.
          */
         UNREADABLE,
     }
@@ -1036,36 +1035,31 @@ class WalletStorage(
      * checked against the key's type and data, without signing):
      *  - [IdentityPrivateKeyMatch.MATCHES]: [StoredPrivateKeyCheck.USABLE];
      *    [ownerWalletId]'s ownership is recorded and [keyType] leaves the
-     *    entry's rejected and unchecked markers.
+     *    entry's rejected marker.
      *  - [IdentityPrivateKeyMatch.DOES_NOT_MATCH]:
      *    [StoredPrivateKeyCheck.REFUSED]; [keyType] is recorded in the
-     *    entry's rejected marker (`privkeyrejectedtypes.<pubkeyHex>`) and
-     *    leaves its unchecked marker, so the verdict outlives this process:
-     *    [isPrivateKeyDecryptable] for that type (the signer's capability
-     *    probe and the restart reconstruction of pending repairs) and
-     *    [probeIdentityKeyRecoverability] for it report the entry unusable.
+     *    entry's rejected marker (`privkeyrejectedtypes.<pubkeyHex>`), so the
+     *    verdict outlives this process: [isPrivateKeyDecryptable] for that
+     *    type (the signer's capability probe and the restart reconstruction
+     *    of pending repairs) and [probeIdentityKeyRecoverability] for it
+     *    report the entry unusable.
      *  - [IdentityPrivateKeyMatch.CANNOT_CHECK]:
-     *    [StoredPrivateKeyCheck.UNCHECKED]; with [recordUnchecked], [keyType]
-     *    is recorded in the entry's unchecked marker
-     *    (`privkeyuncheckedtypes.<pubkeyHex>`).
+     *    [StoredPrivateKeyCheck.UNCHECKED]; nothing is recorded.
      *
-     * An entry that cannot be decrypted now is [StoredPrivateKeyCheck.UNREADABLE].
-     * When the decrypt was refused for a passing reason (a closed
-     * authentication window, a locked device), [keyType] is recorded in its
-     * unchecked marker too, with [recordUnchecked]; a permanent failure (an
-     * invalidated Keystore key, a blob no present key opens) records nothing.
-     * Neither outcome touches the rejected marker, so a key already refused
-     * stays refused.
+     * An entry that cannot be decrypted now is [StoredPrivateKeyCheck.LOCKED]
+     * when the decrypt was refused for a passing reason (a closed
+     * authentication window, a locked device), and
+     * [StoredPrivateKeyCheck.UNREADABLE] otherwise (an invalidated Keystore
+     * key, a blob no present key opens). Neither records anything, and
+     * neither touches the rejected marker, so a key already refused stays
+     * refused.
      *
-     * [recordUnchecked] is false when the key already asks for a repair (the
-     * persist path's pending repair entry): the unchecked marker would make
-     * the restart reconstruction leave a key whose row names no entry
-     * unrepaired, and only a verified replacement or a repair ends a repair
-     * request, never a check that did not finish.
-     *
-     * Every verdict is for [keyType] only: keys of different types can hold
-     * the same data and so share the entry, and a refusal or a match for one
-     * type neither records nor clears anything for another.
+     * Every outcome is a fact about the stored copy for [keyType], not about
+     * an identity key: what the identity key's repair record makes of it
+     * (pending, left as it was) is the caller's, who keeps that record per
+     * identity key. Keys of different types can hold the same data and so
+     * share the entry, and a refusal or a match for one type neither records
+     * nor clears anything for another.
      *
      * The ciphertext is never replaced or deleted, so a valid key the
      * recovery phrase cannot recreate (an imported one) is kept, and an entry
@@ -1075,11 +1069,12 @@ class WalletStorage(
      * but WITHOUT migrating or re-encrypting it: a legacy blob stays byte for
      * byte as it is while Rust checks it, whatever the verdict. The read never
      * prompts: under [KeySecurityPolicy.AUTH_GATED] a closed auth window
-     * throws there, which is [StoredPrivateKeyCheck.UNREADABLE] here, as is a
-     * device-locked denial, an invalidated key or a blob no present key
-     * opens. [match] runs OUTSIDE the private-key lock (it is a native call;
-     * see [withPrivateKeyExclusion]), and the plaintext is zeroed once it
-     * returns. Ownership and the markers are recorded only while the entry
+     * throws there, which is [StoredPrivateKeyCheck.LOCKED] here, as is a
+     * device-locked denial; an invalidated key or a blob no present key opens
+     * is [StoredPrivateKeyCheck.UNREADABLE]. [match] runs OUTSIDE the
+     * private-key lock (it is a native call; see [withPrivateKeyExclusion]),
+     * and the plaintext is zeroed once it returns. Ownership and the marker
+     * are recorded only while the entry
      * still holds the blob that was checked, in one DataStore edit. The check
      * itself never rewrites the entry, but a concurrent writer can (a store
      * of a new key, or a signing read migrating a legacy blob forward); an
@@ -1093,11 +1088,9 @@ class WalletStorage(
         pubkeyHex: String,
         keyType: Int,
         ownerWalletId: ByteArray,
-        recordUnchecked: Boolean = true,
         match: suspend (privateKey: ByteArray) -> IdentityPrivateKeyMatch,
     ): StoredPrivateKeyCheck {
         val rejectedKey = privateKeyRejectedTypesKey(pubkeyHex)
-        val uncheckedKey = privateKeyUncheckedTypesKey(pubkeyHex)
         repeat(STORED_KEY_CHECK_ATTEMPTS) {
             val prefs = privateKeyMutex.withLock {
                 rejectIfTombstonedLocked(ownerWalletId)
@@ -1116,13 +1109,12 @@ class WalletStorage(
                 null
             }
             if (plain == null) {
-                // Not retried: the same blob reads the same way. Recorded only
-                // for a passing refusal, when asked, and only while that blob
-                // is still the entry.
-                if (readRefusedForNow && recordUnchecked) {
-                    recordForCheckedBlob(pubkeyHex, checked) { it.addKeyType(uncheckedKey, keyType) }
+                // Not retried: the same blob reads the same way.
+                return if (readRefusedForNow) {
+                    StoredPrivateKeyCheck.LOCKED
+                } else {
+                    StoredPrivateKeyCheck.UNREADABLE
                 }
-                return StoredPrivateKeyCheck.UNREADABLE
             }
             val verdict = try {
                 match(plain)
@@ -1138,17 +1130,16 @@ class WalletStorage(
                         val indexKey = ownerIndexKey(ownerWalletId.toHex())
                         current[indexKey] = (current[indexKey] ?: emptySet()) + pubkeyHex.lowercase()
                         current.removeKeyType(rejectedKey, keyType)
-                        current.removeKeyType(uncheckedKey, keyType)
                     }
                 IdentityPrivateKeyMatch.DOES_NOT_MATCH ->
                     recordForCheckedBlob(pubkeyHex, checked) { current ->
                         current.addKeyType(rejectedKey, keyType)
-                        current.removeKeyType(uncheckedKey, keyType)
                     }
+                // Nothing to record, but the outcome too stands only for the
+                // blob that was checked: an entry rewritten in between is
+                // checked again.
                 IdentityPrivateKeyMatch.CANNOT_CHECK ->
-                    recordForCheckedBlob(pubkeyHex, checked) { current ->
-                        if (recordUnchecked) current.addKeyType(uncheckedKey, keyType)
-                    }
+                    recordForCheckedBlob(pubkeyHex, checked) { }
             }
             if (recorded) {
                 return when (verdict) {
@@ -1188,11 +1179,10 @@ class WalletStorage(
      * Records that Rust refused to sign with the private key read from the
      * entry holding [storedBlob] as the private key of the key of [keyType]
      * whose data [pubkeyHex] names (the stored-key sign answered `NotFound`):
-     * [keyType] joins the entry's rejected marker and leaves its unchecked
-     * marker, as a [StoredPrivateKeyCheck.REFUSED] check records it. From
-     * then on [isPrivateKeyDecryptable] for that type (the signer's
-     * capability probe, the restart reconstruction) reports the entry
-     * unusable.
+     * [keyType] joins the entry's rejected marker, as a
+     * [StoredPrivateKeyCheck.REFUSED] check records it. From then on
+     * [isPrivateKeyDecryptable] for that type (the signer's capability probe,
+     * the restart reconstruction) reports the entry unusable.
      *
      * Recorded only while the entry still holds [storedBlob]
      * ([PrivateKeyForSigning.storedBlob], which is the migrated blob when the
@@ -1204,7 +1194,6 @@ class WalletStorage(
     internal suspend fun recordSignTimeRefusal(pubkeyHex: String, keyType: Int, storedBlob: String): Boolean =
         recordForCheckedBlob(pubkeyHex, storedBlob) { current ->
             current.addKeyType(privateKeyRejectedTypesKey(pubkeyHex), keyType)
-            current.removeKeyType(privateKeyUncheckedTypesKey(pubkeyHex), keyType)
         }
 
     /**
@@ -1244,10 +1233,9 @@ class WalletStorage(
         if (next.isEmpty()) remove(key) else this[key] = next
     }
 
-    /** Removes both verdict markers of [pubkeyHex]'s entry, for every key type. */
+    /** Removes the verdict marker of [pubkeyHex]'s entry, for every key type. */
     private fun MutablePreferences.removeVerdictMarkers(pubkeyHex: String) {
         remove(privateKeyRejectedTypesKey(pubkeyHex))
-        remove(privateKeyUncheckedTypesKey(pubkeyHex))
     }
 
     /**
@@ -1260,44 +1248,10 @@ class WalletStorage(
         store.data.first()[privateKeyRejectedTypesKey(pubkeyHex)].namesKeyType(keyType)
 
     /**
-     * Whether the persist path left [pubkeyHex]'s entry unchecked for the key
-     * of [keyType] (Rust could not check it, or it could not be read for a
-     * passing reason: [StoredPrivateKeyCheck.UNCHECKED],
-     * [StoredPrivateKeyCheck.UNREADABLE]) and it is still
-     * [isPrivateKeyDecryptable] for that type. Since then neither a match
-     * nor a refusal for that type, nor a new entry, was recorded.
-     *
-     * Asked by the restart reconstruction
-     * (`PlatformWalletPersistenceHandler.reconstructPendingIdentityKeysFromPersistence`)
-     * only about a row that names no stored entry: the persist path leaves a
-     * key whose copy it could not check as it was, and a key that had no
-     * identifier then still has none. Such a row asks for no repair, before
-     * or after a restart; the next update or sign that reads the copy
-     * decides. A null [keyType] (a row whose stored type does not read back)
-     * counts every key type's markers.
-     */
-    internal suspend fun isPrivateKeyLeftUnchecked(pubkeyHex: String, keyType: Int?): Boolean {
-        val prefs = store.data.first()
-        if (!prefs[privateKeyUncheckedTypesKey(pubkeyHex)].namesKeyType(keyType)) return false
-        return isPrivateKeyDecryptableIn(prefs, pubkeyHex, keyType)
-    }
-
-    /**
-     * Drops [pubkeyHex]'s unchecked marker, for every key type: its Keystore
-     * key was permanently invalidated at sign time, so no check is pending
-     * any more (the signer's invalidation bookkeeping asks for a repair).
-     */
-    internal suspend fun clearPrivateKeyUnchecked(pubkeyHex: String) {
-        privateKeyMutex.withLock {
-            store.edit { it.remove(privateKeyUncheckedTypesKey(pubkeyHex)) }
-        }
-    }
-
-    /**
      * The stored values of [pubkeyHex]'s entry exactly as written: the
-     * encoded blob, its fingerprint, its alias tag, and its rejected and
-     * unchecked markers (key type sets). Tests only, to show an operation
-     * left an entry byte for byte as it was.
+     * encoded blob, its fingerprint, its alias tag, and its rejected marker
+     * (a key type set). Tests only, to show an operation left an entry byte
+     * for byte as it was.
      */
     @VisibleForTesting
     internal suspend fun privateKeyEntryForTesting(pubkeyHex: String): List<Any?> {
@@ -1307,7 +1261,6 @@ class WalletStorage(
             prefs[privateKeyFingerprintKey(pubkeyHex)],
             prefs[privateKeyAliasKey(pubkeyHex)],
             prefs[privateKeyRejectedTypesKey(pubkeyHex)],
-            prefs[privateKeyUncheckedTypesKey(pubkeyHex)],
         )
     }
 
@@ -1346,13 +1299,12 @@ class WalletStorage(
      * [KeystoreManager.encryptForIdentityKeys]); blob, write-time key
      * fingerprint, and the producing-alias tag land in ONE atomic edit so
      * reads can route the decrypt to the exact alias that wrote the blob.
-     * The same edit clears the entry's rejected and unchecked markers, for
-     * every key type: a verdict on the private key it replaces, or a check of
-     * it that did not finish, says nothing about this one. Every write of a
-     * new entry comes here ([storePrivateKey], [storeVerifiedPrivateKey],
-     * [replacePrivateKey], the last being the repair's store); a re-encrypt
-     * of the same private key ([migrateToPolicyAlias]) does not, and keeps
-     * the markers.
+     * The same edit clears the entry's rejected marker, for every key type: a
+     * verdict on the private key it replaces says nothing about this one.
+     * Every write of a new entry comes here ([storePrivateKey],
+     * [storeVerifiedPrivateKey], [replacePrivateKey], the last being the
+     * repair's store); a re-encrypt of the same private key
+     * ([migrateToPolicyAlias]) does not, and keeps the marker.
      */
     private suspend fun storePrivateKeyEntryLocked(
         pubkeyHex: String,
@@ -1718,9 +1670,8 @@ class WalletStorage(
      * value) got there first, the migration is skipped; the caller still
      * returns the plaintext it legitimately recovered.
      *
-     * The entry's rejected and unchecked markers are deliberately left as
-     * they are: the rewrite re-encrypts the same private key, so Rust's
-     * verdicts on it, and the checks that did not finish, still hold.
+     * The entry's rejected marker is deliberately left as it is: the rewrite
+     * re-encrypts the same private key, so Rust's verdicts on it still hold.
      *
      * Returns the encoded blob the rewrite committed, or null when it wrote
      * nothing (the entry changed, or the rewrite failed), in which case the
@@ -1869,9 +1820,9 @@ class WalletStorage(
      * fails, so the signer ([KeystoreSigner.canSignWith]) must not claim it
      * can sign and the restart reconstruction must re-seed its repair. A
      * refusal recorded for another key type with the same data does not
-     * count: the entry may well hold this type's private key. Nor does the
-     * unchecked marker: an entry the persist path could not check is still
-     * offered for signing, where Rust checks it.
+     * count: the entry may well hold this type's private key. An entry the
+     * persist path could not check is still offered for signing, where Rust
+     * checks it.
      */
     suspend fun isPrivateKeyDecryptable(pubkeyHex: String, keyType: Int): Boolean =
         isPrivateKeyDecryptableIn(store.data.first(), pubkeyHex, keyType)
@@ -2103,9 +2054,6 @@ class WalletStorage(
     private fun privateKeyRejectedTypesKey(pubkeyHex: String) =
         stringSetPreferencesKey(PRIVKEY_REJECTED_TYPES_PREFIX + pubkeyHex.lowercase())
 
-    private fun privateKeyUncheckedTypesKey(pubkeyHex: String) =
-        stringSetPreferencesKey(PRIVKEY_UNCHECKED_TYPES_PREFIX + pubkeyHex.lowercase())
-
     /**
      * Whether this key type set (a verdict marker's value) names [keyType],
      * or any key type when [keyType] is null.
@@ -2168,24 +2116,6 @@ class WalletStorage(
          * different types can hold the same data, and so share the entry.
          */
         const val PRIVKEY_REJECTED_TYPES_PREFIX = "privkeyrejectedtypes."
-
-        /**
-         * Per-entry record of the key types whose persist-path check of the
-         * stored private key could not finish for a passing reason
-         * (`privkeyuncheckedtypes.<pubkeyHex>`, a set of key type numbers):
-         * Rust could not check it, or the device was locked or wanted a user
-         * authentication ([StoredPrivateKeyCheck.UNCHECKED],
-         * [StoredPrivateKeyCheck.UNREADABLE]) while the key asked for no
-         * repair. The persist path leaves such a key as it was; this record
-         * keeps the restart reconstruction from asking for a repair of one it
-         * left with no identifier ([isPrivateKeyLeftUnchecked]). A key already
-         * pending repair gets none ([checkStoredPrivateKey]'s
-         * `recordUnchecked`). A match for the type, a refusal for
-         * it (the rejected marker takes over), a permanent invalidation at
-         * sign time ([clearPrivateKeyUnchecked]), every write of a new entry
-         * and every delete clear it.
-         */
-        const val PRIVKEY_UNCHECKED_TYPES_PREFIX = "privkeyuncheckedtypes."
 
         /**
          * How often [checkStoredPrivateKey] checks an entry: once, and once

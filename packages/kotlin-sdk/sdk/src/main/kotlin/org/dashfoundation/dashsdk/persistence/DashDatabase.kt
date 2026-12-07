@@ -240,9 +240,19 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * rewrites it. Each cached contact profile's `checkedAtMs` is reset to 0, so
  * that sync fetches every contact profile again instead of treating a row
  * that never stored addresses as fresh for up to an hour.
+ *
+ * Version 22 (per-key repair record): adds
+ * `public_keys.privateKeyLeftUnchecked`, the durable part of one identity
+ * key's repair record: the persist path left the key as it was because its
+ * stored private key could not be checked, so the restart reconstruction asks
+ * for no repair of it. It rides the key's own row (wallet via its identity,
+ * identity id, key id and key type), so it commits and rolls back with the
+ * round that writes the row, dies with the row's identity or wallet, and is
+ * never shared with another identity key that holds the same data. 0 for
+ * every pre-existing row: no such record, as before the column existed.
  */
 @Database(
-    version = 21,
+    version = 22,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -884,6 +894,19 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v21 -> v22: the `public_keys.privateKeyLeftUnchecked` column, see the
+         * version-22 class doc above. 0 for every pre-existing row.
+         */
+        val MIGRATION_21_22: Migration = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `public_keys` ADD COLUMN `privateKeyLeftUnchecked` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
+        /**
          * Build the on-disk database. WAL is Room's default journal mode on
          * API 16+; writes go through the persistence handler inside
          * `withTransaction`, mirroring the changeset bracketing contract of
@@ -919,6 +942,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
                 )
                 .build()
 

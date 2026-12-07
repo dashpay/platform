@@ -131,6 +131,7 @@ fun WalletKeyHealthSheet(
                         )
                     }
                     IdentityKeyReport(
+                        identityId = identity.identityId,
                         identityIdBase58 = Base58.encode(identity.identityId),
                         identityIndex = identity.identityIndex,
                         keys = keys,
@@ -208,9 +209,13 @@ fun WalletKeyHealthSheet(
                                                         // scalar that round-trips fine and
                                                         // persists an unusable key
                                                         // (dashpay/platform#4060 blocker 1).
+                                                        // The key is named by its identity and
+                                                        // key id: another key may hold the same
+                                                        // data and has its own repair state.
                                                         activeManager.repairIdentityKey(
                                                             walletId = walletId,
-                                                            publicKeyData = key.publicKeyData,
+                                                            identityId = report.identityId,
+                                                            keyId = key.keyId,
                                                         )
                                                     }
                                                 }
@@ -250,6 +255,8 @@ private data class KeyHealthRow(
 )
 
 private data class IdentityKeyReport(
+    /** The identity's 32-byte id, which names its keys for a repair. */
+    val identityId: ByteArray,
     val identityIdBase58: String,
     val identityIndex: Int,
     val keys: List<KeyHealthRow>,

@@ -250,19 +250,10 @@ class KeystoreSigner(
                         "${e.message ?: "re-enrollment"})"
                 // Record the invalidation durably first (finding 3) —
                 // best-effort: bookkeeping failure must not eat the typed
-                // completion. A check the persist path left unfinished is
-                // moot now: the key needs a repair, so its unchecked record,
-                // which would keep the reconstruction from asking for one,
-                // goes first.
+                // completion. The bookkeeping also drops the "left
+                // unchecked" record of every row naming this stored copy:
+                // a check left for later is moot once the copy is gone.
                 try {
-                    try {
-                        storage.clearPrivateKeyUnchecked(storageKey)
-                    } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
-                        throw cancellation
-                    } catch (_: Throwable) {
-                        // Best-effort, like the bookkeeping below, which runs
-                        // either way.
-                    }
                     onSigningKeyInvalidated?.invoke(storageKey)
                 } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
                     // The invalidation callback is suspend; runCatching would

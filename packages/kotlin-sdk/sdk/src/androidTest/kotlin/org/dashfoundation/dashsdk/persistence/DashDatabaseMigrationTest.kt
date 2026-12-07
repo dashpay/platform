@@ -969,13 +969,61 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v21 -> v22 (per-key repair record): `public_keys` gains
+     * `privateKeyLeftUnchecked`, NOT NULL with default 0. A key stored before
+     * the migration keeps every column and carries no record (0), as before
+     * the column existed; a row written after it stores its own record.
+     */
+    @Test
+    fun migrate21To22AddsThePerKeyLeftUncheckedRecord() {
+        helper.createDatabase(dbName, 21).apply {
+            execSQL(
+                "INSERT INTO identities (identityId, networkRaw, balance, revision, identityIndex, " +
+                    "isLocal, identityType, createdAt, lastUpdated) " +
+                    "VALUES (x'0A', 1, 0, 0, 0, 1, 'user', 0, 0)",
+            )
+            execSQL(
+                "INSERT INTO public_keys (keyId, purpose, securityLevel, keyType, readOnly, " +
+                    "publicKeyData, privateKeyKeychainIdentifier, derivationIdentityIndex, " +
+                    "derivationKeyIndex, identityId, createdAt, identityIdData) " +
+                    "VALUES (0, '0', '0', '2', 0, x'02AB', NULL, 3, 5, 'id-base58', 0, x'0A')",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 22, true, DashDatabase.MIGRATION_21_22)
+
+        db.query(
+            "SELECT privateKeyLeftUnchecked, keyType, derivationIdentityIndex FROM public_keys " +
+                "WHERE keyId = 0",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("no record for a pre-existing key", 0, c.getInt(0))
+            assertEquals("2", c.getString(1))
+            assertEquals(3, c.getInt(2))
+        }
+        db.execSQL(
+            "INSERT INTO public_keys (keyId, purpose, securityLevel, keyType, readOnly, " +
+                "publicKeyData, privateKeyLeftUnchecked, identityId, createdAt, identityIdData) " +
+                "VALUES (1, '0', '0', '4', 0, x'02AB', 1, 'id-base58', 0, x'0A')",
+        )
+        db.query("SELECT keyId, privateKeyLeftUnchecked FROM public_keys ORDER BY keyId").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0, c.getInt(1))
+            assertTrue(c.moveToNext())
+            assertEquals("each row holds its own record", 1, c.getInt(1))
+        }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            21,
+            22,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -994,16 +1042,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_18_19,
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
+            DashDatabase.MIGRATION_21_22,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v21 schema. */
+    /** The full chain from v1 must also land on a valid v22 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            21,
+            22,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1025,6 +1074,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_18_19,
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
+            DashDatabase.MIGRATION_21_22,
         ).close()
     }
 }

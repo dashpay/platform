@@ -1310,9 +1310,6 @@ class PlatformWalletPersistenceHandlerTest {
     private class FakeDeriver(private val id: String? = "privkey.deadbeef") : PrivateKeyDeriver {
         val calls = mutableListOf<Triple<ByteArray, Int, Int>>()
         val keyTypes = mutableListOf<Int>()
-
-        /** Each call's `keyPendingRepair`, in call order. */
-        val keyPendingRepairFlags = mutableListOf<Boolean>()
         var lastPublicKey: ByteArray? = null
         val deletedAliases = mutableListOf<String>()
 
@@ -1329,11 +1326,9 @@ class PlatformWalletPersistenceHandlerTest {
             keyIndex: Int,
             keyType: Int,
             force: Boolean,
-            keyPendingRepair: Boolean,
         ): DerivedKeyStoreResult? {
             calls.add(Triple(walletId, identityIndex, keyIndex))
             keyTypes.add(keyType)
-            keyPendingRepairFlags.add(keyPendingRepair)
             lastPublicKey = publicKeyData
             val pubkeyHex = publicKeyData.toHex()
             return id?.let { DerivedKeyStoreResult(it, wasNewlyCreated = pubkeyHex !in preExisting) }
@@ -1455,7 +1450,6 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
-                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult =
                 throw org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException(
                     "not the identity key",
@@ -1474,7 +1468,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertNull(row!!.privateKeyKeychainIdentifier)
-        assertEquals("not the identity key", handler.pendingIdentityKeys.value[pubkey.toHex()]!!.reason)
+        assertEquals("not the identity key", handler.pendingWithData(pubkey.toHex())!!.reason)
     }
 
     @Test
@@ -1671,7 +1665,6 @@ class PlatformWalletPersistenceHandlerTest {
             keyIndex: Int,
             keyType: Int,
             force: Boolean,
-            keyPendingRepair: Boolean,
         ): DerivedKeyStoreResult = throw IllegalStateException("keystore unavailable")
 
         override fun deleteUnownedStored(
@@ -1694,6 +1687,82 @@ class PlatformWalletPersistenceHandlerTest {
         handler.onChangesetEnd(walletId, success = true)
     }
 
+    /**
+     * Upsert key [keyId] of [identityId], of [keyType] with [keyData], its
+     * slot 3/5 recorded, in a round of its own or, with [inOpenRound], in the
+     * round the caller opened.
+     */
+    private fun upsertTypedKey(
+        identityId: ByteArray,
+        keyId: Int,
+        keyType: Int,
+        keyData: ByteArray,
+        inOpenRound: Boolean = false,
+    ) {
+        if (!inOpenRound) handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, keyId, 0, 0, keyType.toByte(), false, false, 0,
+            keyData, ByteArray(20), true, walletId,
+            true, 3, 5, 0, ByteArray(32), null,
+        )
+        if (!inOpenRound) handler.onChangesetEnd(walletId, success = true)
+    }
+
+    /**
+     * The pending entry whose public key data is [hex], for the tests that
+     * hold one identity key per data. Fails when two identity keys with that
+     * data are pending: the map has an entry per identity key.
+     */
+    private fun PlatformWalletPersistenceHandler.pendingWithData(
+        hex: String,
+    ): PlatformWalletPersistenceHandler.PendingIdentityKey? {
+        val matching = pendingIdentityKeys.value.values.filter { it.publicKeyHex == hex }
+        assertTrue("more than one pending key holds $hex: $matching", matching.size <= 1)
+        return matching.firstOrNull()
+    }
+
+    /**
+     * A deriver that answers each call with the next of [outcomes], so a test
+     * scripts one upsert's result after another.
+     */
+    private class ScriptedDeriver(vararg outcomes: () -> DerivedKeyStoreResult?) : PrivateKeyDeriver {
+        private val queue = ArrayDeque(outcomes.toList())
+
+        override fun deriveAndStore(
+            walletId: ByteArray,
+            publicKeyData: ByteArray,
+            identityIndex: Int,
+            keyIndex: Int,
+            keyType: Int,
+            force: Boolean,
+        ): DerivedKeyStoreResult? = queue.removeFirst().invoke()
+
+        override fun deleteUnownedStored(
+            pubkeyHexes: Collection<String>,
+            excludingWalletId: ByteArray,
+        ): Set<String> = emptySet()
+    }
+
+    /** [ScriptedDeriver] outcome: the derive fails, so the key asks for a repair. */
+    private val DERIVE_FAILS: () -> DerivedKeyStoreResult? = { throw IllegalStateException("no key") }
+
+    /** [ScriptedDeriver] outcome: the key's private key is stored. */
+    private val STORED: () -> DerivedKeyStoreResult? = {
+        DerivedKeyStoreResult("privkey.stored", wasNewlyCreated = false)
+    }
+
+    /**
+     * [ScriptedDeriver] outcome: the stored copy cannot be checked now, and
+     * is left for a later check (the production deriver's answer to a locked
+     * device or a key type Rust cannot check).
+     */
+    private val COPY_LEFT_UNCHECKED: () -> DerivedKeyStoreResult? = {
+        throw org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryUnresolvedException(
+            "the stored copy cannot be checked now",
+            leftUnchecked = true,
+        )
+    }
+
     @Test
     fun derivationFailureIsRecordedAsAPendingIdentityKey() = runTest {
         handler = newHandler(ThrowingDeriver())
@@ -1708,13 +1777,24 @@ class PlatformWalletPersistenceHandlerTest {
         assertNotNull(row)
         assertNull(row!!.privateKeyKeychainIdentifier)
 
-        // …but the failure is now queryable instead of silent.
+        // …but the failure is now queryable instead of silent, under the
+        // identity key Rust named: its wallet, identity, key id and type.
+        val ref = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletIdHex = walletId.toHex(),
+            identityIdBase58 = identityId.toBase58String(),
+            keyId = 0,
+            keyType = 0,
+        )
         val pending = handler.pendingIdentityKeys.value
-        val entry = pending[pubkey.toHex()]
+        assertEquals(setOf(ref), pending.keys)
+        val entry = pending[ref]
         assertNotNull("expected a pending entry for the failed key", entry)
         assertEquals(walletId.toHex(), entry!!.walletIdHex)
         assertEquals(identityId.toBase58String(), entry.identityIdBase58)
         assertEquals(0, entry.keyId)
+        assertEquals(0, entry.keyType)
+        assertEquals(pubkey.toHex(), entry.publicKeyHex)
+        assertEquals(ref, entry.ref)
         assertEquals(3, entry.identityIndex)
         assertEquals(5, entry.keyIndex)
         assertEquals("keystore unavailable", entry.reason)
@@ -1731,7 +1811,7 @@ class PlatformWalletPersistenceHandlerTest {
         val pubkey = ByteArray(33) { 11 }
         upsertIdentityKey(pubkey, identityId)
 
-        val entry = handler.pendingIdentityKeys.value[pubkey.toHex()]
+        val entry = handler.pendingWithData(pubkey.toHex())
         assertNotNull(entry)
         assertEquals("deriver returned no storage identifier", entry!!.reason)
     }
@@ -1748,7 +1828,6 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
-                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult =
                 if (boom) {
                     throw IllegalStateException("transient")
@@ -1767,12 +1846,12 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 12 }
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         // …a re-persist (e.g. the next sync round) succeeds and clears it.
         boom = false
         upsertIdentityKey(pubkey, identityId)
-        assertNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNull(handler.pendingWithData(pubkey.toHex()))
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertEquals("privkey.cafebabe", row!!.privateKeyKeychainIdentifier)
     }
@@ -1785,17 +1864,17 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 13 }
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        val ref = handler.pendingWithData(pubkey.toHex())!!.ref
 
         // …and a successful out-of-band repair (PlatformWalletManager.repairIdentityKey
         // stores directly through the deriver, never re-firing onPersistIdentityKeyUpsert)
         // clears it via this hook.
-        handler.markIdentityKeyRepaired(pubkey.toHex())
-        assertNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        handler.markIdentityKeyRepaired(ref)
+        assertNull(handler.pendingWithData(pubkey.toHex()))
 
         // Idempotent: a second clear (or one for an unknown key) is a no-op.
-        handler.markIdentityKeyRepaired(pubkey.toHex())
-        handler.markIdentityKeyRepaired(ByteArray(33) { 99 }.toHex())
+        handler.markIdentityKeyRepaired(ref)
+        handler.markIdentityKeyRepaired(ref.copy(keyId = 99))
         assertTrue(handler.pendingIdentityKeys.value.isEmpty())
     }
 
@@ -1811,7 +1890,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 15 }
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         // A committed removal round deletes the row AND clears the pending entry.
         handler.onChangesetBegin(walletId)
@@ -1832,14 +1911,14 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 16 }
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         handler.onChangesetBegin(walletId)
         handler.onPersistIdentityKeyRemoval(walletId, identityId, 0)
         handler.onChangesetEnd(walletId, success = false)
 
         assertNotNull(db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0))
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
     }
 
     @Test
@@ -1878,13 +1957,13 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 19 }
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         handler.onChangesetBegin(walletId)
         handler.onPersistIdentityRemoval(walletId, identityId)
         handler.onChangesetEnd(walletId, success = false)
 
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
     }
 
     @Test
@@ -1899,7 +1978,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 20 }
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         handler.deleteWalletData(walletId)
 
@@ -1940,7 +2019,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         // The same failure in a round that COMMITS still publishes.
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
     }
 
     /**
@@ -1964,7 +2043,6 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
-                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult =
                 if (boom) {
                     throw IllegalStateException("transient")
@@ -1988,7 +2066,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         // A committed failing round records the watch-only key as pending.
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         // The retry round derives + stores successfully (the clear is
         // staged)… and then the round rolls back.
@@ -2005,7 +2083,7 @@ class PlatformWalletPersistenceHandlerTest {
         // watch-only row is still the persisted truth, so the repair signal
         // must survive the aborted round's staged clear.
         assertEquals(listOf(pubkey.toHex()), flaky.deletedAliases)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
     }
 
     // ── Pending-key reconstruction after restart (#4060 finding 5) ─────
@@ -2027,7 +2105,7 @@ class PlatformWalletPersistenceHandlerTest {
             nowMs = 42L,
         )
 
-        val entry = restarted.pendingIdentityKeys.value[pubkey.toHex()]
+        val entry = restarted.pendingWithData(pubkey.toHex())
         assertNotNull("breadcrumb row with null identifier must re-seed", entry)
         assertEquals(walletId.toHex(), entry!!.walletIdHex)
         assertEquals(identityId.toBase58String(), entry.identityIdBase58)
@@ -2054,7 +2132,7 @@ class PlatformWalletPersistenceHandlerTest {
         restarted.reconstructPendingIdentityKeysFromPersistence(
             isStoredPrivateKeyUsable = { _, _ -> false }, // blob stranded
         )
-        assertNotNull(restarted.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(restarted.pendingWithData(pubkey.toHex()))
     }
 
     /**
@@ -2076,13 +2154,13 @@ class PlatformWalletPersistenceHandlerTest {
         )
         handler.onChangesetEnd(walletId, success = true)
         // The failed derive already records it in this process.
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         val restarted = newHandler()
         restarted.reconstructPendingIdentityKeysFromPersistence(
             isStoredPrivateKeyUsable = { _, _ -> false },
         )
-        val entry = restarted.pendingIdentityKeys.value[pubkey.toHex()]
+        val entry = restarted.pendingWithData(pubkey.toHex())
         assertNotNull("a read-only breadcrumb row must re-seed", entry)
         assertEquals(3, entry!!.identityIndex)
         assertEquals(5, entry.keyIndex)
@@ -2155,7 +2233,7 @@ class PlatformWalletPersistenceHandlerTest {
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)!!
         assertNull(row.privateKeyKeychainIdentifier)
         // …and the pending state seeds NOW, with the invalidation reason.
-        val entry = handler.pendingIdentityKeys.value[pubkey.toHex()]
+        val entry = handler.pendingWithData(pubkey.toHex())
         assertNotNull("invalidation must seed a pending entry", entry)
         assertEquals("signing key permanently invalidated", entry!!.reason)
         assertEquals(3, entry.identityIndex)
@@ -2167,7 +2245,7 @@ class PlatformWalletPersistenceHandlerTest {
         restarted.reconstructPendingIdentityKeysFromPersistence(
             isStoredPrivateKeyUsable = { _, _ -> true },
         )
-        assertNotNull(restarted.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(restarted.pendingWithData(pubkey.toHex()))
     }
 
     @Test
@@ -2180,11 +2258,11 @@ class PlatformWalletPersistenceHandlerTest {
 
         // The live entry (fresh reason/timestamp) must win over the
         // reconstructed placeholder.
-        val liveReason = handler.pendingIdentityKeys.value[pubkey.toHex()]!!.reason
+        val liveReason = handler.pendingWithData(pubkey.toHex())!!.reason
         handler.reconstructPendingIdentityKeysFromPersistence(
             isStoredPrivateKeyUsable = { _, _ -> false },
         )
-        assertEquals(liveReason, handler.pendingIdentityKeys.value[pubkey.toHex()]!!.reason)
+        assertEquals(liveReason, handler.pendingWithData(pubkey.toHex())!!.reason)
     }
 
     // ── Durable, pubkey-verified repair (#4060 blockers 1 & 3) ─────────
@@ -2208,7 +2286,6 @@ class PlatformWalletPersistenceHandlerTest {
             keyIndex: Int,
             keyType: Int,
             force: Boolean,
-            keyPendingRepair: Boolean,
         ): DerivedKeyStoreResult? {
             if (!force) {
                 // Persist-time failure → the key is recorded watch-only +
@@ -2266,7 +2343,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
         upsertIdentityKey(pubkey, identityId) // the derive fails: watch-only + pending
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         handler.onChangesetBegin(walletId)
         handler.onPersistIdentityKeyUpsert(
@@ -2276,16 +2353,17 @@ class PlatformWalletPersistenceHandlerTest {
         ) // fails again: a record is staged with the open round
         handler.repairIdentityKeyDurably(
             walletId = walletId,
-            publicKeyData = pubkey,
+            identityId = identityId,
+            keyId = 0,
             verifyRecoverable = { true },
         )
-        assertNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNull(handler.pendingWithData(pubkey.toHex()))
 
         handler.onChangesetEnd(walletId, success = roundSucceeds)
 
         assertNull(
             "the repaired key is pending again after the round (success=$roundSucceeds)",
-            handler.pendingIdentityKeys.value[pubkey.toHex()],
+            handler.pendingWithData(pubkey.toHex()),
         )
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertEquals("privkey." + pubkey.toHex(), row!!.privateKeyKeychainIdentifier)
@@ -2323,7 +2401,7 @@ class PlatformWalletPersistenceHandlerTest {
         handler = newHandler(storedCopyDeriver(storage, MATCH_REFUSED))
         upsertIdentityKey(pubkey, identityId)
 
-        assertNotNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        assertNotNull(handler.pendingWithData(pubkeyHex))
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertEquals("privkey.$pubkeyHex", row!!.privateKeyKeychainIdentifier)
         assertTrue("the ciphertext is kept", storage.hasPrivateKey(pubkeyHex))
@@ -2332,7 +2410,7 @@ class PlatformWalletPersistenceHandlerTest {
         val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
         assertNotNull(
             "the refused key must be pending repair after restart",
-            restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex],
+            restartAndReconstruct(restartedStorage).pendingWithData(pubkeyHex),
         )
         assertFalse(
             "KeystoreSigner.canSignWith's probe must say it cannot sign",
@@ -2381,7 +2459,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         assertNull(
             "no repair is asked for (unreadable=$unreadable)",
-            handler.pendingIdentityKeys.value[pubkeyHex],
+            handler.pendingWithData(pubkeyHex),
         )
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertEquals("the identifier is kept", "privkey.$pubkeyHex", row!!.privateKeyKeychainIdentifier)
@@ -2390,7 +2468,7 @@ class PlatformWalletPersistenceHandlerTest {
         val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
         assertNull(
             "nor after a restart (unreadable=$unreadable)",
-            restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex],
+            restartAndReconstruct(restartedStorage).pendingWithData(pubkeyHex),
         )
         assertTrue(restartedStorage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1))
     }
@@ -2416,7 +2494,7 @@ class PlatformWalletPersistenceHandlerTest {
         upsertIdentityKey(pubkey, identityId)
         handler = newHandler(storedCopyDeriver(storage, MATCH_REFUSED))
         upsertIdentityKey(pubkey, identityId)
-        val flagged = handler.pendingIdentityKeys.value[pubkeyHex]
+        val flagged = handler.pendingWithData(pubkeyHex)
         assertNotNull(flagged)
 
         keystore.throwAuthOnDecrypt = true
@@ -2424,11 +2502,11 @@ class PlatformWalletPersistenceHandlerTest {
 
         assertTrue(
             "the pending entry stays",
-            handler.pendingIdentityKeys.value[pubkeyHex] === flagged,
+            handler.pendingWithData(pubkeyHex) === flagged,
         )
         assertTrue(storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
         val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
-        assertNotNull(restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex])
+        assertNotNull(restartAndReconstruct(restartedStorage).pendingWithData(pubkeyHex))
     }
 
     /**
@@ -2462,7 +2540,7 @@ class PlatformWalletPersistenceHandlerTest {
         handler = newHandler(storedCopyDeriver(storage, MATCH_CANNOT_CHECK))
         seedIdentity(identityId)
         upsertIdentityKey(pubkey, identityId) // nothing stored: the mismatch flags it
-        val flagged = handler.pendingIdentityKeys.value[pubkeyHex]
+        val flagged = handler.pendingWithData(pubkeyHex)
         assertNotNull(flagged)
 
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x48 }, ownerWalletId = walletId)
@@ -2471,13 +2549,13 @@ class PlatformWalletPersistenceHandlerTest {
 
         assertTrue(
             "the pending entry stays (unreadable=$unreadable)",
-            handler.pendingIdentityKeys.value[pubkeyHex] === flagged,
+            handler.pendingWithData(pubkeyHex) === flagged,
         )
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertNull(row!!.privateKeyKeychainIdentifier)
         assertFalse(
             "no unchecked record for a key pending repair (unreadable=$unreadable)",
-            storage.isPrivateKeyLeftUnchecked(pubkeyHex, ECDSA_SECP256K1),
+            row.privateKeyLeftUnchecked,
         )
 
         // Restart: the reconstruction asks for the repair again. The
@@ -2490,29 +2568,35 @@ class PlatformWalletPersistenceHandlerTest {
         )
         assertNotNull(
             "pending after a restart (unreadable=$unreadable)",
-            handler.pendingIdentityKeys.value[pubkeyHex],
+            handler.pendingWithData(pubkeyHex),
         )
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        assertNotNull(handler.pendingWithData(pubkeyHex))
         val again = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
         assertNotNull(
             "pending after a second restart (unreadable=$unreadable)",
-            restartAndReconstruct(again).pendingIdentityKeys.value[pubkeyHex],
+            restartAndReconstruct(again).pendingWithData(pubkeyHex),
         )
         assertTrue("the stored copy is kept", again.hasPrivateKey(pubkeyHex))
     }
 
     /**
-     * The deriver is told whether the key already asks for a repair, as the
-     * published map holds it and as the open round staged it: a failure an
-     * earlier upsert of the same round staged for the same key data counts
-     * before the round commits, and the published entry counts in the next
-     * round. A key nothing flagged is not pending.
+     * An upsert reads its own identity key's repair state, as the published
+     * map holds it and as the open round staged it, and no other key's. A
+     * failure an earlier upsert of the same round staged for the same key
+     * counts before the round commits, so a copy that key's next upsert
+     * leaves unchecked records nothing that would quiet it after a restart;
+     * the published entry counts in the next round alike. Another key with
+     * the same public key data (key 1, on the same identity here) has its own
+     * state: nothing flagged it, so its copy left unchecked keeps it quiet,
+     * before and after a restart.
+     *
+     * Replaces a test that encoded the hex-keyed lookup: there, key 1 counted
+     * as pending because key 0 with the same data was.
      */
     @Test
-    fun theDeriverIsToldWhetherTheKeyIsPendingRepairAsTheRoundStagedIt() = runTest {
-        val deriver = FakeDeriver(id = null) // no identifier: every upsert flags the key
-        handler = newHandler(deriver)
+    fun anUpsertReadsOnlyItsOwnKeysRepairStateAsTheRoundStagedIt() = runTest {
+        handler = newHandler(ScriptedDeriver(DERIVE_FAILS, COPY_LEFT_UNCHECKED, COPY_LEFT_UNCHECKED, COPY_LEFT_UNCHECKED))
         val identityId = ByteArray(32) { 81 }
         seedIdentity(identityId)
         val pubkey = ByteArray(33) { 82 }
@@ -2523,16 +2607,223 @@ class PlatformWalletPersistenceHandlerTest {
                 true, 3, 5, 0, ByteArray(32), null,
             )
         }
+        fun row(keyId: Int) = runBlocking { db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), keyId)!! }
+        val key0 = PlatformWalletPersistenceHandler.IdentityKeyRef(walletId.toHex(), identityId.toBase58String(), 0, 0)
 
         handler.onChangesetBegin(walletId)
-        upsertInOpenRound(keyId = 0)
-        upsertInOpenRound(keyId = 1) // the same key data, staged pending above
+        upsertInOpenRound(keyId = 0) // the derive fails: a record is staged
+        upsertInOpenRound(keyId = 0) // the same key: pending as staged
+        upsertInOpenRound(keyId = 1) // the same data, another key: not pending
         assertTrue("nothing is published before the commit", handler.pendingIdentityKeys.value.isEmpty())
         handler.onChangesetEnd(walletId, success = true)
-        assertEquals(listOf(false, true), deriver.keyPendingRepairFlags)
 
+        assertEquals(setOf(key0), handler.pendingIdentityKeys.value.keys)
+        assertFalse("key 0 asks for a repair: no unchecked record", row(0).privateKeyLeftUnchecked)
+        assertTrue("key 1 was left unchecked, its own record", row(1).privateKeyLeftUnchecked)
+
+        // The next round reads key 0's published entry.
         upsertIdentityKey(pubkey, identityId)
-        assertEquals(listOf(false, true, true), deriver.keyPendingRepairFlags)
+        assertFalse(row(0).privateKeyLeftUnchecked)
+        assertEquals(setOf(key0), handler.pendingIdentityKeys.value.keys)
+
+        val restarted = newHandler()
+        restarted.reconstructPendingIdentityKeysFromPersistence(isStoredPrivateKeyUsable = { _, _ -> true })
+        assertEquals(
+            "after a restart key 0 still asks for a repair and key 1 does not",
+            setOf(key0),
+            restarted.pendingIdentityKeys.value.keys,
+        )
+    }
+
+    /**
+     * The review's case (dashpay/platform#6572): two identities hold the same
+     * 20 bytes, identity A as an `ECDSA_HASH160` key and identity B as an
+     * `EDDSA_25519_HASH160` key, so they share one stored copy. Rust refuses
+     * the copy as A's private key, and B's first upsert cannot read it (the
+     * authentication window closed). A asks for a repair; B keeps its
+     * previous state, none: no identifier, no repair request, and its own
+     * record says its copy was left unchecked. After a restart (a fresh
+     * handler and a fresh WalletStorage over the same stores) A is pending and
+     * B is not, in whichever order the two upserts ran and whether or not they
+     * ran in one round. Under the hex-keyed state B read A's repair request as
+     * its own, recorded nothing, and came back pending after the restart.
+     */
+    @Test
+    fun twoKeysWithTheSameDataKeepTheirOwnRepairStateWhenARunsFirst() = runTest {
+        twoKeysWithTheSameDataKeepTheirOwnRepairState(bFirst = false, oneRound = false)
+    }
+
+    @Test
+    fun twoKeysWithTheSameDataKeepTheirOwnRepairStateWhenBRunsFirst() = runTest {
+        twoKeysWithTheSameDataKeepTheirOwnRepairState(bFirst = true, oneRound = false)
+    }
+
+    @Test
+    fun twoKeysWithTheSameDataKeepTheirOwnRepairStateInOneRoundWhenARunsFirst() = runTest {
+        twoKeysWithTheSameDataKeepTheirOwnRepairState(bFirst = false, oneRound = true)
+    }
+
+    @Test
+    fun twoKeysWithTheSameDataKeepTheirOwnRepairStateInOneRoundWhenBRunsFirst() = runTest {
+        twoKeysWithTheSameDataKeepTheirOwnRepairState(bFirst = true, oneRound = true)
+    }
+
+    private suspend fun twoKeysWithTheSameDataKeepTheirOwnRepairState(bFirst: Boolean, oneRound: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityA = ByteArray(32) { 91 }
+        val identityB = ByteArray(32) { 92 }
+        val keyData = ByteArray(20) { 93 }
+        val keyHex = keyData.toHex()
+        // The shared stored copy holds a private key that is not A's.
+        storage.storePrivateKey(keyHex, ByteArray(32) { 0x5C }, ownerWalletId = walletId)
+        handler = newHandler(storedCopyDeriver(storage, MATCH_REFUSED))
+        seedIdentity(identityA)
+        seedIdentity(identityB)
+        val refA = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityA.toBase58String(), 1, ECDSA_HASH160,
+        )
+        val refB = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityB.toBase58String(), 2, EDDSA_25519_HASH160,
+        )
+        fun upsertA() {
+            keystore.throwAuthOnDecrypt = false // Rust reads the copy and refuses it for A
+            upsertTypedKey(identityA, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData, inOpenRound = oneRound)
+        }
+        fun upsertB() {
+            keystore.throwAuthOnDecrypt = true // B's first upsert cannot read the copy
+            upsertTypedKey(identityB, keyId = 2, keyType = EDDSA_25519_HASH160, keyData = keyData, inOpenRound = oneRound)
+        }
+        if (oneRound) handler.onChangesetBegin(walletId)
+        if (bFirst) {
+            upsertB()
+            upsertA()
+        } else {
+            upsertA()
+            upsertB()
+        }
+        if (oneRound) handler.onChangesetEnd(walletId, success = true)
+        keystore.throwAuthOnDecrypt = false
+        val case = "bFirst=$bFirst oneRound=$oneRound"
+
+        assertEquals("only A asks for a repair ($case)", setOf(refA), handler.pendingIdentityKeys.value.keys)
+        val rowA = db.publicKeyDao().getByIdentityAndKeyId(identityA.toBase58String(), 1)!!
+        val rowB = db.publicKeyDao().getByIdentityAndKeyId(identityB.toBase58String(), 2)!!
+        assertNull(rowA.privateKeyKeychainIdentifier)
+        assertFalse(rowA.privateKeyLeftUnchecked)
+        assertNull("B is not reported usable ($case)", rowB.privateKeyKeychainIdentifier)
+        assertTrue("B's own record: its copy was left unchecked ($case)", rowB.privateKeyLeftUnchecked)
+        assertTrue(storage.isPrivateKeyRejected(keyHex, ECDSA_HASH160))
+        assertFalse(storage.isPrivateKeyRejected(keyHex, EDDSA_25519_HASH160))
+
+        val restarted = restartAndReconstruct(org.dashfoundation.dashsdk.security.WalletStorage(context, keystore))
+        assertEquals(
+            "after a restart A is pending and B is not ($case)",
+            setOf(refA),
+            restarted.pendingIdentityKeys.value.keys,
+        )
+        assertEquals(refA, restarted.pendingIdentityKeys.value.getValue(refA).ref)
+    }
+
+    /**
+     * A repair names one identity key and acts on its record only. Two
+     * identities hold the same data under different key types, and both
+     * failed to derive (pending). Repairing A stores the copy, records it on
+     * A's row and clears A's pending entry; B's entry stays, B's row still
+     * names nothing, and after a restart B is still pending while A is not.
+     */
+    @Test
+    fun aRepairClearsOnlyTheRepairedKeysRecord() = runTest {
+        handler = newHandler(VerifyingRepairDeriver())
+        val identityA = ByteArray(32) { 94 }
+        val identityB = ByteArray(32) { 95 }
+        seedIdentity(identityA)
+        seedIdentity(identityB)
+        val keyData = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        upsertTypedKey(identityA, keyId = 1, keyType = ECDSA_HASH160, keyData = keyData)
+        upsertTypedKey(identityB, keyId = 2, keyType = EDDSA_25519_HASH160, keyData = keyData)
+        val refA = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityA.toBase58String(), 1, ECDSA_HASH160,
+        )
+        val refB = PlatformWalletPersistenceHandler.IdentityKeyRef(
+            walletId.toHex(), identityB.toBase58String(), 2, EDDSA_25519_HASH160,
+        )
+        assertEquals(setOf(refA, refB), handler.pendingIdentityKeys.value.keys)
+
+        val id = handler.repairIdentityKeyDurably(
+            walletId = walletId,
+            identityId = identityA,
+            keyId = 1,
+            verifyRecoverable = { true },
+        )
+
+        assertEquals("privkey." + keyData.toHex(), id)
+        assertEquals(setOf(refB), handler.pendingIdentityKeys.value.keys)
+        assertEquals(
+            id,
+            db.publicKeyDao().getByIdentityAndKeyId(identityA.toBase58String(), 1)!!.privateKeyKeychainIdentifier,
+        )
+        assertNull(db.publicKeyDao().getByIdentityAndKeyId(identityB.toBase58String(), 2)!!.privateKeyKeychainIdentifier)
+
+        val restarted = newHandler()
+        restarted.reconstructPendingIdentityKeysFromPersistence(isStoredPrivateKeyUsable = { _, _ -> true })
+        assertEquals(setOf(refB), restarted.pendingIdentityKeys.value.keys)
+    }
+
+    /**
+     * A round of many upserts does no per-upsert replay: an upsert asks its
+     * key's staged state in O(1), applying no staged delta, and the commit
+     * applies each staged delta once. With N upserts (failures and stored
+     * keys, which stage a delta each, and copies left unchecked, which stage
+     * none but ask their key's staged state), over a published map already
+     * holding entries, the round applies no delta while open and exactly one
+     * per staged delta at its commit, where replaying the earlier deltas for
+     * each upsert took about N(N-1)/2.
+     */
+    @Test
+    fun aRoundOfManyUpsertsAppliesEachStagedDeltaOnceAtItsCommit() = runTest {
+        val n = 300
+        val outcomes = (0 until n).map { i ->
+            when (i % 3) {
+                0 -> DERIVE_FAILS
+                1 -> STORED
+                else -> COPY_LEFT_UNCHECKED
+            }
+        }
+        val identityId = ByteArray(32) { 96 }
+        // Entries already published, from an earlier round.
+        handler = newHandler(ScriptedDeriver(DERIVE_FAILS, DERIVE_FAILS, *outcomes.toTypedArray()))
+        seedIdentity(identityId)
+        handler.onChangesetBegin(walletId)
+        for (keyId in 1000..1001) {
+            upsertTypedKey(identityId, keyId, keyType = 0, keyData = ByteArray(33) { keyId.toByte() }, inOpenRound = true)
+        }
+        handler.onChangesetEnd(walletId, success = true)
+        assertEquals(2, handler.pendingIdentityKeys.value.size)
+
+        val before = handler.pendingKeyDeltaApplicationsForTesting
+        handler.onChangesetBegin(walletId)
+        for (keyId in 0 until n) {
+            upsertTypedKey(
+                identityId, keyId, keyType = 0,
+                keyData = ByteArray(33) { (keyId % 251).toByte() }.also { it[32] = (keyId / 251).toByte() },
+                inOpenRound = true,
+            )
+        }
+        assertEquals("no delta is applied while the round is open", before, handler.pendingKeyDeltaApplicationsForTesting)
+        handler.onChangesetEnd(walletId, success = true)
+
+        val staged = outcomes.count { it !== COPY_LEFT_UNCHECKED }
+        assertEquals(
+            "each staged delta once, at the commit",
+            before + staged,
+            handler.pendingKeyDeltaApplicationsForTesting,
+        )
+        assertEquals(2 + n / 3, handler.pendingIdentityKeys.value.size)
+        val rows = db.publicKeyDao().getByIdentityId(identityId.toBase58String())
+        assertEquals(n / 3, rows.count { it.privateKeyLeftUnchecked })
     }
 
     /**
@@ -2567,7 +2858,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         upsertIdentityKey(pubkey, identityId)
 
-        assertNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        assertNull(handler.pendingWithData(pubkeyHex))
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertNull("no identifier (unreadable=$unreadable)", row!!.privateKeyKeychainIdentifier)
         assertEquals("the slot is recorded", 3, row.derivationIdentityIndex)
@@ -2575,7 +2866,7 @@ class PlatformWalletPersistenceHandlerTest {
         val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
         assertNull(
             "no repair prompt after a restart (unreadable=$unreadable)",
-            restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex],
+            restartAndReconstruct(restartedStorage).pendingWithData(pubkeyHex),
         )
 
         // The next update that reads the copy decides: here Rust matches it.
@@ -2584,7 +2875,7 @@ class PlatformWalletPersistenceHandlerTest {
         upsertIdentityKey(pubkey, identityId)
         val decided = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertEquals("privkey.$pubkeyHex", decided!!.privateKeyKeychainIdentifier)
-        assertNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        assertNull(handler.pendingWithData(pubkeyHex))
     }
 
     /**
@@ -2611,11 +2902,11 @@ class PlatformWalletPersistenceHandlerTest {
         handler = newHandler(storedCopyDeriver(storage, MATCH_CANNOT_CHECK))
         seedIdentity(identityId)
         upsertIdentityKey(pubkey, identityId)
-        assertNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        assertNull(handler.pendingWithData(pubkeyHex))
         keystore.throwAuthOnDecrypt = false
         suspend fun pendingAfterRestart(): Boolean {
             val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
-            return restartAndReconstruct(restartedStorage).pendingIdentityKeys.value.containsKey(pubkeyHex)
+            return restartAndReconstruct(restartedStorage).pendingWithData(pubkeyHex) != null
         }
         assertFalse("unresolved: no repair prompt yet", pendingAfterRestart())
 
@@ -2667,7 +2958,7 @@ class PlatformWalletPersistenceHandlerTest {
         val match = org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.DOES_NOT_MATCH
         suspend fun pendingAfterRestart(): Boolean {
             val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
-            return restartAndReconstruct(restartedStorage).pendingIdentityKeys.value.containsKey(keyHex)
+            return restartAndReconstruct(restartedStorage).pendingWithData(keyHex) != null
         }
 
         storage.checkStoredPrivateKey(keyHex, EDDSA_25519_HASH160, walletId) { match }
@@ -2699,7 +2990,6 @@ class PlatformWalletPersistenceHandlerTest {
                     storage.isPrivateKeyDecryptable(hex)
                 }
             },
-            isStoredPrivateKeyLeftUnchecked = { hex, keyType -> storage.isPrivateKeyLeftUnchecked(hex, keyType) },
         )
         return restarted
     }
@@ -2731,12 +3021,13 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
         upsertIdentityKey(pubkey, identityId) // the derive fails: watch-only + pending
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         handler.onChangesetBegin(walletId) // open across the repair
         handler.repairIdentityKeyDurably(
             walletId = walletId,
-            publicKeyData = pubkey,
+            identityId = identityId,
+            keyId = 0,
             verifyRecoverable = { true },
             persistDurableIdentifier = { storageIdentifier ->
                 recordIdentifier(pubkey, storageIdentifier)
@@ -2750,14 +3041,14 @@ class PlatformWalletPersistenceHandlerTest {
         )
         assertNull(
             "the failure recorded before the verification is cleared",
-            handler.pendingIdentityKeys.value[pubkey.toHex()],
+            handler.pendingWithData(pubkey.toHex()),
         )
 
         handler.onChangesetEnd(walletId, success = true)
 
         assertNotNull(
             "the failure staged after the verification stands",
-            handler.pendingIdentityKeys.value[pubkey.toHex()],
+            handler.pendingWithData(pubkey.toHex()),
         )
     }
 
@@ -2777,13 +3068,14 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
         upsertIdentityKey(pubkey, identityId) // the derive fails: watch-only + pending
-        val before = handler.pendingIdentityKeys.value[pubkey.toHex()]
+        val before = handler.pendingWithData(pubkey.toHex())
         assertNotNull(before)
         val recordedBefore = before!!.recordedAtSequence
 
         handler.repairIdentityKeyDurably(
             walletId = walletId,
-            publicKeyData = pubkey,
+            identityId = identityId,
+            keyId = 0,
             verifyRecoverable = { true },
             persistDurableIdentifier = { storageIdentifier ->
                 recordIdentifier(pubkey, storageIdentifier)
@@ -2791,7 +3083,7 @@ class PlatformWalletPersistenceHandlerTest {
             },
         )
 
-        val after = handler.pendingIdentityKeys.value[pubkey.toHex()]
+        val after = handler.pendingWithData(pubkey.toHex())
         assertNotNull("the failure published after the verification stands", after)
         assertTrue("it is the newer record", after!!.recordedAtSequence > recordedBefore)
     }
@@ -2809,7 +3101,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
         upsertIdentityKey(pubkey, identityId)
-        val published = handler.pendingIdentityKeys.value.getValue(pubkey.toHex())
+        val published = handler.pendingWithData(pubkey.toHex())!!
         val verifiedAt = published.recordedAtSequence
 
         // The same record again, staged and published after the point.
@@ -2818,11 +3110,11 @@ class PlatformWalletPersistenceHandlerTest {
         }
         assertTrue(
             "the state flow kept the equal entry it holds",
-            handler.pendingIdentityKeys.value.getValue(pubkey.toHex()) === published,
+            handler.pendingWithData(pubkey.toHex())!! === published,
         )
-        handler.withCallbackExclusion { handler.markIdentityKeyRepaired(pubkey.toHex(), verifiedAt) }
+        handler.withCallbackExclusion { handler.markIdentityKeyRepaired(published.ref, verifiedAt) }
 
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
     }
 
     /** Identity key type numbers (dpp's `KeyType`) the stored-key tests use. */
@@ -2994,7 +3286,6 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
-                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult? {
                 if (!force) return null
                 // The removal lands between the slot read and the store.
@@ -3017,7 +3308,8 @@ class PlatformWalletPersistenceHandlerTest {
         val error = runCatching {
             handler.repairIdentityKeyDurably(
                 walletId = walletId,
-                publicKeyData = pubkey,
+                identityId = identityId,
+                keyId = 0,
                 verifyRecoverable = { true },
             )
         }.exceptionOrNull()
@@ -3040,12 +3332,13 @@ class PlatformWalletPersistenceHandlerTest {
         // one those breadcrumbs derive, so the repair verification passes.
         val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull("persist-time failure seeds pending", handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull("persist-time failure seeds pending", handler.pendingWithData(pubkey.toHex()))
 
         var probed = false
         val id = handler.repairIdentityKeyDurably(
             walletId = walletId,
-            publicKeyData = pubkey,
+            identityId = identityId,
+            keyId = 0,
             verifyRecoverable = { probed = true; true },
         )
 
@@ -3056,7 +3349,7 @@ class PlatformWalletPersistenceHandlerTest {
         })
         assertTrue("blob decrypt verified", probed)
         // Pending cleared and the row now carries the durable identifier.
-        assertNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNull(handler.pendingWithData(pubkey.toHex()))
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertEquals("privkey." + pubkey.toHex(), row!!.privateKeyKeychainIdentifier)
     }
@@ -3073,14 +3366,15 @@ class PlatformWalletPersistenceHandlerTest {
         // reject rather than persist a different, unusable key.
         val pubkey = ByteArray(33) { 77 }
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         var probed = false
         var thrown: Throwable? = null
         try {
             handler.repairIdentityKeyDurably(
                 walletId = walletId,
-                publicKeyData = pubkey,
+                identityId = identityId,
+                keyId = 0,
                 verifyRecoverable = { probed = true; true },
             )
         } catch (t: Throwable) {
@@ -3096,7 +3390,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(deriver.storedFor.isEmpty())
         assertNotNull(
             "a rejected repair must NOT clear pending",
-            handler.pendingIdentityKeys.value[pubkey.toHex()],
+            handler.pendingWithData(pubkey.toHex()),
         )
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertNull(row!!.privateKeyKeychainIdentifier)
@@ -3123,7 +3417,8 @@ class PlatformWalletPersistenceHandlerTest {
         try {
             handler.repairIdentityKeyDurably(
                 walletId = walletId,
-                publicKeyData = pubkey,
+                identityId = identityId,
+                keyId = 0,
                 verifyRecoverable = { true },
             )
         } catch (t: Throwable) {
@@ -3154,7 +3449,8 @@ class PlatformWalletPersistenceHandlerTest {
 
         handler.repairIdentityKeyDurably(
             walletId = walletId,
-            publicKeyData = pubkey,
+            identityId = identityId,
+            keyId = 0,
             verifyRecoverable = { true },
         )
 
@@ -3181,7 +3477,8 @@ class PlatformWalletPersistenceHandlerTest {
         val thrown = runCatching {
             handler.repairIdentityKeyDurably(
                 walletId = walletId,
-                publicKeyData = pubkey,
+                identityId = identityId,
+                keyId = 0,
                 verifyRecoverable = { true },
             )
         }.exceptionOrNull()
@@ -3191,7 +3488,7 @@ class PlatformWalletPersistenceHandlerTest {
             thrown is DashSdkError.PlatformWallet.SigningKeyUnavailable,
         )
         assertNull(deriver.lastForceCall)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
     }
 
     @Test
@@ -3203,7 +3500,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
         upsertIdentityKey(pubkey, identityId)
-        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+        assertNotNull(handler.pendingWithData(pubkey.toHex()))
 
         // BLOCKER 3: derive + verify succeed, but the durable Room write fails.
         // Pending MUST stay so a restart and this session agree the repair is
@@ -3213,7 +3510,8 @@ class PlatformWalletPersistenceHandlerTest {
         try {
             handler.repairIdentityKeyDurably(
                 walletId = walletId,
-                publicKeyData = pubkey,
+                identityId = identityId,
+                keyId = 0,
                 verifyRecoverable = { true },
                 persistDurableIdentifier = { throw java.io.IOException("durable write failed") },
             )
@@ -3223,7 +3521,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue("durable-write failure must propagate, got $thrown", thrown is java.io.IOException)
         assertNotNull(
             "a failed durable write must NOT clear pending",
-            handler.pendingIdentityKeys.value[pubkey.toHex()],
+            handler.pendingWithData(pubkey.toHex()),
         )
     }
 

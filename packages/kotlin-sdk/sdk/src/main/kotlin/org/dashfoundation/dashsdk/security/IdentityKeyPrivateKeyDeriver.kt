@@ -53,7 +53,10 @@ import kotlin.coroutines.cancellation.CancellationException
  * locked, a user authentication is needed), is left unresolved: the key
  * keeps whatever state it had, neither newly usable nor newly needing a
  * repair ([IdentityKeyStoredEntryUnresolvedException]), and the next update
- * or sign that reads the entry decides. With no entry stored, Rust deriving
+ * or sign that reads the entry decides. The deriver records nothing about
+ * the identity key itself: what the outcome means for the key's repair
+ * record is the persistence handler's, on the key's own row. With no entry
+ * stored, Rust deriving
  * another key throws [IdentityKeyDerivationMismatchException], and any other
  * derive failure, or a failed write of the verified key, propagates.
  *
@@ -115,10 +118,9 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
      * records a watch-only key with a pending repair entry naming the reason
      * for any of these but [IdentityKeyStoredEntryUnresolvedException], on
      * which it keeps the key's previous state (its row's identifier, and any
-     * pending entry or none). With [keyPendingRepair] the stored entry is
-     * checked without recording an unchecked marker
-     * ([WalletStorage.checkStoredPrivateKey]'s `recordUnchecked`), so a key
-     * already asking for a repair keeps asking after a restart.
+     * pending entry or none), and whose
+     * [IdentityKeyStoredEntryUnresolvedException.leftUnchecked] it records on
+     * the key's own row.
      */
     override fun deriveAndStore(
         walletId: ByteArray,
@@ -127,7 +129,6 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         keyIndex: Int,
         keyType: Int,
         force: Boolean,
-        keyPendingRepair: Boolean,
     ): DerivedKeyStoreResult {
         val pubkeyHex = publicKeyData.toHex()
         // Recorded identifier on the persisted row: it mirrors the
@@ -170,7 +171,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         } catch (deriveFailure: Exception) {
             return adoptStoredEntry(
                 walletId, publicKeyData, pubkeyHex, identifier,
-                identityIndex, keyIndex, keyType, keyPendingRepair, deriveFailure,
+                identityIndex, keyIndex, keyType, deriveFailure,
             )
         }
         val existed = try {
@@ -188,7 +189,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
             // The verified key is not needed for the check below.
             privateKey.fill(0)
             return keepStoredEntryAfterWriteFailure(
-                walletId, publicKeyData, pubkeyHex, identifier, keyType, keyPendingRepair, writeFailure,
+                walletId, publicKeyData, pubkeyHex, identifier, keyType, writeFailure,
             )
         } finally {
             privateKey.fill(0)
@@ -214,11 +215,10 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         pubkeyHex: String,
         identifier: String,
         keyType: Int,
-        keyPendingRepair: Boolean,
         writeFailure: Exception,
     ): DerivedKeyStoreResult {
         val check = try {
-            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType, keyPendingRepair)
+            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (tombstoned: WalletTombstonedException) {
@@ -232,6 +232,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
             WalletStorage.StoredPrivateKeyCheck.USABLE ->
                 DerivedKeyStoreResult(identifier, wasNewlyCreated = false)
             WalletStorage.StoredPrivateKeyCheck.UNCHECKED,
+            WalletStorage.StoredPrivateKeyCheck.LOCKED,
             WalletStorage.StoredPrivateKeyCheck.UNREADABLE,
             ->
                 throw IdentityKeyStoredEntryUnresolvedException(
@@ -239,6 +240,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                         "(${writeFailure.message}), and the private key stored for it " +
                         unresolvedReason(check),
                     writeFailure,
+                    leftUnchecked = isLeftUnchecked(check),
                 )
             WalletStorage.StoredPrivateKeyCheck.ABSENT,
             WalletStorage.StoredPrivateKeyCheck.REFUSED,
@@ -247,33 +249,36 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
     }
 
     /** Why [check], an unresolved outcome, left the stored entry unresolved. */
-    private fun unresolvedReason(check: WalletStorage.StoredPrivateKeyCheck): String =
-        if (check == WalletStorage.StoredPrivateKeyCheck.UNCHECKED) {
+    private fun unresolvedReason(check: WalletStorage.StoredPrivateKeyCheck): String = when (check) {
+        WalletStorage.StoredPrivateKeyCheck.UNCHECKED ->
             "cannot be checked against this key; the key is left as it was"
-        } else {
-            "cannot be read now (device locked, authentication needed, or its Keystore " +
-                "key is gone); the key is left as it was"
-        }
+        WalletStorage.StoredPrivateKeyCheck.LOCKED ->
+            "cannot be read now (device locked or authentication needed); the key is left as it was"
+        else ->
+            "cannot be read (its Keystore key is gone or does not open it); the key is left as it was"
+    }
+
+    /**
+     * Whether [check] leaves the stored copy for a later check: Rust cannot
+     * check it, or it cannot be read for a passing reason. Not an entry that
+     * cannot be read at all any more.
+     */
+    private fun isLeftUnchecked(check: WalletStorage.StoredPrivateKeyCheck): Boolean =
+        check == WalletStorage.StoredPrivateKeyCheck.UNCHECKED ||
+            check == WalletStorage.StoredPrivateKeyCheck.LOCKED
 
     /**
      * [WalletStorage.checkStoredPrivateKey] for the key of [keyType] whose
      * data is [publicKeyData], Rust deciding whether the stored private key
-     * is the key's. A key already pending repair ([keyPendingRepair]) gets no
-     * unchecked marker from a check that does not finish.
+     * is the key's.
      */
     private fun checkStoredEntry(
         walletId: ByteArray,
         publicKeyData: ByteArray,
         pubkeyHex: String,
         keyType: Int,
-        keyPendingRepair: Boolean,
     ): WalletStorage.StoredPrivateKeyCheck = runBlocking {
-        walletStorage.checkStoredPrivateKey(
-            pubkeyHex,
-            keyType,
-            walletId,
-            recordUnchecked = !keyPendingRepair,
-        ) { storedPrivateKey ->
+        walletStorage.checkStoredPrivateKey(pubkeyHex, keyType, walletId) { storedPrivateKey ->
             native.identityPrivateKeyMatch(
                 keyType = keyType,
                 publicKey = publicKeyData,
@@ -302,11 +307,10 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         identityIndex: Int,
         keyIndex: Int,
         keyType: Int,
-        keyPendingRepair: Boolean,
         deriveFailure: Exception,
     ): DerivedKeyStoreResult {
         val check = try {
-            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType, keyPendingRepair)
+            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (tombstoned: WalletTombstonedException) {
@@ -333,6 +337,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                     deriveFailure,
                 )
             WalletStorage.StoredPrivateKeyCheck.UNCHECKED,
+            WalletStorage.StoredPrivateKeyCheck.LOCKED,
             WalletStorage.StoredPrivateKeyCheck.UNREADABLE,
             ->
                 throw IdentityKeyStoredEntryUnresolvedException(
@@ -340,6 +345,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                         "$identityIndex/$keyIndex (${deriveFailure.message}), and the private " +
                         "key stored for it " + unresolvedReason(check),
                     deriveFailure,
+                    leftUnchecked = isLeftUnchecked(check),
                 )
         }
     }
@@ -543,8 +549,17 @@ internal class IdentityKeyStoredEntryRefusedException(
  * newly reported usable nor newly asked to be repaired. The entry is neither
  * replaced nor deleted, and a rejected marker on it stays. The next update or
  * sign that reads the entry decides.
+ *
+ * [leftUnchecked] says the entry is left for a later check: Rust cannot check
+ * it, or it could not be read for a passing reason (a locked device, a closed
+ * authentication window). It is false for an entry that cannot be read at
+ * all any more, or a check that failed. The persistence callback records it
+ * on the key's own row
+ * ([org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity.privateKeyLeftUnchecked])
+ * when the key asks for no repair, so a restart asks for none either.
  */
 internal class IdentityKeyStoredEntryUnresolvedException(
     message: String,
     cause: Throwable? = null,
+    val leftUnchecked: Boolean = false,
 ) : RuntimeException(message, cause)

@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.persistence.entities
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -85,6 +86,23 @@ data class PublicKeyEntity(
      */
     val privateKeyKeychainIdentifier: String? = null,
     /**
+     * This identity key's own repair record, the part that outlives the
+     * process: true when the persist path last left the key as it was
+     * because its stored copy could not be checked (Rust cannot check it,
+     * or the device was locked or wanted a user authentication) while the
+     * key asked for no repair. It keeps the restart reconstruction
+     * (`PlatformWalletPersistenceHandler.reconstructPendingIdentityKeysFromPersistence`)
+     * from asking for a repair of a row with no identifier, as long as the
+     * stored copy is still usable for this row's [keyType]. Written with the
+     * row, so it commits and rolls back with the persist round, and it is
+     * about this row only: another identity key with the same data never
+     * reads or writes it. Cleared by any verdict on this key (a stored or
+     * accepted private key, a repair request), by this key's repair, and by
+     * a permanent invalidation of the stored copy at sign time.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val privateKeyLeftUnchecked: Boolean = false,
+    /**
      * Derivation breadcrumb (identity index of the key's wallet slot)
      * captured from the persist-callback payload whenever Rust supplied
      * derivation indices, on SUCCESSFUL derives too, not just failures (the
@@ -100,9 +118,9 @@ data class PublicKeyEntity(
      * with breadcrumbs whose private half is missing or undecryptable
      * re-seeds `PlatformWalletPersistenceHandler.pendingIdentityKeys`
      * (dashpay/platform#4060 finding 5), unless the persist path left its
-     * stored copy unchecked (see
-     * `PlatformWalletPersistenceHandler.reconstructPendingIdentityKeysFromPersistence`). Null for rows persisted without
-     * derivation indices (keys the wallet holds no slot for).
+     * stored copy unchecked ([privateKeyLeftUnchecked]). Null for rows
+     * persisted without derivation indices (keys the wallet holds no slot
+     * for).
      */
     val derivationIdentityIndex: Int? = null,
     /** Derivation breadcrumb (key index) — see [derivationIdentityIndex]. */

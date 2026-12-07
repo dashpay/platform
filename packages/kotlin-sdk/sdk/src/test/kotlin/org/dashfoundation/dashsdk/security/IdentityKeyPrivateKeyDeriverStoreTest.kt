@@ -32,8 +32,10 @@ import org.robolectric.RobolectricTestRunner
  * the derived key fails; an entry Rust refuses is kept but marked rejected
  * for the key's type, and the key reported refused; an entry Rust cannot
  * check, or one that cannot be read now, is left unresolved (not usable, not
- * replaced, not deleted, not marked rejected, the key left as it was), with
- * the unfinished check recorded for the key's type. Plus the rollback
+ * replaced, not deleted, not marked rejected, the key left as it was), and
+ * reported left for a later check, while one that cannot be read at all any
+ * more is not. The deriver records nothing about the identity key: that is
+ * the persistence handler's, on the key's own row. Plus the rollback
  * signal: a replaced entry is never "newly created".
  */
 @RunWith(RobolectricTestRunner::class)
@@ -173,14 +175,13 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertTrue(storage.isPrivateKeyRejected(pubkeyHex, keyType))
         assertFalse("the signer cannot sign with it", storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
         assertFalse(storage.probeIdentityKeyRecoverability(pubkeyHex, keyType))
-        assertFalse(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
     }
 
     /**
      * A stored entry Rust cannot check is not reported usable either, but it
-     * is not a mismatch: the key is left unresolved, no rejected marker is
-     * recorded and the entry does not change. The unfinished check is
-     * recorded for the key's type, and the signer still offers the entry.
+     * is not a mismatch: the key is left unresolved, reported left for a
+     * later check, and nothing is recorded: no rejected marker, and the entry
+     * does not change. The signer still offers the entry.
      */
     @Test
     fun uncheckableEntryIsLeftUnresolved() = runBlocking {
@@ -189,13 +190,15 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         native.derive = { throw notFound() }
         native.cannotCheck = true
         val writesBefore = keystore.writes
+        val entryBefore = storage.privateKeyEntryForTesting(pubkeyHex)
 
-        assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
+        val unresolved = assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
 
+        assertTrue("left for a later check", unresolved.leftUnchecked)
         assertEquals(1, native.matchChecks)
         assertEquals("the entry is not rewritten", writesBefore, keystore.writes)
+        assertEquals("nothing is recorded", entryBefore, storage.privateKeyEntryForTesting(pubkeyHex))
         assertFalse(storage.isPrivateKeyRejected(pubkeyHex, keyType))
-        assertTrue(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
         assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
         assertArrayEquals(storedKey, stored())
@@ -205,8 +208,8 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
      * An entry that cannot be read now (an auth-gated key with its
      * authentication window closed; a locked device reads alike) is left
      * unresolved: not reported usable, not replaced, not deleted, and its
-     * private key never reaches Rust. The unfinished check is recorded; no
-     * rejected marker is.
+     * private key never reaches Rust. It is reported left for a later check;
+     * no rejected marker is recorded.
      */
     @Test
     fun unreadableEntryIsLeftUnresolved() = runBlocking {
@@ -217,47 +220,40 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         keystore.throwAuthOnDecrypt = true
         val writesBefore = keystore.writes
 
-        assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
+        val unresolved = assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
 
+        assertTrue("left for a later check", unresolved.leftUnchecked)
         assertEquals(0, native.matchChecks)
         assertEquals("the entry is not rewritten", writesBefore, keystore.writes)
         assertTrue(storage.hasPrivateKey(pubkeyHex))
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
         assertFalse("an unreadable entry is not marked rejected", storage.isPrivateKeyRejected(pubkeyHex, keyType))
-        assertTrue(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
         keystore.throwAuthOnDecrypt = false
         assertArrayEquals("the entry is unchanged", storedKey, stored())
     }
 
     /**
-     * For a key that already asks for a repair (`keyPendingRepair`), an entry
-     * that cannot be read or checked leaves it unresolved just the same, but
-     * records no unfinished check: that record would let the restart
-     * reconstruction drop the repair request. Nothing else changes.
+     * An entry that cannot be read at all any more (here no present key opens
+     * it) leaves the key unresolved too, but it is not left for a later
+     * check: the persist path then records nothing that would keep a restart
+     * from asking for the key's repair. Nothing is recorded in the storage.
      */
     @Test
-    fun anUnresolvedEntryOfAKeyPendingRepairRecordsNoUncheckedMarker() = runBlocking {
+    fun aPermanentlyUnreadableEntryIsUnresolvedButNotLeftForALaterCheck() = runBlocking {
         val storedKey = ByteArray(32) { 0x56 }
+        storage.storePrivateKey(pubkeyHex, storedKey)
         native.derive = { throw notFound() }
-        for (unreadable in listOf(true, false)) {
-            storage.deleteAll()
-            storage.storePrivateKey(pubkeyHex, storedKey)
-            native.cannotCheck = !unreadable
-            keystore.throwAuthOnDecrypt = unreadable
+        native.acceptedPrivateKey = storedKey
+        keystore.failDecryptWith = javax.crypto.BadPaddingException("no present key opens it")
+        val entryBefore = storage.privateKeyEntryForTesting(pubkeyHex)
 
-            assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) {
-                deriver.deriveAndStore(
-                    walletId, publicKey, identityIndex = 0, keyIndex = 3, keyType = keyType,
-                    keyPendingRepair = true,
-                )
-            }
+        val unresolved = assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
 
-            assertFalse("unreadable=$unreadable", storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
-            assertFalse("unreadable=$unreadable", storage.isPrivateKeyRejected(pubkeyHex, keyType))
-            assertTrue(storage.hasPrivateKey(pubkeyHex))
-            keystore.throwAuthOnDecrypt = false
-            assertArrayEquals("the entry is unchanged", storedKey, stored())
-        }
+        assertFalse("not left for a later check", unresolved.leftUnchecked)
+        assertEquals(0, native.matchChecks)
+        assertEquals("nothing is recorded", entryBefore, storage.privateKeyEntryForTesting(pubkeyHex))
+        keystore.failDecryptWith = null
+        assertArrayEquals("the entry is unchanged", storedKey, stored())
     }
 
     /**
@@ -331,20 +327,17 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x47 })
         keystore.failEncryptWith = writeFailure
         native.cannotCheck = true
-        assertEquals(
-            writeFailure,
-            assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }.cause,
-        )
+        val uncheckable = assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
+        assertEquals(writeFailure, uncheckable.cause)
+        assertTrue(uncheckable.leftUnchecked)
         assertEquals(2, native.matchChecks)
         assertFalse(storage.isPrivateKeyRejected(pubkeyHex, keyType))
-        assertTrue(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
 
         // An entry that cannot be read now.
         keystore.throwAuthOnDecrypt = true
-        assertEquals(
-            writeFailure,
-            assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }.cause,
-        )
+        val locked = assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
+        assertEquals(writeFailure, locked.cause)
+        assertTrue(locked.leftUnchecked)
         assertEquals("nothing decrypted, nothing checked", 2, native.matchChecks)
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
     }
@@ -450,11 +443,13 @@ private class FakeIdentityKeyNative : IdentityKeyNative {
  * Identity-key "encryption" that round-trips: an RSA-shaped (256-byte,
  * empty-IV) blob holding the plaintext, under the auth-gated policy alias
  * with a fixed fingerprint, so [WalletStorage.retrievePrivateKey] takes its
- * fast path. [throwAuthOnDecrypt] models a closed authentication window, and
- * [failEncryptWith] a write that fails.
+ * fast path. [throwAuthOnDecrypt] models a closed authentication window,
+ * [failDecryptWith] a blob no present key opens, and [failEncryptWith] a
+ * write that fails.
  */
 private class RoundTripIdentityKeysKeystore : KeystoreManager(KeySecurityPolicy.AUTH_GATED) {
     var throwAuthOnDecrypt = false
+    var failDecryptWith: Exception? = null
     var failEncryptWith: Exception? = null
     var writes = 0
 
@@ -482,6 +477,7 @@ private class RoundTripIdentityKeysKeystore : KeystoreManager(KeySecurityPolicy.
 
     override fun decrypt(blob: EncryptedBlob, alias: String): ByteArray {
         if (throwAuthOnDecrypt) throw UserNotAuthenticatedException()
+        failDecryptWith?.let { throw it }
         assertEquals(KEYS_ALIAS_AUTH_GATED, alias)
         val length = blob.ciphertext[0].toInt() and 0xFF
         assertNotNull(blob)

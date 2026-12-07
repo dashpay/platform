@@ -566,7 +566,6 @@ class PlatformWalletManager(
                         persistenceHandler.recordSigningKeyInvalidated(
                             pubkeyHex,
                             isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
-                            isStoredPrivateKeyLeftUnchecked = walletStorage::isPrivateKeyLeftUnchecked,
                         )
                     } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
                         // NEVER swallow structured-concurrency cancellation —
@@ -653,13 +652,17 @@ class PlatformWalletManager(
 
     /**
      * Identity keys whose private half could not be derived/stored during
-     * persistence (keyed by public-key hex) — the queryable "keys pending"
-     * state of dashpay/platform#4053. Such keys were persisted watch-only
-     * and cannot sign; repair via [repairIdentityKey]. Empty in the healthy
-     * case.
+     * persistence, one entry per identity key (keyed by
+     * [PlatformWalletPersistenceHandler.IdentityKeyRef]: wallet, identity,
+     * key id and key type): the queryable "keys pending" state of
+     * dashpay/platform#4053. Such keys were persisted watch-only and cannot
+     * sign; repair via [repairIdentityKey]. Two keys with the same public key
+     * data (keys of different types can hold the same bytes) have an entry
+     * each. Empty in the healthy case.
      */
-    val pendingIdentityKeys:
-        kotlinx.coroutines.flow.StateFlow<Map<String, PlatformWalletPersistenceHandler.PendingIdentityKey>>
+    val pendingIdentityKeys: kotlinx.coroutines.flow.StateFlow<
+        Map<PlatformWalletPersistenceHandler.IdentityKeyRef, PlatformWalletPersistenceHandler.PendingIdentityKey>,
+        >
         get() = persistenceHandler.pendingIdentityKeys
 
     /** `MnemonicResolverHandle` for FFI calls that derive from a stored mnemonic. */
@@ -734,14 +737,19 @@ class PlatformWalletManager(
     internal val signerForTesting: KeystoreSigner get() = signer
 
     /**
-     * Re-derive the canonical identity-authentication private key for
-     * [publicKeyData] from this wallet's mnemonic and re-encrypt it into
-     * [walletStorage] under its hex — the repair action behind
-     * `WalletKeyHealthSheet` (port of the iOS re-derive path in
+     * Re-derive the private key of one identity key, key [keyId] of identity
+     * [identityId], from this wallet's mnemonic and re-encrypt it into
+     * [walletStorage] under its public key data's hex: the repair action
+     * behind `WalletKeyHealthSheet` (port of the iOS re-derive path in
      * `WalletKeyHealthSheet.swift`, which calls `deriveIdentityAuthKeyAtSlot`).
      *
-     * The derivation slot and key type are read from the PERSISTED
-     * `public_keys` row — NEVER from a caller-supplied key id
+     * The key is named by its identity and key id, never by its public key
+     * data: keys of different types (or on different identities) can hold the
+     * same data, and each has its own repair state. The repair clears that
+     * key's pending entry and records the stored copy on that key's row only.
+     *
+     * The derivation slot, key type and public key data are read from the
+     * key's PERSISTED `public_keys` row, NEVER from a caller-supplied index
      * (dashpay/platform#4060 blocker 1): a wrong index derives a DIFFERENT
      * valid key that round-trips through encrypt/decrypt fine and would
      * persist an unusable key. The whole `mnemonic → seed → path → key`
@@ -753,30 +761,37 @@ class PlatformWalletManager(
      *
      * FORCE-replaces the stored entry (never trusts the shape+fingerprint
      * usability short-circuit), but Rust first checks the derived key is the
-     * key whose data is [publicKeyData] BEFORE anything is persisted — a
+     * key whose data the row holds BEFORE anything is persisted: a
      * mismatched slot fails the repair without storing anything or clearing
      * pending. After the store it
      * VERIFIES the blob with the real-decrypt probe
      * ([WalletStorage.probeIdentityKeyRecoverability]); a blob that does not
      * actually decrypt fails the repair with a typed
-     * [DashSdkError.PlatformWallet.SigningKeyUnavailable].
+     * [DashSdkError.PlatformWallet.SigningKeyUnavailable], as does a key not
+     * stored on this device.
      *
      * Only after both verifications is the key dropped from
-     * [pendingIdentityKeys] and the Room rows' `privateKeyKeychainIdentifier`
+     * [pendingIdentityKeys] and its Room row's `privateKeyKeychainIdentifier`
      * updated so the durable pending-repair reconstruction does not resurrect
      * the key. The full orchestration lives in
      * [PlatformWalletPersistenceHandler.repairIdentityKeyDurably] (this
      * manager cannot be constructed on the JVM; the handler is unit-testable).
+     *
+     * @param walletId the wallet whose mnemonic derives the key.
+     * @param identityId the 32-byte id of the identity holding the key.
+     * @param keyId the key's id on that identity.
      */
     suspend fun repairIdentityKey(
         walletId: ByteArray,
-        publicKeyData: ByteArray,
+        identityId: ByteArray,
+        keyId: Int,
     ): String? = teardownGate.op {
-        // The whole repair — read the PERSISTED derivation breadcrumbs,
-        // force-re-derive, verify the derived public key matches
-        // [publicKeyData] before persisting, verify the stored blob decrypts,
-        // durably record the identifier, and only then clear pending — lives
-        // in the persistence handler ([repairIdentityKeyDurably]) so it is
+        // The whole repair lives in the persistence handler: read the key's
+        // PERSISTED row (derivation breadcrumbs, key type, data),
+        // force-re-derive, verify the derived public key matches the row's
+        // data before persisting, verify the stored blob decrypts, durably
+        // record the identifier on that row, and only then clear that key's
+        // pending entry. It lives there ([repairIdentityKeyDurably]) so it is
         // unit-testable (this manager cannot be constructed on the JVM) and
         // shares the handler's authoritative pending-key state. The manager
         // only supplies the wallet-scoped collaborators: the resolver-keyed
@@ -790,11 +805,12 @@ class PlatformWalletManager(
         // caller-supplied — a caller passing the DPP key id would derive a
         // different valid scalar that round-trips fine and persists an
         // unusable key. They come from the row's derivation breadcrumbs, and
-        // the derived public key is checked against [publicKeyData] before any
+        // the derived public key is checked against the row's data before any
         // store.
         persistenceHandler.repairIdentityKeyDurably(
             walletId = walletId,
-            publicKeyData = publicKeyData,
+            identityId = identityId,
+            keyId = keyId,
             verifyRecoverable = { pubkeyHex ->
                 // UserNotAuthenticatedException counts as verified inside the
                 // probe (key present, opens after auth — this manager holds no
@@ -1570,7 +1586,6 @@ class PlatformWalletManager(
         try {
             persistenceHandler.reconstructPendingIdentityKeysFromPersistence(
                 isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
-                isStoredPrivateKeyLeftUnchecked = walletStorage::isPrivateKeyLeftUnchecked,
             )
         } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
             // NEVER swallow structured-concurrency cancellation from the
