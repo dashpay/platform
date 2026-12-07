@@ -177,8 +177,7 @@ pub unsafe extern "C" fn asset_lock_manager_free_tracked_locks(
 /// `out_recipients` / `out_count` are a heap-allocated recipient array in the
 /// order the wallet stores it (the order consensus resolves the outputs in);
 /// free it with `platform_wallet_free_asset_lock_platform_address_recipients`.
-/// A lock that is not tracked is reported as not found. The lock resumes only
-/// to exactly these recipients.
+/// A lock that is not tracked is reported as not found.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_get_asset_lock_platform_address_recipients(
     wallet_handle: Handle,

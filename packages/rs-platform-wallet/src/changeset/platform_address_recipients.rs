@@ -7,8 +7,8 @@
 //! record, a resume cannot tell it from an owned top-up and would consume it
 //! into the wallet, refunding the sender while the payee is never paid. The
 //! record is written on the row before the lock is sent (see
-//! `AssetLockManager::broadcast_funded_asset_lock_tracked`), is immutable
-//! afterwards, and a resume either pays it or is refused.
+//! `AssetLockManager::broadcast_funded_asset_lock_tracked`) and is immutable
+//! afterwards, so a resume after restart still has it to check against.
 //!
 //! Persistence backends carry it as opaque bytes
 //! ([`PlatformAddressRecipients::to_bytes`]); only this module reads them.
@@ -195,6 +195,9 @@ impl<'de> serde::Deserialize<'de> for PlatformAddressRecipients {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // `serialize_bytes` reaches a binary format (CBOR) as a byte string
         // and a text one (JSON) as an array, so the reader takes both.
+        // Each form is refused once it passes the bound, before it is
+        // copied or grown further.
+        const OVERSIZED: &str = "stored recipient bytes exceed the maximum size";
         struct StoredBytes;
         impl<'de> serde::de::Visitor<'de> for StoredBytes {
             type Value = Vec<u8>;
@@ -202,17 +205,30 @@ impl<'de> serde::Deserialize<'de> for PlatformAddressRecipients {
                 formatter.write_str("the stored bytes of Platform-address recipients")
             }
             fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
+                if bytes.len() > PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE {
+                    return Err(E::custom(OVERSIZED));
+                }
                 Ok(bytes.to_vec())
             }
             fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Vec<u8>, E> {
+                if bytes.len() > PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE {
+                    return Err(E::custom(OVERSIZED));
+                }
                 Ok(bytes)
             }
             fn visit_seq<A: serde::de::SeqAccess<'de>>(
                 self,
                 mut seq: A,
             ) -> Result<Vec<u8>, A::Error> {
-                let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                let mut bytes = Vec::with_capacity(
+                    seq.size_hint()
+                        .unwrap_or(0)
+                        .min(PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE),
+                );
                 while let Some(byte) = seq.next_element()? {
+                    if bytes.len() == PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE {
+                        return Err(serde::de::Error::custom(OVERSIZED));
+                    }
                     bytes.push(byte);
                 }
                 Ok(bytes)
@@ -254,6 +270,31 @@ mod tests {
         let json = serde_json::to_string(&recipients()).expect("serializes");
         let from_seq: PlatformAddressRecipients = serde_json::from_str(&json).expect("a sequence");
         assert_eq!(from_seq, recipients());
+    }
+
+    /// Every serde form of the stored bytes is refused past the bound, a
+    /// sequence included, before the whole input is collected.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn should_refuse_oversized_recipients_in_every_serde_form() {
+        use serde::Deserialize;
+
+        let over = vec![0u8; PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE + 1];
+        let from_bytes =
+            PlatformAddressRecipients::deserialize(serde::de::value::BytesDeserializer::<
+                serde::de::value::Error,
+            >::new(&over));
+        assert!(from_bytes
+            .unwrap_err()
+            .to_string()
+            .contains("exceed the maximum size"));
+
+        let json = serde_json::to_string(&over).expect("serializes");
+        let from_seq = serde_json::from_str::<PlatformAddressRecipients>(&json);
+        assert!(from_seq
+            .unwrap_err()
+            .to_string()
+            .contains("exceed the maximum size"));
     }
 
     #[test]

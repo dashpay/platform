@@ -178,9 +178,9 @@ pub struct TrackedAssetLock {
     pub identity_recipient: Option<Identifier>,
     /// The Platform addresses an external Platform-address funding
     /// (`fund_from_asset_lock_external`) was built to pay, recorded with the
-    /// row before the lock is dispatched and immutable afterwards. A resume
-    /// pays exactly these recipients or is refused, so a lock built to pay a
-    /// third party is never consumed into the wallet. `None` for every other
+    /// row before the lock is dispatched and immutable afterwards, so a
+    /// resume can tell a lock built to pay a third party from an owned one.
+    /// `None` for every other
     /// funding, for an owned Platform-address funding, and for a
     /// Platform-address lock tracked before recipients were recorded or
     /// rebuilt from the chain (the wallet cannot tell those

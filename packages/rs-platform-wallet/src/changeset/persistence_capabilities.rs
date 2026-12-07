@@ -189,8 +189,8 @@ impl PersistenceCapabilities {
     pub const ASSET_LOCK_IDENTITY_RECIPIENTS: Self = Self(1 << 18);
     /// The Platform addresses an external Platform-address funding
     /// (`fund_from_asset_lock_external`) was built to pay survive store/load
-    /// with its row, so a resume after restart pays those recipients or is
-    /// refused, and never consumes the lock as an owned top-up. Required, as
+    /// with its row, so after a restart the lock still reads as built to pay
+    /// those recipients, not as an owned top-up. Required, as
     /// [`Self::ASSET_LOCK_IDENTITY_RECIPIENTS`] is: nothing on chain names the
     /// payee, and a backend that lost the record would reload the lock as an
     /// owned one, so the wallet builds no external funding for it.

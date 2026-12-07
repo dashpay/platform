@@ -1,6 +1,6 @@
 //! The Platform addresses an external Platform-address funding was built to
-//! pay, so a resume after restart pays them or is refused instead of
-//! refunding the sender. Stored as the wallet's opaque
+//! pay, so after a restart the lock still reads as paying them, not as an
+//! owned funding. Stored as the wallet's opaque
 //! `PlatformAddressRecipients::to_bytes` form. Legacy blobs stay
 //! byte-identical; old rows receive NULL: an owned funding, or an external
 //! payment tracked before this column, whose payees only the host recorded.

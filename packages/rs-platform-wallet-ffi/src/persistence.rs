@@ -217,9 +217,9 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_ST
 /// that does not declare all three.
 pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: u64 = 1 << 18;
 /// The Platform addresses an external Platform-address funding was built to
-/// pay survive store and load with its row, so a resume after restart pays
-/// those recipients or is refused, and never consumes the lock as an owned
-/// top-up. Attested when the host wires both
+/// pay survive store and load with its row, so after a restart the lock
+/// still reads as built to pay those recipients, not as an owned top-up.
+/// Attested when the host wires both
 /// `on_persist_asset_lock_platform_address_recipients_fn` and
 /// `on_load_asset_lock_platform_address_recipients_fn` next to the legacy
 /// asset-lock persist callback, the wallet-list restore pair and the
