@@ -210,18 +210,6 @@ impl PlatformAddressWallet {
             ));
         }
 
-        // Single source of truth for the planning version: when the caller
-        // pins an explicit `Some(v)` we honor it, but the default is the
-        // wallet's SDK version (`self.sdk.version()`) — NOT
-        // `LATEST_PLATFORM_VERSION`. This is the same network-floored,
-        // protocol-version-tracking accessor that the UI preflight and the
-        // `min_input_amount` / `min_output_amount` getters read, so the submit
-        // gate and this spend path size every version-keyed value
-        // (`min_input_amount`, `max_address_inputs`, and `estimate_min_fee`)
-        // against the SAME version. Defaulting to LATEST here would let the
-        // gate and the spend path diverge on a non-latest-pinned SDK.
-        let version = platform_version.unwrap_or_else(|| self.sdk.version());
-
         // `proof_height` is the broadcast proof's committed block — the
         // height pin for the reconciled absolutes below. Transfer outputs
         // are recorded on-chain as `AddBalanceToAddress` DELTAS at that
@@ -274,13 +262,15 @@ impl PlatformAddressWallet {
                             .to_string(),
                     ));
                 }
+                // The caller's own version, when it gave one: automatic
+                // selection asks the network before it takes the default.
                 let inputs = self
                     .auto_select_inputs(
                         account_index,
                         &outputs,
                         &fee_strategy,
                         address_signer,
-                        version,
+                        platform_version,
                     )
                     .await?;
                 self.sdk
@@ -496,15 +486,9 @@ impl PlatformAddressWallet {
         outputs: &BTreeMap<PlatformAddress, Credits>,
         fee_strategy: &[AddressFundsFeeStrategyStep],
         address_signer: &S,
-        platform_version: &PlatformVersion,
+        explicit_version: Option<&PlatformVersion>,
     ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
         let total_output: Credits = saturating_sum_credits(outputs.values().copied());
-
-        let min_input_amount = platform_version
-            .dpp
-            .state_transitions
-            .address_funds
-            .min_input_amount;
 
         // Candidate SET only — every candidate's BALANCE is read fresh from the
         // chain below, NOT from the account cache. Sizing auto-selection from
@@ -530,16 +514,44 @@ impl PlatformAddressWallet {
         // brought the type. Below it there is nothing to find at one, and a
         // node that old refuses a lookup that names one, which would fail the
         // lookup of the `P2pkh` candidates with it. So they are candidates
-        // only when the transfer is built at such a version and no verified
-        // answer shows the network below it.
+        // only when the caller's own version, if it gave one, has the type,
+        // and no verified answer shows the network below it.
+        //
+        // The network is asked, not the SDK's own version: an SDK that has
+        // made no proved read yet is still at its starting version, below
+        // the network's, and a wallet whose credits are all at `P2pqkh`
+        // addresses would be told it holds none. A failed probe fails the
+        // selection; it is not taken as "the network has no such addresses".
         if let Some(since) = p2pqkh_candidates_since(&p2pqkh_key_types) {
-            if platform_version.protocol_version < since
+            if explicit_version_is_below(explicit_version, since)
                 || self.sdk.network_proven_below(since).await?
             {
                 candidate_addresses.retain(|address| !address.is_p2pqkh());
                 p2pqkh_key_types.clear();
             }
         }
+
+        // Single source of truth for the planning version: when the caller
+        // pins an explicit `Some(v)` we honor it, but the default is the
+        // wallet's SDK version (`self.sdk.version()`) — NOT
+        // `LATEST_PLATFORM_VERSION`. This is the same network-floored,
+        // protocol-version-tracking accessor that the UI preflight and the
+        // `min_input_amount` / `min_output_amount` getters read, so the submit
+        // gate and this spend path size every version-keyed value
+        // (`min_input_amount`, `max_address_inputs`, and `estimate_min_fee`)
+        // against the SAME version. Defaulting to LATEST here would let the
+        // gate and the spend path diverge on a non-latest-pinned SDK.
+        //
+        // It is taken after the network was asked above: the answer brings
+        // an SDK that tracks the network up to its version, so the limits
+        // below (the size of a transition among them) are the network's and
+        // not those of the SDK's starting version.
+        let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
+        let min_input_amount = platform_version
+            .dpp
+            .state_transitions
+            .address_funds
+            .min_input_amount;
 
         // Read the authoritative on-chain balance for each candidate. An
         // address the proof reports as absent / missing (`None`) has no on-chain
@@ -744,6 +756,16 @@ fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
     (candidates, p2pqkh_key_types)
 }
 
+/// Whether the caller gave a planning version of its own that is below `since`, the protocol
+/// version an address type exists from. Its own limit rules the type out whatever the
+/// network runs; without one the network decides.
+fn explicit_version_is_below(
+    explicit_version: Option<&PlatformVersion>,
+    since: ProtocolVersion,
+) -> bool {
+    explicit_version.is_some_and(|version| version.protocol_version < since)
+}
+
 /// The protocol version from which the `P2pqkh` candidates in `p2pqkh_key_types` can hold
 /// credits (`PlatformAddress::initial_protocol_version`). `None` when there is none.
 fn p2pqkh_candidates_since(
@@ -768,9 +790,11 @@ fn p2pqkh_candidates_since(
 /// fewest inputs is returned (the smallest of them, when several have as few). They are few
 /// enough to look at all of them: inputs of one kind (a `P2pkh` address, or a `P2pqkh` address
 /// of one key type) take the same room, so of each kind only the largest balances are worth
-/// taking, and a selection is described by how many of each kind it takes. Only when none of
-/// them covers the transfer and fits is the transfer refused, with the refusal of the first
-/// selection, the one the wallet would have preferred.
+/// taking, and a selection is described by how many of each kind it takes. (Under
+/// `[DeductFromInput(0)]` that holds for the inputs after the first, which pays the fee, so
+/// each candidate is tried as the first.) Only when none of them covers the transfer and fits
+/// is the transfer refused, with the refusal of the first selection, the one the wallet
+/// would have preferred.
 fn select_auto_inputs_within_limits(
     candidates: Vec<(PlatformAddress, Credits)>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -829,38 +853,64 @@ fn select_auto_inputs_within_limits(
         Some(refusal) => refusal,
     };
 
-    let kinds = candidates_by_witness_kind(candidates, p2pqkh_key_types);
-    let kind_sizes: Vec<usize> = kinds.iter().map(Vec::len).collect();
+    // Under `[DeductFromInput(0)]` the fee comes out of the first input, the one with the
+    // lowest address, which has to keep enough for it. A larger balance is then not always
+    // the better one to take: it can be the address that sorts first and cannot pay. So
+    // each candidate in turn is taken as the first input, with only the addresses after it
+    // beside it; among those, the larger balance is again always the better one.
+    let first_inputs: Vec<Option<(PlatformAddress, Credits)>> = match fee_strategy {
+        [AddressFundsFeeStrategyStep::DeductFromInput(0)] => {
+            candidates.iter().copied().map(Some).collect()
+        }
+        _ => vec![None],
+    };
     let max_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     let mut looked_at: BTreeSet<Vec<PlatformAddress>> = BTreeSet::new();
     let mut best: Option<(usize, usize, BTreeMap<PlatformAddress, Credits>)> = None;
-    for taken in counts_per_kind(&kind_sizes, max_inputs) {
-        let mut subset: Vec<(PlatformAddress, Credits)> = kinds
-            .iter()
-            .zip(&taken)
-            .flat_map(|(kind, count)| kind[..*count].iter().copied())
-            .collect();
-        if saturating_sum_credits(subset.iter().map(|(_, balance)| *balance)) < total_output {
-            continue;
-        }
-        // The order the selectors are handed their candidates in.
-        subset.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
-        // These candidates may not cover the transfer and its fee; others will.
-        let Ok(selected) = select(subset) else {
-            continue;
+    for first in first_inputs {
+        let beside: AutoSelectCandidates = match first {
+            Some((first_address, _)) => candidates
+                .iter()
+                .filter(|(address, _)| *address > first_address)
+                .copied()
+                .collect(),
+            None => candidates.clone(),
         };
-        if !looked_at.insert(selected.keys().copied().collect()) {
-            continue;
-        }
-        let size = size_of(&selected)?;
-        if transfer_size_refusal(&selected, size, platform_version).is_some() {
-            continue;
-        }
-        let fewer_or_smaller = best
-            .as_ref()
-            .is_none_or(|(inputs, bytes, _)| (selected.len(), size) < (*inputs, *bytes));
-        if fewer_or_smaller {
-            best = Some((selected.len(), size, selected));
+        let kinds = candidates_by_witness_kind(beside, p2pqkh_key_types);
+        let kind_sizes: Vec<usize> = kinds.iter().map(Vec::len).collect();
+        let room = max_inputs.saturating_sub(usize::from(first.is_some()));
+        for taken in counts_per_kind(&kind_sizes, room) {
+            let mut subset: AutoSelectCandidates = first
+                .into_iter()
+                .chain(
+                    kinds
+                        .iter()
+                        .zip(&taken)
+                        .flat_map(|(kind, count)| kind[..*count].iter().copied()),
+                )
+                .collect();
+            if saturating_sum_credits(subset.iter().map(|(_, balance)| *balance)) < total_output {
+                continue;
+            }
+            // The order the selectors are handed their candidates in.
+            subset.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
+            // These candidates may not cover the transfer and its fee; others will.
+            let Ok(selected) = select(subset) else {
+                continue;
+            };
+            if !looked_at.insert(selected.keys().copied().collect()) {
+                continue;
+            }
+            let size = size_of(&selected)?;
+            if transfer_size_refusal(&selected, size, platform_version).is_some() {
+                continue;
+            }
+            let fewer_or_smaller = best
+                .as_ref()
+                .is_none_or(|(inputs, bytes, _)| (selected.len(), size) < (*inputs, *bytes));
+            if fewer_or_smaller {
+                best = Some((selected.len(), size, selected));
+            }
         }
     }
     best.map(|(_, _, selected)| selected).ok_or(too_large)
@@ -2711,6 +2761,10 @@ mod auto_select_tests {
 #[cfg(test)]
 mod p2pqkh_auto_select_tests {
     use super::*;
+    use crate::test_support::{
+        cold_mock_sdk_on_network_at, platform_address_wallet_in, test_platform_wallet_manager_with,
+        P2pqkhStoringTestPersister,
+    };
     use crate::wallet::platform_addresses::p2pqkh::signer::P2pqkhSeedSigner;
     use crate::wallet::platform_addresses::{
         P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
@@ -2719,6 +2773,7 @@ mod p2pqkh_auto_select_tests {
     use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
     use dpp::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
     use key_wallet::{Mnemonic, Network};
+    use std::sync::Arc;
 
     /// One Dash, in credits.
     const DASH: Credits = 100_000_000_000;
@@ -3197,6 +3252,72 @@ mod p2pqkh_auto_select_tests {
         assert_eq!(selected.values().sum::<Credits>(), amount);
     }
 
+    /// Under `DeductFromInput(0)` the fee comes out of the input with the lowest address, and
+    /// a larger balance is not always the better one to take. Thirteen ML-DSA-65 addresses of
+    /// one Dash cover 12 Dash and 85 million credits but do not fit. Twelve fit, and need
+    /// `P2pkh` credits beside them: the two largest `P2pkh` balances, 90 and 10 million,
+    /// include the lowest address, whose 10 million cannot pay the fee; 90 and 9 million,
+    /// with the 90 million address first, can.
+    #[test]
+    fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
+        let platform_version = PlatformVersion::latest();
+        const MILLION: Credits = 1_000_000;
+        let post_quantum: Vec<PlatformAddress> = (1..=13).map(p2pqkh).collect();
+        let (cannot_pay, pays, small) = (p2pkh(0x01), p2pkh(0x50), p2pkh(0xF0));
+        let mut candidates: Vec<(PlatformAddress, Credits)> = post_quantum
+            .iter()
+            .map(|address| (*address, DASH))
+            .collect();
+        candidates.extend([
+            (pays, 90 * MILLION),
+            (cannot_pay, 10 * MILLION),
+            (small, 9 * MILLION),
+        ]);
+        let amount = 12 * DASH + 85 * MILLION;
+        let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), amount)].into();
+        let fee_strategy = [AddressFundsFeeStrategyStep::DeductFromInput(0)];
+        let key_types = ml_dsa_65(&post_quantum);
+
+        // What the selector prefers is the thirteen post-quantum inputs, which do not fit.
+        let preferred = select_inputs_deduct_from_input(
+            candidates.clone(),
+            &outputs,
+            amount,
+            &fee_strategy,
+            platform_version,
+        )
+        .expect("selects");
+        assert_eq!(preferred.keys().filter(|a| a.is_p2pqkh()).count(), 13);
+
+        let selected = select_auto_inputs_within_limits(
+            candidates,
+            &outputs,
+            amount,
+            &fee_strategy,
+            &key_types,
+            platform_version,
+        )
+        .expect("twelve post-quantum inputs and the two P2PKH ones that can pay fit");
+
+        assert_eq!(selected.keys().filter(|a| a.is_p2pqkh()).count(), 12);
+        assert!(selected.contains_key(&pays) && selected.contains_key(&small));
+        assert!(!selected.contains_key(&cannot_pay));
+        assert_eq!(
+            selected.keys().next(),
+            Some(&pays),
+            "the input that pays the fee"
+        );
+        assert_eq!(selected.values().sum::<Credits>(), amount);
+        enforce_max_transfer_size(
+            &selected,
+            &outputs,
+            &fee_strategy,
+            &key_types,
+            platform_version,
+        )
+        .expect("the selection fits");
+    }
+
     /// Of the selections that fit, the one with the fewest inputs is taken. Thirteen
     /// ML-DSA-65 addresses of one Dash do not fit; twelve with one `P2pkh` address of one
     /// Dash do, and so would eleven with two `P2pkh` addresses, with as many inputs. A third
@@ -3310,6 +3431,144 @@ mod p2pqkh_auto_select_tests {
             addresses
         );
         assert!(address_lookup_batches(BTreeSet::new(), limit).is_empty());
+    }
+
+    /// A signer that signs for `P2pqkh` addresses only, as the seed signer by itself does.
+    #[derive(Debug)]
+    struct SignsP2pqkhOnly;
+
+    #[async_trait::async_trait]
+    impl Signer<PlatformAddress> for SignsP2pqkhOnly {
+        async fn sign(
+            &self,
+            _: &PlatformAddress,
+            _: &[u8],
+        ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+            Err(dpp::ProtocolError::Generic(
+                "selection signs nothing".into(),
+            ))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _: &PlatformAddress,
+            _: &[u8],
+        ) -> Result<AddressWitness, dpp::ProtocolError> {
+            Err(dpp::ProtocolError::Generic(
+                "selection signs nothing".into(),
+            ))
+        }
+
+        fn can_sign_with(&self, address: &PlatformAddress) -> bool {
+            address.is_p2pqkh()
+        }
+    }
+
+    /// A wallet's platform address handle on `sdk`, holding the `P2pqkh` addresses its
+    /// wallet derived at registration, and those addresses.
+    async fn wallet_on(
+        sdk: impl FnOnce(&[PlatformAddress]) -> dash_sdk::Sdk,
+    ) -> (PlatformAddressWallet, Vec<PlatformAddress>) {
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+        let held = wallet.platform().p2pqkh_book().clone();
+        let addresses: Vec<PlatformAddress> =
+            held.records().map(|record| record.address()).collect();
+        assert!(!addresses.is_empty(), "derived at registration");
+        let platform = platform_address_wallet_in(
+            Arc::new(sdk(&addresses)),
+            Arc::clone(wallet.wallet_manager()),
+            wallet_id,
+        );
+        platform.hold_p2pqkh_addresses(&held);
+        (platform, addresses)
+    }
+
+    /// A wallet reopened on a network at protocol version 16, whose SDK has made no proved
+    /// read yet and is still at its starting version, with its credits at a `P2pqkh` address
+    /// and the seed signer alone. Automatic selection asks the network, not the SDK's own
+    /// version, and finds the address; it does not report "available 0 credits".
+    #[tokio::test]
+    async fn should_select_a_p2pqkh_input_on_an_sdk_that_has_not_learned_the_networks_version() {
+        let (platform, addresses) = wallet_on(|addresses| {
+            let mut sdk = cold_mock_sdk_on_network_at(16);
+            let mut answer = dash_sdk::query_types::AddressInfos::new();
+            for (index, address) in addresses.iter().enumerate() {
+                answer.insert(
+                    *address,
+                    (index == 0).then_some(AddressInfo {
+                        address: *address,
+                        nonce: 0,
+                        balance: 5 * DASH,
+                    }),
+                );
+            }
+            futures::executor::block_on(async {
+                sdk.mock()
+                    .expect_fetch_many::<PlatformAddress, AddressInfo, _, dash_sdk::query_types::AddressInfos>(
+                        addresses.iter().copied().collect::<BTreeSet<_>>(),
+                        Some(answer),
+                    )
+                    .await
+                    .expect("an address lookup expectation");
+            });
+            sdk
+        })
+        .await;
+        assert!(
+            platform.sdk.version().protocol_version
+                < POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+            "the SDK's own version is still below the one that brought the addresses"
+        );
+        let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), DASH)].into();
+
+        let selected = platform
+            .auto_select_inputs(
+                0,
+                &outputs,
+                &[AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                &SignsP2pqkhOnly,
+                None,
+            )
+            .await
+            .expect("the funded address is found and selected");
+
+        assert_eq!(selected, BTreeMap::from([(addresses[0], DASH)]));
+    }
+
+    /// On a network shown below the version that brought `P2pqkh` addresses, and for a caller
+    /// whose own planning version is below it, none is looked up: the SDKs here answer no
+    /// lookup, and the selection ends for want of candidates, not on a refused query.
+    #[tokio::test]
+    async fn should_look_up_no_p2pqkh_address_where_the_type_does_not_exist() {
+        let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), DASH)].into();
+        let fee_strategy = [AddressFundsFeeStrategyStep::ReduceOutput(0)];
+        let older =
+            PlatformVersion::get(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1)
+                .expect("the version before the addresses");
+
+        for (network, explicit) in [(15, None), (16, Some(older))] {
+            let (platform, _) = wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
+            let error = platform
+                .auto_select_inputs(0, &outputs, &fee_strategy, &SignsP2pqkhOnly, explicit)
+                .await
+                .expect_err("nothing to select from");
+            assert!(
+                !matches!(error, PlatformWalletError::Sdk(_)),
+                "network {network}: {error}"
+            );
+        }
+
+        assert!(explicit_version_is_below(
+            Some(older),
+            older.protocol_version + 1
+        ));
+        assert!(!explicit_version_is_below(
+            Some(older),
+            older.protocol_version
+        ));
+        assert!(!explicit_version_is_below(None, u32::MAX));
     }
 
     /// The `P2pqkh` candidates count from the protocol version that brought the address
