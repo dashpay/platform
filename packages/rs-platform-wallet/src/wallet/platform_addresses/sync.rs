@@ -27,10 +27,11 @@ pub(crate) struct AcceptedPassBalance {
 
 /// Decides, for every address a sync pass speaks for, whether the wallet
 /// takes what the pass says. This is the one place that decision is made:
-/// the provider's seed, the managed accounts' balances and the stored rows
-/// are all written from what it returns
-/// ([`PlatformPaymentAddressProvider::commit_pass`](super::provider::PlatformPaymentAddressProvider::commit_pass)),
-/// so the three cannot come to disagree over one pass.
+/// the provider's seed
+/// ([`PlatformPaymentAddressProvider::commit_pass`](super::provider::PlatformPaymentAddressProvider::commit_pass))
+/// and the stored rows are both written from what it returns, so the two
+/// cannot come to disagree over one pass. The managed accounts' balances
+/// are not: the SDK's callbacks write them while the pass runs.
 ///
 /// Pure function over the inputs that drive a pass, so it can be
 /// unit-tested without an `Sdk` or network:
@@ -157,12 +158,13 @@ impl PlatformAddressWallet {
     /// of N per-account syncs. This is the "BLAST sync" path: fewer
     /// network round trips, one GroveDB proof covering all addresses.
     ///
-    /// Nothing of a pass is written while it runs. When it has succeeded,
-    /// what it says is compared once with what the wallet held before it
-    /// ([`accept_pass_balances`]: a state attested at a later block
-    /// stands), and what is taken goes to the provider's seed and the
-    /// managed accounts' balances together, with the sync cursor, and then
-    /// to the store. A pass that fails changes no balance.
+    /// While a pass runs, the SDK's callbacks write each balance it
+    /// finds, and a zero for each address it proves absent, to the managed
+    /// accounts. When the pass has succeeded, what it says is compared
+    /// once with what the wallet held before it ([`accept_pass_balances`]:
+    /// a state attested at a later block stands), and what is taken goes
+    /// to the provider's seed, with the sync cursor, and then to the
+    /// store. A pass that fails changes neither the seed nor the store.
     ///
     /// A store that does not take the pass does not fail it: the wallet
     /// has learned what it learned. The rows are kept and sent again with
@@ -198,7 +200,7 @@ impl PlatformAddressWallet {
 
         // The provider lock has been held since `before` was read, so
         // `before` is still what the wallet holds.
-        self.take_pass(provider, &before, &result).await;
+        self.take_pass(provider, &before, &result);
         drop(guard);
 
         Ok(result)
@@ -207,8 +209,8 @@ impl PlatformAddressWallet {
     /// Takes a pass that has succeeded: decides once what the wallet takes
     /// of `result` against `before`, the balances `provider` held before
     /// the pass ([`accept_pass_balances`]), writes it to the provider's
-    /// seed and the managed accounts, moves the sync cursor, and hands the
-    /// store the rows that changed together with the cursor.
+    /// seed, moves the sync cursor, and hands the store the rows that
+    /// changed together with the cursor.
     ///
     /// The wallet does not wait for the store. A store can fail and keep
     /// nothing, or fail and still hold the changeset in a buffer it
@@ -223,10 +225,9 @@ impl PlatformAddressWallet {
     /// reach the store last are the wallet's latest, and no stored cursor
     /// is ahead of them.
     ///
-    /// The only point this waits at is the wallet-manager lock, before
-    /// anything is written. From there to the store there is none, so a
-    /// caller that drops the future (a deadline on a sync) leaves either
-    /// nothing done or all of it.
+    /// This waits at no point, so a caller that drops the future of a
+    /// sync (a deadline on it) leaves either nothing of this done or all
+    /// of it.
     ///
     /// The caller holds the provider write lock from before `before` was
     /// read until this returns. The reconciliation seam
@@ -235,7 +236,7 @@ impl PlatformAddressWallet {
     /// stores are totally ordered by the lock: whichever commits its seed
     /// later also lands on disk later, and an older diff can never
     /// overwrite a fresher row.
-    pub(crate) async fn take_pass(
+    pub(crate) fn take_pass(
         &self,
         provider: &mut PlatformPaymentAddressProvider,
         before: &BTreeMap<PlatformAddressTag, AddressFunds>,
@@ -249,7 +250,7 @@ impl PlatformAddressWallet {
             // checkpoint height pins the zeroing entries.
             result.checkpoint_height,
         );
-        provider.commit_pass(&accepted).await;
+        provider.commit_pass(&accepted);
         provider.update_sync_state(result);
 
         // Found-and-changed entries plus zeroing entries for addresses
@@ -325,8 +326,8 @@ mod tests {
     }
 
     /// What a pass says is taken wherever the wallet holds nothing later,
-    /// also when it changes nothing: the managed account is written from
-    /// every statement taken, and only the ones that changed are stored.
+    /// also when it changes nothing: the seed is written from every
+    /// statement taken, and only the ones that changed are stored.
     /// A statement older than what the wallet holds is not taken at all.
     #[test]
     fn should_take_what_is_not_older_and_mark_only_what_changed() {
