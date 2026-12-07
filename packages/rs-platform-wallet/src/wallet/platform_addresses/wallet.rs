@@ -22,7 +22,7 @@ use key_wallet_manager::WalletManager;
 
 use crate::wallet::persister::WalletPersister;
 
-use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash};
+use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressHash};
 use super::provider::PlatformPaymentAddressProvider;
 
 use dash_sdk::query_types::AddressInfos;
@@ -194,6 +194,29 @@ impl PlatformAddressWallet {
         })
     }
 
+    /// The one place a write of this wallet's platform address state
+    /// reaches the store: `write` is handed the persister only when the
+    /// wallet `wm` holds under this handle's id is the registration the
+    /// handle was built for ([`Self::is_registered`]), and runs while the
+    /// caller's hold of the wallet-manager lock, which `wm` is borrowed
+    /// from, lasts. So the check and the store are under one hold, and a
+    /// removal, which needs the write side, cannot run between them.
+    ///
+    /// Every writer comes through here (a test pins that nothing in this
+    /// module reaches the persister's write methods another way), so what
+    /// orders a store against a removal can be changed in this function
+    /// alone.
+    pub(crate) fn store_registered<T>(
+        &self,
+        wm: &WalletManager<PlatformWalletInfo>,
+        write: impl FnOnce(&WalletPersister) -> T,
+    ) -> Result<T, NotRegistered> {
+        if !self.is_registered(wm) {
+            return Err(NotRegistered);
+        }
+        Ok(write(&self.persister))
+    }
+
     /// The `P2pqkh` addresses whose proven state awaits storage. See
     /// [`Self::p2pqkh_book`] for the poison flag.
     pub(crate) fn p2pqkh_unstored(&self) -> MutexGuard<'_, BTreeSet<P2pqkhAddressHash>> {
@@ -206,180 +229,6 @@ impl PlatformAddressWallet {
     /// states, whether or not that write changes them.
     pub(crate) fn await_storage_of(&self, hashes: impl IntoIterator<Item = P2pqkhAddressHash>) {
         self.p2pqkh_unstored().extend(hashes);
-    }
-
-    /// Publishes `entries`, states of this wallet's `P2pkh` addresses that
-    /// each carry the height they are attested at: the seed takes the ones
-    /// that are not older than what it holds
-    /// ([`PlatformPaymentAddressProvider::commit_entries`]), and the
-    /// managed account of every address an entry was given for is then
-    /// written from the seed.
-    ///
-    /// This is the one step by which a balance that comes with its height
-    /// reaches the wallet: from a transition's proof, from a replayed
-    /// changeset and from a stored state loaded while the wallet runs.
-    /// Seed and account are written together, under the provider write
-    /// lock and the wallet-manager write lock the caller holds (it passes
-    /// both), so no such writer can leave the managed account ahead of the
-    /// seed a sync pass is compared with.
-    ///
-    /// The account is written from the seed, the winning state, also for
-    /// an entry the seed did not take because it already held that state
-    /// or a later one. A sync pass's callbacks write the managed account
-    /// while the pass runs, without the height rule, so the account can
-    /// have fallen behind the seed; a writer that names the address puts
-    /// it right. An address the seed holds nothing of (an entry dropped
-    /// for an index conflict) is not written: there is no state to give
-    /// it.
-    ///
-    /// A sync pass is the one writer that does not come through here yet.
-    pub(crate) fn publish_balances(
-        &self,
-        provider: &mut PlatformPaymentAddressProvider,
-        wm: &mut WalletManager<PlatformWalletInfo>,
-        entries: Vec<crate::PlatformAddressBalanceEntry>,
-    ) -> Result<super::provider::ReconciliationOutcome, NotRegistered> {
-        if !self.is_registered(wm) {
-            return Err(NotRegistered);
-        }
-        // An entry of an account the wallet has no managed account for is
-        // not taken: the seed would hold a balance nothing can spend, and
-        // would count it as held from then on. (A wallet the manager does
-        // not hold at all has no accounts to ask; its entries are taken
-        // into the seed as before.)
-        let mut entries = entries;
-        if let Some(info) = wm.get_wallet_info(&self.wallet_id) {
-            entries.retain(|entry| {
-                let has_account = ChildIndex::new(entry.account_index)
-                    .ok()
-                    .is_some_and(|index| {
-                        info.core_wallet
-                            .platform_payment_managed_account_at_index(index)
-                            .is_some()
-                    });
-                if !has_account {
-                    tracing::warn!(
-                        wallet_id = %hex::encode(self.wallet_id),
-                        account_index = entry.account_index,
-                        address = %entry.address,
-                        "a platform address balance was not taken: the wallet has no \
-                         managed account for it"
-                    );
-                }
-                has_account
-            });
-        }
-        let named: BTreeSet<(u32, PlatformP2PKHAddress)> = entries
-            .iter()
-            .map(|entry| (entry.account_index, entry.address))
-            .collect();
-        let outcome = provider.commit_entries(&self.wallet_id, entries);
-        // The per-account key source drives gap-limit extension when a
-        // previously unfunded address (e.g. a change output) becomes funded.
-        let key_sources: BTreeMap<u32, key_wallet::KeySource> = named
-            .iter()
-            .map(|(account_index, _)| *account_index)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter_map(|account_index| {
-                provider
-                    .key_source(&self.wallet_id, account_index)
-                    .map(|ks| (account_index, ks))
-            })
-            .collect();
-        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-            for (account_index, address) in named {
-                let Some(balance) = provider.seed_balance(&self.wallet_id, account_index, &address)
-                else {
-                    continue;
-                };
-                if let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
-                    info.core_wallet
-                        .platform_payment_managed_account_at_index_mut(index)
-                }) {
-                    account.set_address_credit_balance(
-                        address,
-                        balance,
-                        key_sources.get(&account_index),
-                    );
-                }
-            }
-        }
-        Ok(outcome)
-    }
-
-    /// Takes the provider write lock for a replay
-    /// ([`PlatformWallet::apply`](crate::wallet::PlatformWallet::apply)),
-    /// which has to hold it before it takes the wallet-manager lock: the
-    /// order every writer of platform address balances takes the two in.
-    /// A sync pass holds this lock while it runs, so a replay waits for
-    /// one.
-    pub(crate) async fn lock_provider_for_replay(
-        &self,
-    ) -> tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>> {
-        self.provider.write().await
-    }
-
-    /// Takes the platform address part of a replayed changeset: its
-    /// `P2pkh` balances, its `P2pqkh` entries and its sync cursor, under
-    /// the provider lock the caller took with
-    /// [`Self::lock_provider_for_replay`] and the wallet-manager write
-    /// lock it applies the rest of the changeset under (`wm`).
-    ///
-    /// So the whole changeset is applied under one hold of the
-    /// wallet-manager lock, with no point to wait at: a replay that is
-    /// dropped has applied all of it or none, and a reader that takes the
-    /// wallet-manager lock (`total_credits`) sees both sides of a
-    /// transfer between the wallet's two kinds of addresses, or neither.
-    /// The cursor moves last: a wallet resumed from a replayed cursor must
-    /// already hold the addresses it is to keep watching.
-    ///
-    /// The balances are published by the height rule
-    /// ([`Self::publish_balances`]): an entry older than what the wallet
-    /// holds is not taken, so a replay of an old changeset does not roll a
-    /// balance back. The cursor moves forward only. An entry of an account
-    /// the provider keeps no seed for, and every entry of a wallet without
-    /// a provider, is written to the managed account alone, as a replay
-    /// always did: there is no seed to disagree with it.
-    ///
-    /// Nothing is taken, and [`NotRegistered`] is returned, when the wallet
-    /// is no longer the one registered under its id.
-    pub(crate) fn publish_replayed(
-        &self,
-        provider: &mut Option<PlatformPaymentAddressProvider>,
-        wm: &mut WalletManager<PlatformWalletInfo>,
-        entries: Vec<crate::PlatformAddressBalanceEntry>,
-        p2pqkh_entries: &[P2pqkhAddressEntry],
-        cursor: Option<(Option<u64>, Option<u64>, Option<u64>)>,
-    ) -> Result<(), NotRegistered> {
-        if !self.is_registered(wm) {
-            return Err(NotRegistered);
-        }
-        self.apply_p2pqkh_entries(p2pqkh_entries);
-        let (tracked, untracked): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| {
-            provider.as_ref().is_some_and(|provider| {
-                provider.tracks_account(&self.wallet_id, entry.account_index)
-            })
-        });
-        if let Some(provider) = provider.as_mut() {
-            self.publish_balances(provider, wm, tracked)?;
-        }
-        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-            for entry in untracked {
-                if let Some(account) = ChildIndex::new(entry.account_index).ok().and_then(|index| {
-                    info.core_wallet
-                        .platform_payment_managed_account_at_index_mut(index)
-                }) {
-                    account.set_address_credit_balance(entry.address, entry.funds.balance, None);
-                }
-            }
-        }
-        if let (Some(provider), Some((height, timestamp, last_known_recent_block))) =
-            (provider.as_mut(), cursor)
-        {
-            provider.raise_stored_sync_state(height, timestamp, last_known_recent_block);
-        }
-        Ok(())
     }
 
     /// The wallet's `P2pqkh` address book, for reading. A panic while the
@@ -471,32 +320,15 @@ impl PlatformAddressWallet {
         }
     }
 
-    /// Takes a stored state into the wallet.
-    ///
-    /// **On a wallet without a provider** (startup, registration, when a
-    /// persister returned a non-empty
-    /// [`PlatformAddressSyncStartState`](crate::PlatformAddressSyncStartState))
-    /// the provider is built from it — delegates to
+    /// Rebuild the provider from persisted state. Used on startup
+    /// when a persister returned a non-empty
+    /// [`PlatformAddressSyncStartState`](crate::PlatformAddressSyncStartState)
+    /// — delegates to
     /// [`PlatformPaymentAddressProvider::from_persisted`] so xpubs,
     /// `found`, and `absent` are restored verbatim while `addresses`
     /// and `pending` are rebuilt from the live `AddressPool`.
     ///
-    /// **On a wallet that is running** the provider is kept, and the
-    /// stored rows are published into it by the height rule
-    /// (`publish_balances`): a row the wallet holds a later state
-    /// of changes nothing, in the seed or in the managed account, and the
-    /// sync cursor moves forward only. So loading a state stored before
-    /// the wallet's last payment does not bring the balance from before
-    /// that payment back. One limit: an address the wallet has since seen
-    /// proven absent, or forgot in a reset, is held without a height, so
-    /// an older stored row of it is taken.
-    ///
-    /// Either way this waits for a sync pass that is running: it takes the
-    /// provider lock, which a pass holds, before it writes anything. It
-    /// must not be called from inside a persistence callback, which runs
-    /// under that lock.
-    ///
-    /// Without a provider it also pushes each persisted balance back onto the matching
+    /// Also pushes each persisted balance back onto the matching
     /// `ManagedPlatformAccount` via `set_address_credit_balance` so
     /// the transfer/withdrawal `auto_select_inputs` paths see a
     /// non-zero balance immediately after restore — without this,
@@ -506,6 +338,11 @@ impl PlatformAddressWallet {
     /// [apply.rs](crate::wallet::apply): `None` for the key-source
     /// argument because the gap-limit pool is already restored from
     /// `account_state.addresses` inside `from_persisted`.
+    ///
+    /// This waits for a sync pass that is running, before it writes
+    /// anything: it takes the provider lock, which a pass holds, first.
+    /// It must not be called from inside a persistence callback, which
+    /// runs under that lock.
     // TODO(CMT-004): no direct regression test for balance hydration via
     // initialize_from_persisted; future refactor could silently regress
     // restart visibility.
@@ -516,114 +353,24 @@ impl PlatformAddressWallet {
         // The provider lock first, then the wallet-manager lock: the order
         // every writer of platform address balances takes the two in. A
         // sync pass holds the provider lock while it runs, so this waits
-        // for one, and nothing it writes can land between a pass's
-        // callbacks and the pass's commit.
+        // for one, and the balances it writes to the managed accounts
+        // below cannot land between a pass's callbacks and the pass's
+        // commit. What is written, and that the stored state replaces the
+        // provider whole, is unchanged.
         let mut guard = self.provider.write().await;
-        let stored_p2pqkh = persisted.p2pqkh;
 
-        if let Some(live) = guard.as_mut() {
-            // The wallet is running. Its provider is not replaced: that
-            // would put the stored balances, the stored cursor and nothing
-            // of what the wallet has learned since in its place. The stored
-            // rows are published by the height rule instead, so a row the
-            // wallet holds a later state of stays as it is, in the seed
-            // and in the managed account, and the cursor moves forward
-            // only. The stored state of an account the provider does not
-            // track is taken whole.
-            let mut wm = self.wallet_manager.write().await;
-            // A wallet removed while this waited for the provider lock, or
-            // registered again under the id, has nothing of this handle's
-            // to load into.
-            let removed = || PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id));
-            if !self.is_registered(&wm) {
-                return Err(removed());
-            }
-            let mut entries = Vec::new();
-            for (account_index, account_state) in persisted.per_account {
-                if !live.tracks_account(&self.wallet_id, account_index) {
-                    // Without a managed account to hold the balances the
-                    // account is not taken: the seed would hold them and
-                    // nothing could spend them, and a later load would find
-                    // them unchanged and leave it so.
-                    if Self::hydrate_account(
-                        &mut wm,
-                        &self.wallet_id,
-                        account_index,
-                        &account_state,
-                    ) {
-                        live.adopt_account(self.wallet_id, account_index, account_state);
-                    } else {
-                        tracing::warn!(
-                            wallet_id = %hex::encode(self.wallet_id),
-                            account_index,
-                            "the stored platform address state of an account the wallet has \
-                             no managed account for was not loaded; load it again once the \
-                             account exists"
-                        );
-                    }
-                    continue;
-                }
-                // An address the stored state knows stays watched, also
-                // when it has no balance row and the live pool no longer
-                // derives it.
-                live.adopt_addresses(&self.wallet_id, account_index, account_state.addresses());
-                for (address, funds) in account_state.found() {
-                    // The stored index, or the one the wallet pairs the
-                    // address with: a zero row can be stored without one.
-                    let address_index = account_state
-                        .addresses()
-                        .get_by_right(address)
-                        .copied()
-                        .or_else(|| live.address_index(&self.wallet_id, account_index, address));
-                    let Some(address_index) = address_index else {
-                        // A zero row nothing pairs with an index has
-                        // nothing to clear. Any other row cannot be placed.
-                        if funds.balance != 0 || funds.nonce != 0 {
-                            tracing::warn!(
-                                wallet_id = %hex::encode(self.wallet_id),
-                                account_index,
-                                address = %address,
-                                "a stored platform address balance has no derivation \
-                                 index, in the stored state or in the wallet; it was not loaded"
-                            );
-                        }
-                        continue;
-                    };
-                    entries.push(crate::PlatformAddressBalanceEntry {
-                        wallet_id: self.wallet_id,
-                        account_index,
-                        address_index,
-                        address: *address,
-                        funds: *funds,
-                    });
-                }
-            }
-            // The step writes each row's managed account from the seed,
-            // also where the stored row changed nothing or lost: a load
-            // is what a host does to put the wallet right.
-            self.publish_balances(live, &mut wm, entries)
-                .map_err(|NotRegistered| removed())?;
-            // Under the same hold of the wallet-manager lock as the `P2pkh`
-            // balances: a reader of the total sees both kinds as they were
-            // or as they are now.
-            self.restore_stored_p2pqkh(&stored_p2pqkh);
-            drop(wm);
-            live.raise_stored_sync_state(
-                Some(persisted.sync_height),
-                Some(persisted.sync_timestamp),
-                Some(persisted.last_known_recent_block),
-            );
-            return Ok(());
-        }
-
-        // No provider yet (startup, registration): there is nothing to
-        // compare with, so every stored balance goes onto its managed
-        // account and the provider is built from the stored state.
-        //
         // Hydrate `account.address_credit_balance` BEFORE constructing
         // the provider. `from_persisted` holds a read lock on
         // `wallet_manager` for its duration, and Tokio's `RwLock` has
-        // no upgrade, so the write is taken and released first.
+        // no read→write upgrade — doing the write-lock dance first
+        // keeps both paths simple and avoids exposing a new public
+        // accessor on the provider.
+        //
+        // Required by spend paths that enumerate funded addresses
+        // (e.g. `shielded_shield_from_account`): without this, after
+        // a restart they read `available = 0` until the first BLAST
+        // sync repopulates the in-memory map, even though SwiftData
+        // reports a real balance to the UI.
         {
             let mut wm = self.wallet_manager.write().await;
             if !self.is_registered(&wm) {
@@ -631,13 +378,21 @@ impl PlatformAddressWallet {
                     self.wallet_id,
                 )));
             }
-            for (account_index, account_state) in &persisted.per_account {
-                // A stored account without a managed account is caught
-                // below: `from_persisted` fails for it.
-                Self::hydrate_account(&mut wm, &self.wallet_id, *account_index, account_state);
+            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+                for (account_index, account_state) in &persisted.per_account {
+                    if let Some(account) = ChildIndex::new(*account_index).ok().and_then(|index| {
+                        info.core_wallet
+                            .platform_payment_managed_account_at_index_mut(index)
+                    }) {
+                        for (p2pkh, funds) in account_state.found() {
+                            account.set_address_credit_balance(*p2pkh, funds.balance, None);
+                        }
+                    }
+                }
             }
         }
 
+        let stored_p2pqkh = persisted.p2pqkh;
         let mut per_wallet = std::collections::BTreeMap::new();
         per_wallet.insert(self.wallet_id, persisted.per_account);
         let mut provider = PlatformPaymentAddressProvider::from_persisted(
@@ -649,38 +404,6 @@ impl PlatformAddressWallet {
         )
         .await?;
         provider.bind_to(self.registration.clone());
-        self.restore_stored_p2pqkh(&stored_p2pqkh);
-        *guard = Some(provider);
-        Ok(())
-    }
-
-    /// Writes every stored balance of one account onto its managed
-    /// account, and says whether there is one. `None` for the key source:
-    /// the gap-limit pool is restored from the stored addresses, not
-    /// extended here.
-    fn hydrate_account(
-        wm: &mut WalletManager<PlatformWalletInfo>,
-        wallet_id: &WalletId,
-        account_index: u32,
-        account_state: &super::provider::PerAccountPlatformAddressState,
-    ) -> bool {
-        let Some(account) = wm.get_wallet_info_mut(wallet_id).and_then(|info| {
-            let index = ChildIndex::new(account_index).ok()?;
-            info.core_wallet
-                .platform_payment_managed_account_at_index_mut(index)
-        }) else {
-            return false;
-        };
-        for (p2pkh, funds) in account_state.found() {
-            account.set_address_credit_balance(*p2pkh, funds.balance, None);
-        }
-        true
-    }
-
-    /// The second half of [`Self::initialize_from_persisted`], for the
-    /// wallet's `P2pqkh` addresses. The caller holds the provider write
-    /// lock.
-    fn restore_stored_p2pqkh(&self, stored_p2pqkh: &P2pqkhAddressBook) {
         // The stored `P2pqkh` addresses join the ones the wallet holds: the
         // ones it derived while it had its seed, or everything it holds when
         // this runs on a wallet that is already running. Under the provider
@@ -692,7 +415,7 @@ impl PlatformAddressWallet {
         // in on any other holds addresses the wallet would show now and no
         // longer watch after a restart, so it holds none of them.
         let left_out = if self.persister.persists_p2pqkh_addresses() {
-            self.p2pqkh_book_mut().restore_from(stored_p2pqkh)
+            self.p2pqkh_book_mut().restore_from(&stored_p2pqkh)
         } else {
             stored_p2pqkh.len()
         };
@@ -704,6 +427,8 @@ impl PlatformAddressWallet {
                  wallet's backend does not store such addresses; they were left out"
             );
         }
+        *guard = Some(provider);
+        Ok(())
     }
 
     /// Reconcile platform-address balances from the proof-attested
@@ -734,7 +459,7 @@ impl PlatformAddressWallet {
     /// height-pin authority (see `AddressFunds::as_of_height`) — entries
     /// whose pin is below the committed seed's are dropped (a fresher
     /// absolute was already committed; the nonce breaks same-block ties),
-    /// see [`PlatformPaymentAddressProvider::commit_entries`]. The
+    /// see [`PlatformPaymentAddressProvider::commit_reconciliation`]. The
     /// provider write lock is held across the provider commit, the
     /// account-balance write, AND the persist — mirroring
     /// [`sync_balances`](Self::sync_balances), so the two writers' stores
@@ -760,8 +485,8 @@ impl PlatformAddressWallet {
     /// Persistence errors are logged rather than propagated — Platform
     /// already accepted the transition, and a later sync reconciles.
     ///
-    /// [`PlatformPaymentAddressProvider::commit_entries`]:
-    /// super::provider::PlatformPaymentAddressProvider::commit_entries
+    /// [`PlatformPaymentAddressProvider::commit_reconciliation`]:
+    /// super::provider::PlatformPaymentAddressProvider::commit_reconciliation
     pub async fn reconcile_address_infos(
         &self,
         address_infos: &AddressInfos,
@@ -888,33 +613,68 @@ impl PlatformAddressWallet {
         // accounts never got, which a later pass that only confirms it
         // would not repair.
         let mut wm = self.wallet_manager.write().await;
-        // Both kinds of addresses are written under this one hold of the
-        // wallet-manager write lock: the `P2pkh` entries, into the seed and
-        // the managed accounts (`publish_balances`), and the wallet's
-        // `P2pqkh` addresses among the proof's, into their book. A transfer
-        // from one kind to the other is one proof with both sides in it,
-        // and a reader that takes the wallet-manager lock (`total_credits`)
-        // sees neither side or both, never the credit without the debit.
-        //
-        // Still under the provider write lock, so a background sync can't
-        // interleave between the seed commit and the account write.
-        let entries = provider.resolve_reconciliation(
+        // For the wallet registered under the id now, and no other.
+        if !self.is_registered(&wm) {
+            return Err(not_registered());
+        }
+        let outcome = provider.commit_reconciliation(
             &self.wallet_id,
             address_infos,
             &pool_indexes,
             as_of_height,
         );
-        let Ok(outcome) = self.publish_balances(provider, &mut wm, entries) else {
-            return Err(not_registered());
+        // Both kinds of addresses are written under this one hold of the
+        // wallet-manager write lock: the wallet's `P2pqkh` addresses among
+        // the proof's, into their book, and the `P2pkh` entries, into the
+        // managed accounts. A transfer from one kind to the other is one
+        // proof with both sides in it, and a reader that takes the
+        // wallet-manager lock (`total_credits`) sees neither side or both,
+        // never the credit without the debit.
+        //
+        // Still under the provider write lock, so a background sync can't
+        // interleave between the provider commit above and this write. The
+        // per-account key source drives gap-limit extension when a
+        // previously unfunded address (e.g. a change output) becomes funded.
+        let key_sources: BTreeMap<u32, key_wallet::KeySource> = outcome
+            .entries
+            .iter()
+            .map(|e| e.account_index)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|account_index| {
+                provider
+                    .key_source(&self.wallet_id, account_index)
+                    .map(|ks| (account_index, ks))
+            })
+            .collect();
+        let p2pqkh = {
+            let p2pqkh = self.p2pqkh_book_mut().apply_address_infos(
+                self.wallet_id,
+                address_infos,
+                as_of_height,
+            );
+            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+                for entry in &outcome.entries {
+                    if let Some(account) =
+                        ChildIndex::new(entry.account_index).ok().and_then(|index| {
+                            info.core_wallet
+                                .platform_payment_managed_account_at_index_mut(index)
+                        })
+                    {
+                        account.set_address_credit_balance(
+                            entry.address,
+                            entry.funds.balance,
+                            key_sources.get(&entry.account_index),
+                        );
+                    }
+                }
+            }
+            p2pqkh
         };
-        let p2pqkh =
-            self.p2pqkh_book_mut()
-                .apply_address_infos(self.wallet_id, address_infos, as_of_height);
-        // The wallet is registered (`publish_balances` checked it under
-        // this lock). The lock is kept, on its read side, until the store
-        // below has returned: a removal needs its write side, so it cannot
-        // take the wallet out between the check and the store. See
-        // `is_registered`.
+        // The wallet is registered (checked above, under this lock). The
+        // lock is kept, on its read side, until the store below has
+        // returned: a removal needs its write side, so it cannot take the
+        // wallet out between the check and the store. See `is_registered`.
         let wm = wm.downgrade();
         self.await_storage_of(rewrite.iter().copied());
 
@@ -978,7 +738,11 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
 
-        let persisted = match self.persister.store(cs.clone().into()) {
+        let Ok(stored) = self.store_registered(&wm, |persister| persister.store(cs.clone().into()))
+        else {
+            return Err(not_registered());
+        };
+        let persisted = match stored {
             Ok(()) => {
                 let mut unstored = self.p2pqkh_unstored();
                 for entry in &cs.p2pqkh_addresses {
@@ -1097,13 +861,39 @@ impl PlatformAddressWallet {
         if height.is_none() && timestamp.is_none() && last_known_recent_block.is_none() {
             return;
         }
-        let h = height.unwrap_or(0);
-        let t = timestamp.unwrap_or(0);
-        let r = last_known_recent_block.unwrap_or(0);
         let mut guard = self.provider.write().await;
-        if let Some(provider) = guard.as_mut() {
-            provider.set_stored_sync_state(h, t, r);
+        Self::set_sync_state(&mut guard, height, timestamp, last_known_recent_block);
+    }
+
+    /// [`Self::apply_sync_state`] under a provider lock the caller holds.
+    pub(crate) fn set_sync_state(
+        provider: &mut Option<PlatformPaymentAddressProvider>,
+        height: Option<u64>,
+        timestamp: Option<u64>,
+        last_known_recent_block: Option<u64>,
+    ) {
+        if height.is_none() && timestamp.is_none() && last_known_recent_block.is_none() {
+            return;
         }
+        if let Some(provider) = provider.as_mut() {
+            provider.set_stored_sync_state(
+                height.unwrap_or(0),
+                timestamp.unwrap_or(0),
+                last_known_recent_block.unwrap_or(0),
+            );
+        }
+    }
+
+    /// Takes the provider write lock for a replay
+    /// ([`PlatformWallet::apply`](crate::wallet::PlatformWallet::apply)),
+    /// which has to hold it before it takes the wallet-manager lock: the
+    /// order every writer of platform address balances takes the two in.
+    /// A sync pass holds this lock while it runs, so a replay waits for
+    /// one.
+    pub(crate) async fn lock_provider_for_replay(
+        &self,
+    ) -> tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>> {
+        self.provider.write().await
     }
 
     /// Restore sync state from externally persisted values (e.g., SwiftData).
@@ -1200,17 +990,14 @@ impl PlatformAddressWallet {
         // store's reset, so a removal cannot run in between.
         let removed = || PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id));
         let mut wm = self.wallet_manager.write().await;
-        if !self.is_registered(&wm) {
-            return Err(removed());
-        }
         // The store first, whole or not at all. A refusal is definite:
         // no part of the reset was applied or kept for later, so memory
         // keeps what it holds. The backend's error kind is kept as it is
         // for that reason: a plain `store` that fails transiently may have
         // kept its changeset, which is why such a failure is otherwise not
         // offered for a retry, and this operation keeps nothing.
-        self.persister
-            .reset_platform_address_state()
+        self.store_registered(&wm, |persister| persister.reset_platform_address_state())
+            .map_err(|NotRegistered| removed())?
             .map_err(PlatformWalletError::from_unstaged_store_failure)?;
         if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
             for account in info.core_wallet.all_platform_payment_managed_accounts_mut() {

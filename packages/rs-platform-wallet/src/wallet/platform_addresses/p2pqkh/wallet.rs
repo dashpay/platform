@@ -291,13 +291,8 @@ impl PlatformAddressWallet {
         // For the wallet that is registered under the id now, and no other: the lock is
         // held from the check through the store (`PlatformAddressWallet::is_registered`).
         let wm = self.wallet_manager.read().await;
-        if !self.is_registered(&wm) {
-            return Err(PlatformWalletError::WalletNotFound(hex::encode(
-                self.wallet_id,
-            )));
-        }
-        self.persister
-            .store_durably(changeset.into())
+        self.store_registered(&wm, |persister| persister.store_durably(changeset.into()))
+            .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
             .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
         drop(wm);
 
