@@ -332,6 +332,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A larger value is refused with `DocumentFieldMaxSizeExceededError` (10417), naming
 ///      the cap of its type, in check tx and with a fee in a block, as before. The same cap
 ///      holds a moderator's `changeFields`.
+///    - A byte array the document type declares is measured as one value whether it arrives
+///      as bytes or as a list of bytes, which the document is stored with as the same bytes,
+///      on every document type and in the kept values; before, a list was measured one
+///      element at a time. Every other list is measured element by element, as before.
 ///    - Nothing else changes: a value is still paid per byte stored, and the whole transition
 ///      is still held to `max_state_transition_size` (note 9).
 ///
@@ -529,7 +533,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
