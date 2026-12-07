@@ -9,8 +9,9 @@ use crate::state_transitions::identity::MasternodeVoteSigning;
 use crate::{ProofMetadataResponseWasm, WasmSdkError};
 use dash_sdk::dpp::identifier::Identifier;
 use dash_sdk::platform::emergency_switches::{
-    EmergencySwitch, EmergencySwitchFlips, EmergencySwitchFlipsQuery, EmergencySwitchStatus,
-    EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
+    EmergencySwitch, EmergencySwitchEffect, EmergencySwitchFlips, EmergencySwitchFlipsQuery,
+    EmergencySwitchSnapshot, EmergencySwitchSnapshotEntry, EmergencySwitchStatuses,
+    EmergencySwitchStatusesQuery,
 };
 use dash_sdk::platform::Fetch;
 use dash_sdk::Sdk;
@@ -32,7 +33,10 @@ export interface EmergencySwitchStatus {
   flippedEvonodes: number;
   /** The evonodes that were not banned at that block. */
   totalEvonodes: number;
-  /** How many of the pause tiers have fired; a fired tier never fires again. */
+  /**
+   * How many of the pause tiers are spent: fired, or all of them once the switch turned off,
+   * which starts no pause. A spent tier never fires again.
+   */
   pauseTiersFired: number;
   /**
    * The block time, in milliseconds, the current or last pause ends at. The feature the
@@ -95,10 +99,9 @@ fn switch_name(switch: EmergencySwitch) -> Result<String, WasmSdkError> {
         .ok_or_else(|| WasmSdkError::generic("an emergency switch without a name"))
 }
 
-fn status_to_js(
-    switch: EmergencySwitch,
-    status: &EmergencySwitchStatus,
-) -> Result<JsValue, WasmSdkError> {
+fn status_to_js(entry: &EmergencySwitchSnapshotEntry) -> Result<JsValue, WasmSdkError> {
+    let switch = entry.switch();
+    let status = entry.status();
     let object = Object::new();
     set(
         &object,
@@ -130,8 +133,24 @@ fn status_to_js(
     if let Some(off_since_ms) = status.off_since_ms() {
         set(&object, "offSinceMs", BigInt::from(off_since_ms).into())?;
     }
-    set(&object, "off", JsValue::from(status.is_off()))?;
+    // Read from the effect rs-dpp decides at the time of the block that answered.
+    set(
+        &object,
+        "off",
+        JsValue::from(matches!(entry.effect(), EmergencySwitchEffect::Off { .. })),
+    )?;
     Ok(object.into())
+}
+
+/// Every switch of `snapshot`, in its order: the switches that exist at the protocol version
+/// of the block that answered, each with where it stands. A switch nobody has voted on has no
+/// stored status and stands at the default.
+fn snapshot_to_js(snapshot: &EmergencySwitchSnapshot) -> Result<JsValue, WasmSdkError> {
+    let array = Array::new();
+    for entry in snapshot.switches() {
+        array.push(&status_to_js(entry)?);
+    }
+    Ok(array.into())
 }
 
 fn flips_to_js(flips: Option<EmergencySwitchFlips>) -> Result<JsValue, WasmSdkError> {
@@ -166,30 +185,12 @@ fn flips_query(
     Ok(query)
 }
 
-impl WasmSdk {
-    /// Every switch that exists at the SDK's protocol version, in id order, each with where it
-    /// stands: a switch nobody has voted on has no stored status and stands at the default.
-    fn emergency_switches_to_js(
-        &self,
-        statuses: Option<EmergencySwitchStatuses>,
-    ) -> Result<JsValue, WasmSdkError> {
-        let statuses = statuses.unwrap_or_default();
-        let array = Array::new();
-        let sdk: &Sdk = self.as_ref();
-        let switches = EmergencySwitch::existing(sdk.version())
-            .map_err(|error| WasmSdkError::generic(error.to_string()))?;
-        for switch in switches {
-            array.push(&status_to_js(*switch, &statuses.status(*switch))?);
-        }
-        Ok(array.into())
-    }
-}
-
 #[wasm_bindgen]
 impl WasmSdk {
     /// Where each emergency switch stands: how many evonodes have it flipped, until when the
-    /// feature it gates is paused, and whether the feature is off. Networks serve it from
-    /// protocol version 16.
+    /// feature it gates is paused, and whether the feature is off. Lists every switch that
+    /// exists at the protocol version of the block that answered, in id order. Networks serve
+    /// it from protocol version 16.
     ///
     /// # Example
     /// ```javascript
@@ -202,9 +203,8 @@ impl WasmSdk {
         unchecked_return_type = "EmergencySwitchStatus[]"
     )]
     pub async fn get_emergency_switches(&self) -> Result<JsValue, WasmSdkError> {
-        let statuses =
-            EmergencySwitchStatuses::fetch(self.as_ref(), EmergencySwitchStatusesQuery).await?;
-        self.emergency_switches_to_js(statuses)
+        let sdk: &Sdk = self.as_ref();
+        snapshot_to_js(&sdk.emergency_switch_snapshot().await?)
     }
 
     /// Where each emergency switch stands, together with the proof and metadata.
@@ -221,8 +221,9 @@ impl WasmSdk {
             None,
         )
         .await?;
+        let snapshot = EmergencySwitchSnapshot::new(statuses, &metadata)?;
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
-            self.emergency_switches_to_js(statuses)?,
+            snapshot_to_js(&snapshot)?,
             metadata,
             proof,
         ))

@@ -45,12 +45,14 @@ import org.dashfoundation.example.ui.theme.appStatusColors
  * Emergency switches (protocol version 16): where every switch stands, read-only. Port of
  * `EmergencySwitchesView.swift`, whose accessibility identifiers the testTags reuse.
  *
- * Lists exactly what `Sdk.emergencySwitches.statuses()` returns, in its order: no switch or
- * switch name is known here, so a switch a later protocol version adds shows without an app
- * change. Each row shows the switch's state (off, paused or not), the share of evonodes that
- * flipped it, the pause tiers fired and, once a pause has ended, when it ended. Whether a
- * switch is paused is Rust's answer for the block that answered the read; the device clock
- * decides nothing. Flipping a switch is an evonode's vote and is not offered here.
+ * Lists exactly the switches `Sdk.emergencySwitches.snapshot()` returns, in its order: no
+ * switch or switch name is known here, so a switch a later protocol version adds shows without
+ * an app change. Each row shows the switch's state (off, paused or not), the share of evonodes
+ * that flipped it, the pause tiers spent and, once a pause has ended, when it ended. Whether a
+ * switch is paused is Rust's answer for the block that answered the read, whose height and
+ * time are shown with the summary; the device clock decides nothing. A Refresh keeps the last
+ * read, with its block, on screen until the new one returns. Flipping a switch is an evonode's
+ * vote and is not offered here.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,10 +65,12 @@ fun EmergencySwitchesScreen(
     val locale = LocalConfiguration.current.locales[0]
     val zone = ZoneId.systemDefault()
     val state = model.state
+    val reading = state == EmergencySwitchesState.Loading ||
+        (state as? EmergencySwitchesState.Loaded)?.refreshing == true
 
     LaunchedEffect(sdk) {
         val current = sdk
-        if (current == null) model.unavailable() else model.load(current) { readStatuses(current) }
+        if (current == null) model.unavailable() else model.load(current) { readSnapshot(current) }
     }
 
     Scaffold(
@@ -82,12 +86,16 @@ fun EmergencySwitchesScreen(
                     IconButton(
                         onClick = {
                             val current = sdk ?: return@IconButton
-                            model.load(current, force = true) { readStatuses(current) }
+                            model.load(current, force = true) { readSnapshot(current) }
                         },
-                        enabled = sdk != null && state != EmergencySwitchesState.Loading,
+                        enabled = sdk != null && !reading,
                         modifier = Modifier.testTag("emergencySwitches.refresh"),
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        if (reading) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        }
                     }
                 },
             )
@@ -142,16 +150,19 @@ fun EmergencySwitchesScreen(
                     )
                 }
                 is EmergencySwitchesState.Loaded -> {
-                    val summary = EmergencySwitchesSummary.of(state.statuses)
+                    val snapshot = state.snapshot
+                    val blockText = emergencySwitchesBlockText(snapshot, locale, zone)
+                    val summary = EmergencySwitchesSummary.of(snapshot.switches)
                     if (summary == null) {
                         FormSection {
                             Text(
                                 "No emergency switches at this protocol version",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 8.dp)
+                                modifier = Modifier.padding(top = 8.dp)
                                     .testTag("emergencySwitches.empty"),
                             )
+                            EmergencySwitchesBlockLine(blockText)
                         }
                     } else {
                         FormSection(title = "Summary") {
@@ -163,12 +174,13 @@ fun EmergencySwitchesScreen(
                                 } else {
                                     MaterialTheme.colorScheme.error
                                 },
-                                modifier = Modifier.padding(vertical = 8.dp)
+                                modifier = Modifier.padding(top = 8.dp)
                                     .testTag("emergencySwitches.summary"),
                             )
+                            EmergencySwitchesBlockLine(blockText)
                         }
                         FormSection(title = "Switches") {
-                            state.statuses.forEachIndexed { index, status ->
+                            snapshot.switches.forEachIndexed { index, status ->
                                 if (index > 0) HorizontalDivider()
                                 EmergencySwitchRowItem(EmergencySwitchRow.of(status, locale, zone))
                             }
@@ -180,7 +192,19 @@ fun EmergencySwitchesScreen(
     }
 }
 
-private suspend fun readStatuses(sdk: Sdk) = sdk.emergencySwitches.statuses()
+private suspend fun readSnapshot(sdk: Sdk) = sdk.emergencySwitches.snapshot()
+
+/** The block the read on screen describes, under the summary or the empty message. */
+@Composable
+private fun EmergencySwitchesBlockLine(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+            .testTag("emergencySwitches.block"),
+    )
+}
 
 /** One switch: its name, its state and the evonodes' share. */
 @Composable

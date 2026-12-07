@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.voting.EmergencySwitchSnapshot
 import org.dashfoundation.dashsdk.voting.EmergencySwitchStatus
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -22,8 +23,8 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * [EmergencySwitchesViewModel] and the wording of [EmergencySwitchesScreen]. The statuses
- * stand in for what `Sdk.emergencySwitches.statuses()` returns; no native library is loaded.
+ * [EmergencySwitchesViewModel] and the wording of [EmergencySwitchesScreen]. The snapshots
+ * stand in for what `Sdk.emergencySwitches.snapshot()` returns; no native library is loaded.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class EmergencySwitchesViewModelTest {
@@ -36,6 +37,9 @@ class EmergencySwitchesViewModelTest {
 
     /** 2026-09-21 14:13 UTC. */
     private val offSinceMs = 1_790_000_000_000L
+
+    /** 2027-01-15 08:00 UTC, the time of the block the snapshots describe. */
+    private val blockTimeMs = 1_800_000_000_000L
 
     @Before
     fun setMain() {
@@ -68,23 +72,33 @@ class EmergencySwitchesViewModelTest {
         paused = paused,
     )
 
+    private fun snapshot(
+        vararg switches: EmergencySwitchStatus,
+        height: Long = 1_234,
+    ) = EmergencySwitchSnapshot(
+        protocolVersion = 16,
+        blockHeight = height,
+        blockTimeMs = blockTimeMs,
+        switches = switches.toList(),
+    )
+
     // The ViewModel.
 
     @Test
-    fun shouldShowTheStatusesTheSdkReturnedInItsOrder() = runTest(dispatcher) {
+    fun shouldShowTheSnapshotTheSdkReturnedInItsOrder() = runTest(dispatcher) {
         val model = EmergencySwitchesViewModel()
         // Not id or name order: the screen keeps the SDK's order as it is.
-        val statuses = listOf(
+        val read = snapshot(
             status("shieldedPools"),
             status("stopTransfersToCore"),
             status("keyTypeBls12381"),
         )
 
-        model.load(Any()) { statuses }
+        model.load(Any()) { read }
         assertEquals(EmergencySwitchesState.Loading, model.state)
         advanceUntilIdle()
 
-        assertEquals(EmergencySwitchesState.Loaded(statuses), model.state)
+        assertEquals(EmergencySwitchesState.Loaded(read), model.state)
     }
 
     @Test
@@ -102,10 +116,10 @@ class EmergencySwitchesViewModelTest {
     fun shouldShowTheEmptyStateWhenNoSwitchExists() = runTest(dispatcher) {
         val model = EmergencySwitchesViewModel()
 
-        model.load(Any()) { emptyList() }
+        model.load(Any()) { snapshot() }
         advanceUntilIdle()
 
-        assertEquals(EmergencySwitchesState.Loaded(emptyList()), model.state)
+        assertEquals(EmergencySwitchesState.Loaded(snapshot()), model.state)
         assertNull(EmergencySwitchesSummary.of(emptyList()))
     }
 
@@ -125,9 +139,9 @@ class EmergencySwitchesViewModelTest {
         val model = EmergencySwitchesViewModel()
         val sdk = Any()
         var reads = 0
-        val read: suspend () -> List<EmergencySwitchStatus> = {
+        val read: suspend () -> EmergencySwitchSnapshot = {
             reads++
-            listOf(status("stopTransfersToCore", flipped = reads.toLong()))
+            snapshot(status("stopTransfersToCore", flipped = reads.toLong()))
         }
 
         model.load(sdk, read = read)
@@ -140,23 +154,75 @@ class EmergencySwitchesViewModelTest {
         advanceUntilIdle()
         assertEquals(2, reads)
         val loaded = model.state as EmergencySwitchesState.Loaded
-        assertEquals(2L, loaded.statuses.single().flippedEvonodes)
+        assertEquals(2L, loaded.snapshot.switches.single().flippedEvonodes)
+        assertFalse(loaded.refreshing)
+    }
+
+    /**
+     * A Refresh keeps the snapshot already read, with the block it describes, on screen until
+     * the new read returns; then the new one replaces it.
+     */
+    @Test
+    fun shouldKeepTheLastSnapshotOnScreenWhileARefreshRuns() = runTest(dispatcher) {
+        val model = EmergencySwitchesViewModel()
+        val sdk = Any()
+        val first = snapshot(status("stopTransfersToCore"), height = 1_000)
+        val second = snapshot(status("stopTransfersToCore", flipped = 5), height = 1_010)
+        val answer = CompletableDeferred<EmergencySwitchSnapshot>()
+
+        model.load(sdk) { first }
+        advanceUntilIdle()
+        model.load(sdk, force = true) { answer.await() }
+        advanceUntilIdle()
+        assertEquals(EmergencySwitchesState.Loaded(first, refreshing = true), model.state)
+
+        answer.complete(second)
+        advanceUntilIdle()
+        assertEquals(EmergencySwitchesState.Loaded(second), model.state)
+    }
+
+    /** A failed Refresh shows the failure, not the snapshot it was meant to replace. */
+    @Test
+    fun shouldShowAFailedRefreshInsteadOfTheKeptSnapshot() = runTest(dispatcher) {
+        val model = EmergencySwitchesViewModel()
+        val sdk = Any()
+
+        model.load(sdk) { snapshot(status("stopTransfersToCore")) }
+        advanceUntilIdle()
+        model.load(sdk, force = true) { throw DashSdkError.NetworkError("unreachable") }
+        advanceUntilIdle()
+
+        assertEquals(EmergencySwitchesState.Failed("Loading failed: unreachable"), model.state)
+    }
+
+    /** A new SDK is another network or endpoint: its read does not show the old snapshot. */
+    @Test
+    fun shouldNotKeepAReplacedSdksSnapshotWhileReadingFromTheNewOne() = runTest(dispatcher) {
+        val model = EmergencySwitchesViewModel()
+        val answer = CompletableDeferred<EmergencySwitchSnapshot>()
+
+        model.load(Any()) { snapshot(status("stopTransfersToCore")) }
+        advanceUntilIdle()
+        model.load(Any()) { answer.await() }
+        advanceUntilIdle()
+
+        assertEquals(EmergencySwitchesState.Loading, model.state)
     }
 
     /** A network switch replaces the SDK: the old SDK's late answer is not shown. */
     @Test
     fun shouldDropTheAnswerOfAReplacedSdk() = runTest(dispatcher) {
         val model = EmergencySwitchesViewModel()
-        val oldAnswer = CompletableDeferred<List<EmergencySwitchStatus>>()
-        val newStatuses = listOf(status("assetLockFunding"))
+        val oldAnswer = CompletableDeferred<EmergencySwitchSnapshot>()
+        val newSnapshot = snapshot(status("assetLockFunding"))
 
         model.load(Any()) { oldAnswer.await() }
         advanceUntilIdle()
-        model.load(Any()) { newStatuses }
-        oldAnswer.complete(listOf(status("stopTransfersToCore")))
+        model.load(Any()) { newSnapshot }
+        oldAnswer.complete(snapshot(status("stopTransfersToCore")))
         advanceUntilIdle()
 
-        assertEquals(EmergencySwitchesState.Loaded(newStatuses), model.state)
+        assertEquals(EmergencySwitchesState.Loaded(newSnapshot), model.state)
     }
 
     /** Leaving the screen clears its entry; the cancelled read is not reported as a failure. */
@@ -165,7 +231,7 @@ class EmergencySwitchesViewModelTest {
         val store = ViewModelStore()
         val model = EmergencySwitchesViewModel()
         store.put("emergencySwitches", model)
-        val answer = CompletableDeferred<List<EmergencySwitchStatus>>()
+        val answer = CompletableDeferred<EmergencySwitchSnapshot>()
 
         model.load(Any()) { answer.await() }
         advanceUntilIdle()
@@ -177,6 +243,10 @@ class EmergencySwitchesViewModelTest {
 
     // The wording.
 
+    /**
+     * Reaching the off share at once spends every pause tier without starting a pause: the
+     * tiers read spent, and there is no pause end. Rust reports an off switch not paused.
+     */
     @Test
     fun shouldWordAnOffSwitchByWhenItTurnedOff() {
         val row = EmergencySwitchRow.of(
@@ -184,10 +254,8 @@ class EmergencySwitchesViewModelTest {
                 "stopTransfersToCore",
                 flipped = 340,
                 tiers = 3,
-                pausedUntilMs = pauseEndMs,
                 offSinceMs = offSinceMs,
                 off = true,
-                paused = true,
             ),
             Locale.US,
             utc,
@@ -196,7 +264,7 @@ class EmergencySwitchesViewModelTest {
         assertEquals(EmergencySwitchCondition.OFF, row.condition)
         assertTrue(row.state, row.state.startsWith("Off since Sep 21, 2026"))
         assertTrue(row.state, row.state.endsWith(" UTC"))
-        assertEquals("Pause tiers fired: 3", row.pauseTiers)
+        assertEquals("Pause tiers spent: 3", row.pauseTiers)
         assertNull(row.lastPause)
 
         // Off, its last pause over: off is what the row says, not when that pause ended.
@@ -222,7 +290,7 @@ class EmergencySwitchesViewModelTest {
         assertTrue(row.state, row.state.endsWith(" UTC"))
         // 26.67% is cut, not rounded up.
         assertEquals("Flipped by 120 of 450 evonodes (26.6%)", row.flipped)
-        assertEquals("Pause tiers fired: 1", row.pauseTiers)
+        assertEquals("Pause tiers spent: 1", row.pauseTiers)
         assertNull(row.lastPause)
     }
 
@@ -272,7 +340,7 @@ class EmergencySwitchesViewModelTest {
         assertEquals(EmergencySwitchCondition.NOT_PAUSED, row.condition)
         assertEquals("Not paused", row.state)
         assertEquals("Flipped by 0 of 450 evonodes (0%)", row.flipped)
-        assertEquals("Pause tiers fired: 0", row.pauseTiers)
+        assertEquals("Pause tiers spent: 0", row.pauseTiers)
         assertNull(row.lastPause)
     }
 
@@ -305,6 +373,17 @@ class EmergencySwitchesViewModelTest {
         assertEquals("Some Future Switch2", switchTitle("someFutureSwitch2"))
     }
 
+    // The block.
+
+    /** The block line names the block the snapshot describes, its time in the locale and zone. */
+    @Test
+    fun shouldWordTheBlockTheSnapshotDescribes() {
+        val text = emergencySwitchesBlockText(snapshot(height = 1_234_567), Locale.US, utc)
+
+        assertTrue(text, text.startsWith("As of block 1234567 · Jan 15, 2027"))
+        assertTrue(text, text.endsWith(" UTC · protocol version ${snapshot(height = 1_234_567).protocolVersion}"))
+    }
+
     // The summary.
 
     @Test
@@ -324,11 +403,11 @@ class EmergencySwitchesViewModelTest {
     }
 
     @Test
-    fun shouldCountOffAndPausedSwitchesOnce() {
+    fun shouldCountOffAndPausedSwitches() {
         val summary = EmergencySwitchesSummary.of(
             listOf(
-                // Off and still paused counts as off only.
-                status("stopTransfersToCore", offSinceMs = offSinceMs, off = true, paused = true),
+                // Off after a pause that had not ended: Rust reports it not paused.
+                status("stopTransfersToCore", pausedUntilMs = pauseEndMs, offSinceMs = offSinceMs, off = true),
                 status("shieldedPools", pausedUntilMs = pauseEndMs, paused = true),
                 status("assetLockFunding", pausedUntilMs = pauseEndMs, paused = true),
                 status("keyTypeBls12381"),

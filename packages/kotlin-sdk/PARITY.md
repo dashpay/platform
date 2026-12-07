@@ -158,17 +158,18 @@ version 15.
 
 ## Views/EmergencySwitches/
 
-Emergency switches (protocol version 16). `Sdk.emergencySwitches.statuses()`
+Emergency switches (protocol version 16). `Sdk.emergencySwitches.snapshot()`
 reads them through `EmergencySwitchesNative.getSwitches`
-(`dash_sdk_emergency_switches_get`); Rust decides which switches exist, their
-names, and whether each is paused at the time of the block that answered.
+(`dash_sdk_emergency_switches_get`), with the protocol version, height and time
+of the block that answered; Rust decides which switches exist at that block's
+protocol version, their names, and whether each is paused at that block's time.
 Compile-verified, with JVM tests of the JSON decoding and of the screen's load
 states and wording; the device run waits on a rebuilt `libdash_sdk_jni.so` and
 a network at protocol version 16.
 
 | Swift file | Android file / route | Status |
 | --- | --- | --- |
-| EmergencySwitchesView.swift | ui/voting/EmergencySwitchesScreen.kt · `EmergencySwitchesList` | ported: every switch the SDK returns, in its order, with its state (off since, paused until, not paused), the share of evonodes that flipped it, the pause tiers fired and when the last pause ended, under an all-clear or incident summary; read-only on both; reached from the Platform Queries list (`votingQueries.emergencySwitchesLink`) as on iOS, with the iOS identifiers (`emergencySwitches.*`) as testTags. Adapted: a toolbar Refresh only (no pull to refresh), and a refresh clears the list until the new read returns |
+| EmergencySwitchesView.swift | ui/voting/EmergencySwitchesScreen.kt · `EmergencySwitchesList` | ported: every switch the SDK returns, in its order, with its state (off since, paused until, not paused), the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, under an all-clear or incident summary with the block the read describes (`emergencySwitches.block`, "As of block <height> · <date> · protocol version <n>"); read-only on both; reached from the Platform Queries list (`votingQueries.emergencySwitchesLink`) as on iOS, with the iOS identifiers (`emergencySwitches.*`) as testTags. Adapted: a toolbar Refresh only (no pull to refresh); as on iOS, a refresh keeps the list, and here its block line, until the new read returns |
 | EmergencySwitchPresentation.swift | ui/voting/EmergencySwitchesViewModel.kt (`EmergencySwitchRow`, `EmergencySwitchesSummary`) | ported: the same wording, the share cut rather than rounded up; a date is the locale's medium date and short time with the zone name rather than the `yMMMdjmz` template |
 
 ## Views/Components/

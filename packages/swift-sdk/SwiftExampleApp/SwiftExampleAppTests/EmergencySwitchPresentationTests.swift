@@ -3,7 +3,7 @@ import SwiftDashSDK
 @testable import SwiftExampleApp
 
 /// The Emergency Switches screen's wording (`EmergencySwitchUI`), from
-/// statuses decoded from the JSON `dash_sdk_emergency_switches_get` writes.
+/// snapshots decoded from the JSON `dash_sdk_emergency_switches_get` writes.
 /// No SDK handle, no network.
 final class EmergencySwitchPresentationTests: XCTestCase {
 
@@ -19,7 +19,9 @@ final class EmergencySwitchPresentationTests: XCTestCase {
         "<\(Int64(date.timeIntervalSince1970 * 1000))>"
     }
 
-    private func decodedStatus(
+    /// The JSON of one switch, as Rust writes it: `off` once it has an
+    /// `offSinceMs`, and then never `paused`.
+    private func statusJSON(
         name: String = "stopTransfersToCore",
         flipped: UInt32 = 0,
         total: UInt32 = 0,
@@ -27,8 +29,8 @@ final class EmergencySwitchPresentationTests: XCTestCase {
         pausedUntilMs: UInt64? = nil,
         paused: Bool = false,
         offSinceMs: UInt64? = nil
-    ) throws -> EmergencySwitchStatus {
-        let json: [String: Any] = [
+    ) -> [String: Any] {
+        [
             "emergencySwitch": name,
             "id": 0,
             "flippedEvonodes": flipped,
@@ -39,8 +41,40 @@ final class EmergencySwitchPresentationTests: XCTestCase {
             "offSinceMs": offSinceMs.map { NSNumber(value: $0) } ?? NSNull(),
             "off": offSinceMs != nil,
         ]
-        return try JSONDecoder().decode(
+    }
+
+    private func decodedStatus(
+        name: String = "stopTransfersToCore",
+        flipped: UInt32 = 0,
+        total: UInt32 = 0,
+        pauseTiersFired: UInt8 = 0,
+        pausedUntilMs: UInt64? = nil,
+        paused: Bool = false,
+        offSinceMs: UInt64? = nil
+    ) throws -> EmergencySwitchStatus {
+        try JSONDecoder().decode(
             EmergencySwitchStatus.self,
+            from: JSONSerialization.data(withJSONObject: statusJSON(
+                name: name, flipped: flipped, total: total, pauseTiersFired: pauseTiersFired,
+                pausedUntilMs: pausedUntilMs, paused: paused, offSinceMs: offSinceMs
+            ))
+        )
+    }
+
+    /// A snapshot of block 1234, at protocol version 16, with `switches`.
+    private func decodedSnapshot(
+        _ switches: [[String: Any]],
+        blockHeight: UInt64 = 1234,
+        blockTimeMs: UInt64 = 1_800_000_000_000
+    ) throws -> EmergencySwitchSnapshot {
+        let json: [String: Any] = [
+            "protocolVersion": 16,
+            "blockHeight": NSNumber(value: blockHeight),
+            "blockTimeMs": NSNumber(value: blockTimeMs),
+            "switches": switches,
+        ]
+        return try JSONDecoder().decode(
+            EmergencySwitchSnapshot.self,
             from: JSONSerialization.data(withJSONObject: json)
         )
     }
@@ -56,7 +90,7 @@ final class EmergencySwitchPresentationTests: XCTestCase {
         XCTAssertEqual(row.state, .notPaused)
         XCTAssertEqual(row.stateText, "Not paused")
         XCTAssertEqual(row.flipShareText, "No evonode has flipped it")
-        XCTAssertEqual(row.pauseTiersFiredText, "Pause tiers fired: 0")
+        XCTAssertEqual(row.pauseTiersSpentText, "Pause tiers spent: 0")
         XCTAssertNil(row.lastPauseEndedText)
     }
 
@@ -68,7 +102,7 @@ final class EmergencySwitchPresentationTests: XCTestCase {
         XCTAssertEqual(row.state, .paused(until: Self.date(ms: 1_800_000_000_000)))
         XCTAssertEqual(row.stateText, "Paused until <1800000000000>")
         XCTAssertEqual(row.flipShareText, "Flipped by 120 of 450 evonodes (26.6%)")
-        XCTAssertEqual(row.pauseTiersFiredText, "Pause tiers fired: 1")
+        XCTAssertEqual(row.pauseTiersSpentText, "Pause tiers spent: 1")
         XCTAssertNil(row.lastPauseEndedText)
     }
 
@@ -91,14 +125,17 @@ final class EmergencySwitchPresentationTests: XCTestCase {
         XCTAssertNil(running.lastPauseEndedText)
     }
 
-    func testShouldShowOffOverAPauseAndNoLastPause() throws {
+    /// Off as Rust writes it after a pause that had not ended: `paused`
+    /// false, the pause's end kept, every tier spent.
+    func testShouldShowOffWithEveryTierSpentAndNoLastPause() throws {
         let row = presented(try decodedStatus(
             flipped: 400, total: 450, pauseTiersFired: 3,
-            pausedUntilMs: 1_800_864_000_000, paused: true, offSinceMs: 1_800_000_000_000
+            pausedUntilMs: 1_800_864_000_000, paused: false, offSinceMs: 1_800_000_000_000
         ))
         XCTAssertEqual(row.state, .off(since: Self.date(ms: 1_800_000_000_000)))
         XCTAssertEqual(row.stateText, "Off since <1800000000000>")
         XCTAssertEqual(row.flipShareText, "Flipped by 400 of 450 evonodes (88.8%)")
+        XCTAssertEqual(row.pauseTiersSpentText, "Pause tiers spent: 3")
         XCTAssertNil(row.lastPauseEndedText)
     }
 
@@ -132,26 +169,42 @@ final class EmergencySwitchPresentationTests: XCTestCase {
 
     func testShouldSummariseAllClearOrCountOffAndPaused() throws {
         let clear = [
-            try decodedStatus(),
-            try decodedStatus(name: "platformAddressSpends", pausedUntilMs: 1_000, paused: false),
+            statusJSON(),
+            statusJSON(name: "platformAddressSpends", pausedUntilMs: 1_000, paused: false),
         ]
-        XCTAssertEqual(EmergencySwitchUI.summary(of: clear), .allClear(total: 2))
+        XCTAssertEqual(EmergencySwitchUI.summary(of: try decodedSnapshot(clear)), .allClear(total: 2))
         XCTAssertEqual(
             EmergencySwitchUI.summaryText(.allClear(total: 2)),
             "All clear: none of the 2 switches is paused or off"
         )
 
         let incident = clear + [
-            try decodedStatus(name: "shieldedPools", pausedUntilMs: 2_000, paused: true),
-            // Off and paused counts as off only.
-            try decodedStatus(name: "keyTypeBls12381", pausedUntilMs: 2_000, paused: true, offSinceMs: 1_000),
+            statusJSON(name: "shieldedPools", pausedUntilMs: 2_000, paused: true),
+            // Off after a pause that had not ended: Rust writes it not paused.
+            statusJSON(name: "keyTypeBls12381", pausedUntilMs: 2_000, paused: false, offSinceMs: 1_000),
         ]
-        let summary = EmergencySwitchUI.summary(of: incident)
+        let summary = EmergencySwitchUI.summary(of: try decodedSnapshot(incident))
         XCTAssertEqual(summary, .incident(off: 1, paused: 1, total: 4))
         XCTAssertEqual(EmergencySwitchUI.summaryText(summary), "1 off, 1 paused of 4 switches")
         XCTAssertEqual(
             EmergencySwitchUI.summaryText(.incident(off: 0, paused: 1, total: 1)),
             "1 paused of 1 switch"
+        )
+    }
+
+    /// The block the read describes, its height, time and protocol version,
+    /// whatever the list holds.
+    func testShouldNameTheBlockTheReadDescribes() throws {
+        let snapshot = try decodedSnapshot([statusJSON()], blockHeight: 1234, blockTimeMs: 1_800_000_000_000)
+        XCTAssertEqual(snapshot.blockTime, Self.date(ms: 1_800_000_000_000))
+        XCTAssertEqual(
+            EmergencySwitchUI.blockText(of: snapshot, formatDate: Self.formatDate),
+            "As of block 1234 · <1800000000000> · protocol version 16"
+        )
+        let empty = try decodedSnapshot([], blockHeight: 7, blockTimeMs: 1_000)
+        XCTAssertEqual(
+            EmergencySwitchUI.blockText(of: empty, formatDate: Self.formatDate),
+            "As of block 7 · <1000> · protocol version 16"
         )
     }
 

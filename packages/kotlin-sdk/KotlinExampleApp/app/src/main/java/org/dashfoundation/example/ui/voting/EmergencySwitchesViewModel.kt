@@ -18,11 +18,12 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.voting.EmergencySwitchSnapshot
 import org.dashfoundation.dashsdk.voting.EmergencySwitchStatus
 
 /** What [EmergencySwitchesScreen] shows. */
 sealed interface EmergencySwitchesState {
-    /** A read is running. */
+    /** The first read from an SDK is running; nothing read from it is on screen. */
     data object Loading : EmergencySwitchesState
 
     /**
@@ -32,10 +33,15 @@ sealed interface EmergencySwitchesState {
     data class Failed(val message: String) : EmergencySwitchesState
 
     /**
-     * The statuses as `Sdk.emergencySwitches.statuses()` returned them, in its order. Empty
-     * when no switch exists at the protocol version.
+     * The snapshot as `Sdk.emergencySwitches.snapshot()` returned it: its switches in its
+     * order (none when no switch exists at the block's protocol version) and the block it
+     * describes. [refreshing] while a Refresh reads again from the same SDK: this snapshot,
+     * with its block, stays on screen until the new read returns.
      */
-    data class Loaded(val statuses: List<EmergencySwitchStatus>) : EmergencySwitchesState
+    data class Loaded(
+        val snapshot: EmergencySwitchSnapshot,
+        val refreshing: Boolean = false,
+    ) : EmergencySwitchesState
 }
 
 /**
@@ -43,8 +49,9 @@ sealed interface EmergencySwitchesState {
  * entry so a rotation or a tab switch keeps what was read instead of reading again.
  *
  * The read is keyed by the SDK it goes to, held weakly: a network switch or a devnet edit
- * replaces the SDK, and the screen then reads from the new one. An answer that arrives for an
- * SDK the screen no longer reads from is dropped.
+ * replaces the SDK, and the screen then reads from the new one without showing the old one's
+ * snapshot meanwhile. An answer that arrives for an SDK the screen no longer reads from is
+ * dropped.
  */
 class EmergencySwitchesViewModel : ViewModel() {
 
@@ -56,20 +63,23 @@ class EmergencySwitchesViewModel : ViewModel() {
     private var generation = 0
 
     /**
-     * Read the statuses with [read] from [source], the SDK [read] calls, unless they were
-     * already read from that same SDK; [force] reads again (Refresh). A new read replaces
-     * the one running.
+     * Read the snapshot with [read] from [source], the SDK [read] calls, unless it was already
+     * read from that same SDK; [force] reads again (Refresh), keeping the snapshot already
+     * read from that SDK on screen until the new one returns. A new read replaces the one
+     * running.
      */
     fun load(
         source: Any,
         force: Boolean = false,
-        read: suspend () -> List<EmergencySwitchStatus>,
+        read: suspend () -> EmergencySwitchSnapshot,
     ) {
-        if (!force && this.source?.get() === source) return
+        val sameSource = this.source?.get() === source
+        if (!force && sameSource) return
         this.source = WeakReference(source)
         loadJob?.cancel()
         val current = ++generation
-        state = EmergencySwitchesState.Loading
+        val retained = (state as? EmergencySwitchesState.Loaded)?.takeIf { sameSource }
+        state = retained?.copy(refreshing = true) ?: EmergencySwitchesState.Loading
         loadJob = viewModelScope.launch {
             val next = try {
                 EmergencySwitchesState.Loaded(read())
@@ -110,6 +120,10 @@ data class EmergencySwitchRow(
     val state: String,
     /** "Flipped by N of M evonodes (P%)"; see [flipShareText]. */
     val flipped: String,
+    /**
+     * "Pause tiers spent: N". Spent, not fired: reaching the off share spends every tier
+     * without starting a pause.
+     */
     val pauseTiers: String,
     /** "Last pause ended …" when the switch is neither off nor paused and was paused before. */
     val lastPause: String?,
@@ -140,7 +154,7 @@ data class EmergencySwitchRow(
                 condition = condition,
                 state = state,
                 flipped = flipShareText(status.flippedEvonodes, status.totalEvonodes, locale),
-                pauseTiers = "Pause tiers fired: ${status.pauseTiersFired}",
+                pauseTiers = "Pause tiers spent: ${status.pauseTiersFired}",
                 lastPause = lastPause,
             )
         }
@@ -153,11 +167,14 @@ data class EmergencySwitchRow(
  */
 data class EmergencySwitchesSummary(val allClear: Boolean, val text: String) {
     companion object {
-        /** The summary of [statuses]; null when there is none to sum up. */
+        /**
+         * The summary of [statuses]; null when there is none to sum up. Rust reports an off
+         * switch not paused, so no switch is counted twice.
+         */
         fun of(statuses: List<EmergencySwitchStatus>): EmergencySwitchesSummary? {
             if (statuses.isEmpty()) return null
             val off = statuses.count { it.off }
-            val paused = statuses.count { !it.off && it.paused }
+            val paused = statuses.count { it.paused }
             val total = if (statuses.size == 1) "1 switch" else "${statuses.size} switches"
             if (off == 0 && paused == 0) {
                 return EmergencySwitchesSummary(
@@ -176,6 +193,20 @@ data class EmergencySwitchesSummary(val allClear: Boolean, val text: String) {
         }
     }
 }
+
+/**
+ * "As of block <height> · <date> · protocol version <n>", worded as iOS's
+ * `EmergencySwitchUI` words it: the block that answered the read [snapshot] holds, so a
+ * snapshot kept on screen while a refresh runs says which block it describes. The date is
+ * that block's time in [locale] and [zone] (see [formatSwitchTime]).
+ */
+internal fun emergencySwitchesBlockText(
+    snapshot: EmergencySwitchSnapshot,
+    locale: Locale,
+    zone: ZoneId,
+): String =
+    "As of block ${snapshot.blockHeight} · ${formatSwitchTime(snapshot.blockTimeMs, locale, zone)}" +
+        " · protocol version ${snapshot.protocolVersion}"
 
 /**
  * "Flipped by N of M evonodes (P%)". The share is cut, never rounded up, so it never reads as

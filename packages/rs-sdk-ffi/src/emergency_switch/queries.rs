@@ -1,46 +1,50 @@
 //! Emergency switch reads: where every switch stands, and the evonodes' flips of one. Each
-//! returns a JSON array written by [`super::json`].
+//! returns JSON written by [`super::json`].
 
-use super::json::{SwitchFlipJson, SwitchStatusJson};
+use super::json::{SwitchFlipJson, SwitchSnapshotJson};
 use super::required_switch;
 use crate::decision_proposal::{json_result, sdk_wrapper};
 use crate::types::SDKHandle;
 use crate::voting::masternode_vote::pro_tx_hash_from_wire_order;
 use crate::{DashSDKResult, FFIError};
-use dash_sdk::platform::emergency_switches::{
-    EmergencySwitch, EmergencySwitchFlips, EmergencySwitchFlipsQuery, EmergencySwitchStatuses,
-    EmergencySwitchStatusesQuery,
-};
+use dash_sdk::platform::emergency_switches::{EmergencySwitchFlips, EmergencySwitchFlipsQuery};
 use dash_sdk::platform::Fetch;
 use std::ffi::c_char;
 
-/// Where every emergency switch stands.
+/// Where every emergency switch stands, as of the block that answered the read
+/// (`Sdk::emergency_switch_snapshot`).
 ///
-/// Lists every switch that exists at the protocol version the SDK speaks, in id order, none
-/// below protocol version 16. A switch nobody has voted on is listed with the default status
-/// (nothing flipped, not paused, not off).
+/// Lists every switch that exists at the protocol version of that block, in id order, none
+/// below protocol version 16: the block's version, not the one the SDK spoke when the read
+/// started, so the first read of an SDK that has not learned the network's version yet lists
+/// every switch too. A switch nobody has voted on is listed with the default status (nothing
+/// flipped, not paused, not off).
 ///
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance.
 ///
 /// # Returns
-/// A JSON array, one object per switch:
+/// A JSON object: the block that answered, and one object per switch:
 ///
 /// ```json
-/// [{"emergencySwitch": "stopTransfersToCore", "id": 0,
-///   "flippedEvonodes": 120, "totalEvonodes": 450, "pauseTiersFired": 1,
-///   "pausedUntilMs": 1800000000000, "paused": true, "offSinceMs": null, "off": false}]
+/// {"protocolVersion": 16, "blockHeight": 1234, "blockTimeMs": 1800000000000,
+///  "switches": [{"emergencySwitch": "stopTransfersToCore", "id": 0,
+///    "flippedEvonodes": 120, "totalEvonodes": 450, "pauseTiersFired": 1,
+///    "pausedUntilMs": 1800000000000, "paused": true, "offSinceMs": null, "off": false}]}
 /// ```
 ///
-/// `emergencySwitch` is the switch's camelCase name, the name the other emergency switch
-/// functions take. `flippedEvonodes` and `totalEvonodes` are the counts the status was last
-/// advanced with. `pausedUntilMs` and `offSinceMs` are milliseconds since the Unix epoch, null
-/// when the switch was never paused or is not off; `pausedUntilMs` stays set after its pause
-/// has ended. `paused` is whether the feature is paused, and so resumes at `pausedUntilMs`, at
-/// the time of the block that answered (that block's time is before `pausedUntilMs`), the time
-/// check tx decides a pause against; it is decided here so no caller compares `pausedUntilMs`
-/// with its own clock. It is false once `off` is true: off is latched, so a pause that had not
-/// ended says nothing about when the feature resumes. Free the string with
+/// `protocolVersion`, `blockHeight` and `blockTimeMs` describe the block whose statuses these
+/// are, from the response metadata verified with the proof; `blockTimeMs` is milliseconds
+/// since the Unix epoch. `emergencySwitch` is the switch's camelCase name, the name the other
+/// emergency switch functions take. `flippedEvonodes` and `totalEvonodes` are the counts the
+/// status was last advanced with. `pauseTiersFired` counts the pause tiers spent: fired, or
+/// all of them once the switch turned off, which starts no pause. `pausedUntilMs` and
+/// `offSinceMs` are milliseconds since the Unix epoch, null when the switch was never paused
+/// or is not off; `pausedUntilMs` stays set after its pause has ended. `paused` and `off` say
+/// what the switch does to its feature at `blockTimeMs`, as rs-dpp's
+/// `EmergencySwitchStatus::effect_at` decides it, the time check tx decides a pause against:
+/// `paused` means the feature resumes at `pausedUntilMs`, and is false once `off` is true. No
+/// caller compares `pausedUntilMs` with its own clock. Free the string with
 /// `dash_sdk_string_free`.
 ///
 /// # Safety
@@ -52,27 +56,12 @@ pub unsafe extern "C" fn dash_sdk_emergency_switches_get(
     json_result(switches_get_inner(sdk_handle).map(Some))
 }
 
-unsafe fn switches_get_inner(
-    sdk_handle: *const SDKHandle,
-) -> Result<Vec<SwitchStatusJson>, FFIError> {
+unsafe fn switches_get_inner(sdk_handle: *const SDKHandle) -> Result<SwitchSnapshotJson, FFIError> {
     let wrapper = sdk_wrapper(sdk_handle)?;
-    let existing =
-        EmergencySwitch::existing(wrapper.sdk.version()).map_err(dash_sdk::Error::from)?;
-    let (statuses, metadata) =
-        wrapper
-            .runtime
-            .block_on(EmergencySwitchStatuses::fetch_with_metadata(
-                &wrapper.sdk,
-                EmergencySwitchStatusesQuery,
-                None,
-            ))?;
-    let statuses = statuses.unwrap_or_default();
-    // Whether a switch is paused is decided against the time of the block that answered, the
-    // block whose statuses these are.
-    Ok(existing
-        .iter()
-        .map(|switch| SwitchStatusJson::new(*switch, &statuses.status(*switch), metadata.time_ms))
-        .collect())
+    let snapshot = wrapper
+        .runtime
+        .block_on(wrapper.sdk.emergency_switch_snapshot())?;
+    Ok(SwitchSnapshotJson::new(&snapshot))
 }
 
 /// One page of the evonodes' flips of an emergency switch, in pro_tx_hash order. An evonode

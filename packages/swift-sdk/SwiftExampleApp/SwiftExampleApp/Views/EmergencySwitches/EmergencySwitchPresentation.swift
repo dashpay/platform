@@ -4,15 +4,15 @@ import SwiftDashSDK
 /// How the Emergency Switches screen words what `SDK.emergencySwitches()`
 /// returns.
 ///
-/// Every fact comes from Rust: which switches exist and their names, the
-/// counts, and whether a switch is paused (`EmergencySwitchStatus.paused`,
-/// decided for the time of the block that answered). This only turns them
-/// into text: it names no switch and compares no time with the device
-/// clock.
+/// Every fact comes from Rust: the block that answered, which switches
+/// exist and their names, the counts, and whether a switch is paused or off
+/// (`EmergencySwitchStatus.paused` and `.off`, decided for the time of the
+/// block that answered). This only turns them into text: it names no
+/// switch and compares no time with the device clock.
 enum EmergencySwitchUI {
 
-    /// Where a switch stands, in the order the screen reads it: off wins
-    /// over paused.
+    /// Where a switch stands. Rust never reports a switch both off and
+    /// paused, so this only reads its flags.
     enum State: Equatable {
         /// Off for good, since the given time.
         case off(since: Date?)
@@ -25,8 +25,7 @@ enum EmergencySwitchUI {
     enum Summary: Equatable {
         /// No switch is off or paused.
         case allClear(total: Int)
-        /// Some switch is off or paused; `paused` counts the ones paused and
-        /// not off.
+        /// Some switch is off or paused.
         case incident(off: Int, paused: Int, total: Int)
     }
 
@@ -40,7 +39,7 @@ enum EmergencySwitchUI {
         let state: State
         let stateText: String
         let flipShareText: String
-        let pauseTiersFiredText: String
+        let pauseTiersSpentText: String
         /// When the last pause ended; `nil` while the switch is off or
         /// paused, or when no pause ever fired.
         let lastPauseEndedText: String?
@@ -80,7 +79,7 @@ enum EmergencySwitchUI {
                 total: status.totalEvonodes,
                 locale: locale
             ),
-            pauseTiersFiredText: "Pause tiers fired: \(status.pauseTiersFired)",
+            pauseTiersSpentText: "Pause tiers spent: \(status.pauseTiersFired)",
             lastPauseEndedText: lastPauseEndedText
         )
     }
@@ -135,11 +134,25 @@ enum EmergencySwitchUI {
         return "Flipped by \(flipped) of \(total) \(evonodes) (\(percent))"
     }
 
-    static func summary(of statuses: [EmergencySwitchStatus]) -> Summary {
-        let off = statuses.filter(\.off).count
-        let paused = statuses.filter { !$0.off && $0.paused }.count
-        if off == 0 && paused == 0 { return .allClear(total: statuses.count) }
-        return .incident(off: off, paused: paused, total: statuses.count)
+    static func summary(of snapshot: EmergencySwitchSnapshot) -> Summary {
+        let switches = snapshot.switches
+        let off = switches.filter(\.off).count
+        let paused = switches.filter(\.paused).count
+        if off == 0 && paused == 0 { return .allClear(total: switches.count) }
+        return .incident(off: off, paused: paused, total: switches.count)
+    }
+
+    /// The block a read describes, shown next to the summary and kept while
+    /// a refresh runs: "As of block 1234 · <time> · protocol version 16".
+    ///
+    /// - Parameter formatDate: Writes the block's time;
+    ///   ``dateText(_:locale:timeZone:)`` on screen.
+    static func blockText(
+        of snapshot: EmergencySwitchSnapshot,
+        formatDate: (Date) -> String = { EmergencySwitchUI.dateText($0) }
+    ) -> String {
+        "As of block \(snapshot.blockHeight) · \(formatDate(snapshot.blockTime))"
+            + " · protocol version \(snapshot.protocolVersion)"
     }
 
     static func summaryText(_ summary: Summary) -> String {

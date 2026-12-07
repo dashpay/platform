@@ -6,17 +6,18 @@ import SwiftDashSDK
 ///
 /// Lists every switch `SDK.emergencySwitches()` returns, in its order, with
 /// where it stands: off, paused, or not paused, the share of evonodes that
-/// flipped it, and when a pause ends. Rust decides everything shown: which
-/// switches exist, their names, and whether each is paused at the time of
-/// the block that answered. Read-only: flipping a switch is an evonode's
-/// vote and is not offered here.
+/// flipped it, and when a pause ends; and the block the read describes.
+/// Rust decides everything shown: which switches exist (those of the
+/// answering block's protocol version), their names, and whether each is
+/// paused or off at the time of that block. Read-only: flipping a switch is
+/// an evonode's vote and is not offered here.
 struct EmergencySwitchesView: View {
     @EnvironmentObject var appState: AppState
 
-    @State private var switches: [EmergencySwitchStatus] = []
-    /// `true` once a read returned, so an empty list reads as empty rather
-    /// than as not loaded yet.
-    @State private var hasLoaded = false
+    /// The last read; `nil` until one returned, so an empty list reads as
+    /// empty rather than as not loaded yet. A refresh keeps it on screen,
+    /// with the block it describes, until the new read returns.
+    @State private var snapshot: EmergencySwitchSnapshot?
     @State private var isLoading = false
     @State private var errorMessage: String?
     /// Bumped on every load so a read that returns after a newer one started
@@ -35,14 +36,25 @@ struct EmergencySwitchesView: View {
                     Text("Emergency switches exist from protocol version 16; a network at an earlier version refuses the read.")
                 }
             } else {
-                if hasLoaded && !switches.isEmpty {
+                if let snapshot {
                     Section {
-                        EmergencySwitchSummaryRow(summary: EmergencySwitchUI.summary(of: switches))
+                        if !snapshot.switches.isEmpty {
+                            EmergencySwitchSummaryRow(summary: EmergencySwitchUI.summary(of: snapshot))
+                        }
+                        Label(EmergencySwitchUI.blockText(of: snapshot), systemImage: "cube")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("emergencySwitches.block")
                     }
                 }
 
                 Section {
-                    if switches.isEmpty {
+                    if let snapshot, !snapshot.switches.isEmpty {
+                        ForEach(snapshot.switches) { status in
+                            EmergencySwitchRow(row: EmergencySwitchUI.row(for: status))
+                        }
+                    } else {
                         if isLoading {
                             HStack {
                                 ProgressView()
@@ -51,21 +63,17 @@ struct EmergencySwitchesView: View {
                                     .foregroundColor(.secondary)
                             }
                             .accessibilityIdentifier("emergencySwitches.loading")
-                        } else if hasLoaded {
+                        } else if snapshot != nil {
                             Text("No emergency switches at this protocol version")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .accessibilityIdentifier("emergencySwitches.empty")
                         }
-                    } else {
-                        ForEach(switches) { status in
-                            EmergencySwitchRow(row: EmergencySwitchUI.row(for: status))
-                        }
                     }
                 } header: {
                     Text("Switches")
                 } footer: {
-                    Text("Paused is Platform's answer for the block that answered the read, not the device clock. Pull to refresh to read again.")
+                    Text("Paused and off are Platform's answer for the block named above, not the device clock. Pull to refresh to read again.")
                 }
             }
         }
@@ -88,11 +96,10 @@ struct EmergencySwitchesView: View {
         }
         // Keyed on the SDK: a network or endpoint switch swaps it, and the
         // list is then read again from the new one. The previous network's
-        // list is not shown meanwhile; a refresh keeps the list until the
-        // new read returns.
+        // list is not shown meanwhile; a refresh keeps the list, and the
+        // block it describes, until the new read returns.
         .task(id: sdkKey) {
-            switches = []
-            hasLoaded = false
+            snapshot = nil
             await reload()
         }
     }
@@ -108,8 +115,7 @@ struct EmergencySwitchesView: View {
         loadGeneration += 1
         let generation = loadGeneration
         guard let sdk = appState.sdk else {
-            switches = []
-            hasLoaded = false
+            snapshot = nil
             errorMessage = "SDK not initialized"
             return
         }
@@ -124,12 +130,10 @@ struct EmergencySwitchesView: View {
             // Drop a read a newer load superseded, or one from an SDK that
             // was swapped while it ran.
             guard generation == loadGeneration, appState.sdk === sdk else { return }
-            switches = read
-            hasLoaded = true
+            snapshot = read
         } catch {
             guard generation == loadGeneration, appState.sdk === sdk else { return }
-            switches = []
-            hasLoaded = false
+            snapshot = nil
             errorMessage = "Loading failed: \(error.localizedDescription)"
         }
     }
@@ -181,7 +185,7 @@ private struct EmergencySwitchRow: View {
             Group {
                 Label(row.flipShareText, systemImage: "person.3")
                     .accessibilityIdentifier("emergencySwitches.row.\(row.name).share")
-                Label(row.pauseTiersFiredText, systemImage: "pause.circle")
+                Label(row.pauseTiersSpentText, systemImage: "pause.circle")
                     .accessibilityIdentifier("emergencySwitches.row.\(row.name).pauseTiers")
                 if let lastPauseEndedText = row.lastPauseEndedText {
                     Label(lastPauseEndedText, systemImage: "clock.arrow.circlepath")

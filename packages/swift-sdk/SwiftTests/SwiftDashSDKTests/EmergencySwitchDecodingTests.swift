@@ -3,28 +3,89 @@ import XCTest
 @testable import SwiftDashSDK
 
 /// Hermetic tests for the emergency switch JSON the `rs-sdk-ffi`
-/// `dash_sdk_emergency_switches_get` and `dash_sdk_emergency_switch_flips_get`
-/// reads return, decoded as the `SDK` wrappers decode it. The payloads mirror
+/// `dash_sdk_emergency_switches_get` (a snapshot object) and
+/// `dash_sdk_emergency_switch_flips_get` (an array) reads return, decoded as
+/// the `SDK` wrappers decode it. The payloads mirror
 /// the shapes `packages/rs-sdk-ffi/src/emergency_switch/json.rs` writes (and
 /// its tests pin). No SDK handle, no network.
 final class EmergencySwitchDecodingTests: XCTestCase {
 
-    func testShouldDecodeADefaultStatusWithNullTimes() throws {
-        let statuses = try DecisionProposalJSON.decode(
-            [EmergencySwitchStatus].self,
+    /// The snapshot object: the block that answered, then the switches.
+    func testShouldDecodeASnapshotWithTheBlockThatAnswered() throws {
+        let snapshot = try DecisionProposalJSON.decode(
+            EmergencySwitchSnapshot.self,
             from: """
-                [{"emergencySwitch":"keyTypeBls12381","id":3,"flippedEvonodes":0,\
-                "totalEvonodes":0,"pauseTiersFired":0,"pausedUntilMs":null,\
-                "paused":false,"offSinceMs":null,"off":false}]
+                {"protocolVersion":16,"blockHeight":1234,"blockTimeMs":1800000000000,\
+                "switches":[{"emergencySwitch":"stopTransfersToCore","id":0,\
+                "flippedEvonodes":120,"totalEvonodes":450,"pauseTiersFired":1,\
+                "pausedUntilMs":1800000000000,"paused":true,"offSinceMs":null,"off":false}]}
                 """
         )
-        XCTAssertEqual(statuses.count, 1)
-        XCTAssertEqual(statuses[0].emergencySwitch, "keyTypeBls12381")
-        XCTAssertEqual(statuses[0].id, 3)
-        XCTAssertNil(statuses[0].pausedUntil)
-        XCTAssertFalse(statuses[0].paused)
-        XCTAssertNil(statuses[0].offSince)
-        XCTAssertFalse(statuses[0].off)
+        XCTAssertEqual(snapshot.protocolVersion, 16)
+        XCTAssertEqual(snapshot.blockHeight, 1234)
+        XCTAssertEqual(snapshot.blockTimeMs, 1_800_000_000_000)
+        XCTAssertEqual(snapshot.blockTime, Date(millisecondsSince1970: 1_800_000_000_000))
+        XCTAssertEqual(snapshot.switches.map(\.emergencySwitch), ["stopTransfersToCore"])
+        XCTAssertTrue(snapshot.switches[0].paused)
+    }
+
+    /// Below protocol version 16 the block that answered has no switch.
+    func testShouldDecodeASnapshotWithNoSwitch() throws {
+        let snapshot = try DecisionProposalJSON.decode(
+            EmergencySwitchSnapshot.self,
+            from: #"{"protocolVersion":15,"blockHeight":7,"blockTimeMs":1000,"switches":[]}"#
+        )
+        XCTAssertEqual(snapshot.protocolVersion, 15)
+        XCTAssertTrue(snapshot.switches.isEmpty)
+    }
+
+    /// The bare array the read returned before it named its block is
+    /// refused, as is a snapshot without its block.
+    func testShouldRefuseASnapshotWithoutItsBlock() {
+        XCTAssertThrowsError(
+            try DecisionProposalJSON.decode(EmergencySwitchSnapshot.self, from: "[]")
+        )
+        XCTAssertThrowsError(
+            try DecisionProposalJSON.decode(
+                EmergencySwitchSnapshot.self,
+                from: #"{"protocolVersion":16,"blockTimeMs":1000,"switches":[]}"#
+            )
+        )
+    }
+
+    func testShouldDecodeADefaultStatusWithNullTimes() throws {
+        let status = try DecisionProposalJSON.decode(
+            EmergencySwitchStatus.self,
+            from: """
+                {"emergencySwitch":"keyTypeBls12381","id":3,"flippedEvonodes":0,\
+                "totalEvonodes":0,"pauseTiersFired":0,"pausedUntilMs":null,\
+                "paused":false,"offSinceMs":null,"off":false}
+                """
+        )
+        XCTAssertEqual(status.emergencySwitch, "keyTypeBls12381")
+        XCTAssertEqual(status.id, 3)
+        XCTAssertNil(status.pausedUntil)
+        XCTAssertFalse(status.paused)
+        XCTAssertNil(status.offSince)
+        XCTAssertFalse(status.off)
+    }
+
+    /// Off as Rust writes it after a pause that had not ended: not paused,
+    /// the pause's end kept, every tier spent.
+    func testShouldDecodeAnOffStatusAsNotPaused() throws {
+        let status = try DecisionProposalJSON.decode(
+            EmergencySwitchStatus.self,
+            from: """
+                {"emergencySwitch":"stopTransfersToCore","id":0,"flippedEvonodes":400,\
+                "totalEvonodes":450,"pauseTiersFired":3,"pausedUntilMs":1800864000000,\
+                "paused":false,"offSinceMs":1800000000000,"off":true}
+                """
+        )
+        XCTAssertTrue(status.off)
+        XCTAssertFalse(status.paused)
+        XCTAssertEqual(status.offSince, Date(millisecondsSince1970: 1_800_000_000_000))
+        XCTAssertEqual(status.pausedUntil, Date(millisecondsSince1970: 1_800_864_000_000))
+        XCTAssertEqual(status.pauseTiersFired, 3)
     }
 
     func testShouldDecodeAPausedStatus() throws {
