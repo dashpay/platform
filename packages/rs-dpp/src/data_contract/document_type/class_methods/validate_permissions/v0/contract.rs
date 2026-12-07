@@ -41,6 +41,8 @@ use crate::data_contract::document_type::class_methods::try_from_schema::{
 use crate::data_contract::document_type::class_methods::validate_permissions::role_leaves::{
     role_source_error, role_where_referenced_side_error,
 };
+use crate::data_contract::document_type::definition::SchemaDefinitions;
+use crate::data_contract::document_type::held_definition::HeldSchemaDefinitions;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionSubject,
     RoleLeaf, RoleTarget, ACTOR_ID, PERMISSIONS,
@@ -104,13 +106,23 @@ pub(in crate::data_contract::document_type::class_methods::validate_permissions)
         platform_version,
     )
     .map_err(consensus_or_protocol_data_contract_error)?;
+    // The contract's `$defs` as its types are built from them: its typed definitions for a
+    // contract built from them, held once for the pass, its schemas otherwise
+    let held = definitions
+        .and_then(|definitions| definitions.definitions)
+        .map(|definitions| HeldSchemaDefinitions::new(SchemaDefinitions::V0(definitions.clone())));
+    let source_definitions = match (&held, definitions) {
+        (Some(held), _) => ContractSchemaDefinitions::Definitions(held),
+        (None, Some(_)) => ContractSchemaDefinitions::None,
+        (None, None) => ContractSchemaDefinitions::of_schema_defs(schema_defs),
+    };
     validate_roles_and_rules(
         document_types,
         config,
         &compiled_roles,
         data_contract_id,
         data_contract_system_version,
-        schema_defs,
+        source_definitions,
         platform_version,
     )
     .map_err(consensus_or_protocol_data_contract_error)
@@ -124,7 +136,7 @@ fn validate_roles_and_rules(
     compiled_roles: &CompiledRoles,
     data_contract_id: Identifier,
     data_contract_system_version: u16,
-    schema_defs: Option<&BTreeMap<String, Value>>,
+    source_definitions: ContractSchemaDefinitions,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let limits = &platform_version.system_limits;
@@ -187,7 +199,7 @@ fn validate_roles_and_rules(
             id: data_contract_id,
             system_version: data_contract_system_version,
             config_version: config.version(),
-            schema_defs,
+            definitions: source_definitions,
         };
         validate_role_sources(role, target, &types, &contract, platform_version)?;
     }
@@ -373,7 +385,7 @@ fn validate_role_sources(
             leaf,
             source,
             records_creator_id,
-            ContractSchemaDefinitions::of_schema_defs(contract.schema_defs),
+            contract.definitions,
         )? {
             return Err(error(
                 &leaf_path,
@@ -388,12 +400,12 @@ fn validate_role_sources(
 }
 
 /// The contract a role's leaves in it find their members in, as its types are read: its id,
-/// its system and config versions and its `$defs`.
+/// its system and config versions and its `$defs`, in the form its types are built from.
 struct SourceContract<'a> {
     id: Identifier,
     system_version: u16,
     config_version: u16,
-    schema_defs: Option<&'a BTreeMap<String, Value>>,
+    definitions: ContractSchemaDefinitions<'a>,
 }
 
 /// The steps the contract-wide checks of roles may take, `max_role_classification_steps`,

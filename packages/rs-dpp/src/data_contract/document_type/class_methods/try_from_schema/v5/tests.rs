@@ -1735,3 +1735,52 @@ fn should_refuse_under_a_mis_built_permission_table_with_an_internal_error() {
         );
     }
 }
+
+/// The club, its member role comparing a member's `tier`, declared through the contract's
+/// `$defs` as an enum, with `literal`.
+fn club_with_a_tier_role(literal: &str) -> Value {
+    let mut contract = club();
+    contract["schemaDefs"] =
+        json!({ "tier": { "type": "string", "enum": ["gold", "silver"], "maxLength": 6 } });
+    contract["documentSchemas"]["member"]["properties"]["tier"] =
+        json!({ "$ref": "#/$defs/tier", "position": 2 });
+    contract["config"]["roles"]["member"]["where"] = json!({ "tier": { "const": literal } });
+    contract
+}
+
+/// A role's `where` literal is judged against the property it compares through the contract's
+/// `$defs` as the contract holds them: a contract built from its typed definitions reads them as
+/// definitions, as one of schemas reads them as schemas, so the same contract registers both
+/// ways, and a literal outside the enum is refused both ways.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_judge_a_role_literal_through_the_definitions_a_contract_is_built_from() {
+    use platform_version::TryIntoPlatformVersioned;
+    let from_definitions = |contract: &DataContract| {
+        let format: DataContractInSerializationFormat = contract
+            .clone()
+            .try_into_platform_versioned(&TEST_PLATFORM_V5)
+            .expect("the contract writes");
+        let definitions = format
+            .try_as_definitions(&TEST_PLATFORM_V5)
+            .expect("the schemas read as definitions");
+        DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(definitions),
+            true,
+            &mut vec![],
+            &TEST_PLATFORM_V5,
+        )
+    };
+    let contract = accepted(&club_with_a_tier_role("gold"));
+    from_definitions(&contract).expect("the contract built from its definitions registers");
+
+    // Read without registration, the contract of schemas takes any literal: registration
+    // refuses it both ways
+    let value = platform_value::to_value(club_with_a_tier_role("bronze")).expect("converts");
+    let contract = DataContract::from_value(value, false, &TEST_PLATFORM_V5)
+        .expect("the contract reads without registration");
+    refused(&club_with_a_tier_role("bronze"), "tier");
+    let refusal = from_definitions(&contract)
+        .expect_err("expected the contract built from its definitions to be refused");
+    assert!(refusal.to_string().contains("tier"), "{refusal}");
+}
