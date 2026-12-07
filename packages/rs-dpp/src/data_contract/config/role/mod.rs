@@ -127,6 +127,44 @@ mod json_convertible_tests {
         );
     }
 
+    /// A role is read as written: a `where` literal written as a float of magnitude 2^52 or
+    /// more, which a float may not hold exactly (`9007199254740993e0` reads as
+    /// `9007199254740992`), is refused at the import of a role as registration refuses it, in
+    /// every form a role is read from text or a value, at any depth of an `anyOf` or `allOf`.
+    /// The same integer written as one reads, and writes back, as written.
+    #[test]
+    fn should_refuse_a_role_literal_a_float_cannot_hold_exactly() {
+        let written = |literal: &str, nested: bool| {
+            let leaf = format!(
+                r#"{{ "documentType": "member", "findBy": {{ "identityId": "$actorId" }},
+                     "where": {{ "rank": {{ "const": {literal} }} }} }}"#
+            );
+            if nested {
+                format!(r#"{{ "$formatVersion": "0", "anyOf": [{leaf}, {leaf}] }}"#)
+            } else {
+                let mut leaf = leaf;
+                leaf.insert_str(1, r#" "$formatVersion": "0","#);
+                leaf
+            }
+        };
+        for nested in [false, true] {
+            let float = written("9007199254740993e0", nested);
+            assert!(
+                serde_json::from_str::<ContractRole>(&float).is_err(),
+                "{float}"
+            );
+            let json: serde_json::Value = serde_json::from_str(&float).expect("the text is JSON");
+            assert!(ContractRole::from_json(json.clone()).is_err(), "{float}");
+            let value = platform_value::to_value(&json).expect("the JSON converts");
+            assert!(ContractRole::from_object(value).is_err(), "{float}");
+
+            let exact = written("9007199254740993", nested);
+            let role: ContractRole = serde_json::from_str(&exact).expect("the integer reads");
+            let written_back = serde_json::to_string(&role).expect("the role writes");
+            assert!(written_back.contains("9007199254740993"), "{written_back}");
+        }
+    }
+
     /// A role read back must say which format it is in, and be in one this version knows.
     #[test]
     fn should_refuse_a_role_without_a_known_format_version() {

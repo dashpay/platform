@@ -5,7 +5,9 @@
 mod compiled;
 mod v0;
 
-pub(in crate::data_contract) use compiled::{is_role_name, located, role_target_refusal};
+pub(in crate::data_contract) use compiled::{
+    first_rounded_number, is_role_name, located, role_target_refusal,
+};
 
 use crate::data_contract::document_type::definition::v0::reference::Reference;
 use crate::data_contract::document_type::permissions::RoleTarget;

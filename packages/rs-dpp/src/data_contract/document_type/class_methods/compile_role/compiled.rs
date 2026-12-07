@@ -1,6 +1,12 @@
 //! The judgments of a compiled role that need no type naming it, shared by the parse of a
 //! type naming the role and the contract-wide checks of its roles.
 
+use crate::data_contract::document_type::definition::v0::reference::{
+    Reference, WhereComparison, WhereCondition as DeclaredWhere,
+};
+use crate::data_contract::document_type::definition::v0::support::{
+    Constant, Integer, NameOrConstant, Scalar,
+};
 use crate::data_contract::document_type::permissions::{RoleLeaf, RoleTarget, ACTOR_ID};
 use crate::data_contract::document_type::property::{LookupKeySource, WhereBoundRead};
 use crate::data_contract::document_type::property_constraints::SystemProperty;
@@ -113,4 +119,73 @@ pub(in crate::data_contract) fn located(path: &str) -> String {
     } else {
         format!(" at {path}")
     }
+}
+
+/// 2^52: from it on a float's step is 1 or more, so a float read one step off the number
+/// written is still a whole number; below it, a whole number one step off is not one.
+const EXACT_FLOAT_INTEGERS: f64 = 4_503_599_627_370_496.0;
+
+/// Why the `where` of the leaf `reference` compares with a number written as a float of
+/// magnitude 2^52 or more, `None` when it does not. JSON reads an integer past 64 bits, or one
+/// written with an exponent or a fraction, as a float: rounded (`i64::MIN - 1` reads as
+/// `i64::MIN`, `9007199254740993e0` as 2^53), and by serde_json's default parse up to a step off
+/// (`9007199254740991.0` reads as 9007199254740990). From 2^52 on such a float may be another
+/// whole number than the one written, so a role takes none; below it, a step off is no whole
+/// number, which the grammar refuses. An integer is written as one, within 64 bits, which the
+/// grammar holds as written.
+pub(super) fn rounded_number_refusal(reference: &Reference) -> Option<String> {
+    let rounded = |integer: &Integer| match integer {
+        Integer::Whole(whole) if whole.get().abs() >= EXACT_FLOAT_INTEGERS => Some(whole.get()),
+        _ => None,
+    };
+    let scalar = |scalar: &Scalar| match scalar {
+        Scalar::Integer(integer) => rounded(integer),
+        Scalar::Boolean(_) | Scalar::Text(_) => None,
+    };
+    for (key, entry) in reference
+        .conditions
+        .iter()
+        .flat_map(|conditions| conditions.iter())
+    {
+        let DeclaredWhere::Comparison(comparison) = entry else {
+            continue;
+        };
+        let float = match comparison {
+            WhereComparison::Const(literal)
+            | WhereComparison::NotEqual(NameOrConstant::Constant(Constant { constant: literal })) => {
+                scalar(literal)
+            }
+            WhereComparison::In(literals) => literals.iter().find_map(scalar),
+            WhereComparison::GreaterThan(NameOrConstant::Constant(bound))
+            | WhereComparison::GreaterThanOrEqual(NameOrConstant::Constant(bound))
+            | WhereComparison::LessThan(NameOrConstant::Constant(bound))
+            | WhereComparison::LessThanOrEqual(NameOrConstant::Constant(bound)) => {
+                rounded(&bound.constant)
+            }
+            _ => None,
+        };
+        if let Some(float) = float {
+            return Some(format!(
+                "compares where \"{key}\" with {float}, read as a float of magnitude 2^52 or \
+                 more, which may not be the integer written: write an integer as one, within 64 \
+                 bits"
+            ));
+        }
+    }
+    None
+}
+
+/// The first `where` literal of the role `declaration`, at any depth of its `anyOf` and `allOf`,
+/// written as a float of magnitude 2^52 or more ([`rounded_number_refusal`]), `None` when there
+/// is none: what reading a role refuses, so a role is never read as a number other than the one
+/// written.
+pub(in crate::data_contract) fn first_rounded_number(declaration: &Reference) -> Option<String> {
+    rounded_number_refusal(declaration).or_else(|| {
+        declaration
+            .any_of
+            .iter()
+            .chain(declaration.all_of.iter())
+            .flatten()
+            .find_map(|operand| first_rounded_number(operand))
+    })
 }

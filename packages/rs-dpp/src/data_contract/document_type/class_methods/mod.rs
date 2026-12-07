@@ -23,6 +23,7 @@ mod try_from_schema;
 mod validate_permissions;
 
 pub use compile_role::compile_role;
+pub(in crate::data_contract) use compile_role::first_rounded_number;
 #[cfg(test)]
 pub(crate) use try_from_schema::written_back_decoy;
 #[cfg(all(test, feature = "validation"))]
