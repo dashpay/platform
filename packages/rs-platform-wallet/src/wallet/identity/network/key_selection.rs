@@ -31,8 +31,8 @@ use super::signing_key::{first_available, require_available};
 use std::cmp::Reverse;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The key types Platform verifies an identity signature by (Drive's
-/// `validate_state_transition_identity_signed`). Pass these as `key_types` to
+/// The key types Platform verifies an identity signature by, in the wallet's order
+/// ([`KeyType::signs_identity_signed_transitions`]). Pass these as `key_types` to
 /// [`check_signing_key`] for a key the caller chose, so it is refused exactly where Platform
 /// refuses it. The wallet's own choice of a credit transfer or withdrawal key uses them too.
 /// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_44` and
@@ -495,8 +495,7 @@ pub(super) fn check_signing_key_eligibility(
 ) -> Result<(), dash_sdk::Error> {
     // Drive's identity-signed validation checks in this order: key type, purpose, security
     // level, disabled. `key_types` narrows the types Platform verifies; it never widens them.
-    if !key_types.contains(&key.key_type()) || !PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
-    {
+    if !key_types.contains(&key.key_type()) || !key.key_type().signs_identity_signed_transitions() {
         return Err(signature_refusal(
             SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(key.key_type()),
@@ -1608,32 +1607,12 @@ pub(super) mod tests {
         );
     }
 
-    /// Drive verifies an identity signature only by these key types; any other is refused with
-    /// `InvalidIdentityPublicKeyTypeError`. No `_` arm: a new `KeyType` breaks the build here.
-    fn platform_verifies_signatures_by(key_type: KeyType) -> bool {
-        match key_type {
-            KeyType::ECDSA_SECP256K1
-            | KeyType::BLS12_381
-            | KeyType::ECDSA_HASH160
-            | KeyType::ML_DSA_44
-            | KeyType::ML_DSA_65
-            | KeyType::ML_DSA_65_HASH256
-            | KeyType::SLH_DSA_SHA2_128S
-            | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384 => true,
-            KeyType::BIP13_SCRIPT_HASH
-            | KeyType::EDDSA_25519_HASH160
-            | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => false,
-        }
-    }
-
     #[test]
     fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies() {
         for key_type in KeyType::all_key_types() {
             assert_eq!(
                 PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-                platform_verifies_signatures_by(key_type),
+                key_type.signs_identity_signed_transitions(),
                 "{key_type:?}"
             );
         }
@@ -1648,7 +1627,7 @@ pub(super) mod tests {
     #[test]
     fn should_refuse_a_key_type_platform_does_not_verify_even_when_the_caller_allows_it() {
         for key_type in KeyType::all_key_types() {
-            if platform_verifies_signatures_by(key_type) {
+            if key_type.signs_identity_signed_transitions() {
                 continue;
             }
             let mut subject = key(1, SecurityLevel::HIGH);

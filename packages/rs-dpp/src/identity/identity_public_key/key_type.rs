@@ -518,6 +518,32 @@ impl KeyType {
         }
     }
 
+    /// Whether Platform verifies the signature of an identity-signed state transition by a key
+    /// of this type; a transition whose signing key is of any other type is refused with
+    /// `InvalidIdentityPublicKeyTypeError`. Consensus reads it (Drive's
+    /// `validate_state_transition_identity_signed`): changing an answer changes consensus. Not
+    /// gated by protocol version: no identity holds a key of a type before the type exists. An
+    /// ML-KEM key signs nothing; Platform checks no signature by an EdDSA or a script hash key.
+    /// The match is exhaustive on purpose: a key type added later does not compile until it is
+    /// placed.
+    pub const fn signs_identity_signed_transitions(&self) -> bool {
+        match self {
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::ML_DSA_44
+            | KeyType::ML_DSA_65
+            | KeyType::ML_DSA_65_HASH256
+            | KeyType::SLH_DSA_SHA2_128S
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384 => true,
+            KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024 => false,
+        }
+    }
+
     /// The key types [`KeyType::signs_with_private_key`] accepts, in the order a client that
     /// picks a key itself takes them: smallest signature first, so an identity that holds an
     /// eligible ECDSA key keeps signing with it. `ECDSA_SECP256K1` and `ECDSA_HASH160` (65
@@ -2309,6 +2335,18 @@ mod tests {
                 key_type.signs_with_private_key(),
                 "{key_type}"
             );
+        }
+    }
+
+    /// A key a client signs for from its private key signs an identity-signed transition; an
+    /// ML-KEM key, which signs nothing, does not.
+    #[test]
+    fn should_verify_identity_signatures_by_every_private_key_signing_type_and_no_ml_kem_type() {
+        for key_type in KeyType::PRIVATE_KEY_SIGNING_TYPES {
+            assert!(key_type.signs_identity_signed_transitions(), "{key_type}");
+        }
+        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            assert!(!key_type.signs_identity_signed_transitions(), "{key_type}");
         }
     }
 
