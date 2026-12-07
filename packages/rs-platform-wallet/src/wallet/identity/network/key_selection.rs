@@ -1650,12 +1650,10 @@ pub(super) mod tests {
                 "{key_type:?}"
             );
         }
-        for key_type in WALLET_SIGNING_KEY_TYPES {
-            assert!(
-                PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-                "{key_type:?}"
-            );
-        }
+        assert!(
+            PLATFORM_SIGNING_KEY_TYPES.starts_with(&WALLET_SIGNING_KEY_TYPES),
+            "credit selection takes the wallet's own types first, in their order"
+        );
     }
 
     #[test]

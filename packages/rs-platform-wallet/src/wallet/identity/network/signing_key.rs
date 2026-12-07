@@ -1015,8 +1015,9 @@ pub(super) mod tests {
         );
     }
 
-    /// Credit selection ranks by [`PLATFORM_SIGNING_KEY_TYPES`], smallest signature first: a
-    /// HASH160 TRANSFER key signs before a BLS one, whatever their ids.
+    /// Credit selection ranks by [`PLATFORM_SIGNING_KEY_TYPES`], wallet types first: a HASH160
+    /// TRANSFER key signs before a BLS one, whatever their ids, and the BLS key signs when the
+    /// signer holds only it.
     #[test]
     fn should_take_a_hash160_transfer_key_before_a_bls_one_for_a_credit_operation() {
         for ids in [[3, 4], [4, 3]] {
@@ -1028,6 +1029,13 @@ pub(super) mod tests {
                 .unwrap()
                 .id();
             assert_eq!(chosen, ids[0], "the ECDSA_HASH160 key signs first");
+            let only_bls = credit_signing_key(&identity, None, &available(&[ids[1]]), false)
+                .unwrap()
+                .id();
+            assert_eq!(
+                only_bls, ids[1],
+                "a signer holding only the BLS12_381 key signs with it"
+            );
         }
     }
 
