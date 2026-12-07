@@ -116,8 +116,8 @@ export namespace wallet {
    * its public key and its path. The key type defaults to `ML_DSA_65`.
    *
    * Pass the 64 byte seed where the app holds it: the SDK wipes its own copies, but cannot wipe
-   * a mnemonic string. To spend, prefer `p2pqkhAddressKeys`, whose private keys never leave
-   * its signer.
+   * a mnemonic string. To spend, prefer `p2pqkhAddresses` with a `signer`, whose private keys
+   * never leave wasm memory.
    */
   export async function deriveP2pqkhAddressKey(
     options: wasm.DeriveP2pqkhAddressKeyOptions,
@@ -127,15 +127,16 @@ export namespace wallet {
   }
 
   /**
-   * Derives `count` post-quantum `P2PQKH` platform addresses of a wallet from its BIP39 seed
-   * (or its mnemonic), from `startIndex` (default 0) on, and a `PlatformAddressSigner` holding
-   * their private keys, for the transitions that spend from them.
+   * Derives `count` post-quantum `P2PQKH` platform addresses of a wallet (at most 100 per call)
+   * from its BIP39 seed (or its mnemonic), from `startIndex` (default 0) on, and resolves to
+   * them in index order. With a `signer`, the addresses' private keys are added to that
+   * `PlatformAddressSigner`, the caller's own, for the transitions that spend from them.
    */
-  export async function p2pqkhAddressKeys(
-    options: wasm.P2pqkhAddressKeysOptions,
-  ): Promise<wasm.P2pqkhAddressKeys> {
+  export async function p2pqkhAddresses(
+    options: wasm.P2pqkhAddressesOptions,
+  ): Promise<wasm.PlatformAddress[]> {
     await wasm.ensureInitialized();
-    return wasm.WasmSdk.p2pqkhAddressKeys(options);
+    return wasm.WasmSdk.p2pqkhAddresses(options);
   }
 
   export async function pubkeyToAddress(pubkeyHex: string, network: NetworkLike): Promise<string> {

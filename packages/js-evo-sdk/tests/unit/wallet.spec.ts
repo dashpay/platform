@@ -23,7 +23,7 @@ describe('wallet', () => {
     'keyPairFromWif',
     'keyPairFromHex',
     'deriveP2pqkhAddressKey',
-    'p2pqkhAddressKeys',
+    'p2pqkhAddresses',
     'pubkeyToAddress',
     'validateAddress',
     'signMessage',

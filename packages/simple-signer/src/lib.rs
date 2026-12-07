@@ -1,7 +1,7 @@
 #[cfg(feature = "state-transitions")]
 pub mod identity_key_signer;
 #[cfg(feature = "state-transitions")]
-pub mod p2pqkh_address_key_signer;
+pub mod platform_address_key_signer;
 #[cfg(feature = "state-transitions")]
 pub mod signer;
 
@@ -11,6 +11,6 @@ pub mod single_key_signer;
 #[cfg(feature = "state-transitions")]
 pub use identity_key_signer::IdentityKeySigner;
 #[cfg(feature = "state-transitions")]
-pub use p2pqkh_address_key_signer::P2pqkhAddressKeySigner;
+pub use platform_address_key_signer::PlatformAddressKeySigner;
 pub use private_key_text::{private_key_from_text, PrivateKeyTextError};
 pub use single_key_signer::SingleKeySigner;

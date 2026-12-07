@@ -1,3 +1,9 @@
+//! Platform address signer for WASM bindings.
+//!
+//! `PlatformAddressSigner` wraps the Rust signer `simple_signer::PlatformAddressKeySigner`,
+//! which holds the private keys, picks the key and the witness for an address and signs; this
+//! binding converts arguments and errors only.
+
 use super::{PlatformAddressLikeJs, PlatformAddressWasm};
 use crate::core::private_key::PrivateKeyWasm;
 use crate::enums::keys::key_type::{KeyTypeLikeJs, KeyTypeWasm};
@@ -6,30 +12,25 @@ use crate::impl_try_from_js_value;
 use crate::impl_try_from_options;
 use crate::impl_wasm_type_info;
 use dpp::ProtocolError;
-use dpp::address_funds::{AddressWitness, PlatformAddress};
-use dpp::dashcore::signer;
+use dpp::address_funds::{AddressPublicKey, AddressWitness, PlatformAddress};
 use dpp::identity::KeyType;
 use dpp::identity::signer::Signer;
 use dpp::platform_value::BinaryData;
-use simple_signer::P2pqkhAddressKeySigner;
-use std::collections::BTreeMap;
+use simple_signer::PlatformAddressKeySigner;
 use std::fmt;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
 /// A signer for Platform address-based state transitions.
 ///
-/// This signer holds private keys for Platform addresses and can sign
-/// state transitions that spend from those addresses: secp256k1 keys of `P2PKH` addresses
-/// (`addKey`), and post-quantum keys of `P2PQKH` addresses (`addP2pqkhKey`), which
-/// `simple_signer::P2pqkhAddressKeySigner` holds and signs with.
+/// It holds private keys for Platform addresses and signs the state transitions that spend
+/// from them: secp256k1 keys of `P2PKH` addresses (`addKey`) and post-quantum keys of `P2PQKH`
+/// addresses (`addP2pqkhKey`), so one signer spends from both kinds in one transition. The
+/// signer is `simple_signer::PlatformAddressKeySigner`.
 #[wasm_bindgen(js_name = "PlatformAddressSigner")]
 #[derive(Clone, Default)]
 pub struct PlatformAddressSignerWasm {
-    /// Maps platform address to private key
-    private_keys: BTreeMap<PlatformAddressWasm, PrivateKeyWasm>,
-    /// The private keys of `P2pqkh` addresses.
-    p2pqkh_keys: P2pqkhAddressKeySigner,
+    signer: PlatformAddressKeySigner,
 }
 
 impl fmt::Debug for PlatformAddressSignerWasm {
@@ -59,11 +60,11 @@ impl PlatformAddressSignerWasm {
         &mut self,
         #[wasm_bindgen(js_name = "privateKey")] private_key: &PrivateKeyWasm,
     ) -> WasmDppResult<PlatformAddressWasm> {
-        let platform_address =
-            PlatformAddressWasm::from(PlatformAddress::from(private_key.inner()));
-        self.private_keys
-            .insert(platform_address, private_key.clone());
-        Ok(platform_address)
+        // Core's export of the scalar is wiped when it is dropped; the signer keeps its own copy.
+        Ok(self
+            .signer
+            .add_p2pkh_key(&private_key.inner().inner.to_bytes())?
+            .into())
     }
 
     /// Adds the private key of a post-quantum `P2PQKH` address of a key type and returns the
@@ -88,20 +89,20 @@ impl PlatformAddressSignerWasm {
         // Owned, so the copy wasm-bindgen made of the caller's bytes is wiped whatever happens.
         let private_key = Zeroizing::new(private_key);
         let key_type: KeyType = KeyTypeWasm::try_from(key_type)?.into();
-        self.add_p2pqkh_key_with_private_key(key_type, private_key)
+        Ok(self.signer.add_p2pqkh_key(key_type, private_key)?.into())
     }
 
-    /// Returns the number of keys in this signer.
+    /// Returns the number of keys in this signer, of both kinds.
     #[wasm_bindgen(getter = keyCount)]
     pub fn key_count(&self) -> usize {
-        self.private_keys.len() + self.p2pqkh_keys.len()
+        self.signer.len()
     }
 
     /// Returns true if this signer has a key for the given address.
     #[wasm_bindgen(js_name = "hasKey")]
     pub fn has_key(&self, address: PlatformAddressLikeJs) -> WasmDppResult<bool> {
         let platform_address: PlatformAddressWasm = address.try_into()?;
-        Ok(self.can_sign_with(&platform_address.into()))
+        Ok(self.signer.can_sign_with(&platform_address.into()))
     }
 
     /// Returns the secp256k1 private keys of `P2PKH` addresses as an array of
@@ -110,12 +111,10 @@ impl PlatformAddressSignerWasm {
     #[wasm_bindgen(js_name = "getPrivateKeysBytes")]
     pub fn get_private_keys_bytes(&self) -> WasmDppResult<js_sys::Array> {
         let result = js_sys::Array::new();
-        for (addr, key) in &self.private_keys {
+        for (hash, private_key) in self.signer.p2pkh_private_keys() {
             let entry = js_sys::Object::new();
-            let addr_inner: PlatformAddress = (*addr).into();
-            let hash_array = js_sys::Uint8Array::from(addr_inner.hash());
-            let key_bytes = key.to_bytes();
-            let key_array = js_sys::Uint8Array::from(key_bytes.as_slice());
+            let hash_array = js_sys::Uint8Array::from(&hash[..]);
+            let key_array = js_sys::Uint8Array::from(&private_key[..]);
             js_sys::Reflect::set(&entry, &JsValue::from_str("addressHash"), &hash_array)
                 .map_err(|_| WasmDppError::generic("Failed to set addressHash property"))?;
             js_sys::Reflect::set(&entry, &JsValue::from_str("privateKey"), &key_array)
@@ -133,21 +132,7 @@ impl Signer<PlatformAddress> for PlatformAddressSignerWasm {
         address: &PlatformAddress,
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        if let PlatformAddress::P2pqkh(_) = address {
-            return self.p2pqkh_keys.sign(address, data).await;
-        }
-        let wasm_address = PlatformAddressWasm::from(*address);
-
-        let private_key = self.private_keys.get(&wasm_address).ok_or_else(|| {
-            ProtocolError::Generic(format!(
-                "No private key found for address hash {}",
-                hex::encode(address.hash())
-            ))
-        })?;
-
-        let key_bytes = private_key.to_bytes();
-        let signature = signer::sign(data, &key_bytes)?;
-        Ok(signature.to_vec().into())
+        self.signer.sign(address, data).await
     }
 
     async fn sign_create_witness(
@@ -155,28 +140,11 @@ impl Signer<PlatformAddress> for PlatformAddressSignerWasm {
         address: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        match address {
-            PlatformAddress::P2pkh(_) => Ok(AddressWitness::P2pkh {
-                signature: self.sign(address, data).await?,
-            }),
-            PlatformAddress::P2pqkh(_) => self.p2pqkh_keys.sign_create_witness(address, data).await,
-            PlatformAddress::P2sh(_) => Err(ProtocolError::Generic(
-                "P2SH addresses not supported for signing".to_string(),
-            )),
-            // This signer holds no key sets.
-            PlatformAddress::P2pqsh(_) => Err(ProtocolError::Generic(
-                "P2PQSH addresses not supported for signing".to_string(),
-            )),
-        }
+        self.signer.sign_create_witness(address, data).await
     }
 
     fn can_sign_with(&self, address: &PlatformAddress) -> bool {
-        match address {
-            PlatformAddress::P2pqkh(_) => self.p2pqkh_keys.can_sign_with(address),
-            _ => self
-                .private_keys
-                .contains_key(&PlatformAddressWasm::from(*address)),
-        }
+        self.signer.can_sign_with(address)
     }
 }
 
@@ -186,19 +154,17 @@ impl PlatformAddressSignerWasm {
         self
     }
 
-    /// Returns a reference to the private keys map of the `P2PKH` addresses.
-    pub fn private_keys(&self) -> &BTreeMap<PlatformAddressWasm, PrivateKeyWasm> {
-        &self.private_keys
-    }
-
-    /// [`Self::add_p2pqkh_key`] for a caller in Rust that holds the private key already wiped
-    /// on drop, so that no unwiped copy is made on the way in.
-    pub fn add_p2pqkh_key_with_private_key(
+    /// Adds a `P2PQKH` address key pair whose public key the caller generated with the private
+    /// key (a key it just derived), so it is not generated again; see
+    /// `PlatformAddressKeySigner::add_p2pqkh_key_pair`.
+    pub fn add_p2pqkh_key_pair(
         &mut self,
-        key_type: KeyType,
+        public_key: AddressPublicKey,
         private_key: Zeroizing<Vec<u8>>,
-    ) -> WasmDppResult<PlatformAddressWasm> {
-        Ok(self.p2pqkh_keys.add_key(key_type, private_key)?.into())
+    ) -> PlatformAddressWasm {
+        self.signer
+            .add_p2pqkh_key_pair(public_key, private_key)
+            .into()
     }
 }
 

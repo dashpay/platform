@@ -34,17 +34,28 @@ describe('Post-quantum platform addresses', () => {
     });
   });
 
-  describe('p2pqkhAddressKeys()', () => {
-    it('should derive a run of addresses and a signer holding their keys', () => {
-      const { addresses, signer } = sdk.WasmSdk.p2pqkhAddressKeys({
+  describe('p2pqkhAddresses()', () => {
+    it('should add the keys of a run of addresses to the caller\'s signer', () => {
+      const signer = new sdk.PlatformAddressSigner();
+      const addresses = sdk.WasmSdk.p2pqkhAddresses({
         mnemonic: MNEMONIC,
         network: 'testnet',
         count: 3,
+        signer,
       });
       expect(addresses).to.have.length(3);
       expect(addresses[0].toBech32m('testnet')).to.equal(PINNED_TESTNET_ADDRESS);
       expect(signer.keyCount).to.equal(3);
       addresses.forEach((address) => expect(signer.hasKey(address)).to.equal(true));
+    });
+
+    it('should derive the same addresses without a signer', () => {
+      const addresses = sdk.WasmSdk.p2pqkhAddresses({ mnemonic: MNEMONIC, network: 'testnet', count: 2 });
+      expect(addresses.map((address) => address.toBech32m('testnet'))[0]).to.equal(PINNED_TESTNET_ADDRESS);
+    });
+
+    it('should refuse more than 100 addresses in one call', () => {
+      expect(() => sdk.WasmSdk.p2pqkhAddresses({ mnemonic: MNEMONIC, network: 'testnet', count: 101 })).to.throw();
     });
   });
 

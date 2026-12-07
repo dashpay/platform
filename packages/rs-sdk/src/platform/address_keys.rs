@@ -20,6 +20,15 @@ use crate::Error;
 /// The key type of a `P2pqkh` address when the caller names none.
 pub const DEFAULT_P2PQKH_KEY_TYPE: KeyType = KeyType::ML_DSA_65;
 
+/// The platform payment account a `P2pqkh` address is derived in when the caller names none:
+/// the wallet's first.
+pub const DEFAULT_P2PQKH_ACCOUNT: u32 = 0;
+
+/// The most `P2pqkh` addresses one call derives ([`derive_p2pqkh_address_keys`]). Each costs a
+/// post-quantum key generation, which runs on the caller's thread (a browser's, for the
+/// JavaScript SDK); a caller that wants more pages with the start index.
+pub const MAX_P2PQKH_ADDRESSES_PER_CALL: u32 = 100;
+
 /// The key class `P2pqkh` addresses are derived in: DIP-17's default class, the one the Rust
 /// wallet tracks its platform payment accounts in, so the addresses derived here are the ones
 /// it finds and spends from.
@@ -52,22 +61,39 @@ impl std::fmt::Debug for DerivedP2pqkhAddressKey {
     }
 }
 
-/// Derives from a wallet's 64 byte BIP39 seed the key of the `P2pqkh` address of `key_type` at
-/// `index` of platform payment account `account`, in the key class [`P2PQKH_KEY_CLASS`]: its
-/// private key, the public key the address is the hash of, and its path. Refused for a key
-/// type an address may not use or the tree does not derive, and for an account or index of
-/// 2^31 or more.
-pub fn derive_p2pqkh_address_key(
-    seed: &[u8; 64],
+/// The path dpp derives the key of the `P2pqkh` address at `index` at, or
+/// [`Error::InvalidRequest`] when it derives none there: a key type an address may not use or
+/// the tree does not derive, an account or index of 2^31 or more.
+fn address_key_path(
     network: Network,
     account: u32,
     key_type: KeyType,
     index: u32,
+) -> Result<String, Error> {
+    hardened_platform_address_key_path(network, account, P2PQKH_KEY_CLASS, key_type, index)
+        .map(|path| path.path().to_string())
+        .map_err(|error| match error {
+            ProtocolError::Generic(message) => Error::InvalidRequest(message),
+            other => Error::InvalidRequest(other.to_string()),
+        })
+}
+
+/// Derives from a wallet's 64 byte BIP39 seed the key of the `P2pqkh` address of `key_type`
+/// ([`DEFAULT_P2PQKH_KEY_TYPE`] when `None`) at `index` of platform payment account `account`
+/// ([`DEFAULT_P2PQKH_ACCOUNT`] when `None`), in the key class [`P2PQKH_KEY_CLASS`]: its
+/// private key, the public key the address is the hash of, and its path. A key type an address
+/// may not use or the tree does not derive, and an account or index of 2^31 or more, are
+/// refused as [`Error::InvalidRequest`].
+pub fn derive_p2pqkh_address_key(
+    seed: &[u8; 64],
+    network: Network,
+    account: Option<u32>,
+    key_type: Option<KeyType>,
+    index: u32,
 ) -> Result<DerivedP2pqkhAddressKey, Error> {
-    let path =
-        hardened_platform_address_key_path(network, account, P2PQKH_KEY_CLASS, key_type, index)?
-            .path()
-            .to_string();
+    let account = account.unwrap_or(DEFAULT_P2PQKH_ACCOUNT);
+    let key_type = key_type.unwrap_or(DEFAULT_P2PQKH_KEY_TYPE);
+    let path = address_key_path(network, account, key_type, index)?;
     let private_key = derive_hardened_platform_address_private_key(
         seed,
         network,
@@ -93,22 +119,41 @@ fn public_key(key_type: KeyType, private_key: &[u8]) -> Result<AddressPublicKey,
 }
 
 /// The keys of `count` `P2pqkh` addresses of `key_type` in platform payment account
-/// `account`, from address index `start_index` on, in index order
-/// ([`derive_p2pqkh_address_key`]). Refused when an index would reach 2^31.
+/// `account`, from address index `start_index` (0 when `None`) on, in index order
+/// ([`derive_p2pqkh_address_key`], with its defaults). More than
+/// [`MAX_P2PQKH_ADDRESSES_PER_CALL`] addresses, and a run whose last index the tree cannot
+/// derive at, are refused as [`Error::InvalidRequest`] before any key is derived.
 pub fn derive_p2pqkh_address_keys(
     seed: &[u8; 64],
     network: Network,
-    account: u32,
-    key_type: KeyType,
-    start_index: u32,
+    account: Option<u32>,
+    key_type: Option<KeyType>,
+    start_index: Option<u32>,
     count: u32,
 ) -> Result<Vec<DerivedP2pqkhAddressKey>, Error> {
-    let end = start_index.checked_add(count).ok_or_else(|| {
+    if count > MAX_P2PQKH_ADDRESSES_PER_CALL {
+        return Err(Error::InvalidRequest(format!(
+            "one call derives at most {MAX_P2PQKH_ADDRESSES_PER_CALL} addresses, not {count}; \
+             derive more with a later start index"
+        )));
+    }
+    let start_index = start_index.unwrap_or(0);
+    let Some(last) = count.checked_sub(1) else {
+        return Ok(Vec::new());
+    };
+    let last = start_index.checked_add(last).ok_or_else(|| {
         Error::InvalidRequest(format!(
-            "address indices {start_index} and {count} after it do not fit in 32 bits"
+            "address indices from {start_index}, {count} of them, do not fit in 32 bits"
         ))
     })?;
-    (start_index..end)
+    // The whole run is derivable, or nothing is derived.
+    address_key_path(
+        network,
+        account.unwrap_or(DEFAULT_P2PQKH_ACCOUNT),
+        key_type.unwrap_or(DEFAULT_P2PQKH_KEY_TYPE),
+        last,
+    )?;
+    (start_index..=last)
         .map(|index| derive_p2pqkh_address_key(seed, network, account, key_type, index))
         .collect()
 }
@@ -146,8 +191,7 @@ mod tests {
                 "tdash1qrv4hh670q82jcra9j5nhh4hfv6gctws9ygh73dwj8jygakmg3k52zpkezw",
             ),
         ] {
-            let key = derive_p2pqkh_address_key(&seed(), network, 0, DEFAULT_P2PQKH_KEY_TYPE, 0)
-                .expect("derives");
+            let key = derive_p2pqkh_address_key(&seed(), network, None, None, 0).expect("derives");
             assert_eq!(key.path, path);
             let address = key.address();
             assert_eq!(hex::encode(address.hash()), hash, "{network:?}");
@@ -157,37 +201,58 @@ mod tests {
 
     #[test]
     fn should_derive_a_run_of_addresses_in_index_order() {
-        let keys =
-            derive_p2pqkh_address_keys(&seed(), Network::Testnet, 0, KeyType::ML_DSA_65, 2, 3)
-                .expect("derives");
+        let keys = derive_p2pqkh_address_keys(&seed(), Network::Testnet, None, None, Some(2), 3)
+            .expect("derives");
         assert_eq!(keys.len(), 3);
         for (key, index) in keys.iter().zip(2..) {
-            let alone =
-                derive_p2pqkh_address_key(&seed(), Network::Testnet, 0, KeyType::ML_DSA_65, index)
-                    .expect("derives");
+            let alone = derive_p2pqkh_address_key(
+                &seed(),
+                Network::Testnet,
+                Some(0),
+                Some(KeyType::ML_DSA_65),
+                index,
+            )
+            .expect("derives");
             assert_eq!(key.address(), alone.address());
             assert_eq!(key.path, alone.path);
         }
-        assert!(derive_p2pqkh_address_keys(
-            &seed(),
-            Network::Testnet,
-            0,
-            KeyType::ML_DSA_65,
-            u32::MAX,
-            2
-        )
-        .is_err());
+        assert!(
+            derive_p2pqkh_address_keys(&seed(), Network::Testnet, None, None, None, 0)
+                .expect("an empty run")
+                .is_empty()
+        );
+    }
+
+    /// A run too long, or one reaching an index the tree cannot derive at, is refused before
+    /// any key is derived.
+    #[test]
+    fn should_refuse_a_run_it_cannot_derive_whole() {
+        for (start, count) in [
+            (None, MAX_P2PQKH_ADDRESSES_PER_CALL + 1),
+            (Some((1 << 31) - 1), 2),
+            (Some(u32::MAX), 2),
+        ] {
+            assert!(
+                matches!(
+                    derive_p2pqkh_address_keys(&seed(), Network::Testnet, None, None, start, count),
+                    Err(Error::InvalidRequest(_))
+                ),
+                "{start:?} {count}"
+            );
+        }
     }
 
     #[test]
     fn should_refuse_a_key_type_an_address_may_not_use() {
-        assert!(derive_p2pqkh_address_key(
-            &seed(),
-            Network::Testnet,
-            0,
-            KeyType::ECDSA_SECP256K1,
-            0
-        )
-        .is_err());
+        assert!(matches!(
+            derive_p2pqkh_address_key(
+                &seed(),
+                Network::Testnet,
+                None,
+                Some(KeyType::ECDSA_SECP256K1),
+                0
+            ),
+            Err(Error::InvalidRequest(_))
+        ));
     }
 }

@@ -1,22 +1,22 @@
 //! Bindings for a wallet's post-quantum `P2pqkh` platform addresses: the key of an address,
-//! derived from the wallet's BIP39 seed, and a run of addresses with a signer for them.
+//! derived from the wallet's BIP39 seed, and a run of addresses, whose keys go to the caller's
+//! signer.
 //!
-//! The SDK decides the derivation (`dash_sdk::platform::address_keys`, which derives with dpp's
-//! `address_funds::hardened_derivation`, the rule the Rust wallet follows too), so one mnemonic
-//! owns the same addresses in every client. These functions only convert their arguments,
-//! results and errors.
+//! The SDK decides the derivation and its defaults (`dash_sdk::platform::address_keys`, which
+//! derives with dpp's `address_funds::hardened_derivation`, the rule the Rust wallet follows
+//! too), so one mnemonic owns the same addresses in every client. These functions only convert
+//! their arguments, results and errors.
 
 use crate::error::WasmSdkError;
 use crate::sdk::WasmSdk;
 use crate::wallet::seed_source::{network_from_options, seed_from_options, u32_from_options};
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::identity::KeyType;
-use dash_sdk::platform::address_keys::{
-    derive_p2pqkh_address_key, derive_p2pqkh_address_keys, DEFAULT_P2PQKH_KEY_TYPE,
-};
+use dash_sdk::platform::address_keys::{derive_p2pqkh_address_key, derive_p2pqkh_address_keys};
+use js_sys::{Array, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::enums::keys::key_type::KeyTypeWasm;
-use wasm_dpp2::utils::{try_from_options_optional_with, try_to_u32};
+use wasm_dpp2::utils::{try_from_options_mut, try_from_options_optional_with, try_to_u32};
 use wasm_dpp2::{PlatformAddressSignerWasm, PlatformAddressWasm};
 use zeroize::Zeroizing;
 
@@ -29,29 +29,34 @@ const P2PQKH_ADDRESSES_TS: &'static str = r#"
 export type DeriveP2pqkhAddressKeyOptions = WalletSeedSource & {
   /** The network the address is for: mainnet derives at coin type 5, every other network at 1. */
   network: NetworkLike;
-  /** The platform payment account. Defaults to 0. */
+  /** The platform payment account. The SDK's default (0) when omitted. */
   account?: number;
-  /** The address key's type. Defaults to `ML_DSA_65`. */
+  /** The address key's type. The SDK's default (`ML_DSA_65`) when omitted. */
   keyType?: KeyTypeLike;
   /** The address's index, an integer below 2^31. */
   index: number;
 };
 
 /**
- * Options for deriving a run of post-quantum (`P2PQKH`) platform addresses and a signer for
- * them.
+ * Options for deriving a run of post-quantum (`P2PQKH`) platform addresses of a wallet.
  */
-export type P2pqkhAddressKeysOptions = WalletSeedSource & {
+export type P2pqkhAddressesOptions = WalletSeedSource & {
   /** The network the addresses are for. */
   network: NetworkLike;
-  /** The platform payment account. Defaults to 0. */
+  /** The platform payment account. The SDK's default (0) when omitted. */
   account?: number;
-  /** The address key type. Defaults to `ML_DSA_65`. */
+  /** The address key type. The SDK's default (`ML_DSA_65`) when omitted. */
   keyType?: KeyTypeLike;
-  /** The first address index. Defaults to 0. */
+  /** The first address index. 0 when omitted. */
   startIndex?: number;
-  /** How many addresses. */
+  /** How many addresses, at most 100 per call. */
   count: number;
+  /**
+   * A signer to add the addresses' private keys to, for the transitions that spend from them.
+   * The keys go into this object, which the caller keeps and frees; when omitted, no private
+   * key is kept.
+   */
+  signer?: PlatformAddressSigner;
 };
 "#;
 
@@ -60,24 +65,24 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "DeriveP2pqkhAddressKeyOptions")]
     pub type DeriveP2pqkhAddressKeyOptionsJs;
 
-    #[wasm_bindgen(typescript_type = "P2pqkhAddressKeysOptions")]
-    pub type P2pqkhAddressKeysOptionsJs;
+    #[wasm_bindgen(typescript_type = "P2pqkhAddressesOptions")]
+    pub type P2pqkhAddressesOptionsJs;
 }
 
-/// The options' `account`, 0 when not given.
-fn account_from_options(options: &JsValue) -> Result<u32, WasmSdkError> {
-    Ok(
-        try_from_options_optional_with(options, "account", |value| try_to_u32(value, "account"))?
-            .unwrap_or(0),
-    )
+/// The options' `account`, if given.
+fn account_from_options(options: &JsValue) -> Result<Option<u32>, WasmSdkError> {
+    Ok(try_from_options_optional_with(
+        options,
+        "account",
+        |value| try_to_u32(value, "account"),
+    )?)
 }
 
-/// The options' `keyType`, the SDK's default when not given.
-fn key_type_from_options(options: &JsValue) -> Result<KeyType, WasmSdkError> {
+/// The options' `keyType`, if given.
+fn key_type_from_options(options: &JsValue) -> Result<Option<KeyType>, WasmSdkError> {
     Ok(
         try_from_options_optional_with(options, "keyType", |value| KeyTypeWasm::try_from(value))?
-            .map(KeyType::from)
-            .unwrap_or(DEFAULT_P2PQKH_KEY_TYPE),
+            .map(KeyType::from),
     )
 }
 
@@ -98,11 +103,12 @@ impl DerivedP2pqkhAddressKeyWasm {
         self.address.into()
     }
 
-    /// The private key, in the form `PlatformAddressSigner.addP2pqkhKey` takes. A copy: the
-    /// object wipes its own when it is freed (`free()`), the copy is the caller's to clear.
+    /// The private key, in the form `PlatformAddressSigner.addP2pqkhKey` takes. A copy made
+    /// straight into JavaScript memory, so no unwiped copy is left in the module's: the object
+    /// wipes its own when it is freed (`free()`), the copy is the caller's to clear.
     #[wasm_bindgen(getter = "privateKey")]
-    pub fn private_key(&self) -> Vec<u8> {
-        self.private_key.to_vec()
+    pub fn private_key(&self) -> Uint8Array {
+        Uint8Array::from(self.private_key.as_slice())
     }
 
     /// The public key the address is the hash of.
@@ -118,41 +124,13 @@ impl DerivedP2pqkhAddressKeyWasm {
     }
 }
 
-/// A run of post-quantum `P2PQKH` platform addresses of a wallet and a signer holding their
-/// private keys.
-#[wasm_bindgen(js_name = "P2pqkhAddressKeys")]
-pub struct P2pqkhAddressKeysWasm {
-    addresses: Vec<PlatformAddress>,
-    signer: PlatformAddressSignerWasm,
-}
-
-#[wasm_bindgen(js_class = P2pqkhAddressKeys)]
-impl P2pqkhAddressKeysWasm {
-    /// The addresses, in index order.
-    #[wasm_bindgen(getter = "addresses")]
-    pub fn addresses(&self) -> Vec<PlatformAddressWasm> {
-        self.addresses
-            .iter()
-            .copied()
-            .map(PlatformAddressWasm::from)
-            .collect()
-    }
-
-    /// A signer holding the addresses' private keys, for the transitions that spend from them.
-    /// Add the keys of `P2PKH` inputs to it with `addKey` for a transition that spends from
-    /// both kinds.
-    #[wasm_bindgen(getter = "signer")]
-    pub fn signer(&self) -> PlatformAddressSignerWasm {
-        self.signer.clone()
-    }
-}
-
 #[wasm_bindgen]
 impl WasmSdk {
     /// Derives from a wallet's BIP39 seed (or mnemonic) the key of the post-quantum `P2PQKH`
     /// platform address at an index of a platform payment account, as every Dash wallet derives
-    /// it: the address, its private key, its public key and its path. The key type defaults to
-    /// `ML_DSA_65`; one an address may not use is refused.
+    /// it: the address, its private key, its public key and its path. The account and the key
+    /// type default to the SDK's (0, `ML_DSA_65`); a key type an address may not use is
+    /// refused.
     #[wasm_bindgen(js_name = "deriveP2pqkhAddressKey")]
     pub fn derive_p2pqkh_address_key(
         options: DeriveP2pqkhAddressKeyOptionsJs,
@@ -174,46 +152,61 @@ impl WasmSdk {
         })
     }
 
-    /// Derives `count` post-quantum `P2PQKH` platform addresses of a wallet, from `startIndex`
-    /// on, and a signer holding their private keys, which never leave it. The signer spends
-    /// with a witness that carries the public key and does not ask to store it.
-    #[wasm_bindgen(js_name = "p2pqkhAddressKeys")]
-    pub fn p2pqkh_address_keys(
-        options: P2pqkhAddressKeysOptionsJs,
-    ) -> Result<P2pqkhAddressKeysWasm, WasmSdkError> {
+    /// Derives `count` post-quantum `P2PQKH` platform addresses of a wallet (at most 100 per
+    /// call), from `startIndex` on, and resolves to them in index order. With a `signer`, the
+    /// addresses' private keys are added to that signer, the caller's own object, which then
+    /// spends from them with a witness that carries the public key and does not ask to store
+    /// it; no private key leaves wasm memory.
+    #[wasm_bindgen(
+        js_name = "p2pqkhAddresses",
+        unchecked_return_type = "Array<PlatformAddress>"
+    )]
+    pub fn p2pqkh_addresses(options: P2pqkhAddressesOptionsJs) -> Result<Array, WasmSdkError> {
         let options: JsValue = options.into();
         let seed = seed_from_options(&options)?;
-        let key_type = key_type_from_options(&options)?;
-        let start_index = try_from_options_optional_with(&options, "startIndex", |v| {
-            try_to_u32(v, "startIndex")
-        })?
-        .unwrap_or(0);
+        let start_index = try_from_options_optional_with(&options, "startIndex", |value| {
+            try_to_u32(value, "startIndex")
+        })?;
         let keys = derive_p2pqkh_address_keys(
             &seed,
             network_from_options(&options)?,
             account_from_options(&options)?,
-            key_type,
+            key_type_from_options(&options)?,
             start_index,
             u32_from_options(&options, "count")?,
         )?;
-        let mut signer = PlatformAddressSignerWasm::default();
-        let mut addresses = Vec::with_capacity(keys.len());
-        for key in keys {
-            addresses.push(key.address());
-            signer.add_p2pqkh_key_with_private_key(key_type, key.private_key)?;
+        let signer_given = Reflect::get(&options, &JsValue::from_str("signer"))
+            .map(|signer| !signer.is_undefined() && !signer.is_null())
+            .unwrap_or(false);
+        let addresses = Array::new();
+        if signer_given {
+            // A change through this borrow lands on the caller's own signer.
+            let mut signer = try_from_options_mut::<PlatformAddressSignerWasm>(
+                &options,
+                "signer",
+                "PlatformAddressSigner",
+            )?;
+            for key in keys {
+                let address = signer.add_p2pqkh_key_pair(key.public_key, key.private_key);
+                addresses.push(&JsValue::from(address));
+            }
+        } else {
+            for key in keys {
+                addresses.push(&JsValue::from(PlatformAddressWasm::from(key.address())));
+            }
         }
-        Ok(P2pqkhAddressKeysWasm { addresses, signer })
+        Ok(addresses)
     }
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]
 mod binding_tests {
     use super::*;
-    use bip39::Mnemonic;
     use dash_sdk::dpp::address_funds::{AddressPublicKey, AddressWitness, P2pqkhWitnessForm};
     use dash_sdk::dpp::dashcore::Network;
     use dash_sdk::dpp::identity::signer::Signer;
-    use js_sys::{Object, Reflect, Uint8Array};
+    use dash_sdk::dpp::key_wallet::Mnemonic;
+    use js_sys::Object;
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     use wasm_bindgen::JsCast;
@@ -232,7 +225,7 @@ mod binding_tests {
     }
 
     fn seed() -> JsValue {
-        let seed = Mnemonic::parse_normalized(MNEMONIC)
+        let seed = Mnemonic::from_phrase(MNEMONIC)
             .expect("valid mnemonic")
             .to_seed("");
         Uint8Array::from(seed.as_slice()).into()
@@ -248,6 +241,17 @@ mod binding_tests {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("the signer does not wait"),
         }
+    }
+
+    fn addresses_of(array: &Array) -> Vec<PlatformAddress> {
+        array
+            .iter()
+            .map(|value| {
+                PlatformAddressWasm::try_from(&value)
+                    .expect("a PlatformAddress")
+                    .into()
+            })
+            .collect()
     }
 
     /// The first ML-DSA-65 address of account 0 of the test mnemonic, as dpp and the Rust
@@ -266,7 +270,7 @@ mod binding_tests {
                 "tdash1qrv4hh670q82jcra9j5nhh4hfv6gctws9ygh73dwj8jygakmg3k52zpkezw"
             );
             assert_eq!(key.path(), "m/9'/1'/17'/0'/0'/5'/0'");
-            assert_eq!(key.private_key().len(), 32);
+            assert_eq!(key.private_key().length(), 32);
         }
     }
 
@@ -284,14 +288,30 @@ mod binding_tests {
         .is_err());
     }
 
-    /// A run of addresses and a signer that spends from each with a witness carrying the
-    /// public key, verified under the address's key: derivation and signing run on wasm32, as
-    /// an app runs them.
+    /// A run of addresses whose keys go to the caller's own signer, which spends from each
+    /// with a witness carrying the public key, verified under the address's key: derivation
+    /// and signing run on wasm32, as an app runs them. Without a signer, the same addresses.
     #[wasm_bindgen_test]
-    fn should_derive_a_run_of_addresses_and_sign_a_witness_for_each() {
-        let keys = WasmSdk::p2pqkh_address_keys(
+    fn should_add_a_run_of_address_keys_to_the_callers_signer() {
+        let signer = PlatformAddressSignerWasm::default();
+        let signer_js = JsValue::from(signer);
+        let addresses = WasmSdk::p2pqkh_addresses(
             object(&[
                 ("mnemonic", MNEMONIC.into()),
+                ("network", "testnet".into()),
+                ("startIndex", 1.into()),
+                ("count", 3.into()),
+                ("signer", signer_js.clone()),
+            ])
+            .unchecked_into(),
+        )
+        .expect("derives");
+        let addresses = addresses_of(&addresses);
+        assert_eq!(addresses.len(), 3);
+
+        let without_signer = WasmSdk::p2pqkh_addresses(
+            object(&[
+                ("seed", seed()),
                 ("network", "testnet".into()),
                 ("startIndex", 1.into()),
                 ("count", 3.into()),
@@ -299,23 +319,11 @@ mod binding_tests {
             .unchecked_into(),
         )
         .expect("derives");
-        let signer = keys.signer();
-        let addresses: Vec<PlatformAddress> =
-            keys.addresses().into_iter().map(Into::into).collect();
-        assert_eq!(addresses.len(), 3);
-        assert_eq!(signer.key_count(), 3);
-        for (address, index) in addresses.iter().zip(1..) {
-            let alone = WasmSdk::derive_p2pqkh_address_key(
-                object(&[
-                    ("seed", seed()),
-                    ("network", "testnet".into()),
-                    ("index", index.into()),
-                ])
-                .unchecked_into(),
-            )
-            .expect("derives");
-            assert_eq!(*address, PlatformAddress::from(alone.address()));
+        assert_eq!(addresses_of(&without_signer), addresses);
 
+        let signer = PlatformAddressSignerWasm::try_from(&signer_js).expect("the signer");
+        assert_eq!(signer.key_count(), 3);
+        for address in &addresses {
             let witness =
                 ready(signer.sign_create_witness(address, b"signable")).expect("a witness");
             let AddressWitness::P2pqkh {
@@ -339,5 +347,18 @@ mod binding_tests {
                 )
                 .expect("the signature verifies");
         }
+    }
+
+    #[wasm_bindgen_test]
+    fn should_refuse_more_addresses_than_one_call_derives() {
+        assert!(WasmSdk::p2pqkh_addresses(
+            object(&[
+                ("seed", seed()),
+                ("network", "testnet".into()),
+                ("count", 101.into()),
+            ])
+            .unchecked_into(),
+        )
+        .is_err());
     }
 }

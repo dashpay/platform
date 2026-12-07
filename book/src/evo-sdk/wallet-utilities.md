@@ -104,18 +104,27 @@ The secret is given as `seed` (the 64 byte BIP39 seed) or `mnemonic` (with an op
 seed where the app holds it.
 
 ```typescript
-// The addresses to show, and a signer that spends from them
-const { addresses, signer } = await wallet.p2pqkhAddressKeys({
+// The addresses to show, with their keys added to the app's signer
+const signer = new PlatformAddressSigner();
+const addresses = await wallet.p2pqkhAddresses({
   seed,
   network: 'testnet',
-  count: 5,            // from startIndex (default 0); account defaults to 0, keyType to ML_DSA_65
+  count: 5,            // at most 100 per call, from startIndex (default 0);
+  signer,              // account defaults to 0, keyType to ML_DSA_65
 });
 addresses.map((address) => address.toBech32m('testnet'));
 // ["tdash1qr...", ...]
 
-// One address key, for an app that keeps its own signer
+// Spend: inputs and outputs as plain objects with bech32m (or byte) addresses
+await sdk.addresses.transfer({
+  inputs: [{ address: addresses[0].toBech32m('testnet'), amount: 1_000_000n }],
+  outputs: [{ address: 'tdash1qr...', amount: 900_000n }],
+  signer,
+});
+
+// One address key, for an app that imports keys itself
 const key = await wallet.deriveP2pqkhAddressKey({ seed, network: 'testnet', index: 0 });
-const address = existingSigner.addP2pqkhKey('ml_dsa_65', key.privateKey);
+signer.addP2pqkhKey('ml_dsa_65', key.privateKey);
 ```
 
 The signer spends with a witness that carries the public key (about 5.3 KB for `ML_DSA_65`) and
