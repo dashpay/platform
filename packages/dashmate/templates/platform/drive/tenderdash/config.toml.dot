@@ -349,11 +349,11 @@ size = {{= it.platform.drive.tenderdash.mempool.size }}
 # memory they take, the work of checking each of them again after every block,
 # and the bytes relayed to peers. Dashmate's default is 100 MiB, the bytes of 50
 # full blocks: `size` transactions of up to about 21 KB each fit, and 1600 of the
-# largest (see `max-tx-bytes`). A transaction that does not fit is not kept,
-# unless it pays a higher fee increase than pending ones that take at least as
-# many bytes as it does, which it then replaces. Both limits are applied when a
-# transaction is admitted: ones checked at the same moment can together go
-# slightly past them.
+# largest (see `max-tx-bytes`). A transaction that does not fit can replace
+# pending transactions that pay a lower fee increase only if they cover its full
+# size; unused room does not count. Replacement is not guaranteed. Both limits
+# are checked at admission, so concurrent admissions can put the mempool slightly
+# past them.
 # Not consensus: nodes with different limits agree on every block.
 max-txs-bytes = {{= it.platform.drive.tenderdash.mempool.maxTxsBytes }}
 
