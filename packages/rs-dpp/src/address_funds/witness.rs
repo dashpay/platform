@@ -559,7 +559,8 @@ impl AddressWitness {
     ///
     /// Also `None` for such a witness whose key type is not one an address may use, or whose
     /// key does not have the size of one: that witness does not verify, so the transition
-    /// carrying it is never applied and has nothing stored.
+    /// carrying it is never applied and has nothing stored. A key of the right size that is
+    /// malformed is given, and is not stored either: its witness does not verify.
     pub fn public_key_to_store(&self) -> Option<AddressPublicKey> {
         match self {
             AddressWitness::P2pqkh {
@@ -567,7 +568,7 @@ impl AddressWitness {
                 public_key,
                 store_public_key: true,
                 ..
-            } => AddressPublicKey::new(*key_type, public_key.clone()).ok(),
+            } => AddressPublicKey::of_size(*key_type, public_key.clone()).ok(),
             AddressWitness::P2pqkh {
                 store_public_key: false,
                 ..
@@ -1319,7 +1320,10 @@ mod tests {
         // A private key of the size of the other key types is refused.
         assert!(matches!(
             AddressWitness::p2pqkh_from_private_key(key_type, &[7; 32], b"signable", false),
-            Err(ProtocolError::PrivateKeySizeError { got: 32 })
+            Err(ProtocolError::PrivateKeyWrongSizeError {
+                expected: 80,
+                got: 32
+            })
         ));
     }
 

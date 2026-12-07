@@ -853,7 +853,7 @@ impl PlatformAddress {
             ) => {
                 // The key type is one an address may use and the key has its size, or there
                 // is nothing to hash.
-                let public_key = AddressPublicKey::new(*key_type, public_key.clone())?;
+                let public_key = AddressPublicKey::of_size(*key_type, public_key.clone())?;
                 // The hash before the signature: a key that is not this address's costs one
                 // SHA-256 and no signature verification.
                 if &public_key.hash() != address_hash {
@@ -940,7 +940,7 @@ impl PlatformAddress {
                             public_key_hash_blocks = public_key_hash_blocks.saturating_add(
                                 sha256_blocks(AddressKeySet::key_hashed_size(public_key.len())),
                             );
-                            AddressKeySet::key_hash(*key_type, public_key.as_slice())?
+                            AddressKeySet::key_hash_of_size(*key_type, public_key.as_slice())?
                         }
                     };
                     set_keys.push(AddressKeySetKey {

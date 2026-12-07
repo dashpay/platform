@@ -394,6 +394,9 @@ impl PlatformAddressWasm {
     /// Creates a P2PQKH address (protocol version 16) from a post-quantum public key: the
     /// address is the hash of the key type and the key.
     ///
+    /// A key that is not well formed is refused, as nothing could be spent from its address:
+    /// the last 49 bytes of an ML_DSA_65_ECDSA_P384 key must be a compressed P-384 point.
+    ///
     /// @param keyType - The type of the key: ML_DSA_65, SLH_DSA_SHA2_128S or
     /// ML_DSA_65_ECDSA_P384
     /// @param publicKey - The encoded public key

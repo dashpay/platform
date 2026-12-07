@@ -44,7 +44,9 @@
 //! handed for the set to spend from that address too. Without the second, a key held by two
 //! sets that are both inputs of one transition would sign for both with one signature.
 
-use crate::address_funds::address_public_key::ml_dsa_65_ecdsa_p384_key_pair;
+use crate::address_funds::address_public_key::{
+    ml_dsa_65_ecdsa_p384_key_pair, scheme_sizes, validate_public_key_encoding,
+};
 use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
 use crate::util::{ml_dsa_65, ml_dsa_65_ecdsa_p384, slh_dsa_sha2_128s};
@@ -88,36 +90,19 @@ struct KeySizes {
 }
 
 /// The sizes of an encoded public key and of a signature of `key_type`, or `None` when a
-/// `P2pqsh` set may not hold a key of the type. A set holds post-quantum signature keys only,
-/// the composite of ML-DSA-65 with ECDSA P-384 among them, which holds while either half
-/// holds: an ECDSA or a BLS key by itself does not stay secure against a quantum computer, a
-/// key encapsulation key signs nothing, and a hash of a key is not a key.
-///
-/// The one place that says which key types a set may hold. The match is exhaustive on
-/// purpose: a key type added later does not compile until it says whether a set may hold it.
+/// `P2pqsh` set may not hold a key of the type. A set holds the key types a `P2pqkh` address
+/// may use, with the sizes they have there: the one table of them is the address's
+/// (`scheme_sizes`), so the two address types cannot come to disagree. They are the
+/// post-quantum signature keys, the composite of ML-DSA-65 with ECDSA P-384 among them, which
+/// holds while either half holds: an ECDSA or a BLS key by itself does not stay secure against
+/// a quantum computer, a key encapsulation key signs nothing, and a hash of a key is not a key.
 const fn key_sizes(key_type: KeyType) -> Option<KeySizes> {
-    match key_type {
-        KeyType::ML_DSA_65 => Some(KeySizes {
-            public_key: ml_dsa_65::PUBLIC_KEY_SIZE,
-            signature: ml_dsa_65::SIGNATURE_SIZE,
+    match scheme_sizes(key_type) {
+        Some((public_key, signature)) => Some(KeySizes {
+            public_key,
+            signature,
         }),
-        KeyType::SLH_DSA_SHA2_128S => Some(KeySizes {
-            public_key: slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
-            signature: slh_dsa_sha2_128s::SIGNATURE_SIZE,
-        }),
-        KeyType::ML_DSA_65_ECDSA_P384 => Some(KeySizes {
-            public_key: ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE,
-            signature: ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE,
-        }),
-        KeyType::ECDSA_SECP256K1
-        | KeyType::BLS12_381
-        | KeyType::ECDSA_HASH160
-        | KeyType::BIP13_SCRIPT_HASH
-        | KeyType::EDDSA_25519_HASH160
-        | KeyType::ML_KEM_768
-        | KeyType::ML_KEM_1024
-        | KeyType::ML_DSA_65_HASH256
-        | KeyType::ECDSA_P384 => None,
+        None => None,
     }
 }
 
@@ -335,12 +320,32 @@ impl AddressKeySet {
 
     /// The hash a set commits to for `public_key` of `key_type`: the tagged hash, under
     /// `DASH_PLATFORM_P2PQSH_KEY`, of the number of the key type as one byte followed by the
-    /// encoded public key.
+    /// encoded public key. For a key handed in from outside, as when a client builds a set
+    /// from the public keys of its members.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when a set may not hold the key type, when `public_key` does not
+    /// have the size of an encoded public key of the type, or when it is not one: the last 49
+    /// bytes of an `ML_DSA_65_ECDSA_P384` key must be a compressed point of the P-384 curve. A
+    /// malformed key never signs, so a set holding one could be left unable to meet its
+    /// threshold.
+    pub fn key_hash(
+        key_type: KeyType,
+        public_key: &[u8],
+    ) -> Result<[u8; P2PQSH_HASH_SIZE], ProtocolError> {
+        let key_hash = Self::key_hash_of_size(key_type, public_key)?;
+        validate_public_key_encoding(key_type, public_key)?;
+        Ok(key_hash)
+    }
+
+    /// [`Self::key_hash`] with `public_key` held to its size alone: for the key a witness
+    /// reveals, on a node, which is read, and refused when it is malformed, where its
+    /// signature is verified.
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type, or when `public_key` does
     /// not have the size of an encoded public key of the type.
-    pub fn key_hash(
+    pub(crate) fn key_hash_of_size(
         key_type: KeyType,
         public_key: &[u8],
     ) -> Result<[u8; P2PQSH_HASH_SIZE], ProtocolError> {
@@ -418,8 +423,9 @@ impl AddressKeySet {
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type or the P-384 scalar of an
-    /// `ML_DSA_65_ECDSA_P384` private key is not one of the curve, and `PrivateKeySizeError`
-    /// when the private key does not have the size of one of the key type.
+    /// `ML_DSA_65_ECDSA_P384` private key is not one of the curve. A private key of the wrong
+    /// size is `PrivateKeySizeError` for the 32 byte key types and `PrivateKeyWrongSizeError`,
+    /// which names the 80 bytes expected, for `ML_DSA_65_ECDSA_P384`.
     pub fn public_key_from_private_key(
         key_type: KeyType,
         private_key: &[u8],
@@ -453,9 +459,8 @@ impl AddressKeySet {
     /// alone.
     ///
     /// # Errors
-    /// `AddressWitnessError` when a set may not hold the key type or signing fails, and
-    /// `PrivateKeySizeError` when the private key does not have the size of one of the key
-    /// type.
+    /// `AddressWitnessError` when a set may not hold the key type or signing fails, and the
+    /// error [`Self::public_key_from_private_key`] gives for a private key of the wrong size.
     pub fn sign(
         key_type: KeyType,
         private_key: &[u8],
@@ -598,7 +603,7 @@ mod tests {
                 KeyType::ML_DSA_65_ECDSA_P384
             ]
         );
-        // The key types an address may use by itself and those a set may hold are the same.
+        // The key types an address may use by itself and those a set may hold are one table.
         for key_type in KeyType::iter() {
             assert_eq!(
                 AddressKeySet::is_allowed_key_type(key_type),
@@ -658,15 +663,72 @@ mod tests {
             ml_dsa_65::public_key_hash_from_seed(&SEED)
         );
         // A key of the wrong size has no hash.
-        for (key_type, size) in [
-            (KeyType::ML_DSA_65, 1952),
-            (KeyType::SLH_DSA_SHA2_128S, 32),
-            (KeyType::ML_DSA_65_ECDSA_P384, 2001),
+        let composite = AddressKeySet::public_key_from_private_key(
+            KeyType::ML_DSA_65_ECDSA_P384,
+            &private_key(KeyType::ML_DSA_65_ECDSA_P384, 7),
+        )
+        .expect("expected a public key");
+        for (key_type, key) in [
+            (KeyType::ML_DSA_65, vec![2; 1952]),
+            (KeyType::SLH_DSA_SHA2_128S, vec![2; 32]),
+            (KeyType::ML_DSA_65_ECDSA_P384, composite),
         ] {
-            assert!(AddressKeySet::key_hash(key_type, &vec![2; size]).is_ok());
-            assert!(AddressKeySet::key_hash(key_type, &vec![2; size - 1]).is_err());
-            assert!(AddressKeySet::key_hash(key_type, &vec![2; size + 1]).is_err());
+            let size = key.len();
+            assert!(AddressKeySet::key_hash(key_type, &key).is_ok());
+            assert!(AddressKeySet::key_hash(key_type, &key[..size - 1]).is_err());
+            assert!(AddressKeySet::key_hash(key_type, &[key.as_slice(), &[2]].concat()).is_err());
         }
+    }
+
+    /// A composite key whose last 49 bytes are no compressed point of the P-384 curve never
+    /// signs, so a set holding it could be left unable to meet its threshold. A client that
+    /// builds a set from the public keys of its members is refused the hash of such a key, and
+    /// so is the builder of a witness; a node, which hashes the key a witness reveals and then
+    /// verifies its signature, holds it to its size alone.
+    #[test]
+    fn should_refuse_the_hash_of_a_composite_key_whose_p384_half_is_no_point() {
+        const COMPOSITE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
+        let well_formed =
+            AddressKeySet::public_key_from_private_key(COMPOSITE, &private_key(COMPOSITE, 7))
+                .expect("expected a public key");
+        let mut malformed = well_formed.clone();
+        malformed[1952] = 0x04;
+
+        let key_hash = AddressKeySet::key_hash(COMPOSITE, &well_formed).expect("expected a hash");
+        let error = AddressKeySet::key_hash(COMPOSITE, &malformed)
+            .expect_err("expected the malformed key to be refused");
+        assert!(
+            matches!(
+                &error,
+                ProtocolError::AddressWitnessError(message)
+                    if message.contains("is not an ML_DSA_65_ECDSA_P384 public key")
+            ),
+            "{error}"
+        );
+        // Two of two, an ML-DSA-65 key that signs and the malformed key as the other member:
+        // the set could never meet its threshold, and has no witness.
+        let ml_dsa_private_key = private_key(KeyType::ML_DSA_65, 1);
+        for (member, built) in [(&well_formed, true), (&malformed, false)] {
+            let witness = AddressWitness::p2pqsh_from_keys(
+                1,
+                &[
+                    (
+                        KeyType::ML_DSA_65,
+                        P2pqshSigningKey::PrivateKey(&ml_dsa_private_key),
+                    ),
+                    (COMPOSITE, P2pqshSigningKey::PublicKey(member)),
+                ],
+                b"signable",
+            );
+            assert_eq!(witness.is_ok(), built);
+        }
+
+        assert_eq!(
+            AddressKeySet::key_hash_of_size(COMPOSITE, &well_formed).expect("expected a hash"),
+            key_hash
+        );
+        assert!(AddressKeySet::key_hash_of_size(COMPOSITE, &malformed).is_ok());
+        assert!(AddressKeySet::key_hash_of_size(COMPOSITE, &malformed[..2000]).is_err());
     }
 
     #[test]
@@ -1437,11 +1499,17 @@ mod tests {
         // A private key of the size of the other key types is refused for it.
         assert!(matches!(
             AddressKeySet::sign(COMPOSITE, &SEED, &ADDRESS_HASH, b"message"),
-            Err(ProtocolError::PrivateKeySizeError { got: 32 })
+            Err(ProtocolError::PrivateKeyWrongSizeError {
+                expected: 80,
+                got: 32
+            })
         ));
         assert!(matches!(
             AddressKeySet::public_key_from_private_key(COMPOSITE, &SEED),
-            Err(ProtocolError::PrivateKeySizeError { got: 32 })
+            Err(ProtocolError::PrivateKeyWrongSizeError {
+                expected: 80,
+                got: 32
+            })
         ));
     }
 }

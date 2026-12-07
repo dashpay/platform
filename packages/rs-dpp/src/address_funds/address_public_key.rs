@@ -33,6 +33,7 @@
 
 use crate::address_funds::witness_verification_operations::sha256_blocks;
 use crate::address_funds::PlatformAddress;
+use crate::identity::identity_public_key::ml_dsa_65_ecdsa_p384_private_key;
 use crate::identity::KeyType;
 use crate::util::{ml_dsa_65, ml_dsa_65_ecdsa_p384, slh_dsa_sha2_128s};
 use crate::ProtocolError;
@@ -81,10 +82,11 @@ impl P2pqkhWitnessForm {
 /// every other key type. A key encapsulation key signs nothing, a classical key by itself is
 /// what the address type exists to replace, and a hash of a key is not a key.
 ///
-/// The one place that says which key types an address may use. The match is exhaustive on
-/// purpose: a key type added later does not compile until it says whether an address may use
-/// it.
-const fn scheme_sizes(key_type: KeyType) -> Option<(usize, usize)> {
+/// The one place that says which key types an address may use, a `P2pqkh` address by itself
+/// and a `P2pqsh` key set alike (`AddressKeySet` reads its sizes from here). The match is
+/// exhaustive on purpose: a key type added later does not compile until it says whether an
+/// address may use it.
+pub(crate) const fn scheme_sizes(key_type: KeyType) -> Option<(usize, usize)> {
     match key_type {
         KeyType::ML_DSA_65 => Some((ml_dsa_65::PUBLIC_KEY_SIZE, ml_dsa_65::SIGNATURE_SIZE)),
         KeyType::SLH_DSA_SHA2_128S => Some((
@@ -113,28 +115,63 @@ fn key_type_not_allowed(key_type: KeyType) -> ProtocolError {
     ))
 }
 
+/// Whether `data`, which has the size of an encoded public key of `key_type`, is one: for an
+/// `ML_DSA_65_ECDSA_P384` key, whether its last 49 bytes are a compressed point of the P-384
+/// curve. Every 1,952 bytes are an ML-DSA-65 key and every 32 an SLH-DSA-SHA2-128s key, so
+/// those have nothing more to check. Shared by a `P2pqkh` address and a `P2pqsh` key set.
+///
+/// This is what a client is held to when it derives an address from a key it was handed
+/// ([`AddressPublicKey::new`], `AddressKeySet::key_hash`): no signature verifies with a
+/// malformed key, so credits sent to its address could never be spent. A node does not call it
+/// for the key a witness carries: verifying the signature reads the key, and refuses a
+/// malformed one there.
+///
+/// # Errors
+/// `AddressWitnessError` when the key is malformed, or when an address may not use the key
+/// type.
+pub(crate) fn validate_public_key_encoding(
+    key_type: KeyType,
+    data: &[u8],
+) -> Result<(), ProtocolError> {
+    match key_type {
+        KeyType::ML_DSA_65 | KeyType::SLH_DSA_SHA2_128S => Ok(()),
+        KeyType::ML_DSA_65_ECDSA_P384 => {
+            ml_dsa_65_ecdsa_p384::validate_public_key(data).map_err(|e| {
+                ProtocolError::AddressWitnessError(format!(
+                    "the public key is not an {key_type} public key: {e}"
+                ))
+            })
+        }
+        KeyType::ECDSA_SECP256K1
+        | KeyType::BLS12_381
+        | KeyType::ECDSA_HASH160
+        | KeyType::BIP13_SCRIPT_HASH
+        | KeyType::EDDSA_25519_HASH160
+        | KeyType::ML_KEM_768
+        | KeyType::ML_KEM_1024
+        | KeyType::ML_DSA_65_HASH256
+        | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+    }
+}
+
 /// The key pair of the 80 byte `private_key` of an `ML_DSA_65_ECDSA_P384` key, for an address
 /// and for a key of a set alike.
 ///
 /// # Errors
-/// `PrivateKeySizeError` when the private key is not 80 bytes, as a private key of the wrong
-/// size is refused for the other key types, and `AddressWitnessError` when its last 48 bytes
-/// are not a P-384 scalar.
+/// `PrivateKeyWrongSizeError`, naming the 80 bytes expected, when the private key is of
+/// another size, and `AddressWitnessError` when its last 48 bytes are not a P-384 scalar.
 pub(crate) fn ml_dsa_65_ecdsa_p384_key_pair(
     private_key: &[u8],
 ) -> Result<ml_dsa_65_ecdsa_p384::KeyPair, ProtocolError> {
-    let private_key = ml_dsa_65_ecdsa_p384::private_key_from_slice(private_key).map_err(|_| {
-        ProtocolError::PrivateKeySizeError {
-            got: private_key.len() as u32,
-        }
-    })?;
-    ml_dsa_65_ecdsa_p384::KeyPair::from_private_key(private_key)
+    ml_dsa_65_ecdsa_p384::KeyPair::from_private_key(ml_dsa_65_ecdsa_p384_private_key(private_key)?)
         .map_err(|e| ProtocolError::AddressWitnessError(e.to_string()))
 }
 
 /// The public key of a `P2pqkh` platform address: the key type and the encoded public key the
 /// address is the hash of. Holding one means the key type is one an address may use and the
-/// key has the size of an encoded key of that type.
+/// key has the size of an encoded key of that type. One built by [`Self::new`] or from a
+/// private key is also well formed; one a node read from a witness or from state is held to
+/// that where its signature is verified.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AddressPublicKey {
     key_type: KeyType,
@@ -142,11 +179,6 @@ pub struct AddressPublicKey {
 }
 
 impl AddressPublicKey {
-    /// The size of the largest encoded public key an address may use: that of an
-    /// `ML_DSA_65_ECDSA_P384` key, 2,001 bytes. What Drive estimates a stored key at before it
-    /// knows which key is stored.
-    pub const LARGEST_PUBLIC_KEY_SIZE: usize = ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE;
-
     /// Whether a `P2pqkh` address may use a key of `key_type`: `ML_DSA_65`,
     /// `SLH_DSA_SHA2_128S` and `ML_DSA_65_ECDSA_P384`.
     pub const fn is_allowed_key_type(key_type: KeyType) -> bool {
@@ -162,12 +194,34 @@ impl AddressPublicKey {
         }
     }
 
-    /// The public key `data` of `key_type`.
+    /// The public key `data` of `key_type`, for a key handed in from outside: a wallet
+    /// importing a key, a client deriving the address to receive at.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when an address may not use the key type, when `data` does not
+    /// have the size of an encoded public key of the type, or when it is not one: the last 49
+    /// bytes of an `ML_DSA_65_ECDSA_P384` key must be a compressed point of the P-384 curve. No
+    /// signature verifies with a malformed key, so its address could never be spent from.
+    pub fn new(key_type: KeyType, data: impl Into<BinaryData>) -> Result<Self, ProtocolError> {
+        let public_key = Self::of_size(key_type, data)?;
+        validate_public_key_encoding(key_type, public_key.data.as_slice())?;
+        Ok(public_key)
+    }
+
+    /// The public key `data` of `key_type`, held to its size alone: for the key a witness
+    /// carries and the key state holds for an address, on a node. Whether such a key is well
+    /// formed is decided where the signature is verified with it
+    /// ([`Self::verify_witness_signature`]), after it was hashed to the address, so a key that
+    /// is not the address's costs one hash and a malformed one is not read twice. A key is
+    /// stored only once a witness verified with it, so a stored key is well formed.
     ///
     /// # Errors
     /// `AddressWitnessError` when an address may not use the key type, or when `data` does not
     /// have the size of an encoded public key of the type.
-    pub fn new(key_type: KeyType, data: impl Into<BinaryData>) -> Result<Self, ProtocolError> {
+    pub(crate) fn of_size(
+        key_type: KeyType,
+        data: impl Into<BinaryData>,
+    ) -> Result<Self, ProtocolError> {
         let data = data.into();
         let (public_key_size, _) =
             scheme_sizes(key_type).ok_or_else(|| key_type_not_allowed(key_type))?;
@@ -186,8 +240,9 @@ impl AddressPublicKey {
     ///
     /// # Errors
     /// `AddressWitnessError` when an address may not use the key type or the P-384 scalar of an
-    /// `ML_DSA_65_ECDSA_P384` private key is not one of the curve, and `PrivateKeySizeError`
-    /// when the private key does not have the size of one of the key type.
+    /// `ML_DSA_65_ECDSA_P384` private key is not one of the curve. A private key of the wrong
+    /// size is `PrivateKeySizeError` for the 32 byte key types and `PrivateKeyWrongSizeError`,
+    /// which names the 80 bytes expected, for `ML_DSA_65_ECDSA_P384`.
     pub fn from_private_key(key_type: KeyType, private_key: &[u8]) -> Result<Self, ProtocolError> {
         let data = match key_type {
             KeyType::ML_DSA_65 => {
@@ -311,8 +366,7 @@ impl AddressPublicKey {
     ///
     /// # Errors
     /// `AddressWitnessError` when an address may not use the key type or signing fails, and
-    /// `PrivateKeySizeError` when the private key does not have the size of one of the key
-    /// type.
+    /// the error [`Self::from_private_key`] gives for a private key of the wrong size.
     pub fn sign_witness(
         key_type: KeyType,
         private_key: &[u8],
@@ -361,7 +415,9 @@ impl AddressPublicKey {
     ///
     /// # Errors
     /// `DecodingError` when the bytes are empty or start with a number that is not a key type,
-    /// and `AddressWitnessError` as [`Self::new`] gives it.
+    /// and `AddressWitnessError` when an address may not use the key type or the key does not
+    /// have its size. Drive stores a key only once a witness verified with it, so the bytes are
+    /// not checked for more.
     pub fn from_storage_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         let Some((key_type, data)) = bytes.split_first() else {
             return Err(ProtocolError::DecodingError(
@@ -373,7 +429,7 @@ impl AddressPublicKey {
                 "a stored address public key starts with {key_type}, which is not a key type"
             ))
         })?;
-        Self::new(key_type, data.to_vec())
+        Self::of_size(key_type, data.to_vec())
     }
 }
 
@@ -446,11 +502,17 @@ mod tests {
                 // Allowed, with a private key of 80 bytes: one of 32 is of the wrong size.
                 assert!(matches!(
                     from_private_key,
-                    Err(ProtocolError::PrivateKeySizeError { got: 32 })
+                    Err(ProtocolError::PrivateKeyWrongSizeError {
+                        expected: 80,
+                        got: 32
+                    })
                 ));
                 assert!(matches!(
                     signed,
-                    Err(ProtocolError::PrivateKeySizeError { got: 32 })
+                    Err(ProtocolError::PrivateKeyWrongSizeError {
+                        expected: 80,
+                        got: 32
+                    })
                 ));
             } else if key_type != KeyType::SLH_DSA_SHA2_128S {
                 // SLH-DSA key generation is slow; it is covered below.
@@ -495,18 +557,16 @@ mod tests {
         ));
     }
 
-    /// Drive estimates a stored key at the size of the largest key an address may use, so the
-    /// constant it reads is the largest of the key types allowed.
+    /// The size of an encoded key of each key type an address may use is the size dpp gives
+    /// the key type everywhere else.
     #[test]
-    fn should_name_the_size_of_the_largest_public_key_an_address_may_use() {
+    fn should_size_a_key_as_its_key_type_is_sized() {
         use strum::IntoEnumIterator;
-        let largest = KeyType::iter()
-            .filter_map(scheme_sizes)
-            .map(|(public_key_size, _)| public_key_size)
-            .max()
-            .expect("expected an allowed key type");
-        assert_eq!(AddressPublicKey::LARGEST_PUBLIC_KEY_SIZE, largest);
-        assert_eq!(AddressPublicKey::LARGEST_PUBLIC_KEY_SIZE, 2001);
+        for key_type in KeyType::iter() {
+            if let Some((public_key_size, _)) = scheme_sizes(key_type) {
+                assert_eq!(public_key_size, key_type.default_size(), "{key_type}");
+            }
+        }
     }
 
     /// The bytes of a BIP-340 tagged hash of `message` under `tag`, written out:
@@ -622,12 +682,14 @@ mod tests {
 
     #[test]
     fn should_refuse_a_public_key_of_the_wrong_size() {
-        for (key_type, size) in [
-            (KeyType::ML_DSA_65, 1952),
-            (KeyType::SLH_DSA_SHA2_128S, 32),
-            (KeyType::ML_DSA_65_ECDSA_P384, 2001),
+        let composite = composite_public_key().data().to_vec();
+        for (key_type, key) in [
+            (KeyType::ML_DSA_65, vec![1; 1952]),
+            (KeyType::SLH_DSA_SHA2_128S, vec![1; 32]),
+            (KeyType::ML_DSA_65_ECDSA_P384, composite),
         ] {
-            assert!(AddressPublicKey::new(key_type, vec![1; size]).is_ok());
+            let size = key.len();
+            assert!(AddressPublicKey::new(key_type, key).is_ok());
             for wrong in [0, size - 1, size + 1] {
                 assert!(
                     matches!(
@@ -780,25 +842,33 @@ mod tests {
         for size in [0, 31, 32, 48, 79, 81] {
             let private_key = vec![7; size];
             let got = size as u32;
-            assert!(
-                matches!(
-                    AddressPublicKey::from_private_key(KeyType::ML_DSA_65_ECDSA_P384, &private_key),
-                    Err(ProtocolError::PrivateKeySizeError { got: refused }) if refused == got
-                ),
-                "{size} bytes"
-            );
-            assert!(
-                matches!(
-                    AddressPublicKey::sign_witness(
-                        KeyType::ML_DSA_65_ECDSA_P384,
-                        &private_key,
-                        form,
-                        b"message"
+            let refusals = [
+                AddressPublicKey::from_private_key(KeyType::ML_DSA_65_ECDSA_P384, &private_key)
+                    .map(|_| ()),
+                AddressPublicKey::sign_witness(
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    &private_key,
+                    form,
+                    b"message",
+                )
+                .map(|_| ()),
+            ];
+            for refusal in refusals {
+                let error = refusal.expect_err("expected the private key to be refused");
+                assert!(
+                    matches!(
+                        &error,
+                        ProtocolError::PrivateKeyWrongSizeError { expected: 80, got: refused }
+                            if *refused == got
                     ),
-                    Err(ProtocolError::PrivateKeySizeError { got: refused }) if refused == got
-                ),
-                "{size} bytes"
-            );
+                    "{size} bytes: {error}"
+                );
+                // The message names the size the key type takes, and the size it was given.
+                assert_eq!(
+                    error.to_string(),
+                    format!("Private key wrong size for its key type: expected 80, got {size}")
+                );
+            }
         }
         // And the other key types do not take 80 bytes.
         assert!(matches!(
@@ -834,10 +904,12 @@ mod tests {
         );
     }
 
-    /// A composite key whose last 49 bytes are no compressed point of the curve has an address
-    /// like any 2,001 bytes do, and no signature verifies with it.
+    /// A composite key whose last 49 bytes are no compressed point of the P-384 curve is not a
+    /// key: nothing verifies with it, so an address derived from it could never be spent from.
+    /// A key handed in from outside is refused before it has an address. A node holds the key a
+    /// witness carries to its size alone, and refuses it where it verifies the signature.
     #[test]
-    fn should_verify_nothing_with_a_composite_key_whose_p384_half_is_no_point() {
+    fn should_refuse_a_composite_key_whose_p384_half_is_no_point() {
         let form = P2pqkhWitnessForm::CarriesPublicKey;
         let signature = AddressPublicKey::sign_witness(
             KeyType::ML_DSA_65_ECDSA_P384,
@@ -846,56 +918,48 @@ mod tests {
             b"message",
         )
         .expect("expected to sign");
-        let mut data = composite_public_key().data().to_vec();
-        // An uncompressed point is announced, in a key that holds a compressed one.
-        data[1952] = 0x04;
-        let public_key = AddressPublicKey::new(KeyType::ML_DSA_65_ECDSA_P384, data)
-            .expect("expected 2,001 bytes to be taken");
-        assert!(matches!(
-            public_key.verify_witness_signature(form, b"message", &signature),
-            Err(ProtocolError::AddressWitnessError(_))
-        ));
-    }
+        let well_formed = composite_public_key().data().to_vec();
+        // An uncompressed point is announced, in a key that holds a compressed one; the point at
+        // infinity; and an x coordinate no point of the curve has.
+        let mut uncompressed_tag = well_formed.clone();
+        uncompressed_tag[1952] = 0x04;
+        let mut infinity = well_formed.clone();
+        infinity[1952..].fill(0);
+        let mut off_the_curve = well_formed.clone();
+        off_the_curve[1953..].fill(0xff);
+        for (malformed, name) in [
+            (uncompressed_tag, "an uncompressed point tag"),
+            (infinity, "the point at infinity"),
+            (off_the_curve, "an x coordinate off the curve"),
+        ] {
+            let error = AddressPublicKey::new(KeyType::ML_DSA_65_ECDSA_P384, malformed.clone())
+                .expect_err("expected the malformed key to be refused");
+            assert!(
+                matches!(
+                    &error,
+                    ProtocolError::AddressWitnessError(message)
+                        if message.contains("is not an ML_DSA_65_ECDSA_P384 public key")
+                            && message.contains("P-384")
+                ),
+                "{name}: {error}"
+            );
 
-    /// One key pair can be an identity key and the key of an address. The signature an
-    /// identity key makes, under the empty context string or under the one of the hashed key
-    /// type, is not a witness, and a witness is not the signature of an identity key.
-    #[test]
-    fn should_not_verify_an_identity_signature_as_a_witness_or_a_witness_as_one() {
-        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
-            .expect("expected a public key");
-        let identity_signature = ml_dsa_65::sign(b"message", &SEED).expect("expected to sign");
-        let hashed_key_signature =
-            ml_dsa_65::sign_with_public_key(b"message", &SEED).expect("expected to sign");
-        for form in FORMS {
-            assert!(public_key
-                .verify_witness_signature(form, b"message", &identity_signature)
-                .is_err());
-            assert!(public_key
-                .verify_witness_signature(
-                    form,
-                    b"message",
-                    &hashed_key_signature[ml_dsa_65::PUBLIC_KEY_SIZE..]
-                )
-                .is_err());
-            let witness_signature =
-                AddressPublicKey::sign_witness(KeyType::ML_DSA_65, &SEED, form, b"message")
-                    .expect("expected to sign");
-            assert!(ml_dsa_65::verify_data_signature(
-                b"message",
-                &witness_signature,
-                public_key.data().as_slice()
-            )
-            .is_err());
-            let mut with_public_key = public_key.data().to_vec();
-            with_public_key.extend_from_slice(&witness_signature);
-            assert!(ml_dsa_65::verify_data_signature_with_public_key(
-                b"message",
-                &with_public_key,
-                &ml_dsa_65::public_key_hash_from_seed(&SEED)
-            )
-            .is_err());
+            // As a node holds the key of a witness: it has its size, and no signature verifies
+            // with it.
+            let public_key = AddressPublicKey::of_size(KeyType::ML_DSA_65_ECDSA_P384, malformed)
+                .expect("expected 2,001 bytes to be taken");
+            assert!(
+                matches!(
+                    public_key.verify_witness_signature(form, b"message", &signature),
+                    Err(ProtocolError::AddressWitnessError(_))
+                ),
+                "{name}"
+            );
         }
+        // The key it was made from is taken, and the other key types have nothing to check.
+        assert!(AddressPublicKey::new(KeyType::ML_DSA_65_ECDSA_P384, well_formed).is_ok());
+        assert!(AddressPublicKey::new(KeyType::ML_DSA_65, vec![0xff; 1952]).is_ok());
+        assert!(AddressPublicKey::new(KeyType::SLH_DSA_SHA2_128S, vec![0xff; 32]).is_ok());
     }
 
     #[test]

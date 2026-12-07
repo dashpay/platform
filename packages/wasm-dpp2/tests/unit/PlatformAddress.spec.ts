@@ -195,6 +195,44 @@ describe('PlatformAddress', () => {
         new Uint8Array(32).fill(9),
       )).to.throw();
     });
+
+    it('should derive the address of an ML_DSA_65_ECDSA_P384 key and reject one whose P-384 half is no point', () => {
+      // 2,001 bytes: 1,952 of ML-DSA-65 key, then a compressed P-384 point (here the
+      // generator of the curve, whose y coordinate is odd)
+      const generatorX = 'aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a38'
+        + '5502f25dbf55296c3a545e3872760ab7';
+      const publicKey = new Uint8Array(2001).fill(7);
+      const point = `03${generatorX}`.match(/../g)!.map((byte) => parseInt(byte, 16));
+      expect(point.length).to.equal(49);
+      publicKey.set(point, 1952);
+      const addr = wasm.PlatformAddress.fromP2pqkhPublicKey(wasm.KeyType.ML_DSA_65_ECDSA_P384, publicKey);
+      expect(addr.addressType).to.equal('P2PQKH');
+      expect(addr.hash().length).to.equal(32);
+      // The key type is inside the hash: not the address of its first 1,952 bytes as an
+      // ML_DSA_65 key
+      const half = wasm.PlatformAddress.fromP2pqkhPublicKey(wasm.KeyType.ML_DSA_65, publicKey.slice(0, 1952));
+      expect(half.toHex()).to.not.equal(addr.toHex());
+
+      // Nothing could be spent from the address of a key that is not well formed: an
+      // uncompressed point tag, and an x coordinate the curve has no point for
+      const uncompressedTag = Uint8Array.from(publicKey);
+      uncompressedTag[1952] = 0x04;
+      const offTheCurve = Uint8Array.from(publicKey);
+      offTheCurve.fill(0, 1953);
+      offTheCurve[1952] = 0x02;
+      offTheCurve[2000] = 0x01;
+      [uncompressedTag, offTheCurve].forEach((malformed) => {
+        expect(() => wasm.PlatformAddress.fromP2pqkhPublicKey(
+          wasm.KeyType.ML_DSA_65_ECDSA_P384,
+          malformed,
+        )).to.throw();
+      });
+      // And not a key of the wrong size
+      expect(() => wasm.PlatformAddress.fromP2pqkhPublicKey(
+        wasm.KeyType.ML_DSA_65_ECDSA_P384,
+        publicKey.slice(0, 1952),
+      )).to.throw();
+    });
   });
 
   describe('fromP2pkhHash()', () => {

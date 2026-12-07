@@ -2384,6 +2384,54 @@ fn should_not_spend_from_a_composite_address_with_one_half_or_from_a_half_with_t
     assert!(error.contains("names a"), "{error}");
 }
 
+/// A node holds the key a witness carries to its size, hashes it to the address, and reads it
+/// where it verifies the signature. A composite key whose P-384 half is no point of the curve,
+/// carried for the address that is its hash, is refused there: nothing spends from that
+/// address. A client is refused the address itself (`AddressPublicKey::new`).
+#[test]
+fn should_not_spend_from_the_address_of_a_malformed_composite_key() {
+    let platform_version = get_platform_version();
+    let well_formed = AddressPublicKey::from_private_key(COMPOSITE, &COMPOSITE_PRIVATE_KEY)
+        .expect("expected a public key");
+    let mut data = well_formed.data().to_vec();
+    data[1952] = 0x04;
+    assert!(AddressPublicKey::new(COMPOSITE, data.clone()).is_err());
+    let malformed = AddressPublicKey::of_size(COMPOSITE, data).expect("expected 2,001 bytes");
+    let address = malformed.address();
+    assert_ne!(address, well_formed.address());
+
+    let (mut transition, signable_bytes) = unsigned_transfer_from(address);
+    let AddressWitness::P2pqkh { signature, .. } = AddressWitness::p2pqkh_from_private_key(
+        COMPOSITE,
+        &COMPOSITE_PRIVATE_KEY,
+        &signable_bytes,
+        true,
+    )
+    .expect("expected a witness") else {
+        panic!("expected a witness that carries the public key");
+    };
+    let witness = AddressWitness::P2pqkh {
+        key_type: COMPOSITE,
+        public_key: malformed.data().clone(),
+        signature,
+        store_public_key: true,
+    };
+    let error = address
+        .verify_bytes_against_witness(&witness, None, &signable_bytes, platform_version)
+        .expect_err("should not verify");
+    assert!(
+        error.to_string().contains("signature verification failed"),
+        "{error}"
+    );
+    // The witness asks for the key to be stored. It names it, and it is not stored: only the
+    // key of a witness that verified is.
+    transition.input_witnesses = vec![witness];
+    assert_eq!(
+        transition.public_keys_to_store(),
+        [(address, malformed)].into()
+    );
+}
+
 /// The size of a transfer from a P2PQKH address of a composite key, against the limit a
 /// network sets: a witness that carries the key takes 5,415 bytes and one that leaves it out
 /// 3,410, 145 and 96 more than those of an ML-DSA-65 key.

@@ -227,7 +227,7 @@ mod tests {
 
         // A composite key is 49 bytes longer: 1 + 2,001 + 9 = 2,011 bytes, 32 blocks, and
         // its one signature is counted under its own key type.
-        let composite = AddressPublicKey::new(KeyType::ML_DSA_65_ECDSA_P384, vec![1; 2001])
+        let composite = AddressPublicKey::from_private_key(KeyType::ML_DSA_65_ECDSA_P384, &[7; 80])
             .expect("expected a key");
         let carried_composite = AddressWitnessVerificationOperations::for_p2pqkh(&composite);
         assert_eq!(carried_composite.public_key_hash_blocks, 32);
