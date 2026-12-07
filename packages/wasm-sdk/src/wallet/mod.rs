@@ -13,6 +13,7 @@ pub mod extended_derivation;
 pub mod identity_keys;
 pub mod key_derivation;
 pub mod key_generation;
+pub mod seed_source;
 
 pub use key_derivation::*;
 pub use key_generation::*;

@@ -10,8 +10,7 @@
 
 use crate::error::WasmSdkError;
 use crate::sdk::WasmSdk;
-use bip39::Mnemonic;
-use dash_sdk::dpp::dashcore::Network;
+use crate::wallet::seed_source::{network_from_options, seed_from_options, u32_from_options};
 use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType};
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys_now, derive_identity_key, derive_identity_private_keys,
@@ -21,27 +20,13 @@ use js_sys::Array;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::enums::keys::key_type::KeyTypeWasm;
 use wasm_dpp2::utils::{
-    try_from_options_optional_with, try_from_options_with, try_to_array, try_to_bytes,
-    try_to_string, try_to_u32,
+    try_from_options_optional_with, try_from_options_with, try_to_array, try_to_u32,
 };
-use wasm_dpp2::{IdentityPublicKeyWasm, IdentitySignerWasm, IdentityWasm, NetworkWasm};
+use wasm_dpp2::{IdentityPublicKeyWasm, IdentitySignerWasm, IdentityWasm};
 use zeroize::Zeroizing;
 
 #[wasm_bindgen(typescript_custom_section)]
 const IDENTITY_KEYS_TS: &'static str = r#"
-/**
- * The secret a wallet's keys are derived from: its 64 byte BIP39 seed, or the mnemonic (with
- * its passphrase, if any) the seed is made from. Give one of the two.
- *
- * The SDK wipes its own copies of either once it has used them. It cannot wipe a JavaScript
- * string, so a mnemonic stays in the JavaScript heap until the engine collects it; an app that
- * holds the seed should pass the seed, and clear its own `Uint8Array` when done
- * (`seed.fill(0)`).
- */
-export type WalletSeedSource =
-  | { seed: Uint8Array; mnemonic?: undefined; passphrase?: undefined }
-  | { mnemonic: string; passphrase?: string; seed?: undefined };
-
 /**
  * Options for deriving one identity key of a post-quantum type from a wallet's seed.
  */
@@ -108,62 +93,6 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "IdentityPublicKey[]")]
     pub type IdentityPublicKeyArrayJs;
-}
-
-/// The 64 byte BIP39 seed of the options' `seed`, or of their `mnemonic` and `passphrase`.
-/// Exactly one of `seed` and `mnemonic` must be given. Every copy made here is wiped on drop.
-fn seed_from_options(options: &JsValue) -> Result<Zeroizing<[u8; 64]>, WasmSdkError> {
-    let seed = try_from_options_optional_with(options, "seed", |value| {
-        try_to_bytes(value, "seed").map(Zeroizing::new)
-    })?;
-    let mnemonic = try_from_options_optional_with(options, "mnemonic", |value| {
-        try_to_string(value, "mnemonic").map(Zeroizing::new)
-    })?;
-    let passphrase = try_from_options_optional_with(options, "passphrase", |value| {
-        try_to_string(value, "passphrase").map(Zeroizing::new)
-    })?;
-    match (seed, mnemonic) {
-        (Some(seed), None) => {
-            if passphrase.is_some() {
-                return Err(WasmSdkError::invalid_argument(
-                    "a passphrase goes with a mnemonic; a seed already includes it",
-                ));
-            }
-            let mut fixed = Zeroizing::new([0u8; 64]);
-            if seed.len() != fixed.len() {
-                return Err(WasmSdkError::invalid_argument(format!(
-                    "a BIP39 seed has 64 bytes, this one has {}",
-                    seed.len()
-                )));
-            }
-            fixed.copy_from_slice(&seed);
-            Ok(fixed)
-        }
-        (None, Some(mnemonic)) => {
-            let mnemonic = Mnemonic::parse_normalized(&mnemonic).map_err(|e| {
-                WasmSdkError::invalid_argument(format!("Invalid mnemonic phrase: {e}"))
-            })?;
-            Ok(Zeroizing::new(mnemonic.to_seed(
-                passphrase.as_deref().map(String::as_str).unwrap_or(""),
-            )))
-        }
-        (Some(_), Some(_)) => Err(WasmSdkError::invalid_argument(
-            "give either a seed or a mnemonic, not both",
-        )),
-        (None, None) => Err(WasmSdkError::invalid_argument(
-            "a seed or a mnemonic is required",
-        )),
-    }
-}
-
-fn network_from_options(options: &JsValue) -> Result<Network, WasmSdkError> {
-    Ok(try_from_options_with(options, "network", |value| NetworkWasm::try_from(value))?.into())
-}
-
-fn u32_from_options(options: &JsValue, name: &str) -> Result<u32, WasmSdkError> {
-    Ok(try_from_options_with(options, name, |value| {
-        try_to_u32(value, name)
-    })?)
 }
 
 fn public_keys_from_js(
@@ -411,6 +340,7 @@ impl WasmSdk {
 #[cfg(all(test, target_arch = "wasm32"))]
 mod binding_tests {
     use super::*;
+    use bip39::Mnemonic;
     use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dash_sdk::dpp::identity::signer::Signer;
     use dash_sdk::dpp::util::ml_dsa_65;
