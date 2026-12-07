@@ -147,9 +147,10 @@ impl ValidateStateTransitionIdentitySignatureV0<'_> for StateTransition {
             return Ok(validation_result);
         };
 
-        // Todo: is this needed?
+        // Needed: the signature check passes an EdDSA or script hash key without verifying it.
         // In place: dpp's `signs_identity_signed_transitions` answers for every key type as the
-        // set this generation shipped with did, pinned by a test below, so no version changes.
+        // set this generation shipped with did, pinned by a test below, so the outcome is the
+        // same at every protocol version that runs this generation.
         if !public_key.key_type().signs_identity_signed_transitions() {
             validation_result.add_error(SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),
