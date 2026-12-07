@@ -1018,6 +1018,29 @@ mod sign_with_private_key_tests {
                 Ok(false)
             ));
         }
+        // The same check from a key type and data alone, as callers without an identity key ask
+        // it: typed, so the point is no ECDSA_HASH160 key's data.
+        for data in [
+            point.to_compressed().to_vec(),
+            point.to_uncompressed().to_vec(),
+        ] {
+            assert!(matches!(
+                KeyType::ECDSA_SECP256K1.private_key_matches_public_key_data(
+                    &data,
+                    &private_key,
+                    Network::Testnet
+                ),
+                Ok(true)
+            ));
+            assert!(matches!(
+                KeyType::ECDSA_HASH160.private_key_matches_public_key_data(
+                    &data,
+                    &private_key,
+                    Network::Testnet
+                ),
+                Ok(false)
+            ));
+        }
         // Key data of any other size is no point's encoding, so no private key matches it.
         for data in [
             point.to_compressed()[1..].to_vec(),

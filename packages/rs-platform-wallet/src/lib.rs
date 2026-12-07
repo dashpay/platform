@@ -112,11 +112,10 @@ pub use wallet::identity::types::dashpay::profile::{
 pub use wallet::identity::{
     calculate_account_reference, derive_auto_accept_private_key, derive_contact_payment_address,
     derive_contact_payment_addresses, derive_contact_xpub, normalize_persisted_profile,
-    pubkey_binds_expected_key_data, unmask_account_reference, BlockTime, ContactProfileEntry,
-    ContactRequest, ContactXpubData, DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo,
-    EstablishedContact, IdentityLocation, IdentityManager, IdentityStatus, KeyStorage,
-    ManagedIdentity, PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate,
-    RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
+    unmask_account_reference, BlockTime, ContactProfileEntry, ContactRequest, ContactXpubData,
+    DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityLocation,
+    IdentityManager, IdentityStatus, KeyStorage, ManagedIdentity, PaymentAddressUpdate,
+    PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{

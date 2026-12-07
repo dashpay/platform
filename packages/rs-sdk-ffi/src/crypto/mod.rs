@@ -2,9 +2,7 @@
 
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
-use dash_sdk::dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::dpp::ProtocolError;
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
@@ -70,8 +68,8 @@ fn derive_public_key_data(
 
 /// Whether the private key in `private_key_hex` is the private key of the identity key of
 /// `key_type` whose data is `public_key_hex`: dpp's ownership check
-/// (`IdentityPublicKey::validate_private_key_slice`), asked of a key holding that data. This
-/// decodes the arguments and gives dpp's error a code, as [`derive_public_key_data`] does.
+/// (`KeyType::private_key_matches_public_key_data`). This decodes the arguments and gives
+/// dpp's error a code, as [`derive_public_key_data`] does.
 fn private_key_matches_public_key_data(
     private_key_hex: &str,
     public_key_hex: &str,
@@ -86,27 +84,16 @@ fn private_key_matches_public_key_data(
             format!("Invalid public key hex: {}", e),
         )
     })?;
-    // Only the key type and data are read by the check; the rest is any valid key's.
-    let key: IdentityPublicKey = IdentityPublicKeyV0 {
-        id: 0,
-        purpose: Purpose::AUTHENTICATION,
-        security_level: SecurityLevel::MASTER,
-        contract_bounds: None,
-        key_type,
-        read_only: false,
-        data: public_key_data.into(),
-        disabled_at: None,
-    }
-    .into();
     let network: Network = network.into();
-    key.validate_private_key_slice(&private_key_bytes, network)
+    key_type
+        .private_key_matches_public_key_data(&public_key_data, &private_key_bytes, network)
         .map_err(|e| private_key_error(e, "Failed to check private key"))
 }
 
 /// Validate that a private key corresponds to a public key.
 ///
-/// The decision is DPP's ownership check (`IdentityPublicKey::validate_private_key_slice`), the
-/// one the wallet's discovery and signer bindings use. For `ML_KEM_768` and `ML_KEM_1024` the
+/// The decision is DPP's ownership check (`KeyType::private_key_matches_public_key_data`), the
+/// one the wallet's discovery and the mnemonic resolver's binding use. For `ML_KEM_768` and `ML_KEM_1024` the
 /// private key is the 64 byte FIPS 203 seed and the public key its encapsulation key, for
 /// `ECDSA_P384` the 48 byte scalar and the compressed point, for `ML_DSA_65_ECDSA_P384` the 80
 /// byte seed and scalar and the composite key, for every other key type the private key is 32

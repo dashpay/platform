@@ -615,6 +615,26 @@ fn should_pick_the_keys_the_key_requirements_demand() {
             ..
         })
     ));
+    // The writer's key held uncompressed is found by its point
+    let mut uncompressed = key(
+        4,
+        Purpose::ENCRYPTION,
+        Some(JOIN_REQUEST_DOCUMENT_TYPE_NAME),
+        &writer_public_key,
+    );
+    if let IdentityPublicKey::V0(v0) = &mut uncompressed {
+        v0.data = BinaryData::new(writer_public_key.serialize_uncompressed().to_vec());
+    }
+    let uncompressed_writer = identity(1, vec![uncompressed]);
+    let keys = select_encryption_keys(
+        join_request,
+        ENCRYPTED_MESSAGE,
+        &uncompressed_writer,
+        &writer_private_key,
+        &leader,
+    )
+    .expect("the uncompressed key is the writer's");
+    assert_eq!(keys.sender_key_id, 4);
     // A private key that is none of the writer's keys is refused
     let (stranger, _) = key_pair(0x77);
     assert!(matches!(

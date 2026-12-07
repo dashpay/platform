@@ -426,7 +426,6 @@ fn select_declared_keys<'a>(
 
     let sender_requirements = key_requirements_naming(document_type, &declaration.sender_key);
     let sender_public_key = PublicKey::from_secret_key(sender_private_key);
-    let sender_public_key_bytes = sender_public_key.serialize();
     let no_sender_key = |reason: String| EncryptedForError::NoSuitableKey {
         identity_id: sender.id(),
         role: EncryptionKeyRole::Sender,
@@ -436,8 +435,11 @@ fn select_declared_keys<'a>(
         .public_keys()
         .values()
         .find(|key| {
+            // Matched by its point, as dpp's ownership check matches it: the key may hold it
+            // compressed (33 bytes) or uncompressed (65 bytes).
             key.key_type() == KeyType::ECDSA_SECP256K1
-                && key.data().as_slice() == sender_public_key_bytes.as_slice()
+                && PublicKey::from_slice(key.data().as_slice())
+                    .is_ok_and(|point| point == sender_public_key)
         })
         .ok_or_else(|| {
             no_sender_key("the private key given is not one of its ECDSA_SECP256K1 keys".into())
