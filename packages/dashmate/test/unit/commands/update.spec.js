@@ -2402,6 +2402,36 @@ describe('Update command', () => {
       });
     });
 
+    // With enforcement skipped the certificate is not reported as unresolved,
+    // but files the gateway cannot load still stop it starting: a plain
+    // restart does not check them, and the apply refuses them. Either advice
+    // waits for the files to be repaired.
+    [
+      ['a stopped gateway beside Core', ['core', 'drive_abci'],
+        'Once the certificate files are repaired, restart the whole node instead'],
+      ['a running gateway', ['core', 'drive_abci', 'gateway'],
+        'Once the certificate files are repaired, apply the update with a DKG-safe restart:'],
+    ].forEach(([name, services, expected]) => {
+      it(`should wait for loadable certificate files when the check was skipped, with ${name}`, async () => {
+        const verdict = invalidVerdict({
+          reasons: [{ code: 'KEY_MISMATCH', message: 'The certificate and private key do not match' }],
+        });
+        dockerCompose.isNodeRunning = runningServices(services);
+
+        await update({
+          flags: { 'non-interactive': true, 'skip-certificate-check': true },
+          checkGatewayCertificate: () => verdict,
+          gatewayCertificateTask: () => async (ctx) => {
+            ctx.certificate = verdict;
+            ctx.certificateSkipped = true;
+          },
+        });
+
+        expect(stderr).to.contain('still runs services started by dashmate 5.0.0');
+        expect(stderr).to.contain(expected);
+      });
+    });
+
     // Nothing new reaches the node until the images do, so the apply waits for
     // them - and, with the certificate unresolved too, for both.
     it('should apply only once the images pull when they did not', async () => {

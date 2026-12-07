@@ -789,11 +789,14 @@ export default class UpdateCommand extends ConfigBaseCommand {
    * @param {getConfigProfiles} options.getConfigProfiles
    * @param {boolean} options.isGated - the certificate is enforced on this node
    * @param {boolean} options.isCertificateUnresolved
+   * @param {boolean} options.isCertificateUnloadable - the gateway cannot load
+   *   its certificate files, which still holds when enforcement was skipped
    * @param {function(): Promise<string|null>} options.readOlderHelper
    * @return {Promise<void>}
    */
   async reportOutdatedHelper(config, {
-    dockerCompose, getConfigProfiles, isGated, isCertificateUnresolved, readOlderHelper,
+    dockerCompose, getConfigProfiles, isGated, isCertificateUnresolved, isCertificateUnloadable,
+    readOlderHelper,
   }) {
     const running = await readOlderHelper();
 
@@ -819,9 +822,14 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // missing it has nothing new to start, so it waits for whichever of the two
     // has not happened yet. An image that failed to download is reported as a
     // row rather than thrown, and is as missing as one never fetched.
+    // Files the gateway cannot load stop it starting even when enforcement was
+    // skipped: a plain restart does not check them, and the apply refuses them.
     const waitsFor = [
       this.hasPullFailed() ? 'the images pull' : null,
       isCertificateUnresolved ? 'the certificate above is repaired' : null,
+      !isCertificateUnresolved && isCertificateUnloadable
+        ? 'the certificate files are repaired'
+        : null,
     ].filter(Boolean);
     const once = waitsFor.length > 0 ? `Once ${waitsFor.join(' and ')}, ` : '';
     const lead = (verb) => (once ? `${once}${verb}` : `${verb[0].toUpperCase()}${verb.slice(1)}`);
@@ -1191,6 +1199,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
       getConfigProfiles,
       isGated,
       isCertificateUnresolved: unresolved !== undefined,
+      isCertificateUnloadable: Boolean(context.certificate
+        && gatewayCannotLoadCertificate(context.certificate)),
       readOlderHelper,
     });
 
