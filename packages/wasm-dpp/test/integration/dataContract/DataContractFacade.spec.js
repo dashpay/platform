@@ -85,6 +85,26 @@ describe('DataContractFacade', () => {
       });
     });
 
+    it('should edit the config of a contract created from a plain object', async () => {
+      const latestDataContract = await getDataContractFixture();
+      const rawLatestDataContract = latestDataContract.toObject();
+      rawLatestDataContract.config.keepsHistory = false;
+
+      const result = await dpp.dataContract.createFromObject(rawLatestDataContract);
+
+      result.setConfig({ keepsHistory: true });
+
+      expect(result.getConfig().keepsHistory).to.be.true();
+
+      const latestDpp = new DashPlatformProtocol(
+        { generate: () => crypto.randomBytes(32) },
+        getLatestProtocolVersion(),
+      );
+      const restored = await latestDpp.dataContract.createFromBuffer(result.toBuffer());
+
+      expect(restored.toObject()).to.deep.equal(result.toObject());
+    });
+
     it('should write a contract created from a plain object with "skipValidation" at the protocol version of the facade', async () => {
       // With "skipValidation" the object is built at the facade's version, which at
       // protocol version 1 reads format version 0 only: `toObject` writes format version 1

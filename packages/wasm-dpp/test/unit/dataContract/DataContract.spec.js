@@ -138,6 +138,50 @@ describe('DataContract', () => {
       dataContract.setDocumentSchemas(anotherDocuments);
       expect(dataContract.getDocumentSchemas()).to.deep.equal(anotherDocuments);
     });
+
+    it('should keep the $defs when none are given, and compile against them', () => {
+      dataContract = new DataContract({
+        $formatVersion: '0',
+        id: contractId,
+        version: 1,
+        ownerId,
+        documentSchemas,
+        schemaDefs,
+      });
+
+      // No document type refers to the $defs
+      dataContract.setDocumentSchemas({
+        anotherDocument: {
+          type: 'object',
+          properties: {
+            name: {
+              type: 'string',
+              position: 0,
+            },
+          },
+          additionalProperties: false,
+        },
+      });
+
+      expect(dataContract.getSchemaDefs()).to.deep.equal(schemaDefs);
+
+      // A document type that refers to them compiles against the $defs the contract keeps
+      dataContract.setDocumentSchemas({
+        referringDocument: {
+          type: 'object',
+          properties: {
+            name: {
+              $ref: '#/$defs/something',
+              position: 0,
+            },
+          },
+          additionalProperties: false,
+        },
+      });
+
+      expect(dataContract.getSchemaDefs()).to.deep.equal(schemaDefs);
+      expect(dataContract.hasDocumentType('referringDocument')).to.be.true();
+    });
   });
 
   describe('#hasDocumentType', () => {
@@ -449,8 +493,10 @@ describe('DataContract', () => {
 
       contract.setConfig({ keepsHistory: true });
 
+      // Edited at protocol version 1, whose config (version 0) has no `sizedIntegerTypes`
       expect(contract.getConfig().keepsHistory).to.be.true();
-      expect(contract.getConfig().sizedIntegerTypes).to.be.false();
+      expect(contract.getConfig().$formatVersion).to.equal('0');
+      expect(contract.getConfig()).to.not.have.property('sizedIntegerTypes');
 
       // wasm-dpp reads no extended document bytes back. A reader rebuilds the document type
       // from the version 0 config the bytes carry, so the document is written as under a
