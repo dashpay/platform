@@ -154,31 +154,33 @@ class Identities internal constructor(private val sdk: Sdk) {
 
 /**
  * Platform address queries — mirrors Swift's `sdk.addresses`. Inputs are
- * raw address bytes (21 bytes: type byte + 20-byte hash); the caller owns
- * bech32m/hex decoding, matching Swift's `getInfo(addressBytes:)`.
+ * addresses in storage form, of any type: the type byte then the hash, 21
+ * bytes for P2PKH or P2SH and 33 for P2PQKH or P2PQSH, matching Swift's
+ * `getInfo(addressBytes:)`. Rust decodes them and refuses a malformed one.
+ * [PlatformAddressText.storageBytes] turns a bech32m string of any type into
+ * those bytes.
  */
 class Addresses internal constructor(private val sdk: Sdk) {
 
     /**
      * Fetch a single address's balance + nonce as a JSON object
      * `{"addressHex":..,"nonce":..,"balance":..,"found":..}`, or null.
+     * [address] is its storage bytes, of any type.
      */
     suspend fun fetchInfo(address: ByteArray): String? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.addressFetchInfo(sdk.handle, address) }
     }
 
     /**
-     * Fetch balance + nonce for many addresses as a JSON array. All
-     * [addresses] must share the same length (typically 21). Empty input
-     * short-circuits to `"[]"`.
+     * Fetch balance + nonce for many addresses as a JSON array, in input
+     * order. [addresses] are storage bytes of any type, and may mix 21- and
+     * 33-byte addresses. Empty input short-circuits to `"[]"`. Port of Swift's
+     * `Addresses.getInfos(addressesBytesList:)`.
      */
     suspend fun fetchInfos(addresses: List<ByteArray>): String? = sdk.queryGate.op {
         if (addresses.isEmpty()) return@op "[]"
-        val len = addresses.first().size
-        require(addresses.all { it.size == len }) { "all addresses must be the same length" }
-        val flat = ByteArray(addresses.size * len)
-        addresses.forEachIndexed { i, a -> a.copyInto(flat, i * len) }
-        mapNativeErrors { QueriesNative.addressesFetchInfos(sdk.handle, flat, len) }
+        val rows = encodeAddressRows(addresses)
+        mapNativeErrors { QueriesNative.addressesFetchInfos(sdk.handle, rows) }
     }
 
     /**

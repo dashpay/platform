@@ -55,7 +55,7 @@ final class GetAddressesInfosViewModel: BaseViewModel {
     }
 
     do {
-      let infosResult = try sdk.addresses.getInfos(addresses: addresses)
+      let infosResult = try await sdk.addresses.getInfos(addresses: addresses)
       result = infosResult
       showResult = true
     } catch {

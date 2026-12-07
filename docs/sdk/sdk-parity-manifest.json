@@ -180,7 +180,10 @@
     "platform_wallet_manager_platform_address_sync_sync_now": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_is_syncing": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
-    "dash_sdk_addresses_fetch_public_keys": "packages/rs-sdk-ffi/src/address/queries/public_keys.rs"
+    "dash_sdk_addresses_fetch_public_keys": "packages/rs-sdk-ffi/src/address/queries/public_keys.rs",
+    "dash_sdk_address_fetch_info": "packages/rs-sdk-ffi/src/address/queries/info.rs",
+    "dash_sdk_addresses_fetch_infos": "packages/rs-sdk-ffi/src/address/queries/infos.rs",
+    "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs"
   },
   "capabilities": [
     {
@@ -4494,11 +4497,13 @@
       ]
     },
     {
-      "id": "addresses.stored_public_keys",
-      "title": "Public keys Platform addresses have stored (getAddressesPublicKeys, protocol version 16)",
+      "id": "addresses.info_any_type",
+      "title": "Balance and nonce of Platform addresses of any type, from storage bytes or a bech32m string (getAddressInfo, getAddressesInfos)",
       "area": "shared_policy",
       "shared_apis": [
-        "dash_sdk_addresses_fetch_public_keys"
+        "dash_sdk_address_fetch_info",
+        "dash_sdk_addresses_fetch_infos",
+        "dash_sdk_decode_platform_address"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
@@ -4506,13 +4511,101 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Addresses.getPublicKeys(addressesBytesList:) marshals the addresses in and the FFI map out; the version gate, the limit, which addresses store a key and the proof are rs-sdk's. AddressPublicKeysMarshallingTests is written but has not been run, and GetAddressesPublicKeysView (TEST_PLAN ADDR-12) has not been run on a simulator or device."
+          "reason": "Addresses.getInfo/getInfos (async, on the shared Platform query queue) pass addresses of any type to Rust, the list pinned for the whole call (AddressQueryMarshalling.withAddressRows); PlatformAddressText.storageBytes(fromBech32m:) has Rust read a bech32m string of any type. The address rule is rs-dpp's (PlatformAddress::from_bytes_exact, from_bech32m_string). AddressQueryMarshallingTests and PlatformAddressTextTests pass on the simulator, but GetAddressInfoView / GetAddressesInfosView (TEST_PLAN ADDR-01) have not been run with a P2PQKH address on a simulator or device."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Addresses.fetchPublicKeys wraps the JNI export (rs-unified-sdk-jni address_public_keys.rs), whose BLOB AddressPublicKeysDecodingTest pins against the Rust encoder. AddressPublicKeysBindingTest resolves the JNI symbol and descriptor but has not been run on an emulator or device, and the AddressQueriesScreen section (TEST_PLAN ADDR-12) has not been run either."
+          "reason": "Addresses.fetchInfos frames addresses of any length as rows (encodeAddressRows) for the JNI export, which parses them with parse_address_rows; PlatformAddressText.storageBytes bridges dash_sdk_decode_platform_address (rs-unified-sdk-jni platform_address_text.rs). PlatformAddressTextBindingTest resolves both JNI descriptors but has not been run on an emulator or device, and AddressQueriesScreen (TEST_PLAN ADDR-01) has not been run with a P2PQKH address."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/address/mod.rs",
+          "id": "should_decode_every_address_type_of_either_network_to_its_storage_form",
+          "command": "cargo test -p rs-sdk-ffi --lib address::tests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AddressQueryMarshallingTests.swift",
+          "id": "testShouldKeepMixedAddressesReadableForTheWholeCall",
+          "command": "swift test --package-path packages/swift-sdk --filter AddressQueryMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformAddressTextTests.swift",
+          "id": "testShouldDecodeEveryAddressTypeToItsStorageForm",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformAddressTextTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ADDR-01",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/AddressPublicKeysDecodingTest.kt",
+          "id": "should frame addresses of any length the way the JNI layer reads them",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AddressPublicKeysDecodingTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/diagnostics/AddressInputTest.kt",
+          "id": "shouldReadHexOfAnyLengthAsTheStorageBytes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AddressInputTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/queries/PlatformAddressTextBindingTest.kt",
+          "id": "shouldCarryMixedAddressRowsIntoTheInfosFfi",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.queries.PlatformAddressTextBindingTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ADDR-01",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.stored_public_keys",
+      "title": "Public keys Platform addresses have stored (getAddressesPublicKeys, protocol version 16)",
+      "area": "shared_policy",
+      "shared_apis": [
+        "dash_sdk_addresses_fetch_public_keys",
+        "dash_sdk_decode_platform_address"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Addresses.getPublicKeys(addressesBytesList:) marshals the addresses in and the FFI map out; the version gate, the limit, which addresses store a key and the proof are rs-sdk's. GetAddressesPublicKeysView takes each address as bech32m of any type (read by Rust through PlatformAddressText.storageBytes(fromBech32m:)) or as hex storage bytes. AddressPublicKeysMarshallingTests passes on the simulator, but GetAddressesPublicKeysView (TEST_PLAN ADDR-12) has not been run on a simulator or device."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Addresses.fetchPublicKeys wraps the JNI export (rs-unified-sdk-jni address_public_keys.rs), whose BLOB AddressPublicKeysDecodingTest pins against the Rust encoder. The AddressQueriesScreen section takes each address as bech32m of any type (PlatformAddressText.storageBytes) or as hex storage bytes. AddressPublicKeysBindingTest resolves the JNI symbol and descriptor but has not been run on an emulator or device, and the AddressQueriesScreen section (TEST_PLAN ADDR-12) has not been run either."
         }
       },
       "verification": [

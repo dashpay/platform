@@ -16,16 +16,28 @@ final class GetAddressInfoViewModel: BaseViewModel {
 
   var isFormValid: Bool { !addressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+  /// What Rust reads from the input when it looks like a bech32m address:
+  /// the address's storage bytes, of any type, or Rust's refusal. `nil` for
+  /// any other input.
+  var bech32mDecoding: Result<Data, Error>? {
+    let trimmed = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard Bech32m.looksLikePlatformAddress(trimmed) else { return nil }
+    return Result { try PlatformAddressText.storageBytes(fromBech32m: trimmed) }
+  }
+
   var detectedFormat: (icon: String, color: Color, description: String) {
-    let trimmed = addressInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if Bech32m.looksLikePlatformAddress(trimmed) {
-      if Bech32m.isValidPlatformAddress(trimmed) {
-        return ("checkmark.circle.fill", .green, "Valid bech32m address")
-      } else {
-        return ("xmark.circle.fill", .red, "Invalid bech32m address")
-      }
-    } else if trimmed.count == 42 && trimmed.allSatisfy({ $0.isHexDigit }) {
-      return ("checkmark.circle.fill", .green, "Hex format (42 characters)")
+    let trimmed = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch bech32mDecoding {
+    case .success(let bytes)?:
+      return ("checkmark.circle.fill", .green, "Valid bech32m address (\(bytes.count) storage bytes)")
+    case .failure?:
+      return ("xmark.circle.fill", .red, "Invalid bech32m address")
+    case nil:
+      break
+    }
+    // Hex of the storage bytes; which lengths form an address is Rust's to judge.
+    if !trimmed.isEmpty && trimmed.count % 2 == 0 && trimmed.allSatisfy({ $0.isHexDigit }) {
+      return ("number.circle", .blue, "Hex (\(trimmed.count / 2) bytes)")
     } else if !trimmed.isEmpty {
       return ("questionmark.circle", .orange, "Unknown format")
     }
@@ -45,7 +57,7 @@ final class GetAddressInfoViewModel: BaseViewModel {
     showResult = false
 
     do {
-      let info = try sdk.addresses.getInfo(address: addressInput)
+      let info = try await sdk.addresses.getInfo(address: addressInput)
       result = info
       showResult = true
     } catch {
