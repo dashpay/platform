@@ -2416,6 +2416,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dpp-default-features-tests"
+version = "5.1.1"
+dependencies = [
+ "dpp",
+ "strum",
+]
+
+[[package]]
 name = "dpp-json-convertible-derive"
 version = "5.1.1"
 dependencies = [
