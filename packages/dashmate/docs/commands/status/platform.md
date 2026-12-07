@@ -70,7 +70,7 @@ Desired Protocol Version: v1
 Block height: 1000
 Peer count: 3
 App hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-Emergency Switches: none flipped at block 1000
+Emergency Switches: n/a
 ```
 
 ## Emergency switches

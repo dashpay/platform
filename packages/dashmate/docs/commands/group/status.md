@@ -59,7 +59,7 @@ Platform Version: 0.23.0
 Platform Block Height: 100
 Platform Peers: 3
 Platform Network: dash-local
-Emergency Switches: none flipped at block 100
+Emergency Switches: n/a
 
 Node local_node_1
 Network: local
@@ -71,7 +71,7 @@ Platform Version: 0.23.0
 Platform Block Height: 100
 Platform Peers: 3
 Platform Network: dash-local
-Emergency Switches: none flipped at block 100
+Emergency Switches: n/a
 ```
 
 ## Related Commands

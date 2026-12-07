@@ -9,7 +9,9 @@ import ServiceIsNotRunningError
 import providers from '../../../../src/status/providers.js';
 import determineStatus from '../../../../src/status/determineStatus.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
-import getPlatformScopeFactory from '../../../../src/status/scopes/platform.js';
+import getPlatformScopeFactory, {
+  EMERGENCY_SWITCHES_DEADLINE_MS,
+} from '../../../../src/status/scopes/platform.js';
 import { DockerStatusEnum } from '../../../../src/status/enums/dockerStatus.js';
 import { PortStateEnum } from '../../../../src/status/enums/portState.js';
 import { ServiceStatusEnum } from '../../../../src/status/enums/serviceStatus.js';
@@ -404,6 +406,20 @@ describe('getPlatformScopeFactory', () => {
         expect(scope.coreIsSynced).to.be.null();
         expect(scope.drive.serviceStatus).to.be.null();
         expect(scope.emergencySwitches).to.deep.equal(report);
+      });
+
+      it('should report the switches as not available when Docker Compose does not answer in time', async function it() {
+        const clock = this.sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        // A stalled `compose ps` or `compose exec` never settles
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .returns(new Promise(() => {}));
+
+        const scopePromise = getPlatformScope(config);
+        await clock.tickAsync(EMERGENCY_SWITCHES_DEADLINE_MS);
+        const scope = await scopePromise;
+
+        expect(scope.emergencySwitches).to.be.null();
+        expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.up);
       });
 
       it('should report the switches as not available when the Drive container is not running', async () => {

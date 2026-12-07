@@ -8,6 +8,13 @@ import ContainerIsNotPresentError from '../../docker/errors/ContainerIsNotPresen
 import ServiceIsNotRunningError from '../../docker/errors/ServiceIsNotRunningError.js';
 import { parseEmergencySwitchReport } from '../emergencySwitches.js';
 
+/**
+ * How long the status waits for the emergency switches. Drive bounds its own read at 5 s, but
+ * the Docker Compose calls around it (`compose ps`, `compose exec`) have no deadline of their
+ * own, and a stalled one must not keep the status from printing.
+ */
+export const EMERGENCY_SWITCHES_DEADLINE_MS = 10000;
+
 function parseProtocolVersion(protocolVersion) {
   // The value is Tenderdash serializing a uint64. Accept only a primitive
   // that is entirely a plain decimal integer: prefix parsing ('3.5' -> 3) or
@@ -278,7 +285,8 @@ export default function getPlatformScopeFactory(
    *   version 16. Never rejects.
    */
   async function getEmergencySwitches(config) {
-    try {
+    // An async function, so a synchronous throw also lands in the catch below
+    const read = (async () => {
       const result = await dockerCompose.execCommand(
         config,
         'drive_abci',
@@ -286,6 +294,22 @@ export default function getPlatformScopeFactory(
       );
 
       return parseEmergencySwitchReport(result?.out);
+    })();
+
+    let deadline;
+    const giveUp = new Promise((resolve) => {
+      deadline = setTimeout(() => {
+        if (process.env.DEBUG) {
+          // eslint-disable-next-line no-console
+          console.error(`Drive did not report the emergency switches within ${EMERGENCY_SWITCHES_DEADLINE_MS} ms`);
+        }
+
+        resolve(null);
+      }, EMERGENCY_SWITCHES_DEADLINE_MS);
+    });
+
+    try {
+      return await Promise.race([read, giveUp]);
     } catch (e) {
       // A status command does not fail because one of its parts is not available
       if (process.env.DEBUG) {
@@ -294,6 +318,8 @@ export default function getPlatformScopeFactory(
       }
 
       return null;
+    } finally {
+      clearTimeout(deadline);
     }
   }
 

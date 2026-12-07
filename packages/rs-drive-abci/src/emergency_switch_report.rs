@@ -107,14 +107,19 @@ impl EmergencySwitchReport {
     /// The report, or why it could not be made: the server did not answer in time, refused
     /// the query (it does before protocol version 16), or answered something malformed.
     pub async fn fetch(grpc_address: &str) -> Result<Self, String> {
+        Self::fetch_within(grpc_address, FETCH_TIMEOUT).await
+    }
+
+    /// [`Self::fetch`] with `deadline` in place of [`FETCH_TIMEOUT`].
+    async fn fetch_within(grpc_address: &str, deadline: Duration) -> Result<Self, String> {
         // The endpoint's own request timeout ends when the response headers arrive; this bounds
         // the whole read, the message and trailers included.
-        timeout(FETCH_TIMEOUT, Self::fetch_unbounded(grpc_address))
+        timeout(deadline, Self::fetch_unbounded(grpc_address))
             .await
             .map_err(|_| {
                 format!(
-                    "the emergency switches were not read within {} s",
-                    FETCH_TIMEOUT.as_secs()
+                    "the emergency switches were not read within {} ms",
+                    deadline.as_millis()
                 )
             })?
     }
@@ -226,6 +231,7 @@ mod tests {
     use dapi_grpc::platform::v0::get_emergency_switches_response::GetEmergencySwitchesResponseV0;
     use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
     use serde_json::json;
+    use std::net::TcpListener;
 
     const BLOCK_TIME_MS: u64 = 1_800_000_000_000;
 
@@ -457,6 +463,20 @@ mod tests {
             EmergencySwitchReport::from_response(GetEmergencySwitchesResponse { version: None })
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn should_give_up_with_its_own_deadline_on_a_server_that_never_answers() {
+        // The kernel accepts the connection and nothing ever answers, so the request gets no
+        // response at all. The error must be this module's deadline, not a transport timeout.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+        let address = listener.local_addr().expect("has an address").to_string();
+
+        let error = EmergencySwitchReport::fetch_within(&address, Duration::from_millis(300))
+            .await
+            .expect_err("expected the deadline to end the read");
+        assert!(error.contains("were not read within 300 ms"), "{error}");
+        drop(listener);
     }
 
     #[test]
