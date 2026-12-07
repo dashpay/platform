@@ -1048,15 +1048,16 @@ impl Sdk {
     /// # Holding a nonce
     ///
     /// With `bump_first`, the nonce is reserved for one transition: send that
-    /// transition at once, or give it up. The cache hands out nonces up to 24
-    /// above the one Platform reports, or up to 23 when Platform reports 0
-    /// (Platform stores none for an identity-contract pair before its first
-    /// transition). Once all of those are reserved and a minute passes with no
-    /// new one handed out, the cache presumes the ones Platform has not seen
-    /// were abandoned and hands them out again. A transition holding one of
-    /// them that Platform has not included by then can be refused, even if it
-    /// was already broadcast. A nonce handed out while all are reserved is one
-    /// Platform refuses at that moment, and it is not held at all.
+    /// transition at once, or give it up. The cache's window ends 24 above the
+    /// nonce Platform reports, or at 23 when Platform reports 0 (Platform
+    /// stores none for an identity-contract pair before its first transition).
+    /// Once the window is full and a minute passes with no new nonce handed
+    /// out inside it, the cache presumes the ones Platform has not seen were
+    /// abandoned and hands them out again. A transition holding one of them
+    /// that Platform has not included by then can be refused, even if it was
+    /// already broadcast. Until that minute is up, the cache keeps counting
+    /// past the window: Platform refuses those nonces unless it has caught up,
+    /// and the cache does not hold them once it starts again.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
