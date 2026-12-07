@@ -514,7 +514,11 @@ impl PlatformAddressWallet {
                 // gets Platform's deterministic "lock already consumed"
                 // rejection — the same benign recovery path as a failed
                 // consume below — while the next platform-address sync
-                // repairs the stale rows. Consuming here would strand the
+                // repairs the stale rows. No sync covers a `P2pqkh`
+                // recipient yet: its row is repaired when the host asks for
+                // it (`refresh_p2pqkh_addresses`), which this path does not
+                // do by itself, since that names the address to a node.
+                // Consuming here would strand the
                 // lock as Consumed over durable balances that under-report
                 // the credit.
                 tracing::error!(

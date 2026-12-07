@@ -48,8 +48,8 @@ pub struct P2pqkhAddressRecord {
     /// it holds is not known.
     pub funds: Option<AddressFunds>,
     /// Whether the address is known to have held credits at some time. It stays set when the
-    /// address is emptied, so an address that was paid once is not offered again and keeps
-    /// its place in the gap.
+    /// address is emptied and when the proven states are forgotten, so an address that was
+    /// paid once is not offered again and keeps its place in the gap.
     pub used: bool,
 }
 
@@ -72,18 +72,25 @@ impl P2pqkhAddressRecord {
 }
 
 /// The credits of a wallet's `P2pqkh` addresses, as far as proofs have spoken for them.
+///
+/// This is what the wallet last saw, not what the addresses hold now. Each address's balance
+/// is the one its last proof showed, as of that proof's height, and the heights differ from
+/// address to address. A payment received since, or a spend made by another client of the
+/// same seed, is not in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct P2pqkhBalance {
-    /// The credits Platform is proven to hold across the addresses a proof has spoken for.
+    /// The sum of the balances last proven, over the addresses a proof has spoken for. It
+    /// can be above what the addresses hold now (a spend made elsewhere) as well as below
+    /// (a payment received since).
     pub proven: Credits,
-    /// How many addresses no proof has spoken for yet. Above zero, [`Self::proven`] is a
-    /// lower bound: those addresses may hold credits the wallet has not learned of.
+    /// How many addresses no proof has spoken for yet. They may hold credits the wallet has
+    /// not learned of, which [`Self::proven`] then leaves out.
     pub unproven_addresses: usize,
 }
 
 impl P2pqkhBalance {
-    /// Whether a proof has spoken for every address, so [`Self::proven`] is what the wallet's
-    /// `P2pqkh` addresses hold.
+    /// Whether a proof has spoken for every address the wallet holds. It says that no
+    /// address is left out of [`Self::proven`], not that the sum is current.
     pub fn is_complete(&self) -> bool {
         self.unproven_addresses == 0
     }
@@ -536,6 +543,15 @@ impl P2pqkhAddressBook {
         reconciliation
     }
 
+    /// Forgets every proven state and keeps the addresses and their used markers. For a
+    /// wallet whose host drops what Platform was proven to hold: after it, no address has a
+    /// height its next proof could be older than.
+    pub(crate) fn clear_funds(&mut self) {
+        for addresses in self.branches.values_mut() {
+            addresses.funds.clear();
+        }
+    }
+
     /// Every address of the book as a changeset entry of `wallet_id`, with its proven state
     /// and its used marker.
     pub(crate) fn entries(&self, wallet_id: WalletId) -> Vec<P2pqkhAddressEntry> {
@@ -858,6 +874,30 @@ mod tests {
             ProvenStateOutcome::Applied(branch().slot(0))
         );
         assert_eq!(book.funds_of(&hash(0)), Some(funds(10, 2, 6)));
+    }
+
+    /// Forgetting the proven states leaves no height behind: a state proven at a lower height
+    /// afterwards, as on a chain that was started again, is taken.
+    #[test]
+    fn should_forget_proven_states_and_keep_the_addresses() {
+        let mut book = book_of(2);
+        book.apply_proven(&hash(0), funds(5, 0, 500));
+        book.apply_proven(&hash(1), funds(0, 0, 500));
+        assert!(!book.has_unproven());
+
+        book.clear_funds();
+
+        assert_eq!(book.len(), 2);
+        assert!(book.has_unproven());
+        assert_eq!(book.balance().proven, 0);
+        assert_eq!(book.balance().unproven_addresses, 2);
+        // The address that was paid is still known to have been used.
+        assert!(book.records().next().expect("an address").is_used());
+        assert_eq!(
+            book.apply_proven(&hash(0), funds(7, 0, 20)),
+            ProvenStateOutcome::Applied(branch().slot(0))
+        );
+        assert_eq!(book.funds_of(&hash(0)), Some(funds(7, 0, 20)));
     }
 
     #[test]
