@@ -53,7 +53,7 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
-      if (semver.lt(release, '5.2.0-dev.1')) {
+      if (semver.lt(release, '5.2.0-dev.2')) {
         options.platform.drive.tenderdash.mempool.maxTxsBytes = 1073741824;
       }
 
@@ -331,7 +331,7 @@ describe('migrateConfigFileFactory', () => {
     const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
     const defaults = createConfigFile().toObject().configs;
 
-    for (const [release, imageTag] of [['4.0.0', '4'], ['5.0.0-rc.2', null], ['5.1.1', null]]) {
+    for (const [release, imageTag] of [['4.0.0', '4'], ['5.0.0-rc.2', null], ['5.1.1', null], ['5.2.0-dev.1', null]]) {
       const configFileData = getConfigFileDataWrittenBy(release, imageTag);
       for (const options of Object.values(configFileData.configs)) {
         expect(options.platform.drive.tenderdash.mempool.maxTxsBytes).to.equal(1073741824);

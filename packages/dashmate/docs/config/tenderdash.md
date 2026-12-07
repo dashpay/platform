@@ -119,12 +119,20 @@ value does not take larger transactions into its mempool and drops the peers tha
 
 `size` and `maxTxsBytes` together are the node's budget for pending transactions: the memory
 they take, the work of checking each of them again after every block, and the bytes relayed to
-peers. A transaction enters the mempool only while both have room. The default `maxTxsBytes` is
+peers. Tenderdash admits a transaction only while both have room. The default `maxTxsBytes` is
 100 MiB, the bytes of 50 full blocks: 5000 transactions of up to about 21 KB each fit, and 1600
-of the largest. When the mempool is full, a new transaction is kept only if it pays a higher fee
-increase than pending transactions it can replace. These limits are not consensus: nodes with
-different values agree on every block. A node with a smaller mempool holds fewer of the pending
-transactions, so a transaction waits for a proposer that holds it.
+of the largest. Both are thresholds applied at admission, not hard ceilings: transactions that
+finish their check at the same moment are each admitted against the same remaining room, so a
+mempool can end up slightly past either.
+
+When the mempool is full, a new transaction can take the place of pending transactions that pay
+a lower fee increase, and only when those take at least as many bytes as it does; room that is
+still free is not counted towards it. Otherwise it is not kept. A higher fee increase therefore
+makes replacement possible and does not guarantee it.
+
+These limits are not consensus: nodes with different values agree on every block. A node with a
+smaller mempool holds fewer of the pending transactions, so a transaction waits for a proposer
+that holds it.
 
 Mempool configuration example:
 ```json

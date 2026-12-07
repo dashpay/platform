@@ -14,7 +14,7 @@ import renderTemplateFactory from '../../../../src/templates/renderTemplateFacto
 describe('Tenderdash mempool budget', () => {
   const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
   const mempoolPath = 'platform.drive.tenderdash.mempool';
-  // What `maxTxsBytes` was by default before the migration of 5.2.0-dev.1.
+  // What `maxTxsBytes` was by default before the migration of 5.2.0-dev.2.
   const previousDefaultMaxTxsBytes = 1073741824;
   // The config format of the release before that migration.
   const previousFormatVersion = '5.1.1';
@@ -60,12 +60,8 @@ describe('Tenderdash mempool budget', () => {
     return options;
   }
 
-  function migrate(configs) {
-    return migrateConfigFile(
-      { configFormatVersion: previousFormatVersion, configs },
-      previousFormatVersion,
-      version,
-    );
+  function migrate(configs, fromVersion = previousFormatVersion) {
+    return migrateConfigFile({ configFormatVersion: fromVersion, configs }, fromVersion, version);
   }
 
   for (const [name, config] of defaults) {
@@ -115,6 +111,15 @@ describe('Tenderdash mempool budget', () => {
         expect(migrated.configs[name].platform.drive.tenderdash.mempool.maxTxsBytes)
           .to.equal(defaults.get('base').get(`${mempoolPath}.maxTxsBytes`));
       }
+    });
+
+    it('should lower the previous default in a config a development build stamped 5.2.0-dev.1', () => {
+      // Such a config has run the entry that re-renders `max-tx-bytes`, which
+      // changed no stored option, and still holds 1 GiB.
+      const migrated = migrate({ mainnet: optionsBeforeMigration('mainnet') }, '5.2.0-dev.1');
+
+      expect(migrated.configs.mainnet.platform.drive.tenderdash.mempool.maxTxsBytes)
+        .to.equal(defaults.get('mainnet').get(`${mempoolPath}.maxTxsBytes`));
     });
 
     it('should change no other mempool option', () => {

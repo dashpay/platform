@@ -379,12 +379,12 @@ describe('ConfigFileJsonRepository', () => {
         rendered = render(config)['platform/drive/tenderdash/config.toml'];
       });
 
-      // `max-tx-bytes` is no stored option: the migration entry is what makes
-      // dashmate write the service configs again.
+      // `max-tx-bytes` is no stored option: the migration entry of 5.2.0-dev.1 is
+      // what makes dashmate write the service configs again.
       expect(rendered?.split('\n')).to.include('max-tx-bytes = 65535');
-      // The mempool's byte budget is one, and the migration lowers it.
+      // The mempool's byte budget is one, and the entry of 5.2.0-dev.2 lowers it.
       expect(rendered?.split('\n')).to.include('max-txs-bytes = 104857600');
-      expect(semver.gte(configFile.getConfigFormatVersion(), '5.2.0-dev.1')).to.equal(true);
+      expect(semver.gte(configFile.getConfigFormatVersion(), '5.2.0-dev.2')).to.equal(true);
       const saved = JSON.parse(fs.readFileSync(configFilePath, 'utf8'));
       expect(saved.configs.base.platform.drive.tenderdash.mempool.maxTxsBytes).to.equal(104857600);
     });
