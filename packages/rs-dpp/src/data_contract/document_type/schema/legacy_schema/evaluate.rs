@@ -14,7 +14,8 @@
 //! heap ([`Run::drive`]), not on the call stack: one calls the next a few times over
 //! ([`CALLED`]), and past that hands it over to be made in its place, so how deep they go
 //! takes a stack no deeper than those few calls, on any platform, and is bounded by a count
-//! alone ([`MAX_DEPTH`]). A check that reaches itself again on the way, the same schema
+//! alone ([`MAX_DEPTH`]). A schema that decides what one schema it holds decides keeps
+//! nothing waiting ([`handed_over`]). A check that reaches itself again on the way, the same schema
 //! against the same value in the same way, has no end, and its value is refused
 //! ([`CutShort::WithoutEnd`]).
 //!
@@ -50,37 +51,44 @@ use url::Url;
 /// the keywords of an object make of a property.
 ///
 /// The validator of protocol versions 1 to 14 made each of those by a call, on the stack of
-/// the thread: 8 MiB on a node (the main thread and each worker thread of `drive-abci`). The
-/// stack it took for one of them was measured for each keyword that leads to one, in each of
-/// the two ways it checked a value (the tests record every figure, `CRATE_STACK`; a build of
-/// the `release` profile, rustc 1.98.1, aarch64-apple-darwin):
+/// the thread it ran on: 8 MiB on a node, which gives the threads of `drive-abci` that much
+/// (`thread_stack_size`), as a main thread has by default; nothing the node is built or
+/// configured with gives a thread more. A call that keeps its own place on the stack while
+/// the call it makes runs takes 16 bytes of stack at least on every 64-bit target (the
+/// address it returns to, and the alignment of the stack). So that validator completed no
+/// check with more than 8 MiB / 16 = 524,288 such calls one within another, whatever the
+/// build, and every check counted here is at least one such call of it:
 ///
-/// - a reference: 1,712 bytes where it reported on the value, 1,104 where it decided it;
-/// - a pass to a member of the value (`properties`, `patternProperties`,
-///   `additionalProperties`, `items`, `prefixItems`, `additionalItems`, `contains`): 624 to
-///   3,008 bytes reporting, 80 to 224 deciding;
-/// - the same value against a schema held (`allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`,
-///   `else`, `dependentSchemas`, `dependencies`): 208 to 1,616 bytes reporting; 48 to 96
-///   deciding, and none for an `allOf` of one schema, a `then` and an `else`, which it left
-///   by a call that took the place of its own;
-/// - a reading of what evaluates a property: 864 to 1,184 bytes reporting, 288 to 512
-///   deciding.
+/// - a value it reported on (`validate`) against any schema: `SchemaNode::validate` boxes
+///   what `SchemaNode::err_iter` returns, which wraps or collects what each keyword returns;
+/// - a value it decided (`is_valid`) against a schema of several keywords:
+///   `SchemaNode::is_valid` goes on to the next keyword after each;
+/// - a value it decided against a schema of one keyword, which it called in the place of
+///   the schema: that keyword's call of the schema it holds. `not` negates what that
+///   returns; `anyOf`, `oneOf`, an `allOf` of several, `dependentSchemas` and `dependencies`
+///   go on to the next schema; `$ref` holds the schema it compiled locked until that
+///   returns; `properties`, `patternProperties`, `additionalProperties`, `items`,
+///   `prefixItems`, `additionalItems`, `contains` and `propertyNames` go on to the next
+///   member; an `if` goes on to its `then` or its `else`; `unevaluatedProperties` goes on to
+///   the next property;
+/// - a reading of what the keywords of an object make of a property
+///   (`UnevaluatedPropertiesValidator::is_valid_property` and `validate_property`): it goes
+///   on to what else may evaluate the property after every keyword but the last, and the
+///   last, the schema of the unevaluated properties, wraps what the check of the property
+///   returns.
 ///
-/// So on 8 MiB it completed no more than 7,598 references one within another, and no more
-/// than 104,857 passes to a member; the checks that took it less stack are schemas of one
-/// document held one within another, with a reference or a pass to a member between two
-/// runs of them, so no more of them wait between two of those than a schema nests. The
-/// stack alone therefore sets no number of waiting checks that validator could not complete.
-/// What does is registration: it holds a schema to 256 levels of nesting with the references
-/// it follows (`max_depth`), and refuses a reference to a schema that is already led to, so
-/// a check of a registered schema, and of a schema of that depth against a document
-/// meta-schema, waits a few checks deep for each of those levels. Over every document type
-/// the two networks registered through protocol version 14, the checks of a schema and of a
-/// document went 14 deep at most. This bound is some two hundred times the 256 levels.
+/// What it made by a call that took the place of its own is not counted, and is not kept
+/// waiting either ([`handed_over`]): where it decided a value against a schema whose one
+/// keyword is an `allOf` of one schema, or an `if` whose `then` or `else` it had come to,
+/// what the schema held decides is what that schema decides.
 ///
-/// A waiting check takes under a kilobyte of memory, so at the bound they take some 58 MiB,
-/// given back once the value is refused.
-pub(super) const MAX_DEPTH: usize = 1 << 16;
+/// The tests record the stack measured for each of these (`CRATE_STACK`; a build of the
+/// `release` profile, rustc 1.98.1, aarch64-apple-darwin): 48 bytes at the least for a check
+/// counted here, 1,104 for a reference, and none for the three not counted.
+///
+/// Over every document type the two networks registered through protocol version 14, the
+/// checks of a schema and of a document went 14 deep at most.
+pub(super) const MAX_DEPTH: usize = 1 << 19;
 
 /// How many checks call one another before the next is handed over to [`Run::drive`], which
 /// makes it from where the call stack was when the first of them began. A check a few
@@ -888,15 +896,47 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         if self.cut_short.get().is_some() {
             return false;
         }
-        let map = match schema {
-            JsonValue::Bool(admits) => {
-                if !admits {
-                    self.note_false_schema(checked.value(), mode);
+        let mut schema = schema;
+        let map = loop {
+            let map = match schema {
+                JsonValue::Bool(admits) => {
+                    if !admits {
+                        self.note_false_schema(checked.value(), mode);
+                    }
+                    return *admits;
                 }
-                return *admits;
+                JsonValue::Object(map) => map,
+                _ => return false,
+            };
+            // Where the value is decided, a schema that decides what one schema it holds
+            // decides is left for that schema: nothing waits for it
+            if mode == Mode::Reporting {
+                break map;
             }
-            JsonValue::Object(map) => map,
-            _ => return false,
+            schema = match handed_over(map) {
+                HandedOver::Nothing => break map,
+                HandedOver::To(held) => held,
+                HandedOver::ByCondition {
+                    condition,
+                    then,
+                    otherwise,
+                } => {
+                    let condition = Asked::Schema {
+                        schema: condition,
+                        base,
+                        checked: checked.clone(),
+                        mode,
+                    };
+                    let decided = self.call(condition).await == Some(true);
+                    if self.cut_short.get().is_some() {
+                        return false;
+                    }
+                    match if decided { then } else { otherwise } {
+                        Some(held) => held,
+                        None => return true,
+                    }
+                }
+            };
         };
         // A schema holding no schema is decided at once, and nothing is kept of it
         let mut holds = false;
@@ -2622,6 +2662,85 @@ fn unexpected_listed(unexpected: &[JsonValue]) -> String {
             .join(", "),
         if unexpected.len() == 1 { "was" } else { "were" }
     )
+}
+
+/// What a schema object hands the decision of a value over to.
+enum HandedOver<'a> {
+    Nothing,
+    /// The one schema of its `allOf`.
+    To(&'a JsonValue),
+    /// Its `then` or its `else`, by what its `if` decides; a value it has neither for
+    /// follows it.
+    ByCondition {
+        condition: &'a JsonValue,
+        then: Option<&'a JsonValue>,
+        otherwise: Option<&'a JsonValue>,
+    },
+}
+
+/// What the schema object `map` hands the decision of a value over to: the validator of
+/// protocol versions 1 to 14 decided a value against a schema of one keyword by that
+/// keyword alone, and an `allOf` of one schema, and an `if` once it came to its `then` or
+/// its `else`, by what the schema held decides, with nothing left to do after it. So where
+/// those are the only keyword of `map` it built anything for, and `map` names no base URI,
+/// the value is decided against the schema held in the place of `map`.
+fn handed_over(map: &JsonMap<String, JsonValue>) -> HandedOver<'_> {
+    if !map.contains_key("allOf") && !map.contains_key("if") {
+        return HandedOver::Nothing;
+    }
+    let mut only = None;
+    for (keyword, value) in map {
+        if keyword == "$id" {
+            return HandedOver::Nothing;
+        }
+        if builds_nothing(map, keyword, value) {
+            continue;
+        }
+        if only.is_some() {
+            return HandedOver::Nothing;
+        }
+        only = Some((keyword.as_str(), value));
+    }
+    match only {
+        Some(("allOf", JsonValue::Array(schemas))) => match schemas.as_slice() {
+            [held] => HandedOver::To(held),
+            _ => HandedOver::Nothing,
+        },
+        Some(("if", condition)) => HandedOver::ByCondition {
+            condition,
+            then: map.get("then"),
+            otherwise: map.get("else"),
+        },
+        _ => HandedOver::Nothing,
+    }
+}
+
+/// Whether the keyword `keyword` of the schema object `parent`, holding `value`, is one no
+/// value can break: one that is no keyword of draft 2020-12 as that validator built it, or
+/// one whose value, or the keywords beside it, leave it nothing to check
+/// ([`Run::keyword_alone`] admits every value for it).
+fn builds_nothing(parent: &JsonMap<String, JsonValue>, keyword: &str, value: &JsonValue) -> bool {
+    match keyword {
+        "if" => !parent.contains_key("then") && !parent.contains_key("else"),
+        "additionalItems" => !matches!(
+            parent.get("items"),
+            Some(JsonValue::Array(_) | JsonValue::Bool(false))
+        ),
+        "additionalProperties" | "unevaluatedProperties" => value == &JsonValue::Bool(true),
+        "uniqueItems" => value != &JsonValue::Bool(true),
+        "items" => !matches!(
+            value,
+            JsonValue::Array(_) | JsonValue::Object(_) | JsonValue::Bool(false)
+        ),
+        "propertyNames" => !matches!(value, JsonValue::Object(_) | JsonValue::Bool(false)),
+        "properties" | "patternProperties" => stands_for_its_properties(parent),
+        "$ref" | "allOf" | "anyOf" | "byteArray" | "const" | "contains" | "dependencies"
+        | "dependentRequired" | "dependentSchemas" | "enum" | "exclusiveMaximum"
+        | "exclusiveMinimum" | "format" | "maxItems" | "maxLength" | "maxProperties"
+        | "maximum" | "minItems" | "minLength" | "minProperties" | "minimum" | "multipleOf"
+        | "not" | "oneOf" | "pattern" | "prefixItems" | "required" | "type" => false,
+        _ => true,
+    }
 }
 
 /// Whether a schema's keyword `keyword` can hold a schema a value is checked against: a

@@ -1683,43 +1683,147 @@ fn complete_deep_checks(checks: usize, against_the_crate: bool) {
 }
 
 /// A check that goes deep without leading back to itself is completed as the crate completes
-/// it, past the depth the crate reaches on the stack of a node: 16,384 checks waiting on one
-/// another by default, where the crate completed 14,336 on a stack of 8 MiB; as many as
-/// `LEGACY_SCHEMA_DEPTH` says for a longer run, up to [`MAX_DEPTH`], which takes the crate
-/// two minutes unoptimized.
+/// it: 16,384 checks waiting on one another by default, as many as `LEGACY_SCHEMA_DEPTH` says
+/// for a longer run, on a thread with the stack the crate needs for them.
 #[test]
 fn should_complete_a_deep_check_as_the_crate_did() {
     let checks = std::env::var("LEGACY_SCHEMA_DEPTH")
         .ok()
         .and_then(|checks| checks.parse().ok())
-        .unwrap_or(MAX_DEPTH / 4);
+        .unwrap_or(1 << 14);
     complete_deep_checks(checks, true);
 }
 
-/// A check as deep as [`MAX_DEPTH`] allows is completed, whatever stack the caller has.
-#[test]
-fn should_complete_a_check_as_deep_as_the_bound() {
-    complete_deep_checks(MAX_DEPTH, false);
+/// A chain of `links` definitions, each holding a reference to the next through a keyword of
+/// another kind, the last `{"type": "integer"}`: a reference alone; an `allOf` of one schema
+/// and an `if` with a `then`, for which a check waits where the value is reported on and
+/// none where it is decided; two `not`s, under which the value is decided; an `anyOf`; and an
+/// `allOf` of two.
+fn mixed_chain(links: usize) -> JsonValue {
+    let mut definitions = JsonMap::new();
+    for index in 0..links {
+        let next = json!({ "$ref": format!("#/$defs/d{}", index + 1) });
+        let link = match index % 6 {
+            0 => next,
+            1 => json!({ "allOf": [next] }),
+            2 => json!({ "if": true, "then": next }),
+            3 => json!({ "not": { "not": next } }),
+            4 => json!({ "anyOf": [next] }),
+            _ => json!({ "allOf": [next, {}] }),
+        };
+        definitions.insert(format!("d{index}"), link);
+    }
+    definitions.insert(format!("d{links}"), json!({ "type": "integer" }));
+    json!({ "$ref": "#/$defs/d0", "$defs": definitions })
 }
 
-/// Past [`MAX_DEPTH`] checks waiting on one another the value is refused, where the same
-/// chain a few links shorter is completed.
+/// A check right under [`MAX_DEPTH`] checks waiting on one another is completed, on a stack
+/// of 256 KiB, and one past it is refused: a chain through keywords of several kinds, which
+/// the crate decides alike at a depth it has the stack for.
 #[test]
-fn should_refuse_a_value_a_check_goes_deeper_for_than_the_bound() {
+fn should_complete_a_mixed_check_right_under_the_bound_and_refuse_one_past_it() {
     with_stack(1024, || {
-        for (links, completed) in [(MAX_DEPTH - 8, true), (MAX_DEPTH + 8, false)] {
-            let schema = LegacySchema::compile(chain(links, |next| next), None)
-                .expect("expected it to compile");
-            let (valid, measures) = schema.measured(&json!(1));
-            assert_eq!(valid, completed, "{links} links");
-            assert_eq!(
-                measures.cut_short,
-                (!completed).then_some(CutShort::TooDeep),
-                "{links} links"
+        assert!(assert_decided_alike(
+            &mixed_chain(1_500),
+            &[json!(1), json!("a")],
+            None
+        ));
+        let compiled = |rounds: usize| {
+            LegacySchema::compile(mixed_chain(6 * rounds), None).expect("expected it to compile")
+        };
+        // Six links are one round of the kinds: how many checks wait for a round
+        let waiting = |rounds| compiled(rounds).measured(&json!(1)).1.deepest;
+        let (shallow, deep) = (waiting(100), waiting(200));
+        let a_round = (deep - shallow) / 100;
+        let before = shallow - 100 * a_round;
+        assert_eq!(before + 200 * a_round, deep);
+        let under = (MAX_DEPTH - before - 16) / a_round;
+        let past = (MAX_DEPTH - before) / a_round + 2;
+        for (rounds, completed) in [(under, true), (past, false)] {
+            let schema = compiled(rounds);
+            for (instance, follows) in [(json!(1), true), (json!("a"), false)] {
+                let (valid, measures) = std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .stack_size(256 * 1024)
+                        .spawn_scoped(scope, || schema.measured(&instance))
+                        .expect("expected a thread")
+                        .join()
+                        .expect("expected the check to end")
+                });
+                assert_eq!(valid, completed && follows, "{rounds} rounds");
+                assert_eq!(
+                    measures.cut_short,
+                    (!completed).then_some(CutShort::TooDeep),
+                    "{rounds} rounds"
+                );
+                assert!(measures.deepest <= MAX_DEPTH);
+                assert!(
+                    measures.deepest + 2 * a_round + 32 > MAX_DEPTH,
+                    "{rounds} rounds: {} checks waited on one another",
+                    measures.deepest
+                );
+                assert_eq!(schema.validate(&instance).is_ok(), completed && follows);
+            }
+        }
+    });
+}
+
+/// Where a value is decided, nothing waits for a schema that decides what the one schema it
+/// holds decides: 100,000 of them one within another, an `allOf` of one schema, a `then` and
+/// an `else`, are decided with a handful of checks waiting, on a stack of 256 KiB, as fewer
+/// of them are and as the crate decides those. Where the value is reported on, a check waits
+/// for each.
+#[test]
+fn should_keep_nothing_waiting_for_a_schema_that_decides_what_one_it_holds_decides() {
+    type Level = fn(JsonValue) -> JsonValue;
+    let kinds: [(&str, Level); 4] = [
+        ("allOf", |next| object([("allOf", list([next]))])),
+        ("then", |next| object([("if", json!(true)), ("then", next)])),
+        ("else", |next| {
+            object([("if", json!({ "type": "null" })), ("else", next)])
+        }),
+        ("then or else", |next| {
+            object([
+                ("if", json!({ "not": { "type": "null" } })),
+                ("then", next),
+                ("else", json!(false)),
+            ])
+        }),
+    ];
+    with_stack(1024, move || {
+        for (kind, level) in kinds {
+            let held = |levels: usize| {
+                (0..levels).fold(json!({ "type": "integer" }), |next, _| level(next))
+            };
+            let decided = |levels: usize| object([("not", object([("not", held(levels))]))]);
+            let instances = [json!(1), json!("a"), JsonValue::Null];
+            assert!(
+                assert_decided_alike(&decided(40), &instances, None),
+                "{kind}"
             );
-            assert!(measures.deepest <= MAX_DEPTH);
-            let refused = schema.validate(&json!(1));
-            assert_eq!(refused.is_ok(), completed);
+            assert!(assert_decided_alike(&held(40), &instances, None), "{kind}");
+
+            let few = LegacySchema::compile(decided(40), None).expect("expected it to compile");
+            let many =
+                LegacySchema::compile(decided(100_000), None).expect("expected it to compile");
+            for instance in &instances {
+                let (valid, measures) = std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .stack_size(256 * 1024)
+                        .spawn_scoped(scope, || many.measured(instance))
+                        .expect("expected a thread")
+                        .join()
+                        .expect("expected the check to end")
+                });
+                assert_eq!(valid, few.measured(instance).0, "{kind}: {instance}");
+                assert_eq!(measures.cut_short, None, "{kind}");
+                assert!(measures.deepest <= 8, "{kind}: {measures:?}");
+            }
+            // Reported on, each waits
+            let reported =
+                LegacySchema::compile(held(1_000), None).expect("expected it to compile");
+            let (_, measures) = reported.measured(&json!(1));
+            assert!(measures.deepest >= 1_000, "{kind}: {measures:?}");
         }
     });
 }
@@ -1731,6 +1835,8 @@ fn should_refuse_a_value_a_check_goes_deeper_for_than_the_bound() {
 fn should_refuse_a_value_whose_check_reaches_itself() {
     let round = [
         json!({ "$ref": "#" }),
+        json!({ "not": { "allOf": [{ "$ref": "#/not" }] } }),
+        json!({ "not": { "if": true, "then": { "$ref": "#/not" } } }),
         json!({ "allOf": [{ "$ref": "#" }] }),
         json!({ "anyOf": [{ "$ref": "#/anyOf/0" }] }),
         json!({ "oneOf": [{ "$ref": "#/oneOf/0" }] }),
@@ -2379,7 +2485,7 @@ fn stack_and_waiting(name: &str, levels: usize) -> (usize, usize) {
 /// count of checks alone.
 const CRATE_STACK: [(&str, usize, usize); 46] = [
     ("allOf", 1, 208),
-    ("allOf, decided", 1, 0),
+    ("allOf, decided", 0, 0),
     ("allOf of two", 1, 1600),
     ("allOf of two, decided", 1, 64),
     ("anyOf", 1, 64),
@@ -2389,9 +2495,9 @@ const CRATE_STACK: [(&str, usize, usize); 46] = [
     ("not", 1, 48),
     ("if", 1, 48),
     ("then", 1, 272),
-    ("then, decided", 1, 0),
+    ("then, decided", 0, 0),
     ("else", 1, 272),
-    ("else, decided", 1, 0),
+    ("else, decided", 0, 0),
     ("$ref", 1, 1712),
     ("$ref, decided", 1, 1104),
     ("dependentSchemas", 1, 1616),
@@ -2443,9 +2549,10 @@ fn should_count_the_checks_waiting_as_the_stack_the_crate_takes_is_recorded_for(
                 checks_a_level * levels,
                 "{name}: checks waiting"
             );
+            // A level no check waits for: the stack the crate takes for the level
             eprintln!(
                 "{name}: {} bytes of stack a check, {recorded} recorded",
-                stack_deep.saturating_sub(stack_shallow) / (checks_a_level * levels)
+                stack_deep.saturating_sub(stack_shallow) / (checks_a_level.max(1) * levels)
             );
         }
     });
