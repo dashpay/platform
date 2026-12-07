@@ -186,10 +186,17 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    contract's document types from them when it reads it. State holds what was declared and
 ///    nothing derived from it.
 ///    - The first block of this version rewrites the contracts already in state to that
-///      format, every revision a contract keeping its history holds included
-///      (`Drive::rewrite_contracts_as_definitions`, called by `transition_to_version_16`).
-///      Protocol version 15 changed the stored format lazily (v15 note 8); this version
-///      rewrites, so that state holds no JSON schema a definition can stand for.
+///      format (`Drive::rewrite_contracts_as_definitions`, called by
+///      `transition_to_version_16`). Protocol version 15 changed the stored format lazily
+///      (v15 note 8); this version rewrites, so that every contract a node or a client reads
+///      is one stored as its definitions.
+///    - Of a contract keeping its history, the block rewrites the latest revision, which is
+///      the contract, and writes the reference to it again. The revisions before it stay in
+///      the bytes they are stored in: a history has no length limit, and so the block does
+///      one read and at most one write for each contract, work that grows with the number
+///      of contracts and not with the revisions they keep. No block reads an earlier
+///      revision. The history query serves it, with its schemas as before this version,
+///      and its proof carries the stored bytes, which a client builds the revision from.
 ///    - DPP decides what one stored contract is rewritten to
 ///      (`DataContract::stored_bytes_as_definitions`). It is rewritten only where its
 ///      definitions give a node, and a client reading a proof, the contract its stored bytes

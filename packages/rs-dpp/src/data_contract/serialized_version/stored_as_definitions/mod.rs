@@ -4,8 +4,8 @@
 //! types: alone (format versions 0 and 1), or beside the document types compiled from them
 //! (format version 2). From protocol version 16 a contract registered or updated is stored as
 //! its typed definitions alone (format version 3). The first block of protocol version 16
-//! rewrites the contracts already in state, every revision a contract keeping its history
-//! holds included, and [`DataContract::stored_bytes_as_definitions`] says what one of them is
+//! rewrites the contracts already in state, the latest revision of a contract keeping its
+//! history, and [`DataContract::stored_bytes_as_definitions`] says what one of them is
 //! rewritten to.
 //!
 //! A stored contract is rewritten only when its definitions give a node the contract its
