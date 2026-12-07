@@ -1,10 +1,8 @@
 //! DashPay contact request lifecycle: send, sync, accept, reject.
 
-use super::document::document_signing_key;
-use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
+use super::signing_requirement::SigningRequirement;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -1268,23 +1266,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // holds it then. The first key is chosen here, so an identity with
         // none refuses before the ECDH below.
         let attempts = SigningAttempts::new(signer);
+        let requirement =
+            contact_request_signing_requirement(prepared.contact_request_document_type());
         let select_signing_key = || async {
             let identity = self.sender_identity_now(sender_identity_id).await?;
-            contact_request_signing_key(
-                &identity,
-                &attempts,
-                prepared.contact_request_document_type(),
-            )?
-            .cloned()
-            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                identity_id: *sender_identity_id,
-                purposes: vec![Purpose::AUTHENTICATION],
-                security_levels: prepared
-                    .signing_security_level_requirement()
-                    .document_signing_levels(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: "a contactRequest document transition".to_string(),
-            })
+            requirement
+                .select_or_refuse(&identity, &attempts, "a contactRequest document transition")
+                .cloned()
         };
         let first_signing_key = select_signing_key().await?;
 
@@ -2716,25 +2704,15 @@ fn select_recipient_key_index(recipient_identity: &Identity) -> Result<u32, Plat
     })
 }
 
-/// The key that signs an outgoing document of the `contactRequest` type `contact_request`: an
-/// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting the level that type
-/// requires whose bounds cover creating a `contactRequest`. MASTER is rejected on document
-/// writes. Both come from the
-/// [`PreparedContactRequest`](dash_sdk::platform::dashpay::PreparedContactRequest) the key
-/// will sign, so the key is judged by the contract the document is built against.
-fn contact_request_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
+/// What the key that signs an outgoing document of the `contactRequest` type
+/// `contact_request` must be: an AUTHENTICATION key meeting the level that type requires whose
+/// bounds cover creating a `contactRequest`. MASTER is rejected on document writes. Both come
+/// from the [`PreparedContactRequest`](dash_sdk::platform::dashpay::PreparedContactRequest)
+/// the key will sign, so the key is judged by the contract the document is built against.
+fn contact_request_signing_requirement(
     contact_request: DocumentTypeRef<'_>,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    document_signing_key(
-        identity,
-        signer,
-        contact_request.security_level_requirement(),
-        SigningScope::DocumentCreate {
-            document_type: contact_request,
-        },
-    )
+) -> SigningRequirement<'_> {
+    SigningRequirement::document_create(contact_request)
 }
 
 /// Select our OWN ECDH root key: the first **enabled** `ECDSA_SECP256K1`
@@ -8891,7 +8869,8 @@ mod contact_request_key_tests {
             .document_type_for_name("contactRequest")
             .expect("the contactRequest type");
         let pick = |identity: &Identity| {
-            contact_request_signing_key(identity, &KeyFilter(|_| true), contact_request)
+            contact_request_signing_requirement(contact_request)
+                .select(identity, &KeyFilter(|_| true))
                 .unwrap()
                 .map(|key| key.id())
         };

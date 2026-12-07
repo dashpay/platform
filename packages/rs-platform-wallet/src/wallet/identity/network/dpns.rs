@@ -1,8 +1,7 @@
 //! DPNS name registration, resolution, search, and contest queries.
 
-use super::document::{check_document_signing_key, document_signing_key};
-use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
+use super::signing_requirement::{DocumentSigningScope, SigningRequirement};
 
 use dpp::fee::Credits;
 
@@ -10,7 +9,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::{Purpose, SecurityLevel};
+use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,45 +22,22 @@ use super::{DPNS_USERNAMES_MAX_PAGES, DPNS_USERNAMES_PAGE_LIMIT};
 
 use super::*;
 
-/// The key that signs both DPNS registration documents, `preorder` then `domain`: an
-/// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting `requirement` whose bounds
-/// cover both document types of the DPNS contract `dpns_contract_id`. MASTER is reserved for identity operations and refused on document
-/// writes. Both come from the
+/// What the key that signs both DPNS registration documents, `preorder` then `domain`, must
+/// be: an AUTHENTICATION key meeting `requirement` whose bounds cover both document types of
+/// the DPNS contract `dpns_contract_id`. MASTER is reserved for identity operations and refused
+/// on document writes. Both come from the
 /// [`DpnsNameRegistration`](dash_sdk::platform::dpns_usernames::DpnsNameRegistration) the key
 /// will sign, so the key is judged by the contract the documents are built against.
-fn dpns_registration_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
+fn dpns_registration_signing_requirement(
     requirement: SecurityLevel,
     dpns_contract_id: Identifier,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    document_signing_key(
-        identity,
-        signer,
-        requirement,
-        dpns_registration_scope(dpns_contract_id),
-    )
-}
-
-/// Check a key the caller chose to register a DPNS name by the rules
-/// [`dpns_registration_signing_key`] applies.
-fn check_dpns_registration_signing_key(
-    key: &IdentityPublicKey,
-    signer: &impl Signer<IdentityPublicKey>,
-    requirement: SecurityLevel,
-    dpns_contract_id: Identifier,
-) -> Result<(), dash_sdk::Error> {
-    check_document_signing_key(
-        key,
-        signer,
-        requirement,
-        dpns_registration_scope(dpns_contract_id),
-    )
+) -> SigningRequirement<'static> {
+    SigningRequirement::document(requirement, dpns_registration_scope(dpns_contract_id))
 }
 
 /// Registration writes `preorder` and then `domain`, so its key must cover both types.
-fn dpns_registration_scope(dpns_contract_id: Identifier) -> SigningScope<'static> {
-    SigningScope::DocumentTypes {
+fn dpns_registration_scope(dpns_contract_id: Identifier) -> DocumentSigningScope<'static> {
+    DocumentSigningScope::Types {
         contract_id: dpns_contract_id,
         document_type_names: &["preorder", "domain"],
     }
@@ -175,12 +151,11 @@ impl IdentityWallet {
             .sdk
             .prepare_dpns_name_registration(name, identity.id())
             .await?;
-        check_dpns_registration_signing_key(
-            &identity_public_key,
-            &signer,
+        dpns_registration_signing_requirement(
             registration.signing_security_level_requirement(),
             registration.dpns_contract_id(),
-        )?;
+        )
+        .check(&identity_public_key, &signer)?;
         let (result, _owner_balance, _metadata) = self
             .sdk
             .submit_dpns_name_registration(
@@ -253,7 +228,10 @@ impl IdentityWallet {
             .await
             // Only reads: nothing is signed or sent before the key is chosen.
             .map_err(|e| dpns_registration_failure(e, name, false).before_dispatch())?;
-        let requirement = registration.signing_security_level_requirement();
+        let requirement = dpns_registration_signing_requirement(
+            registration.signing_security_level_requirement(),
+            registration.dpns_contract_id(),
+        );
         // A key the signer reports unavailable when asked to sign is passed over and the
         // registration is submitted again with the next eligible key (`SigningAttempts`). A
         // key is passed over only when it produced no signature in the operation, so a key that
@@ -275,20 +253,9 @@ impl IdentityWallet {
                     .map(|managed| managed.identity.clone())
                     .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
             };
-            dpns_registration_signing_key(
-                &identity,
-                &attempts,
-                requirement,
-                registration.dpns_contract_id(),
-            )?
-            .cloned()
-            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                identity_id: *identity_id,
-                purposes: vec![Purpose::AUTHENTICATION],
-                security_levels: requirement.document_signing_levels(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: "a DPNS name registration".to_string(),
-            })
+            requirement
+                .select_or_refuse(&identity, &attempts, "a DPNS name registration")
+                .cloned()
         };
         let auth_key = select_signing_key().await?;
         let preorder_placed = Arc::new(AtomicBool::new(false));
@@ -626,7 +593,7 @@ mod signing_key_tests {
             Some(ContractBounds::ContractGroup { id: group_id }),
         );
         assert_eq!(
-            dpns_registration_scope(dpns).bounds_check(&group_bound),
+            SigningScope::from(dpns_registration_scope(dpns)).bounds_check(&group_bound),
             SigningBoundsCheck::RequiresContractGroupMemberships {
                 contract_group_id: group_id,
                 contract_id: dpns,
@@ -657,13 +624,9 @@ mod signing_key_tests {
                 Some(ContractBounds::SingleContract { id: dpns }),
             ),
         ]);
-        let chosen = dpns_registration_signing_key(
-            &identity,
-            &KeyFilter(|_| true),
-            SecurityLevel::HIGH,
-            dpns,
-        )
-        .unwrap();
+        let chosen = dpns_registration_signing_requirement(SecurityLevel::HIGH, dpns)
+            .select(&identity, &KeyFilter(|_| true))
+            .unwrap();
         assert_eq!(
             chosen.map(|key| key.id()),
             Some(2),

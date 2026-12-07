@@ -1,23 +1,10 @@
 //! Shared lookups for token state-transition methods on
 //! [`IdentityWallet`]. All token actions need to (a) fetch the data
 //! contract by id and (b) resolve the CRITICAL signing key on the actor
-//! identity, so those steps live here rather than being copy-pasted
-//! across each action file.
-//!
-//! `CRITICAL` is non-negotiable: rs-dpp's
-//! `combined_security_level_requirement` collapses the allowed key
-//! set for *any* batch containing a token transition to
-//! `[SecurityLevel::CRITICAL]` only — MASTER, HIGH, and MEDIUM are
-//! all rejected by Drive. See
-//! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
+//! identity ([`SigningRequirement::token`]), so those steps live here
+//! rather than being copy-pasted across each action file.
 
-use super::super::key_selection::{
-    check_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
-};
-use super::super::{
-    has_group_bound_authentication_key, token_key_after_group_fallback,
-    token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
-};
+use super::super::{Selection, SigningRequirement};
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dash_sdk::platform::Fetch;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,28 +14,15 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
-use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::ProtocolError;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
-
-/// The security levels a token key may have: consensus takes only CRITICAL for a batch with a
-/// token transition.
-const TOKEN_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
-/// The purposes a key may have to sign a token `action`, as consensus rules them
-/// ([`BatchTransitionV1::signing_key_purposes`]): every token operation the wallet sends is a
-/// batch holding that one transition, so a transfer or claim may also take a TRANSFER key.
-/// AUTHENTICATION comes first.
-fn token_signing_purposes(action: TokenTransitionActionType) -> &'static [Purpose] {
-    BatchTransitionV1::signing_key_purposes(Some(action))
-}
 
 /// Check a key the caller chose to sign a token `action` on the token at `position` of
 /// `data_contract` by the rules [`IdentityWallet::token_resolve_signing_key`] applies, except
@@ -62,17 +36,7 @@ pub(super) fn check_token_signing_key(
     position: TokenContractPosition,
     action: TokenTransitionActionType,
 ) -> Result<(), dash_sdk::Error> {
-    check_signing_key(
-        key,
-        signer,
-        token_signing_purposes(action),
-        &TOKEN_SIGNING_LEVELS,
-        &PLATFORM_SIGNING_KEY_TYPES,
-        SigningScope::Token {
-            contract_id: data_contract.id(),
-            position,
-        },
-    )
+    SigningRequirement::token(data_contract.id(), position, action).check(key, signer)
 }
 
 /// The host's signer for a managed token operation, noting when it confirms it can sign the
@@ -178,69 +142,29 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         drop(wm);
 
         // A key Platform authorizes outright is chosen without asking Platform anything.
-        let outright = token_key_authorized_outright(
-            &identity,
-            signer,
-            token_contract_id,
-            token_contract_position,
-            &TOKEN_SIGNING_LEVELS,
-            &WALLET_SIGNING_KEY_TYPES,
-        );
-        let chosen = match outright {
-            Ok(Some(key)) => Ok(Some(key)),
+        let requirement =
+            SigningRequirement::token(token_contract_id, token_contract_position, action);
+        let chosen = match requirement.begin_selection(&identity, signer) {
+            Selection::Done(chosen) => chosen,
             // None can sign: a key bound to a contract group may, if its group holds the token
             // or its whole contract. Platform records which, and the wallet reads it, proved,
             // before it offers such a key. A failed read refuses the operation before anything
             // is built or signed.
-            // The signer is asked only about the group-bound keys then; the first step's
-            // answer is kept for when none of them signs either.
-            outright
-                if has_group_bound_authentication_key(
-                    &identity,
-                    &TOKEN_SIGNING_LEVELS,
-                    &WALLET_SIGNING_KEY_TYPES,
-                ) =>
-            {
+            Selection::NeedsContractGroups(outright) => {
                 let memberships =
                     ContractGroupMembershipsForContract::fetch(&self.sdk, token_contract_id)
                         .await
                         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
                         .unwrap_or_default();
-                token_key_after_group_fallback(
-                    outright,
-                    token_key_bound_to_a_covering_group(
-                        &identity,
-                        signer,
-                        token_contract_id,
-                        token_contract_position,
-                        &memberships,
-                        &TOKEN_SIGNING_LEVELS,
-                        &WALLET_SIGNING_KEY_TYPES,
-                    ),
-                )
+                requirement.finish_selection(&identity, signer, outright, &memberships)
             }
-            outright => outright,
-        };
-        // A lone transfer or claim also takes a TRANSFER key, when no AUTHENTICATION key
-        // qualifies.
-        let chosen = match chosen {
-            Ok(None) if token_signing_purposes(action).contains(&Purpose::TRANSFER) => {
-                token_transfer_key(
-                    &identity,
-                    signer,
-                    &TOKEN_SIGNING_LEVELS,
-                    &WALLET_SIGNING_KEY_TYPES,
-                )
-            }
-            chosen => chosen,
         };
         let signing_key = chosen?
-            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                identity_id: *identity_id,
-                purposes: token_signing_purposes(action).to_vec(),
-                security_levels: TOKEN_SIGNING_LEVELS.to_vec(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: format!("a token transition of contract {token_contract_id}"),
+            .ok_or_else(|| {
+                requirement.no_usable_key(
+                    *identity_id,
+                    &format!("a token transition of contract {token_contract_id}"),
+                )
             })?
             .clone();
 
@@ -312,6 +236,7 @@ mod signing_tests {
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::KeyType;
+    use dpp::identity::{Purpose, SecurityLevel};
     use dpp::system_data_contracts::load_system_data_contract;
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
@@ -697,15 +622,9 @@ mod signing_tests {
             key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
             key(3, SecurityLevel::CRITICAL),
         ]);
-        let chosen = token_key_authorized_outright(
-            &identity,
-            &KeyFilter(|_| true),
-            token_contract,
-            0,
-            &TOKEN_SIGNING_LEVELS,
-            &WALLET_SIGNING_KEY_TYPES,
-        )
-        .unwrap();
+        let chosen = SigningRequirement::token(token_contract, 0, TokenTransitionActionType::Burn)
+            .select(&identity, &KeyFilter(|_| true))
+            .unwrap();
         assert_eq!(
             chosen.map(|key| key.id()),
             Some(3),

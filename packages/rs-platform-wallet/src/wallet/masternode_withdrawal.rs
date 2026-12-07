@@ -61,8 +61,7 @@ use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::wallet::core::is_signable_funding_account;
 use crate::wallet::identity::network::{
-    check_withdrawal_destination, credit_signing_key, select_owner_withdrawal_key,
-    select_transfer_withdrawal_key,
+    select_owner_withdrawal_key, select_transfer_withdrawal_key, SigningRequirement,
 };
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
@@ -483,8 +482,6 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         ))
     })?;
 
-    check_withdrawal_destination(destination.as_ref(), Some(&identity_key))?;
-
     let identity_signer = DerivedKeyIdentitySigner {
         signer,
         path,
@@ -492,12 +489,12 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     };
     // The checks an identity withdrawal runs on its key: a CRITICAL key, enabled and unexpired,
     // of a type Platform verifies, and OWNER only for a withdrawal to the payout address.
-    credit_signing_key(
-        &identity,
-        Some(&identity_key),
-        &identity_signer,
-        destination.is_none(),
-    )?;
+    SigningRequirement::withdrawal(
+        destination
+            .as_ref()
+            .map(|address| CoreScript::new(address.script_pubkey())),
+    )
+    .check(&identity_key, &identity_signer)?;
 
     let definitive = |e: dash_sdk::Error| {
         crate::error::preserve_signer_key_unavailable_or(e, |e| {

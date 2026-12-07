@@ -20,7 +20,8 @@ use dash_sdk::platform::transition::transfer::{
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::signing_key::{credit_signing_key, wallet_credit_signing_key, SigningAttempts};
+use super::signing_key::{credit_signing_key, SigningAttempts};
+use super::signing_requirement::SigningRequirement;
 use super::*;
 
 // Local borrowed-signer adapter — mirrors the one in `dpns.rs`. Lets
@@ -107,7 +108,13 @@ impl IdentityWallet {
         let identity = &identity;
         let ((sender_balance, _receiver_balance), metadata) = signer
             .sign_with_a_usable_key(
-                || ready(wallet_credit_signing_key(identity, signer, "a credit transfer").cloned()),
+                || {
+                    ready(
+                        SigningRequirement::credit_transfer()
+                            .select_or_refuse(identity, signer, "a credit transfer")
+                            .cloned(),
+                    )
+                },
                 |signing_key| async move {
                     identity
                         .transfer_credits_with_metadata(
@@ -179,8 +186,13 @@ impl IdentityWallet {
             .sign_with_a_usable_key(
                 || {
                     ready(
-                        credit_signing_key(identity, signing_transfer_key_to_use, signer, false)
-                            .cloned(),
+                        credit_signing_key(
+                            identity,
+                            signing_transfer_key_to_use,
+                            signer,
+                            &SigningRequirement::credit_transfer(),
+                        )
+                        .cloned(),
                     )
                 },
                 |signing_key| async move {

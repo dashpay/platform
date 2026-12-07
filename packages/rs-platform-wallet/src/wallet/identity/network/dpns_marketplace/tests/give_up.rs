@@ -2,8 +2,9 @@
 //! signed, and that the wallet forgets a name only once the network confirmed it gone.
 
 use super::super::super::signing_key::tests::KeyFilter;
+use super::super::super::DocumentSigningScope;
 use super::super::give_up::{
-    give_up_signing_levels, DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned,
+    give_up_signing_requirement, DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned,
 };
 use super::*;
 use dash_sdk::query_types::Documents;
@@ -1504,10 +1505,16 @@ fn dpns_with_unvalidated_tombstone_level(level: SecurityLevel) -> DataContract {
 #[test]
 fn should_sign_a_give_up_at_the_levels_of_the_strongest_requirement() {
     let contract = dpns_with_unvalidated_tombstone_level(SecurityLevel::MASTER);
+    let scope = DocumentSigningScope::Type {
+        contract_id: contract.id(),
+        document_type_name: "domain",
+    };
     for names in [["tombstone", "domain"], ["domain", "tombstone"]] {
         assert_eq!(
-            give_up_signing_levels(&contract, &names).expect("the levels"),
-            vec![SecurityLevel::MASTER],
+            give_up_signing_requirement(&contract, &names, scope)
+                .expect("the requirement")
+                .security_levels(),
+            [SecurityLevel::MASTER],
             "{names:?}"
         );
     }

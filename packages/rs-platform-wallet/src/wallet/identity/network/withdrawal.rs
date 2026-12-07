@@ -5,14 +5,12 @@ use std::future::ready;
 use async_trait::async_trait;
 use dashcore::Address as DashAddress;
 use dpp::address_funds::AddressWitness;
-use dpp::consensus::ConsensusError;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 use dpp::ProtocolError;
 
 use dpp::identity::signer::Signer;
@@ -26,12 +24,8 @@ use dash_sdk::platform::transition::withdraw_from_identity::{
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::key_selection::{
-    check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-};
-use super::signing_key::{
-    credit_signing_key, wallet_credit_signing_key, SigningAttempts, CREDIT_SIGNING_LEVELS,
-};
+use super::signing_key::{credit_signing_key, SigningAttempts};
+use super::signing_requirement::SigningRequirement;
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs`/`transfer.rs` for the same
@@ -111,12 +105,15 @@ impl IdentityWallet {
         // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let identity = &identity;
+        let requirement =
+            &SigningRequirement::withdrawal(Some(CoreScript::new(to_address.script_pubkey())));
         let (new_balance, metadata) = signer
             .sign_with_a_usable_key(
                 || {
-                    // Platform refuses an OWNER key for a withdrawal to a chosen address.
                     ready(
-                        wallet_credit_signing_key(identity, signer, "a credit withdrawal").cloned(),
+                        requirement
+                            .select_or_refuse(identity, signer, "a credit withdrawal")
+                            .cloned(),
                     )
                 },
                 |signing_key| async move {
@@ -207,10 +204,11 @@ impl IdentityWallet {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<u64, dash_sdk::Error> {
-        check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
-
-        // Automatic selection considers OWNER only for the identity's payout address.
-        let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
+        let requirement = &SigningRequirement::withdrawal(
+            to_address
+                .as_ref()
+                .map(|address| CoreScript::new(address.script_pubkey())),
+        );
         // A key the wallet chose itself and the signer reports unavailable when asked to
         // sign is passed over, and the next eligible key signs: nothing was sent with the
         // first. A key the caller named is never replaced.
@@ -224,7 +222,7 @@ impl IdentityWallet {
                             identity,
                             signing_withdrawal_key_to_use,
                             signer,
-                            allow_owner,
+                            requirement,
                         )
                         .cloned(),
                     )
@@ -245,27 +243,6 @@ impl IdentityWallet {
             )
             .await
     }
-}
-
-/// Refuse an explicit OWNER key with a destination before expiry or signer availability.
-pub(crate) fn check_withdrawal_destination(
-    to_address: Option<&DashAddress>,
-    signing_key: Option<&IdentityPublicKey>,
-) -> Result<(), dash_sdk::Error> {
-    if let Some((address, key)) = to_address.zip(signing_key) {
-        check_signing_key_eligibility(
-            key,
-            &[Purpose::TRANSFER, Purpose::OWNER],
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
-        )?;
-        // Drive rejects the output script before expiry and signer availability.
-        let output_script = CoreScript::new(address.script_pubkey());
-        validate_withdrawal_output_script(key, Some(&output_script))
-            .map_err(ConsensusError::from)?;
-    }
-    Ok(())
 }
 
 /// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity

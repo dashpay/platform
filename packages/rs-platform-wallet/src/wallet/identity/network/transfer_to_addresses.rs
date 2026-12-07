@@ -20,7 +20,8 @@ use dpp::fee::Credits;
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
+use super::signing_key::SigningAttempts;
+use super::signing_requirement::SigningRequirement;
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs` for the pattern.
@@ -110,12 +111,9 @@ impl IdentityWallet {
             .sign_with_a_usable_key(
                 || {
                     ready(
-                        wallet_credit_signing_key(
-                            identity,
-                            signer,
-                            "a credit transfer to addresses",
-                        )
-                        .cloned(),
+                        SigningRequirement::credit_transfer()
+                            .select_or_refuse(identity, signer, "a credit transfer to addresses")
+                            .cloned(),
                     )
                 },
                 |signing_key| async move {

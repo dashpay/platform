@@ -1,19 +1,12 @@
 //! Signer-aware identity key selection shared by wallet operations.
 
-use super::key_selection::{
-    check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-    WALLET_SIGNING_KEY_TYPES,
-};
+use super::signing_requirement::SigningRequirement;
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use async_trait::async_trait;
-use dash_sdk::platform::transition::update_identity::{
-    update_signing_key as sdk_update_signing_key, UpdateSigningKey,
-};
 use dpp::address_funds::AddressWitness;
-use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::platform_value::BinaryData;
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
@@ -270,87 +263,22 @@ pub(super) fn first_available<'a>(
     unavailable.map_or(Ok(None), |key| Err(signing_key_unavailable(key)))
 }
 
-/// The security levels a contract create accepts: HIGH or stronger short of MASTER, as
-/// consensus does (`DataContractCreateTransition::security_level_requirement`).
-pub(super) const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
-    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
-
-/// The security levels a contract update accepts: CRITICAL only, as consensus does
-/// (`DataContractUpdateTransition::security_level_requirement`).
-pub(super) const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
-/// The security levels [`master_signing_key`] accepts.
-pub(super) const MASTER_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::MASTER];
-
-/// The key that signs a contract create or update: an AUTHENTICATION key of one of
-/// [`WALLET_SIGNING_KEY_TYPES`] at one of `security_levels`,
-/// [`CONTRACT_CREATE_SIGNING_LEVELS`] or [`CONTRACT_UPDATE_SIGNING_LEVELS`].
-/// These are not batches, so a contract-bound key cannot sign them.
-pub(super) fn contract_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    security_levels: &[SecurityLevel],
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    usable_signing_key(
-        identity,
-        signer,
-        Purpose::AUTHENTICATION,
-        security_levels,
-        &WALLET_SIGNING_KEY_TYPES,
-        SigningScope::NonBatch,
-    )
-}
-
-/// The MASTER key that authorizes an identity update: the SDK's rule
-/// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the wallet signs
-/// an update with the key any other client using that rule picks. Platform refuses a disabled
-/// signing key, and the rule skips one. When the identity has eligible keys the signer can sign
-/// with none of, that is the signer-unavailable error for the first of them, as for every other
-/// operation; the SDK already asked the signer about each, so it is not asked again.
-pub(super) fn master_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    match sdk_update_signing_key(identity, signer) {
-        UpdateSigningKey::Signable(key) => Ok(Some(key)),
-        UpdateSigningKey::NotSignable(key) => Err(signing_key_unavailable(key)),
-        UpdateSigningKey::NoEligibleKey => Ok(None),
-    }
-}
-
-/// The security levels a credit transfer or withdrawal accepts, whatever the key's purpose.
-pub(super) const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
-/// The key that signs a credit transfer or withdrawal: a CRITICAL TRANSFER key, or a CRITICAL
-/// OWNER key when `allow_owner`. Automatic selection only sets it for a withdrawal to the
-/// identity's payout address.
-/// An explicit key is never substituted; it is checked by the rules automatic selection
-/// applies, and refused with Platform's typed error. Automatic withdrawals exhaust TRANSFER
-/// keys before OWNER. Among keys of one purpose the automatic choice takes the order of
-/// [`usable_signing_key`] over [`PLATFORM_SIGNING_KEY_TYPES`], so an identity holding only
-/// HASH160 keys still signs with one.
+/// The key that signs a credit transfer or withdrawal by `requirement`
+/// ([`SigningRequirement::credit_transfer`] or [`SigningRequirement::withdrawal`]): `explicit`,
+/// checked by [`SigningRequirement::check`] and never substituted, or else the automatic choice
+/// ([`SigningRequirement::select`]), refused with
+/// [`ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing`] when no key is eligible.
 pub(crate) fn credit_signing_key<'a>(
     identity: &'a Identity,
     explicit: Option<&'a IdentityPublicKey>,
     signer: &impl Signer<IdentityPublicKey>,
-    allow_owner: bool,
+    requirement: &SigningRequirement<'_>,
 ) -> Result<&'a IdentityPublicKey, dash_sdk::Error> {
-    let purposes: Vec<Purpose> = [Purpose::TRANSFER]
-        .into_iter()
-        .chain(allow_owner.then_some(Purpose::OWNER))
-        .collect();
     if let Some(key) = explicit {
-        check_signing_key(
-            key,
-            signer,
-            &purposes,
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
-        )?;
+        requirement.check(key, signer)?;
         return Ok(key);
     }
-    automatic_credit_signing_key(identity, signer, &purposes)?.ok_or_else(|| {
+    requirement.select(identity, signer)?.ok_or_else(|| {
         ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
             "No requested credit signing key available to signer".to_string(),
         )
@@ -358,67 +286,34 @@ pub(crate) fn credit_signing_key<'a>(
     })
 }
 
-/// [`credit_signing_key`]'s automatic choice among `purposes`, in order. `Ok(None)` means no
-/// key is eligible; `Err` means eligible keys exist but `signer` cannot reach any of them.
-fn automatic_credit_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    purposes: &[Purpose],
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    let mut unavailable = None;
-    for &purpose in purposes {
-        match usable_signing_key(
-            identity,
-            signer,
-            purpose,
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
-        ) {
-            Ok(Some(key)) => return Ok(Some(key)),
-            Ok(None) => {}
-            Err(error) => {
-                unavailable.get_or_insert(error);
-            }
-        }
-    }
-    unavailable.map_or(Ok(None), Err)
-}
-
-/// The TRANSFER key the wallet signs `transition`, a credit transfer or a withdrawal to a
-/// chosen address by `identity`, with. Both refusals are `NotSent`: the signer's refusal of
-/// an eligible key, or [`PlatformWalletError::NoUsableSigningKey`] when no key is eligible.
-pub(super) fn wallet_credit_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    transition: &str,
-) -> Result<&'a IdentityPublicKey, PlatformWalletError> {
-    automatic_credit_signing_key(identity, signer, &[Purpose::TRANSFER])?.ok_or_else(|| {
-        PlatformWalletError::NoUsableSigningKey {
-            identity_id: identity.id(),
-            purposes: vec![Purpose::TRANSFER],
-            security_levels: CREDIT_SIGNING_LEVELS.to_vec(),
-            key_types: PLATFORM_SIGNING_KEY_TYPES.to_vec(),
-            transition: transition.to_string(),
-        }
-    })
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::key_selection::tests::{refused_purposes, signature_refusal_of};
+    use super::super::key_selection::{usable_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
     use super::*;
     use crate::PlatformWallet;
     use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
     use dpp::consensus::signature::SignatureError;
     use dpp::consensus::ConsensusError;
+    use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::core_script::CoreScript;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::KeyType;
+    use dpp::identity::{Purpose, SecurityLevel};
     use dpp::prelude::Identifier;
     use dpp::version::PlatformVersion;
     use std::sync::Arc;
+
+    /// The credit requirement a test selects by: a withdrawal to the payout address when
+    /// `allow_owner`, else a credit transfer (TRANSFER keys only).
+    fn credit(allow_owner: bool) -> SigningRequirement<'static> {
+        if allow_owner {
+            SigningRequirement::withdrawal(None)
+        } else {
+            SigningRequirement::credit_transfer()
+        }
+    }
 
     /// Test signer that can sign with the keys `F` accepts; selection must never sign.
     pub(crate) struct KeyFilter<F: Fn(&IdentityPublicKey) -> bool>(pub F);
@@ -1019,15 +914,19 @@ pub(super) mod tests {
         identity.add_public_key(owner);
         let signer = available(&[1, 2, 3, 4]);
         assert_eq!(
-            credit_signing_key(&identity, None, &signer, true)
+            credit_signing_key(&identity, None, &signer, &credit(true))
                 .unwrap()
                 .id(),
             3,
             "the HIGH TRANSFER keys 1 and 2 are skipped"
         );
         for id in [1, 4] {
-            let refusal =
-                credit_signing_key(&identity, identity.public_keys().get(&id), &signer, true);
+            let refusal = credit_signing_key(
+                &identity,
+                identity.public_keys().get(&id),
+                &signer,
+                &credit(true),
+            );
             assert!(
                 matches!(
                     refusal.as_ref().err().and_then(signature_refusal_of),
@@ -1062,7 +961,7 @@ pub(super) mod tests {
         verifiable.set_key_type(KeyType::ECDSA_HASH160);
         identity.add_public_key(verifiable);
         assert_eq!(
-            credit_signing_key(&identity, None, &available(&[1, 2, 3]), false)
+            credit_signing_key(&identity, None, &available(&[1, 2, 3]), &credit(false))
                 .unwrap()
                 .id(),
             3,
@@ -1087,7 +986,7 @@ pub(super) mod tests {
         regular.add_public_key(transfer_key(3, KeyType::ECDSA_HASH160));
         regular.add_public_key(transfer_key(4, KeyType::ECDSA_SECP256K1));
         assert_eq!(
-            credit_signing_key(&regular, None, &available(&[3, 4]), false)
+            credit_signing_key(&regular, None, &available(&[3, 4]), &credit(false))
                 .unwrap()
                 .id(),
             4,
@@ -1097,7 +996,7 @@ pub(super) mod tests {
         let mut hash160_only = Identity::default_versioned(PlatformVersion::latest()).unwrap();
         hash160_only.add_public_key(transfer_key(3, KeyType::ECDSA_HASH160));
         assert_eq!(
-            credit_signing_key(&hash160_only, None, &available(&[3]), false)
+            credit_signing_key(&hash160_only, None, &available(&[3]), &credit(false))
                 .unwrap()
                 .id(),
             3,
@@ -1110,7 +1009,7 @@ pub(super) mod tests {
         let identity =
             transfer_keys_of_types([(3, KeyType::ML_DSA_65), (4, KeyType::ECDSA_HASH160)]);
         let select = |ids: &[u32]| {
-            credit_signing_key(&identity, None, &available(ids), false)
+            credit_signing_key(&identity, None, &available(ids), &credit(false))
                 .unwrap()
                 .id()
         };
@@ -1135,7 +1034,7 @@ pub(super) mod tests {
                 (ids[0], KeyType::BLS12_381),
                 (ids[1], KeyType::ECDSA_HASH160),
             ]);
-            let chosen = credit_signing_key(&identity, None, &available(&[3, 4]), false)
+            let chosen = credit_signing_key(&identity, None, &available(&[3, 4]), &credit(false))
                 .unwrap()
                 .id();
             assert_eq!(chosen, ids[0], "the BLS12_381 key signs first");
@@ -1178,7 +1077,8 @@ pub(super) mod tests {
             .unwrap()
             .set_disabled_at(1);
         let select = |ids: &[u32], allow_owner| {
-            credit_signing_key(&identity, None, &available(ids), allow_owner).map(|k| k.id())
+            credit_signing_key(&identity, None, &available(ids), &credit(allow_owner))
+                .map(|k| k.id())
         };
         assert_eq!(
             select(&[0, 1, 2], true).unwrap(),
@@ -1210,12 +1110,9 @@ pub(super) mod tests {
             key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
             key(3, SecurityLevel::CRITICAL),
         ]);
-        let chosen = contract_signing_key(
-            &identity,
-            &KeyFilter(|_| true),
-            &CONTRACT_UPDATE_SIGNING_LEVELS,
-        )
-        .unwrap();
+        let chosen = SigningRequirement::contract_update()
+            .select(&identity, &KeyFilter(|_| true))
+            .unwrap();
         assert_eq!(
             chosen.map(|key| key.id()),
             Some(3),
@@ -1228,8 +1125,9 @@ pub(super) mod tests {
     fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical_one() {
         use super::super::key_selection::tests::{identity as identity_of, key};
 
-        let pick = |keys: Vec<IdentityPublicKey>, levels: &[SecurityLevel]| {
-            contract_signing_key(&identity_of(keys), &KeyFilter(|_| true), levels)
+        let pick = |keys: Vec<IdentityPublicKey>, requirement: SigningRequirement<'static>| {
+            requirement
+                .select(&identity_of(keys), &KeyFilter(|_| true))
                 .unwrap()
                 .map(|key| key.id())
         };
@@ -1241,19 +1139,22 @@ pub(super) mod tests {
             ]
         };
         assert_eq!(
-            pick(layout(), &CONTRACT_CREATE_SIGNING_LEVELS),
+            pick(layout(), SigningRequirement::contract_create()),
             Some(2),
             "consensus accepts a HIGH key for a contract create"
         );
-        assert_eq!(pick(layout(), &CONTRACT_UPDATE_SIGNING_LEVELS), Some(1));
+        assert_eq!(
+            pick(layout(), SigningRequirement::contract_update()),
+            Some(1)
+        );
         let without_critical = || vec![key(0, SecurityLevel::MASTER), key(2, SecurityLevel::HIGH)];
         assert_eq!(
-            pick(without_critical(), &CONTRACT_UPDATE_SIGNING_LEVELS),
+            pick(without_critical(), SigningRequirement::contract_update()),
             None,
             "a contract update requires a CRITICAL key"
         );
         assert_eq!(
-            pick(without_critical(), &CONTRACT_CREATE_SIGNING_LEVELS),
+            pick(without_critical(), SigningRequirement::contract_create()),
             Some(2)
         );
     }
@@ -1271,7 +1172,9 @@ pub(super) mod tests {
             .unwrap()
             .set_disabled_at(1);
         let select = |identity: &Identity, ids: &[u32]| {
-            master_signing_key(identity, &available(ids)).map(|key| key.map(|key| key.id()))
+            SigningRequirement::identity_update()
+                .select(identity, &available(ids))
+                .map(|key| key.map(|key| key.id()))
         };
         assert_eq!(select(&identity, &[1, 2]).unwrap(), Some(2));
         assert_unavailable(select(&identity, &[1]).unwrap_err());
@@ -1294,16 +1197,18 @@ pub(super) mod tests {
             &identity,
             None,
             &available(&[1, 2]),
-            false,
+            &credit(false),
         ));
-        assert_unavailable(credit_signing_key(&identity, None, &available(&[]), true).unwrap_err());
+        assert_unavailable(
+            credit_signing_key(&identity, None, &available(&[]), &credit(true)).unwrap_err(),
+        );
         identity.public_keys_mut().clear();
         for allow_owner in [false, true] {
             assert_missing(credit_signing_key(
                 &identity,
                 None,
                 &available(&[]),
-                allow_owner,
+                &credit(allow_owner),
             ));
         }
     }
@@ -1318,10 +1223,12 @@ pub(super) mod tests {
         let first = identity.public_keys().get(&1).unwrap();
         let second = identity.public_keys().get(&2).unwrap();
         assert_unavailable(
-            credit_signing_key(&identity, Some(first), &available(&[2]), true).unwrap_err(),
+            credit_signing_key(&identity, Some(first), &available(&[2]), &credit(true))
+                .unwrap_err(),
         );
         assert_eq!(
-            credit_signing_key(&identity, Some(second), &available(&[1, 2]), false).unwrap(),
+            credit_signing_key(&identity, Some(second), &available(&[1, 2]), &credit(false))
+                .unwrap(),
             second
         );
     }
@@ -1356,7 +1263,7 @@ pub(super) mod tests {
                 &identity,
                 identity.public_keys().get(&id),
                 &available(&[1, 2, 3]),
-                allow_owner,
+                &credit(allow_owner),
             )
             .map(|key| key.id())
         };
