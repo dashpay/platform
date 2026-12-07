@@ -62,6 +62,9 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                 }
             }
             None => {
+                // Disabled keys are never offered: Platform refuses a withdrawal signed with
+                // one at every protocol version (`PublicKeyIsDisabledError`), and
+                // `sign_external` refuses one before the signer is asked.
                 let mut key: Option<&IdentityPublicKey>;
 
                 match preferred_key_purpose_for_signing_withdrawal {
@@ -70,7 +73,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                             Purpose::OWNER,
                             SecurityLevel::full_range().into(),
                             KeyType::all_key_types().into(),
-                            true,
+                            false,
                         );
 
                         if key.is_none() || !signer.can_sign_with(key.unwrap()) {
@@ -78,7 +81,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                                 Purpose::TRANSFER,
                                 SecurityLevel::full_range().into(),
                                 KeyType::all_key_types().into(),
-                                true,
+                                false,
                             );
                         }
                     }
@@ -88,7 +91,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                             Purpose::TRANSFER,
                             SecurityLevel::full_range().into(),
                             KeyType::all_key_types().into(),
-                            true,
+                            false,
                         );
 
                         if key.is_none() || !signer.can_sign_with(key.unwrap()) {
@@ -96,7 +99,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                                 Purpose::OWNER,
                                 SecurityLevel::full_range().into(),
                                 KeyType::all_key_types().into(),
-                                true,
+                                false,
                             );
                         }
                     }
@@ -105,7 +108,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                             Purpose::OWNER,
                             SecurityLevel::full_range().into(),
                             KeyType::all_key_types().into(),
-                            true,
+                            false,
                         );
                     }
                     PreferredKeyPurposeForSigningWithdrawal::TransferOnly => {
@@ -113,7 +116,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                             Purpose::TRANSFER,
                             SecurityLevel::full_range().into(),
                             KeyType::all_key_types().into(),
-                            true,
+                            false,
                         );
                     }
                 }
