@@ -550,6 +550,11 @@ impl PlatformAddressWallet {
         // no upgrade, so the write is taken and released first.
         {
             let mut wm = self.wallet_manager.write().await;
+            if !self.is_registered(&wm) {
+                return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                    self.wallet_id,
+                )));
+            }
             for (account_index, account_state) in &persisted.per_account {
                 Self::hydrate_account(&mut wm, &self.wallet_id, *account_index, account_state);
             }
