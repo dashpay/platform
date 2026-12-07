@@ -1307,6 +1307,7 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
         ".provider.blocking_write()",
         ".provider.blocking_read()",
         ".lock_provider_for_replay()",
+        ".try_lock_for_reload()",
         ".provider_for_diagnostics()",
     ];
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -1338,7 +1339,8 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
         "wallet/platform_addresses/provider.rs",
         "wallet/platform_addresses/sync.rs",
         "wallet/platform_addresses/wallet.rs",
-        // `PlatformWallet::apply`: before its wallet-manager lock.
+        // `PlatformWallet::apply` and `load_and_apply_persisted`: a replay and a
+        // reload each take it before the wallet-manager lock.
         "wallet/platform_wallet.rs",
     ]
     .into_iter()

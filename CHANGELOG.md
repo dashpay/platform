@@ -10,9 +10,13 @@
   variant `PlatformWalletError::PlatformAddressStateBusy` (boxed), for which
   `is_retryable()` is `true`; a `match` on `PlatformWalletError` without a
   wildcard arm needs an arm for it. Through the C ABI it is
-  `ErrorWalletOperation` (6) with payment class `NotSent`; it has no result
-  code of its own yet. Other errors of that C call that are the wallet's own
-  now carry their own code instead of `ErrorUnknown`.
+  `ErrorWalletOperation` (6) with payment class `NotSent` and
+  `PlatformWalletFFIResult.retryable` set, which Swift's
+  `loadAndApplyPersisted()` surfaces as `PlatformWalletError.isRetryable`:
+  read that flag to decide whether to load again, not the message. The
+  refusal has no result code of its own yet; one would tell this cause from
+  other failures, and is not needed to retry. Other errors of that C call that
+  are the wallet's own now carry their own code instead of `ErrorUnknown`.
 - **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
   (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
   identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
