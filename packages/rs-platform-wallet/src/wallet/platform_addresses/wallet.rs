@@ -346,15 +346,32 @@ impl PlatformAddressWallet {
         }
     }
 
-    /// Rebuild the provider from persisted state. Used on startup
-    /// when a persister returned a non-empty
-    /// [`PlatformAddressSyncStartState`](crate::PlatformAddressSyncStartState)
-    /// — delegates to
+    /// Takes a stored state into the wallet.
+    ///
+    /// **On a wallet without a provider** (startup, registration, when a
+    /// persister returned a non-empty
+    /// [`PlatformAddressSyncStartState`](crate::PlatformAddressSyncStartState))
+    /// the provider is built from it — delegates to
     /// [`PlatformPaymentAddressProvider::from_persisted`] so xpubs,
     /// `found`, and `absent` are restored verbatim while `addresses`
     /// and `pending` are rebuilt from the live `AddressPool`.
     ///
-    /// Also pushes each persisted balance back onto the matching
+    /// **On a wallet that is running** the provider is kept, and the
+    /// stored rows are published into it by the height rule
+    /// (`publish_balances`): a row the wallet holds a later state
+    /// of changes nothing, in the seed or in the managed account, and the
+    /// sync cursor moves forward only. So loading a state stored before
+    /// the wallet's last payment does not bring the balance from before
+    /// that payment back. One limit: an address the wallet has since seen
+    /// proven absent, or forgot in a reset, is held without a height, so
+    /// an older stored row of it is taken.
+    ///
+    /// Either way this waits for a sync pass that is running: it takes the
+    /// provider lock, which a pass holds, before it writes anything. It
+    /// must not be called from inside a persistence callback, which runs
+    /// under that lock.
+    ///
+    /// Without a provider it also pushes each persisted balance back onto the matching
     /// `ManagedPlatformAccount` via `set_address_credit_balance` so
     /// the transfer/withdrawal `auto_select_inputs` paths see a
     /// non-zero balance immediately after restore — without this,

@@ -4345,6 +4345,23 @@ impl PlatformWallet {
     ///
     /// Consumes the changeset by value — `apply_changeset` drains
     /// every map straight into the wallet maps with no clones.
+    ///
+    /// # Platform address balances
+    ///
+    /// The `P2pkh` balances of the changeset are taken by the height each
+    /// entry carries
+    /// (`PlatformAddressWallet::publish_replayed`): an entry older than
+    /// the state the wallet holds of that address changes nothing, so
+    /// replaying an old changeset into a running wallet does not roll a
+    /// balance back, and an entry without a height stands only where the
+    /// wallet holds nothing or holds a state without a height too. The
+    /// sync cursor of the changeset moves the wallet's forward and never
+    /// back; a host that wants a rescan resets the sync state.
+    ///
+    /// A changeset that speaks of platform addresses waits for a sync pass
+    /// that is running, since it takes the lock a pass holds. It must not
+    /// be applied from inside a persistence callback, which runs under
+    /// that lock.
     pub async fn apply(
         &self,
         mut changeset: PlatformWalletChangeSet,
