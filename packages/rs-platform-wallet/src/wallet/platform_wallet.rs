@@ -2990,7 +2990,13 @@ impl PlatformWallet {
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
         let (keys, signing_key) = self
-            .token_pool_deposit_keys(shielded_account, identity_id, signer)
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                signer,
+            )
             .await?;
         token_shield_from_identity(
             &self.sdk,
@@ -3063,7 +3069,13 @@ impl PlatformWallet {
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
         let (keys, signing_key) = self
-            .token_pool_deposit_keys(shielded_account, identity_id, signer)
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                signer,
+            )
             .await?;
         token_direct_purchase_to_pool_from_identity(
             &self.sdk,
@@ -3088,11 +3100,17 @@ impl PlatformWallet {
     /// of this wallet: the viewing keys of `shielded_account`, which address
     /// the note, and the key the identity signs its token transitions with
     /// through `signer`.
+    ///
+    /// The key is chosen for the token being deposited, the one at
+    /// `token_contract_position` of `data_contract_id`: which keys may sign
+    /// depends on the token (a key bound to another contract may not).
     #[cfg(feature = "shielded")]
-    async fn token_pool_deposit_keys<S>(
+    pub(crate) async fn token_pool_deposit_keys<S>(
         &self,
         shielded_account: u32,
         identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
         signer: &S,
     ) -> Result<(AccountViewingKeys, IdentityPublicKey), PlatformWalletError>
     where
