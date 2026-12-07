@@ -1657,4 +1657,6 @@ mod operator_key_encoding_tests;
 #[cfg(test)]
 mod operator_payout_tests;
 #[cfg(test)]
+mod payout_kind_tests;
+#[cfg(test)]
 mod versioning_tests;
