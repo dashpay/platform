@@ -340,10 +340,15 @@ mod tests {
     /// return a deterministic result without panicking: from protocol version 15, whose
     /// registration holds an object's members to integer positions, the create's basic structure
     /// refuses it.
+    ///
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: a float
+    /// `position` lives only in a schema. From protocol version 16 a transition carries typed
+    /// definitions, whose `position` is an integer, so no transition can carry this schema.
     #[tokio::test]
     async fn nested_float_position_does_not_halt_block_execution() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
         let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(platform_version.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
         let platform_state = platform.state.load();

@@ -29,7 +29,10 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
-use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::definition::{
+    DocumentTypeDefinition, DocumentTypeDefinitionV0,
+};
+use crate::data_contract::document_type::held_definition::HeldDefinition;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, PermissionFields, PermissionRule, PermissionSubject,
     ACTOR_ID, ALL_FIELDS, PERMISSIONS, RULE_ACTIONS, RULE_FIELDS, RULE_ROLES, RULE_WHEN,
@@ -44,7 +47,9 @@ use crate::data_contract::document_type::property_constraints::{
 };
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
-use crate::data_contract::document_type::{property_names, DocumentType, DocumentTypeRef};
+use crate::data_contract::document_type::{
+    property_names, ContestedPatterns, DocumentType, DocumentTypeRef,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::document::property_names::{CREATED_AT, CREATOR_ID, ID, OWNER_ID};
@@ -61,9 +66,10 @@ use super::{aggregate_state_reads, property_equality_kind, validate_property_con
 /// Parses a document type schema through the generation-5 grammar: generation 4's, then the
 /// type's `permissions`.
 ///
-/// `typed` is the typed definition `schema` and `schema_defs` were written back from, with the
-/// contract's typed definitions, when the type is built from one: generation 4's stages with a
-/// typed reader take what they read from it. `permissions` is read from `schema` either way.
+/// `typed` is the typed definition the type is built from, with the contract's typed
+/// definitions, when it is built from one: every stage of generation 4 reads it, and
+/// `permissions` is read from it too, as the definition writes it ([`written_permissions`]).
+/// Otherwise `permissions` is read from `schema`.
 ///
 /// This parser is reachable only from a protocol version whose tables select it; none does
 /// yet, only the mock version exercising document permissions (`TEST_PLATFORM_V5`).
@@ -96,8 +102,26 @@ fn try_from_schema_generation_5(
         validation_operations,
         platform_version,
     )?;
-    let permissions =
-        parse_permissions(&document_type, name, data_contact_config, platform_version)?;
+    let written = match typed {
+        Some(typed) => written_permissions(typed.definition)?,
+        None => None,
+    };
+    let declaration = match (typed, &written) {
+        (Some(_), written) => written.as_ref(),
+        // A schema that is not an object carries no keyword: the core parser refuses it
+        (None, _) => document_type
+            .schema
+            .to_map()
+            .ok()
+            .and_then(|schema_map| schema_map.get_optional_key(PERMISSIONS)),
+    };
+    let permissions = parse_permissions(
+        &document_type,
+        declaration,
+        name,
+        data_contact_config,
+        platform_version,
+    )?;
     let Some(permissions) = permissions else {
         return Ok(document_type);
     };
@@ -107,6 +131,7 @@ fn try_from_schema_generation_5(
             &document_type,
             name,
             schema_defs,
+            typed,
             data_contract_system_version,
             contract_config_version,
             platform_version,
@@ -148,10 +173,11 @@ impl DocumentType {
         .map(DocumentType::V2)
     }
 
-    /// The generation-5 parse for a document type built from its typed definition: `schema` and
-    /// `schema_defs` are what `definition` and the contract's typed `definitions` write back,
-    /// generation 4's stages with a typed reader take what they read from those, and
-    /// `permissions` is read from `schema`.
+    /// The generation-5 parse for a document type built from its typed definition: every
+    /// stage reads `definition` and the contract's `definitions`, its `permissions` included,
+    /// and is handed no schema and no `$defs`. The document type keeps `definition` and holds no
+    /// schema, as generation 4 builds one. `contested_patterns` says whether the patterns of its
+    /// contested indexes are compiled as they are read.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_5(
         data_contract_id: Identifier,
@@ -160,24 +186,25 @@ impl DocumentType {
         name: &str,
         definition: &DocumentTypeDefinitionV0,
         definitions: Option<&SortedMap<Property>>,
-        schema: Value,
-        schema_defs: Option<&BTreeMap<String, Value>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         full_validation: bool,
+        contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        let (not_read, not_read_defs) = super::v3::schema_not_read();
         try_from_schema_generation_5(
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
             name,
-            schema,
-            schema_defs,
+            not_read,
+            not_read_defs.as_ref(),
             Some(TypedSource {
                 definition,
                 definitions,
+                contested_patterns,
             }),
             token_configurations,
             data_contact_config,
@@ -185,7 +212,15 @@ impl DocumentType {
             validation_operations,
             platform_version,
         )
-        .map(DocumentType::V2)
+        .map(|mut v2| {
+            // The type holds its definition in place of a schema, whatever the parse was
+            // handed for the schema it does not read
+            v2.schema = Value::Null;
+            v2.definition = Some(HeldDefinition::new(DocumentTypeDefinition::V0(
+                definition.clone(),
+            )));
+            DocumentType::V2(v2)
+        })
     }
 }
 
@@ -218,23 +253,40 @@ impl From<PermissionsError> for ProtocolError {
     }
 }
 
-/// Reads the `permissions` keyword of `document_type`, named `type_name`, whose contract's
-/// config is `config`: `None` when the schema declares none. The rules' shape is checked here,
+/// The `permissions` of `definition` as the definition writes them back to its schema, `None`
+/// when it declares none. The parse reads a definition's rules from it, so that one is read
+/// as the schema it writes back to is.
+fn written_permissions(
+    definition: &DocumentTypeDefinitionV0,
+) -> Result<Option<Value>, PermissionsError> {
+    definition
+        .permissions
+        .as_ref()
+        .map(|rules| {
+            serde_json::to_value(rules).map(Value::from).map_err(|error| {
+                // The definition was held to writing back before the build
+                PermissionsError::Internal(Box::new(ProtocolError::CorruptedCodeExecution(
+                    format!("the permissions of a definition that writes back do not write: {error}"),
+                )))
+            })
+        })
+        .transpose()
+}
+
+/// Reads `declaration`, the `permissions` keyword of `document_type`, named `type_name`, whose
+/// contract's config is `config`: `None` when the type declares none. The rules' shape is checked here,
 /// on every parse: an object of rules by name (an empty one grants nothing), each naming one
 /// subject or a list of them, no two alike, a list of actions, no two alike, `fields` exactly
 /// when it grants a create or a replace, and an optional `when`; each role a rule names is one
 /// the config declares, parsed with this type as the declaring one ([`roles::parse_role`]).
 pub(super) fn parse_permissions(
     document_type: &DocumentTypeV2,
+    declaration: Option<&Value>,
     type_name: &str,
     config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentPermissions>, PermissionsError> {
-    // A schema that is not an object carries no keyword: the core parser refuses it
-    let Ok(schema_map) = document_type.schema.to_map() else {
-        return Ok(None);
-    };
-    let Some(declaration) = schema_map.get_optional_key(PERMISSIONS) else {
+    let Some(declaration) = declaration else {
         return Ok(None);
     };
     let error = |message: String| permissions_error(type_name, message);
@@ -538,10 +590,12 @@ fn changes_hands(document_type: DocumentTypeRef) -> bool {
 
 /// The registration checks of `document_type`'s permissions against the type itself, under
 /// full validation, versioned on `validate_permissions`.
+#[allow(clippy::too_many_arguments)]
 fn validate_document_type_permissions(
     document_type: &DocumentTypeV2,
     type_name: &str,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     data_contract_system_version: u16,
     contract_config_version: u16,
     platform_version: &PlatformVersion,
@@ -557,6 +611,7 @@ fn validate_document_type_permissions(
             document_type,
             type_name,
             schema_defs,
+            typed,
             data_contract_system_version,
             contract_config_version,
             platform_version,
@@ -596,10 +651,12 @@ fn validate_document_type_permissions(
 ///   type never changes hands is checked with the contract's other types;
 /// * a type whose moderators delete has a create rule for someone beside the contract owner,
 ///   as a shortcut type needs a creation mode other than the contract owner's or nobody's.
+#[allow(clippy::too_many_arguments)]
 fn validate_document_type_permissions_v0(
     document_type: &DocumentTypeV2,
     type_name: &str,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     data_contract_system_version: u16,
     contract_config_version: u16,
     platform_version: &PlatformVersion,
@@ -726,6 +783,7 @@ fn validate_document_type_permissions_v0(
             validate_property_constraint_reads(
                 document_type,
                 schema_defs,
+                typed,
                 &subject,
                 &when.with_actor_read_as_owner(),
                 true,

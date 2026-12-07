@@ -1,3 +1,4 @@
+mod deprecated_platform_address_type_error;
 mod fee_strategy_duplicate_error;
 mod fee_strategy_empty_error;
 mod fee_strategy_index_out_of_bounds_error;
@@ -30,6 +31,7 @@ mod transition_over_max_outputs_error;
 mod withdrawal_balance_mismatch_error;
 mod withdrawal_below_min_amount_error;
 
+pub use deprecated_platform_address_type_error::*;
 pub use fee_strategy_duplicate_error::*;
 pub use fee_strategy_empty_error::*;
 pub use fee_strategy_index_out_of_bounds_error::*;

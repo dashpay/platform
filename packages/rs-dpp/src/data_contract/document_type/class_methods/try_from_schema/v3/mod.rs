@@ -49,6 +49,8 @@ use crate::data_contract::document_type::reference_lookup::{
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::ContestedPatterns;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -65,13 +67,18 @@ use crate::consensus::basic::data_contract::InvalidIndexedPropertyConstraintErro
 #[cfg(feature = "validation")]
 use crate::consensus::ConsensusError;
 #[cfg(feature = "validation")]
+use crate::data_contract::document_type::held_definition::DeclaredRef;
+#[cfg(feature = "validation")]
 use crate::data_contract::document_type::methods::DocumentTypeV0Methods;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::validation_schema::keep_native_validator;
 #[cfg(feature = "validation")]
+use crate::data_contract::document_type::ContractSchemaDefinitions;
+#[cfg(feature = "validation")]
 use platform_value::btreemap_extensions::BTreeValueMapHelper;
 
 use super::common;
+use super::defined_schema_at_path;
 use super::dynamic_reference::validate_dynamic_reference_sources;
 use super::schema_at_path;
 use super::typed_keywords;
@@ -557,34 +564,49 @@ fn parse_generation_3(
     // `$defs` name twice, read here as sent: the expansion below keeps the
     // last of a repeated `type` or `size`, which would hide the repeat from
     // every stage after it while the contract stores both entries.
+    //
+    // A definition reads no schema here: it names no key twice and holds no shorthand, so the
+    // walk finds no repeat and the expansion changes nothing in the schema it writes back to
     #[cfg(feature = "validation")]
     if full_validation {
-        common::refuse_a_repeated_doctype_key(
-            &schema,
-            schema_defs,
-            name,
-            &mut validation_operations.repeated_key_walk_read,
-            platform_version,
-        )?;
-    }
-    let expanded_schema_defs = schema_defs
-        .map(|schema_defs| {
-            DocumentType::expand_schema_defs_property_type_shorthands(
-                schema_defs,
-                full_validation,
+        match definition {
+            Some(_) => common::definition_repeats_no_doctype_key(
+                &mut validation_operations.repeated_key_walk_read,
                 platform_version,
-            )
-        })
-        .transpose()?
-        .flatten();
+            )?,
+            None => common::refuse_a_repeated_doctype_key(
+                &schema,
+                schema_defs,
+                name,
+                &mut validation_operations.repeated_key_walk_read,
+                platform_version,
+            )?,
+        }
+    }
+    let expanded_schema_defs = match definition {
+        Some(_) => None,
+        None => schema_defs
+            .map(|schema_defs| {
+                DocumentType::expand_schema_defs_property_type_shorthands(
+                    schema_defs,
+                    full_validation,
+                    platform_version,
+                )
+            })
+            .transpose()?
+            .flatten(),
+    };
     let schema_defs = expanded_schema_defs.as_ref().or(schema_defs);
-    let (schema, schema_as_sent) = match DocumentType::expand_property_type_shorthands(
-        &schema,
-        full_validation,
-        platform_version,
-    )? {
-        Some(expanded_schema) => (expanded_schema, Some(schema)),
-        None => (schema, None),
+    let (schema, schema_as_sent) = match definition {
+        Some(_) => (schema, None),
+        None => match DocumentType::expand_property_type_shorthands(
+            &schema,
+            full_validation,
+            platform_version,
+        )? {
+            Some(expanded_schema) => (expanded_schema, Some(schema)),
+            None => (schema, None),
+        },
     };
 
     // A private document type (protocol version 15) is held to the doctype-level keywords it
@@ -673,6 +695,7 @@ fn parse_generation_3(
     };
     common::apply_private_document(
         &mut v2,
+        definition,
         private_document,
         deleted_only_when_consumed,
         data_contact_config,
@@ -766,6 +789,7 @@ fn parse_generation_3(
         &mut v2,
         immutable,
         schema_defs,
+        typed,
         name,
         full_validation,
         platform_version,
@@ -774,7 +798,7 @@ fn parse_generation_3(
     // flag and the parsed properties the condition reads.
     common::apply_retracted_when(
         &mut v2,
-        definition,
+        typed,
         data_contact_config,
         schema_defs,
         name,
@@ -787,10 +811,10 @@ fn parse_generation_3(
     // properties it names. Generation 3 is the only one admitting the keyword.
     // A schema reached through a `$ref` is read from the contract's `$defs`, as
     // the core parse read it.
-    validate_encrypted_for_declarations(&v2, schema_defs, name)
+    validate_encrypted_for_declarations(&v2, typed, schema_defs, name)
         .map_err(consensus_or_protocol_data_contract_error)?;
     // The same for the string property each `generatedFrom` declaration names.
-    validate_generated_from_declarations(&v2, name)
+    validate_generated_from_declarations(&v2, definition, name)
         .map_err(consensus_or_protocol_data_contract_error)?;
     // The same for the properties a `refersTo` lookup reads to assemble its key,
     // the lookup of the `ownerRefersTo` declaration included.
@@ -812,7 +836,7 @@ fn parse_generation_3(
     // stored documents declares them.
     apply_property_constraints(
         &mut v2,
-        definition,
+        typed,
         schema_defs,
         name,
         full_validation,
@@ -865,7 +889,7 @@ fn parse_generation_3(
     // After every aggregate declaration is applied: the width of the type's sums follows the
     // bounds of the one property they all sum. In every build and with or without full
     // validation, since it decides the trees Drive stores and reads.
-    apply_summed_value_width(&mut v2, schema_defs, platform_version)?;
+    apply_summed_value_width(&mut v2, schema_defs, typed, platform_version)?;
     #[cfg(feature = "validation")]
     if full_validation {
         validate_big_sum_ranked_key_lengths(&v2, name, platform_version)?;
@@ -893,11 +917,11 @@ fn parse_generation_3(
     #[cfg(feature = "validation")]
     if full_validation {
         validate_typed_array_max_items(&v2, name, platform_version)?;
-        validate_contested_summed_value_bounds(&v2, schema_defs, name, platform_version)?;
-        validate_expiring_summed_value_bounds(&v2, schema_defs, name, platform_version)?;
+        validate_contested_summed_value_bounds(&v2, schema_defs, typed, name, platform_version)?;
+        validate_expiring_summed_value_bounds(&v2, schema_defs, typed, name, platform_version)?;
         // Inert before protocol version 15: the limit it reads is `None` in every earlier
         // limits table, and it returns on that before reading anything else.
-        validate_summed_value_bounds(&v2, schema_defs, name, platform_version)?;
+        validate_summed_value_bounds(&v2, schema_defs, typed, name, platform_version)?;
         validate_reference_expressions(&v2, data_contract_id, name, platform_version)?;
         validate_reference_count(&v2, name, platform_version)?;
         validate_no_immutable_deletable_element_references(&v2, name)?;
@@ -941,6 +965,20 @@ fn parse_generation_3(
     }
 
     Ok(v2)
+}
+
+/// What the build of a document type from its definition is handed for a schema and for `$defs`:
+/// nothing, since every stage of it reads the definition. A test hands it a decoy instead
+/// (`written_back_decoy`) and compares what the build gives and records with and without one.
+/// Equal results, for the cases run, are what that shows: it observes no read, so it cannot
+/// tell a read that leaves the results as they were.
+pub(in crate::data_contract::document_type::class_methods) fn schema_not_read(
+) -> (Value, Option<BTreeMap<String, Value>>) {
+    #[cfg(test)]
+    if let Some(decoy) = super::written_back_decoy::current() {
+        return decoy;
+    }
+    (Value::Null, None)
 }
 
 /// Registers the derived index properties the type's indexes name, each
@@ -1654,6 +1692,7 @@ fn validate_typed_array_max_items(
 fn validate_contested_summed_value_bounds(
     document_type: &DocumentTypeV2,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
@@ -1664,9 +1703,11 @@ fn validate_contested_summed_value_bounds(
     else {
         return Ok(());
     };
-    if let Some((summed_property, limit)) =
-        document_type.summed_property_past_contested_limit(schema_defs, platform_version)?
-    {
+    if let Some((summed_property, limit)) = document_type.summed_property_past_contested_limit_of(
+        schema_defs,
+        typed,
+        platform_version,
+    )? {
         return Err(consensus_or_protocol_data_contract_error(
             DataContractError::InvalidContractStructure(format!(
                 "document type \"{}\" sums \"{}\" and has the contested index \"{}\": \
@@ -1691,9 +1732,41 @@ impl DocumentTypeV2 {
     /// (`validate_contested_summed_value_bounds`, from protocol version 14). A type registered
     /// earlier may be one, so the end of a contest asks this of the stored type too, before
     /// it writes the winner's document into the type's sums.
+    ///
+    /// `contract_definitions` are the `$defs` of the type's contract in the form it holds
+    /// them. A type held as its typed definition, as a contract stored from protocol version
+    /// 16 holds it, has the property's bounds read from the definition, with no schema written
+    /// back.
     pub fn summed_property_past_contested_limit<'a>(
         &'a self,
+        contract_definitions: ContractSchemaDefinitions<'a>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<(&'a str, i64)>, ProtocolError> {
+        match DocumentTypeRef::V2(self).declared_in(contract_definitions) {
+            DeclaredRef::Schema { schema_defs, .. } => {
+                self.summed_property_past_contested_limit_of(schema_defs, None, platform_version)
+            }
+            DeclaredRef::Definition {
+                definition,
+                definitions,
+            } => self.summed_property_past_contested_limit_of(
+                None,
+                Some(TypedSource {
+                    definition,
+                    definitions,
+                    contested_patterns: ContestedPatterns::CompiledOnBuild,
+                }),
+                platform_version,
+            ),
+        }
+    }
+
+    /// [`Self::summed_property_past_contested_limit`], the property's schema read from the
+    /// definition the type is built from, `typed`, where it is built from one.
+    fn summed_property_past_contested_limit_of<'a>(
+        &'a self,
         schema_defs: Option<&'a BTreeMap<String, Value>>,
+        typed: Option<TypedSource<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Option<(&'a str, i64)>, ProtocolError> {
         let Some(limit) = platform_version
@@ -1702,7 +1775,9 @@ impl DocumentTypeV2 {
         else {
             return Ok(None);
         };
-        let Some((summed_property, property_schema)) = summed_property_schema(self, schema_defs)?
+        let mut defined_bounds = None;
+        let Some((summed_property, property_schema)) =
+            summed_property_schema_of(self, schema_defs, typed, &mut defined_bounds)?
         else {
             return Ok(None);
         };
@@ -1745,6 +1820,7 @@ impl DocumentTypeV2 {
 fn validate_expiring_summed_value_bounds(
     document_type: &DocumentTypeV2,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
@@ -1757,8 +1833,9 @@ fn validate_expiring_summed_value_bounds(
     if document_type.documents_ttl_seconds.is_none() {
         return Ok(());
     }
+    let mut defined_bounds = None;
     let Some((summed_property, property_schema)) =
-        summed_property_schema(document_type, schema_defs)?
+        summed_property_schema_of(document_type, schema_defs, typed, &mut defined_bounds)?
     else {
         return Ok(());
     };
@@ -1813,6 +1890,7 @@ fn validate_expiring_summed_value_bounds(
 fn validate_summed_value_bounds(
     document_type: &DocumentTypeV2,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
@@ -1827,8 +1905,9 @@ fn validate_summed_value_bounds(
     if document_type.creation_restriction_mode == CreationRestrictionMode::NoCreationAllowed {
         return Ok(());
     }
+    let mut defined_bounds = None;
     let Some((summed_property, property_schema)) =
-        summed_property_schema(document_type, schema_defs)?
+        summed_property_schema_of(document_type, schema_defs, typed, &mut defined_bounds)?
     else {
         return Ok(());
     };
@@ -1941,6 +2020,7 @@ fn validate_big_sum_ranked_key_lengths(
 fn apply_summed_value_width(
     document_type: &mut DocumentTypeV2,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     let Some(limit) = platform_version
@@ -1949,7 +2029,10 @@ fn apply_summed_value_width(
     else {
         return Ok(());
     };
-    let Some((_, property_schema)) = summed_property_schema(document_type, schema_defs)? else {
+    let mut defined_bounds = None;
+    let Some((_, property_schema)) =
+        summed_property_schema_of(document_type, schema_defs, typed, &mut defined_bounds)?
+    else {
         return Ok(());
     };
     let bound = |keyword: &str| {
@@ -1981,16 +2064,66 @@ fn summed_property_schema<'a>(
     document_type: &'a DocumentTypeV2,
     schema_defs: Option<&'a BTreeMap<String, Value>>,
 ) -> Result<Option<(&'a str, Option<BTreeMap<String, &'a Value>>)>, ProtocolError> {
-    let Some(property) = document_type.documents_summable.as_ref().or_else(|| {
+    let Some(property) = summed_property(document_type) else {
+        return Ok(None);
+    };
+    // The schema the type holds; one held as a definition is read from it instead
+    // (`summed_property_schema_of`), and comes here only handed `$defs` as schemas
+    let schema = DocumentTypeRef::V2(document_type).schema_lent();
+    let property_schema = schema_at_path(schema, schema_defs, property)
+        .map_err(consensus_or_protocol_data_contract_error)?;
+    Ok(Some((property, property_schema)))
+}
+
+/// The property every summed declaration of `document_type` names, if any.
+fn summed_property(document_type: &DocumentTypeV2) -> Option<&String> {
+    document_type.documents_summable.as_ref().or_else(|| {
         document_type
             .indices
             .values()
             .find_map(|index| index.summable.as_ref())
-    }) else {
+    })
+}
+
+/// [`summed_property_schema`], read from the definition the type is built from, `typed`, where
+/// it is built from one: the summed property found in the definition
+/// (`defined_schema_at_path`), its bounds, the only keywords the readers of the summed property
+/// take, each written as the schema written back for it holds it. `defined_bounds` holds them
+/// for the answer to borrow.
+#[allow(clippy::type_complexity)]
+fn summed_property_schema_of<'a: 'b, 'b>(
+    document_type: &'a DocumentTypeV2,
+    schema_defs: Option<&'b BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
+    defined_bounds: &'b mut Option<BTreeMap<String, Value>>,
+) -> Result<Option<(&'a str, Option<BTreeMap<String, &'b Value>>)>, ProtocolError> {
+    let Some(source) = typed else {
+        let Some(property) = summed_property(document_type) else {
+            return Ok(None);
+        };
+        return Ok(summed_property_schema(document_type, schema_defs)?
+            .map(|(_, property_schema)| (property.as_str(), property_schema)));
+    };
+    let Some(property) = summed_property(document_type) else {
         return Ok(None);
     };
-    let property_schema = schema_at_path(&document_type.schema, schema_defs, property)
+    let property_schema = defined_schema_at_path(source, property)
         .map_err(consensus_or_protocol_data_contract_error)?;
+    *defined_bounds = property_schema.map(|property_schema| {
+        [
+            (property_names::MINIMUM, property_schema.minimum),
+            (property_names::MAXIMUM, property_schema.maximum),
+        ]
+        .into_iter()
+        .filter_map(|(keyword, bound)| bound.map(|bound| (keyword.to_string(), bound.to_value())))
+        .collect()
+    });
+    let property_schema = defined_bounds.as_ref().map(|bounds| {
+        bounds
+            .iter()
+            .map(|(keyword, bound)| (keyword.clone(), bound))
+            .collect()
+    });
     Ok(Some((property, property_schema)))
 }
 
@@ -2496,6 +2629,8 @@ mod summed_value_bounds_tests;
 #[cfg(all(test, feature = "validation"))]
 mod summed_value_width_tests;
 
+#[cfg(all(test, feature = "validation"))]
+mod definition_reader_tests;
 #[cfg(all(test, feature = "validation"))]
 mod dynamic_reference_tests;
 #[cfg(all(test, feature = "validation"))]

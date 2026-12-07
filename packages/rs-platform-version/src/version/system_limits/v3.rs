@@ -14,6 +14,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_batch_size: 0,
     estimated_contract_max_serialized_size: 16384,
     max_field_value_size: 5120, //5 KiB
+    max_elected_moderated_field_value_size: None,
     // Use the protocol's existing data-contract schema-depth ceiling as the conservative
     // instance budget, bounding pre-schema work well above known document requirements.
     max_document_value_depth: Some(256),
@@ -25,6 +26,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096,
     max_schema_pattern_case_folded_code_points: 4096,
     max_compiled_contract_size: None,
+    max_expanded_definitions_size: None,
     max_private_document_entry_size: None,
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
@@ -133,4 +135,5 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_contract_roles: 16,             // read only by validate_permissions 0
     max_role_delegation_depth: 4,       // read only by validate_permissions 0
     max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
+    max_p2pqsh_keys: None,              // read only from protocol version 16
 };

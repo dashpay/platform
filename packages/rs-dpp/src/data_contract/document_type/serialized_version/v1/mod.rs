@@ -13,8 +13,9 @@ use crate::data_contract::document_type::permissions::{
 };
 use crate::data_contract::document_type::serialized_version::v0::rules::StoredRule;
 use crate::data_contract::document_type::serialized_version::v0::DocumentTypeInSerializationFormatV0;
-use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
-use crate::data_contract::DefinitionName;
+use crate::data_contract::document_type::{
+    ContractSchemaDefinitions, DocumentType, DocumentTypeRef,
+};
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::{Identifier, Value};
@@ -209,29 +210,37 @@ impl TryFrom<StoredPermissions> for DocumentPermissions {
 }
 
 impl DocumentTypeInSerializationFormatV1 {
-    /// `document_type`, of a contract whose `$defs` are `schema_defs`, compiled: generation 0's
-    /// form, with the type's permissions beside it.
+    /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled:
+    /// generation 0's form, with the type's permissions beside it.
     pub(super) fn try_from_document_type(
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         Ok(DocumentTypeInSerializationFormatV1 {
             base: DocumentTypeInSerializationFormatV0::try_from_document_type(
                 document_type,
-                schema_defs,
+                contract_definitions,
                 platform_version,
             )?,
             permissions: document_type.permissions().map(StoredPermissions::from),
         })
     }
 
+    /// A lower bound of the bytes `document_type` compiles to in this generation: generation
+    /// 0's, whose form this generation writes first, its permissions counted as nothing.
+    pub(super) fn compiled_size_floor(
+        document_type: DocumentTypeRef,
+    ) -> Result<u64, ProtocolError> {
+        DocumentTypeInSerializationFormatV0::compiled_size_floor(document_type)
+    }
+
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are
-    /// `schema_defs`, compiles to at `platform_version`, its permissions included.
+    /// `contract_definitions`, compiles to at `platform_version`, its permissions included.
     pub(super) fn is_compiled_from(
         &self,
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
         if self.permissions != document_type.permissions().map(StoredPermissions::from) {
@@ -239,7 +248,7 @@ impl DocumentTypeInSerializationFormatV1 {
         }
         self.base.is_compiled_from_ignoring_permissions(
             document_type,
-            schema_defs,
+            contract_definitions,
             platform_version,
         )
     }

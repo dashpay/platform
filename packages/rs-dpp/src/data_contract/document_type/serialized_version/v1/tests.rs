@@ -146,7 +146,7 @@ mod stored_form {
     ) -> DocumentTypeInSerializationFormat {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type,
-            None,
+            ContractSchemaDefinitions::None,
             platform_version,
         )
         .expect("the type compiles")
@@ -171,7 +171,7 @@ mod stored_form {
             .expect("the stored form decodes");
         assert_eq!(decoded, form);
         assert!(decoded
-            .is_compiled_from(event, None, &TEST_PLATFORM_V5)
+            .is_compiled_from(event, ContractSchemaDefinitions::None, &TEST_PLATFORM_V5)
             .expect("the comparison runs"));
         let read_back = decoded
             .into_document_type("event", contract.id(), event.schema().clone())

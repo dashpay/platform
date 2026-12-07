@@ -16,10 +16,39 @@ pub struct FeeSignatureVersion {
     /// `fee_version_number`, so the field touches no stored format;
     /// `FeeSignatureVersionFieldsBeforeVersion4` must not gain it.
     pub verify_signature_ml_dsa_65: u64,
+    /// Reading an SLH_DSA_SHA2_128S public key and verifying one signature with it. Read by
+    /// `KeyType::signature_verify_cost` 0 from protocol version 16: no key of the type exists
+    /// before it, so no earlier version reads the field. Like `verify_signature_ml_dsa_65` it
+    /// touches no stored format, and `FeeSignatureVersionFieldsBeforeVersion4` must not gain
+    /// it.
+    pub verify_signature_slh_dsa_sha2_128s: u64,
+    /// Hashing the ML-DSA-65 public key a signature carries, comparing the hash with an
+    /// ML_DSA_65_HASH256 key, and verifying the signature with the carried key. Charged for a
+    /// signature made with such a key, and not for adding one, which carries no signature
+    /// (`KeyType::proof_of_possession_verify_cost`). Read by
+    /// `KeyType::signature_verify_cost` 0 from protocol version 16: no key of the type exists
+    /// before it, so no earlier version reads the field. Like `verify_signature_ml_dsa_65` it
+    /// touches no stored format, and `FeeSignatureVersionFieldsBeforeVersion4` must not gain
+    /// it.
+    pub verify_signature_ml_dsa_65_hash256: u64,
+    /// Reading an ECDSA_P384 public key and verifying one signature with it. Read by
+    /// `KeyType::signature_verify_cost` 0 from protocol version 16: no key of the type exists
+    /// before it, so no earlier version reads the field. Like `verify_signature_ml_dsa_65` it
+    /// touches no stored format, and `FeeSignatureVersionFieldsBeforeVersion4` must not gain
+    /// it.
+    pub verify_signature_ecdsa_p384: u64,
+    /// Reading an ML_DSA_65_ECDSA_P384 public key and verifying one composite signature with
+    /// it: both halves. Read by `KeyType::signature_verify_cost` 0 from protocol version 16: no
+    /// key of the type exists before it, so no earlier version reads the field. Like
+    /// `verify_signature_ml_dsa_65` it touches no stored format, and
+    /// `FeeSignatureVersionFieldsBeforeVersion4` must not gain it.
+    pub verify_signature_ml_dsa_65_ecdsa_p384: u64,
 }
 
 /// The signature fee table exactly as the platform states saved before version 1.4 serialized
-/// it (5 fields). `FeeSignatureVersion` gained `verify_signature_ml_dsa_65` with protocol
+/// it (5 fields). `FeeSignatureVersion` gained `verify_signature_ml_dsa_65`,
+/// `verify_signature_slh_dsa_sha2_128s`, `verify_signature_ml_dsa_65_hash256`,
+/// `verify_signature_ecdsa_p384` and `verify_signature_ml_dsa_65_ecdsa_p384` with protocol
 /// version 16; embedding the live struct in `FeeVersionFieldsBeforeVersion4` would shift that
 /// frozen wire format and break deserialization of old stored states. Any future field added to
 /// `FeeSignatureVersion` must NOT be added here.
@@ -40,8 +69,16 @@ impl From<FeeSignatureVersionFieldsBeforeVersion4> for FeeSignatureVersion {
             verify_signature_ecdsa_hash160: value.verify_signature_ecdsa_hash160,
             verify_signature_bip13_script_hash: value.verify_signature_bip13_script_hash,
             verify_signature_eddsa25519_hash160: value.verify_signature_eddsa25519_hash160,
-            // Tables saved before version 1.4 predate the key type; the field is unread there.
+            // Tables saved before version 1.4 predate both key types; the fields are unread
+            // there.
             verify_signature_ml_dsa_65: FEE_SIGNATURE_VERSION1.verify_signature_ml_dsa_65,
+            verify_signature_slh_dsa_sha2_128s: FEE_SIGNATURE_VERSION1
+                .verify_signature_slh_dsa_sha2_128s,
+            verify_signature_ml_dsa_65_hash256: FEE_SIGNATURE_VERSION1
+                .verify_signature_ml_dsa_65_hash256,
+            verify_signature_ecdsa_p384: FEE_SIGNATURE_VERSION1.verify_signature_ecdsa_p384,
+            verify_signature_ml_dsa_65_ecdsa_p384: FEE_SIGNATURE_VERSION1
+                .verify_signature_ml_dsa_65_ecdsa_p384,
         }
     }
 }
@@ -61,6 +98,10 @@ mod tests {
             verify_signature_bip13_script_hash: 4,
             verify_signature_eddsa25519_hash160: 5,
             verify_signature_ml_dsa_65: 6,
+            verify_signature_slh_dsa_sha2_128s: 7,
+            verify_signature_ml_dsa_65_hash256: 8,
+            verify_signature_ecdsa_p384: 9,
+            verify_signature_ml_dsa_65_ecdsa_p384: 10,
         };
 
         let version2 = FeeSignatureVersion {
@@ -70,6 +111,10 @@ mod tests {
             verify_signature_bip13_script_hash: 4,
             verify_signature_eddsa25519_hash160: 5,
             verify_signature_ml_dsa_65: 6,
+            verify_signature_slh_dsa_sha2_128s: 7,
+            verify_signature_ml_dsa_65_hash256: 8,
+            verify_signature_ecdsa_p384: 9,
+            verify_signature_ml_dsa_65_ecdsa_p384: 10,
         };
 
         // This assertion will check if all fields are considered in the equality comparison

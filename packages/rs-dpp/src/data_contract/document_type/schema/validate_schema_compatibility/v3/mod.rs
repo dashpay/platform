@@ -3,11 +3,11 @@
 //! v3 is v2 with a document type's `permissions` frozen as the keywords without a shared rule
 //! are (generation 1's `FROZEN_KEYWORDS_WITHOUT_A_SHARED_RULE`): adding, removing or changing
 //! one is an incompatible change, each reported at its own path. Without the rule a change
-//! under it is still refused, but only the first is reported. Document type `validate_update` 3
+//! under it is still refused, but only the first is reported. Document type `validate_update` 4
 //! compares the parsed rules first and refuses a real change; what reaches this rule is an edit
 //! the parse reads the same.
 //!
-//! Only the native schema check admitting `permissions` (`check_document_type_schema` 2) lets a
+//! Only the native schema check admitting `permissions` (`check_document_type_schema` 3) lets a
 //! schema hold the keyword, so only a version selecting it selects this generation.
 //!
 //! Pairing invariant: as generation 2, it leaves the inline objects' `required` lists out of
@@ -62,7 +62,7 @@ mod tests {
     use super::super::v1::TOP_LEVEL_VALIDATED_KEYS;
     use super::super::validate_schema_compatibility;
     use super::{PERMISSIONS, PERMISSIONS_LEGACY_OPTIONS, PERMISSIONS_OPTIONS};
-    use crate::data_contract::document_type::class_methods::DOCUMENT_SCHEMA_ROOT_KEYS_V2;
+    use crate::data_contract::document_type::class_methods::DOCUMENT_SCHEMA_ROOT_KEYS_WITH_PERMISSIONS;
     use crate::data_contract::document_type::property_names::PRIVATE;
     use json_schema_compatibility_validator::KEYWORD_COMPATIBILITY_RULES;
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
@@ -103,7 +103,7 @@ mod tests {
                     .document_type_versions
                     .schema
                     .check_document_type_schema,
-                2,
+                3,
                 "protocol version {}: generation 3 pairs with the native check admitting \
                  permissions",
                 platform_version.protocol_version
@@ -124,7 +124,7 @@ mod tests {
         assert!(PERMISSIONS_LEGACY_OPTIONS
             .override_rules
             .contains_key(PERMISSIONS));
-        for keyword in DOCUMENT_SCHEMA_ROOT_KEYS_V2 {
+        for keyword in DOCUMENT_SCHEMA_ROOT_KEYS_WITH_PERMISSIONS {
             if keyword == "$schema"
                 || keyword == PRIVATE
                 || TOP_LEVEL_VALIDATED_KEYS.contains(&keyword)

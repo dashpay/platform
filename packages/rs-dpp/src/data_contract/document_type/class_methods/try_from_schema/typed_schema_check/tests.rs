@@ -3405,9 +3405,9 @@ fn should_refuse_permissions_and_the_actor_where_the_version_reads_neither() {
 }
 
 /// [`checked_both_ways`] at the mock version exercising document permissions, whose schema
-/// check is generation 2 (`check_document_type_schema` 2) and whose references read the actor
-/// (`apply_property_reference` 2): generation 2 of this module checks the definition, and
-/// generation 2 of the schema check the schema it writes back to.
+/// check is generation 3 (`check_document_type_schema` 3) and whose references read the actor
+/// (`apply_property_reference` 2): this module's check of that generation checks the
+/// definition, and the schema check of that generation the schema it writes back to.
 fn checked_both_ways_admitting_permissions(schema: JsonValue) -> Verdict {
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     let platform_version = &TEST_PLATFORM_V5;
@@ -3438,7 +3438,7 @@ fn checked_both_ways_admitting_permissions(schema: JsonValue) -> Verdict {
 }
 
 /// Where the version reads both, a definition may declare `permissions`, each rule named by a
-/// word as the schema check of generation 2 names it, and a reference may name the writer
+/// word as the schema check of generation 3 names it, and a reference may name the writer
 /// `$actorId` wherever it may name `$ownerId`, and nowhere else: not as a bound a `where`
 /// orders by, nor as the key of a `where` entry. A definition is refused as the schema it
 /// writes back to.

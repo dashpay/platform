@@ -348,7 +348,7 @@ mod tests {
     use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 
     use dpp::identity::KeyType::ECDSA_SECP256K1;
-    use dpp::identity::{Identity, IdentityV0, Purpose, SecurityLevel};
+    use dpp::identity::{Identity, IdentityV0, KeyType, Purpose, SecurityLevel};
     use dpp::prelude::{Identifier, IdentityPublicKey};
     use dpp::serialization::{PlatformSerializable, Signable};
 
@@ -780,7 +780,14 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26005989310
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            26003039190
         );
 
         let check_result = platform
@@ -967,6 +974,10 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the invalid
+    /// document type here is invalid for an unknown keyword, `invalid`, which only a schema can
+    /// hold. From protocol version 16 a transition carries typed definitions, which hold no
+    /// unknown keyword, so no transition can carry this contract.
     #[test]
     fn data_contract_create_check_tx_for_invalid_contract() {
         let platform_config = PlatformConfig {
@@ -979,6 +990,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();
@@ -1459,7 +1471,14 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26011978620
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            26006078380
         );
 
         let check_result = platform
@@ -1949,7 +1968,14 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26005989310
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            26003039190
         );
 
         platform
@@ -2051,7 +2077,14 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each compiled document type of the
             // contract read and of the one stored records the width of its sums (one byte each)
-            31006813300
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            31003021690
         );
 
         let check_result = platform
@@ -2551,8 +2584,13 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the update's
+    /// document type is invalid for an unknown keyword, `invalid`, which only a schema can hold.
+    /// From protocol version 16 a transition carries typed definitions, which hold no unknown
+    /// keyword, so no transition can carry this update. Named for protocol version 15 since it
+    /// stopped running at the latest one.
     #[test]
-    fn data_contract_update_check_tx_for_invalid_update_latest_protocol_version() {
+    fn data_contract_update_check_tx_for_invalid_update_protocol_version_15() {
         let platform_config = PlatformConfig {
             testing_configs: PlatformTestConfig {
                 disable_instant_lock_signature_verification: true,
@@ -2563,6 +2601,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();
@@ -2844,17 +2883,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3051,17 +3095,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3201,17 +3250,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3487,17 +3541,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3612,17 +3671,22 @@ mod tests {
         let mut signer = SimpleSigner::default();
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(4), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(4),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(50),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(50),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3717,17 +3781,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3756,7 +3825,7 @@ mod tests {
         // signs the keys, so that failure is charged to the asset lock, which is then partially
         // used
         let (critical_key_in_place_of_master, critical_private_key_in_place_of_master) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 0,
                 Some(23),
                 platform_version,
@@ -3912,17 +3981,22 @@ mod tests {
         let mut signer = SimpleSigner::default();
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(4), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(4),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(50),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(50),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -4005,33 +4079,24 @@ mod tests {
             .build_with_mock_rpc()
             .set_genesis_state();
 
-        let mut rng = SecpStdRng::seed_from_u64(433);
-
         let platform_state = platform.state.load();
 
         let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
 
-        let new_key_pair = random_secret_key(&mut rng);
-
-        let mut new_key = IdentityPublicKeyInCreationV0 {
+        // A key a transition may add from protocol version 16, where a lasting ECDSA key may
+        // not be: the hash of an ML-DSA-65 key, which carries no proof of possession. What is
+        // checked here is the key that signs the update.
+        let new_key_hash = [0x5a; 32];
+        let new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
-            key_type: ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65_HASH256,
             read_only: false,
-            data: new_key_pair.public_key().to_compressed().to_vec().into(),
+            data: new_key_hash.to_vec().into(),
             signature: Default::default(),
             contract_bounds: None,
         };
-
-        let signable_bytes = new_key
-            .signable_bytes()
-            .expect("expected to get signable bytes");
-        let secret = &new_key_pair;
-        let signature =
-            signer::sign(&signable_bytes, secret.to_bytes().as_ref()).expect("expected to sign");
-
-        new_key.signature = signature.to_vec().into();
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
             identity_id: identity.id(),
@@ -4663,17 +4728,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 

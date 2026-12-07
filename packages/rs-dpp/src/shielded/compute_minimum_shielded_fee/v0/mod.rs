@@ -1,7 +1,6 @@
 use crate::fee::Credits;
 use crate::shielded::{
-    SHIELDED_IDENTITY_TOP_UP_BALANCE_STORAGE_BYTES, SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES,
-    SHIELDED_WITHDRAWAL_DOCUMENT_STORAGE_BYTES,
+    SHIELDED_IDENTITY_TOP_UP_BALANCE_STORAGE_BYTES, SHIELDED_WITHDRAWAL_DOCUMENT_STORAGE_BYTES,
 };
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -148,18 +147,23 @@ pub fn compute_shielded_withdrawal_fee_v0(
 /// v0 of the shielded **unshield** fee formula:
 ///
 ///   `unshield_fee = compute_minimum_shielded_fee_v0(num_actions)
-///                   + SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES × (disk + processing) credits/byte`
+///                   + shielded_unshield_address_storage_bytes × (disk + processing) credits/byte`
 ///
 /// This is [`compute_minimum_shielded_fee_v0`] PLUS one flat storage component for the single
 /// `AddBalanceToAddress` write an `Unshield` performs, crediting the net
 /// (`unshielding_amount − fee`) to the output platform address. That address write has a real,
 /// GroveDB-metered cost of ≈6.24M credits that is FLAT regardless of action count and is NOT
 /// priced by `compute_minimum_shielded_fee_v0` (which only covers per-action note/nullifier storage
-/// and the per-bundle ZK compute). Pricing it as `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES`
-/// effective bytes at the SAME per-byte storage rate the per-action note storage uses keeps the
-/// address write covered (so `execute_event/v0`'s `storage = min(real_storage, fee)` booking split
-/// never zeroes the proposer's processing reward) and lets the component track the storage rate as
-/// it evolves.
+/// and the per-bundle ZK compute). Pricing it as `shielded_unshield_address_storage_bytes`
+/// effective bytes (a constant of the protocol version's validation table, sized to the storage
+/// a balance written to a new address takes) at the SAME per-byte storage rate the per-action
+/// note storage uses keeps the address write covered (so `execute_event/v0`'s
+/// `storage = min(real_storage, fee)` booking split never zeroes the proposer's processing
+/// reward) and lets the component track the storage rate as it evolves.
+///
+/// The allowance was a constant of this crate, 222, before it became a field of the version
+/// tables. Every protocol version before 16 holds 222 there, so this formula gives those
+/// versions the fee it always gave them.
 ///
 /// This fee is used ONLY by `Unshield`. The other pool-paid transitions (ShieldedTransfer /
 /// ShieldedWithdrawal) and the entry transitions keep using their own formulas
@@ -183,7 +187,11 @@ pub fn compute_shielded_unshield_fee_v0(
         .ok_or(ProtocolError::Overflow(
             "shielded storage per-byte rate overflow",
         ))?;
-    let address_storage_fee = SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES
+    let address_storage_fee = platform_version
+        .drive_abci
+        .validation_and_processing
+        .event_constants
+        .shielded_unshield_address_storage_bytes
         .checked_mul(per_byte_rate)
         .ok_or(ProtocolError::Overflow(
             "shielded unshield address storage fee overflow",
@@ -626,7 +634,7 @@ mod tests {
 
     /// Pin the exact relationship between the Unshield fee and the base shielded fee:
     /// the unshield fee MUST be `compute_minimum_shielded_fee_v0(n)` plus exactly one flat
-    /// `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES × per_byte_rate` address-write component (the same
+    /// `shielded_unshield_address_storage_bytes × per_byte_rate` address-write component (the same
     /// `per_byte_rate = disk + processing` the per-action note storage uses), independent of `n`.
     /// This locks the address-write cost as a flat add-on so it cannot silently drift from the base
     /// fee or accidentally scale with the action count.
@@ -636,7 +644,12 @@ mod tests {
         let storage = &platform_version.fee_version.storage;
         let per_byte_rate =
             storage.storage_disk_usage_credit_per_byte + storage.storage_processing_credit_per_byte;
-        let address_cost = SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES * per_byte_rate;
+        let address_storage_bytes = platform_version
+            .drive_abci
+            .validation_and_processing
+            .event_constants
+            .shielded_unshield_address_storage_bytes;
+        let address_cost = address_storage_bytes * per_byte_rate;
 
         for num_actions in [0usize, 1, 2, 5, 16] {
             let base = compute_minimum_shielded_fee_v0(num_actions, platform_version)
@@ -647,7 +660,7 @@ mod tests {
                 unshield,
                 base + address_cost,
                 "unshield fee must equal the base minimum fee plus the flat \
-                 {SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES}-byte address-write storage cost for \
+                 {address_storage_bytes}-byte address-write storage cost for \
                  {num_actions} actions"
             );
             // The address-write component is flat: the delta over the base must not depend on n.
@@ -657,6 +670,25 @@ mod tests {
                 "the unshield address-write component must be flat (independent of action count)"
             );
         }
+    }
+
+    /// PROTOCOL_VERSION_15: the address-write allowance of an unshield moved from a constant of
+    /// this crate into the version tables, where it grows from protocol version 16 for the 33
+    /// byte key of a `P2pqkh` address. A shipped protocol version keeps the fee it had: 222
+    /// effective bytes over the base, 120,222,800 credits for two actions.
+    #[test]
+    fn compute_shielded_unshield_fee_v0_equals_base_plus_flat_address_cost_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15 exists");
+        let base = compute_minimum_shielded_fee_v0(2, platform_version).expect("base fee");
+        let unshield = compute_shielded_unshield_fee_v0(2, platform_version).expect("unshield fee");
+        assert_eq!(unshield, 120_222_800);
+        assert_eq!(unshield - base, 222 * 27_400);
+
+        // From protocol version 16 the allowance covers a balance written to a new `P2pqkh`
+        // address, so the fee is higher by the difference.
+        let latest =
+            compute_shielded_unshield_fee_v0(2, PlatformVersion::latest()).expect("unshield fee");
+        assert!(latest > unshield, "{latest}");
     }
 
     /// A token unshield credits the recipient's token balance, and the recipient only has to be an

@@ -10,6 +10,7 @@ use crate::data_contract::storage_requirements::keys_for_document_type::StorageK
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
+use crate::data_contract::document_type::held_definition::HeldDefinition;
 use crate::data_contract::document_type::methods::{
     DocumentTypeBasicMethods, DocumentTypeV0Methods,
 };
@@ -37,7 +38,14 @@ pub mod random_document_type;
 #[derive(Debug, PartialEq, Clone)]
 pub struct DocumentTypeV2 {
     pub(in crate::data_contract) name: String,
+    /// The JSON schema of a type built from one. `Value::Null` for a type built from its
+    /// typed definition, which holds [`Self::definition`] in its place: read the schema of
+    /// any type through `DocumentTypeV0Getters::schema`.
     pub(in crate::data_contract) schema: Value,
+    /// The typed definition of a type built from one, or read back from a contract stored as
+    /// definitions (protocol version 16), with the schema it writes back to once something
+    /// asks for it. `None` for a type built from a JSON schema, which holds [`Self::schema`].
+    pub(in crate::data_contract) definition: Option<HeldDefinition>,
     pub(in crate::data_contract) indices: BTreeMap<String, Index>,
     pub(in crate::data_contract) index_structure: IndexLevel,
     /// Flattened properties flatten all objects for quick lookups for indexes
@@ -363,6 +371,7 @@ impl From<DocumentTypeV0> for DocumentTypeV2 {
         DocumentTypeV2 {
             name: value.name,
             schema: value.schema,
+            definition: None,
             indices: value.indices,
             index_structure: value.index_structure,
             flattened_properties: value.flattened_properties,
@@ -430,6 +439,7 @@ impl From<DocumentTypeV1> for DocumentTypeV2 {
         DocumentTypeV2 {
             name: value.name,
             schema: value.schema,
+            definition: None,
             indices: value.indices,
             index_structure: value.index_structure,
             flattened_properties: value.flattened_properties,

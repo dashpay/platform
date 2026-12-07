@@ -27,9 +27,14 @@ pub(in super::super) const SYSTEM_PROPERTIES: [&str; 12] = [
 pub(super) const DOCUMENT_SCHEMA_URI: &str =
     "https://github.com/dashpay/platform/blob/master/packages/rs-dpp/schema/meta_schemas/document/v1/document-meta.json";
 
-/// The keys of a document schema: those of the document meta-schema it replaces, and
-/// `private` and `canBeErased`, which no meta-schema has.
-pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
+/// The keys of a document schema under protocol version 15's rules: those of the document
+/// meta-schema it replaces ([`META_SCHEMA_V3_ROOT_KEYS`]), and [`PROTOCOL_15_ROOT_KEYS`], which
+/// no meta-schema has.
+pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] =
+    concatenated(META_SCHEMA_V3_ROOT_KEYS, PROTOCOL_15_ROOT_KEYS);
+
+/// The keys meta-schema v3 admits in a document schema.
+const META_SCHEMA_V3_ROOT_KEYS: [&str; 43] = [
     "type",
     "$schema",
     "$defs",
@@ -41,7 +46,6 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "keepsPricingHistory",
     "documentsMutable",
     "canBeDeleted",
-    "canBeErased",
     "transferable",
     "tradeMode",
     "creationRestrictionMode",
@@ -55,7 +59,6 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "rangeAverageable",
     "moderatorAbilities",
     "ttl",
-    "private",
     "indexOnly",
     "entryPayload",
     "actionFees",
@@ -77,18 +80,14 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "dependentRequired",
 ];
 
-/// The keys of a document schema under native check generation 2: generation 1's
-/// ([`ROOT_KEYS`]) and `permissions`, a document type's permission rules.
-pub(in crate::data_contract) const ROOT_KEYS_V2: [&str; ROOT_KEYS.len() + 1] = {
-    let mut keys = [""; ROOT_KEYS.len() + 1];
-    let mut index = 0;
-    while index < ROOT_KEYS.len() {
-        keys[index] = ROOT_KEYS[index];
-        index += 1;
-    }
-    keys[ROOT_KEYS.len()] = PERMISSIONS;
-    keys
-};
+/// The keys of a document schema that protocol version 15 adds to meta-schema v3's.
+const PROTOCOL_15_ROOT_KEYS: [&str; 2] = ["private", "canBeErased"];
+
+/// The keys of a document schema under [`SchemaRules::Protocol15WithPermissions`]
+/// (`check_document_type_schema` 3): protocol version 15's ([`ROOT_KEYS`]) and `permissions`,
+/// a document type's permission rules.
+pub(in crate::data_contract) const ROOT_KEYS_WITH_PERMISSIONS: [&str; ROOT_KEYS.len() + 1] =
+    concatenated(ROOT_KEYS, [PERMISSIONS]);
 
 /// The keys of one rule of `permissions`.
 const PERMISSION_RULE_KEYS: [&str; 4] = [RULE_ROLES, RULE_ACTIONS, RULE_FIELDS, RULE_WHEN];
@@ -105,18 +104,20 @@ const DOCUMENT_ACTIONS: [&str; 6] = [
 
 impl Checker<'_> {
     pub(super) fn root(&self, root: &JsonValue) -> Checked {
-        self.root_closed_to(root, &ROOT_KEYS)
-    }
-
-    /// The document schema `root`, holding only the keys `root_keys` lists: [`ROOT_KEYS`]
-    /// under generation 1, [`ROOT_KEYS_V2`] under generation 2.
-    pub(super) fn root_closed_to(&self, root: &JsonValue, root_keys: &[&str]) -> Checked {
         let map = self.object(root)?;
         self.required(
             map,
             &["$schema", "type", "properties", "additionalProperties"],
         )?;
-        self.closed(map, root_keys)?;
+        // Only the entry point of `check_document_type_schema` 3 holds a schema to
+        // `Protocol15WithPermissions`, so the keys of 1 and 2 are as they were
+        match self.rules {
+            SchemaRules::MetaSchemaV3 => self.closed(map, &META_SCHEMA_V3_ROOT_KEYS)?,
+            SchemaRules::Protocol15 => self.closed(map, &ROOT_KEYS)?,
+            SchemaRules::Protocol15WithPermissions => {
+                self.closed(map, &ROOT_KEYS_WITH_PERMISSIONS)?
+            }
+        }
         for (key, value) in map {
             self.at(key, |c| c.root_keyword(key, value))?;
         }
@@ -235,7 +236,12 @@ impl Checker<'_> {
         let map = self.object(value)?;
         for (name, schema) in map {
             if SYSTEM_PROPERTIES.contains(&name.as_str()) {
-                self.at(name, |c| c.compiled_patterns(schema))?;
+                // Any schema, as the meta-schema admits one: the compile that follows the
+                // meta-schema's rules checks what it holds (`compile.rs`); protocol version 15's
+                // rules hold its patterns here
+                if self.admits_protocol_15_grammar() {
+                    self.at(name, |c| c.compiled_patterns(schema))?;
+                }
                 continue;
             }
             if !is_word(name) {

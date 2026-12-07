@@ -87,6 +87,7 @@ pub(super) fn backfill_accounting(
 #[cfg(test)]
 mod tests {
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::{OutputRole, TransactionDirection};
     use key_wallet::transaction_checking::{TransactionContext, TransactionType};
     use rusqlite::{limits::Limit, params};
@@ -257,7 +258,7 @@ mod tests {
             assert_eq!(
                 record.account_type,
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account
                 }
             );

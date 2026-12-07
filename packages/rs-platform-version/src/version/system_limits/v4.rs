@@ -134,7 +134,8 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_page_size: 2048,
     credit_pool_nullifier_backfill_batch_size: 2048,
     estimated_contract_max_serialized_size: 16384,
-    max_field_value_size: 5120, //5 KiB
+    max_field_value_size: 5120,                   //5 KiB
+    max_elected_moderated_field_value_size: None, // backfilled: read from protocol version 16
     // Use the protocol's existing data-contract schema-depth ceiling as the conservative
     // instance budget, bounding pre-schema work well above known document requirements.
     max_document_value_depth: Some(256),
@@ -146,6 +147,7 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096, // and all of them at most 4 KiB together, one in `$defs` once for each document type
     max_schema_pattern_case_folded_code_points: 4096, // and each is estimated to case-fold at most 4096 code points when it is translated
     max_compiled_contract_size: None, // no contract is stored compiled before protocol version 15
+    max_expanded_definitions_size: None, // no document type is built from a definition before protocol version 16
     max_private_document_entry_size: None, // no private document type before protocol version 15
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
@@ -254,4 +256,5 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_contract_roles: 16,              // read only by validate_permissions 0
     max_role_delegation_depth: 4,        // read only by validate_permissions 0
     max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
+    max_p2pqsh_keys: None,               // read only from protocol version 16
 };

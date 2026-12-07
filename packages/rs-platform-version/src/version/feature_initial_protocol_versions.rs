@@ -66,3 +66,39 @@ pub const PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: P
 /// protocol version 16: a transition that registers one is not active before it, as software
 /// that predates the key type cannot decode one, so no identity holds such a key earlier.
 pub const ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_KEM_768 and ML_KEM_1024 identity keys (key types 6 and 7, the key encapsulation
+/// mechanisms ML-KEM-768 and ML-KEM-1024 of FIPS 203) exist from protocol version 16: a
+/// transition that registers one is not active before it, as software that predates the key
+/// types cannot decode one, so no identity holds such a key earlier.
+pub const ML_KEM_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// SLH_DSA_SHA2_128S identity keys (key type 8, the SLH-DSA-SHA2-128s signature scheme of FIPS
+/// 205) exist from protocol version 16: a transition that registers one is not active before
+/// it, as software that predates the key type cannot decode one, so no identity holds such a
+/// key earlier.
+pub const SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_65_HASH256 identity keys (key type 9, the SHA-256 of an ML-DSA-65 public key) exist
+/// from protocol version 16: a transition that registers one is not active before it, as
+/// software that predates the key type cannot decode one, so no identity holds such a key
+/// earlier.
+pub const ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ECDSA_P384 identity keys (key type 10, ECDSA on the NIST P-384 curve with SHA-384, FIPS
+/// 186-5) exist from protocol version 16: a transition that registers one is not active before
+/// it, as software that predates the key type cannot decode one, so no identity holds such a
+/// key earlier.
+pub const ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_65_ECDSA_P384 identity keys (key type 11, the ML-DSA-65 and ECDSA P-384 composite of
+/// RFC 10073, `id-MLDSA65-ECDSA-P384-SHA512`) exist from protocol version 16: a transition that
+/// registers one is not active before it, as software that predates the key type cannot decode
+/// one, so no identity holds such a key earlier.
+pub const ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Contract create and update transitions carry a contract's document types as typed
+/// definitions (format version 3 of a contract) from protocol version 16, and their JSON
+/// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
+/// range is not active, as software that predates format version 3 cannot decode one.
+pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Post-quantum platform addresses exist from protocol version 16: the `P2pqkh` address type
+/// (the hash of a key type and a post-quantum public key) and the witnesses that spend from
+/// one. A transition that names such an address or carries such a witness is not active before
+/// it, as software that predates them cannot decode one, so no address of the type holds
+/// credits earlier.
+pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;

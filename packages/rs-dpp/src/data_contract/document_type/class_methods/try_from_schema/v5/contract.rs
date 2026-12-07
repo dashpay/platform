@@ -26,7 +26,8 @@
 
 use super::super::{
     validate_property_constraint_aggregates_with, where_condition_literal_error,
-    AggregateKeyGrammar, AggregateRules, AGGREGATE_KEY_GRAMMAR_V0, AGGREGATE_KEY_GRAMMAR_V1,
+    AggregateKeyGrammar, AggregateRules, ContractDefinitions, AGGREGATE_KEY_GRAMMAR_V0,
+    AGGREGATE_KEY_GRAMMAR_V1,
 };
 use super::roles::{compile_role, is_role_name, role_target_refusal};
 use super::{
@@ -53,7 +54,9 @@ use crate::data_contract::document_type::property_constraints::{
     PropertyConstraint, STORED_OWNER_ID,
 };
 use crate::data_contract::document_type::v2::DocumentTypeV2;
-use crate::data_contract::document_type::{property_names, DocumentType, DocumentTypeRef};
+use crate::data_contract::document_type::{
+    property_names, ContractSchemaDefinitions, DocumentType, DocumentTypeRef,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::{CREATOR_ID, OWNER_ID};
 use crate::version::PlatformVersion;
@@ -72,6 +75,7 @@ pub(in crate::data_contract) fn validate_contract_permissions(
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    definitions: Option<ContractDefinitions<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     match platform_version
@@ -91,6 +95,7 @@ pub(in crate::data_contract) fn validate_contract_permissions(
                 data_contract_id,
                 data_contract_system_version,
                 schema_defs,
+                definitions,
                 permission_aggregate_grammar(platform_version)?,
                 platform_version,
             )
@@ -134,6 +139,7 @@ fn validate_contract_permissions_v0(
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    definitions: Option<ContractDefinitions<'_>>,
     aggregate_grammar: &AggregateKeyGrammar,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
@@ -142,6 +148,7 @@ fn validate_contract_permissions_v0(
     validate_property_constraint_aggregates_with(
         document_types,
         schema_defs,
+        definitions,
         aggregate_grammar,
         &permission_aggregate_rules,
     )?;
@@ -415,7 +422,7 @@ fn validate_role_sources(
             leaf,
             source,
             records_creator_id,
-            contract.schema_defs,
+            ContractSchemaDefinitions::of_schema_defs(contract.schema_defs),
         )? {
             return Err(error(
                 &leaf_path,
@@ -478,7 +485,7 @@ impl fmt::Display for RoleWhereEntry {
 
 /// Why a `where` entry of the role leaf `leaf` cannot hold on the side it reads of `source`, the
 /// type the leaf finds its document in (whose documents record a creator id when
-/// `source_records_creator_id`, and whose contract's `$defs` are `source_schema_defs`), `None`
+/// `source_records_creator_id`, and whose contract's `$defs` are `source_definitions`), `None`
 /// when every entry can. What it judges needs no type naming the role, which may come later:
 /// each entry reads a property the type defines and stores, or `$ownerId`, `$creatorId` (one
 /// it records) or `$id`; an equality reads no object, and a typed array only of elements a
@@ -490,7 +497,7 @@ pub fn role_where_referenced_side_error(
     leaf: RoleLeaf,
     source: DocumentTypeRef,
     source_records_creator_id: bool,
-    source_schema_defs: Option<&BTreeMap<String, Value>>,
+    source_definitions: ContractSchemaDefinitions,
 ) -> Result<Option<RoleWhereRefusal>, DataContractError> {
     const FLOATS: &str =
         "the referenced typed array holds floats, which a where entry does not compare";
@@ -567,7 +574,7 @@ pub fn role_where_referenced_side_error(
         };
         if let Some(reason) = where_condition_literal_error(
             source,
-            source_schema_defs,
+            source_definitions,
             referenced,
             literal_kind,
             condition,

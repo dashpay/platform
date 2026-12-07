@@ -23,7 +23,8 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// exercises the permission model where no protocol version selects it. The slots:
 /// - `try_from_schema` 5: parses a document type's `permissions` and the shared roles of
 ///   `config.roles` its rules name;
-/// - `check_document_type_schema` 2: the native schema check admitting `permissions`;
+/// - `check_document_type_schema` 3: the native schema check of generation 1 admitting
+///   `permissions` and the writer `$actorId`;
 /// - `parse_permission_condition` and `validate_permissions` 0: the `when` of a rule, and the
 ///   registration checks of the rules and the roles;
 /// - `validate_schema_compatibility` 3: an update's schema diff freezes `permissions`;
@@ -32,7 +33,7 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// - `config` at most and by default 3: config V3 carries the shared roles;
 /// - `contract_storage_document_type_version` 1: a compiled document type stores its parsed
 ///   permissions;
-/// - `validate_update` 3 and `validate_config_update` 3: the rules and the roles are frozen;
+/// - `validate_update` 4 and `validate_config_update` 3: the rules and the roles are frozen;
 /// - `data_contract_reference_validation` 1: contract create and update check the leaves of
 ///   shared roles.
 ///
@@ -58,7 +59,7 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
                         .class_method_versions
                 },
                 schema: DocumentTypeSchemaVersions {
-                    check_document_type_schema: 2,
+                    check_document_type_schema: 3,
                     apply_property_reference: Some(2),
                     parse_permission_condition: Some(0),
                     validate_permissions: Some(0),
@@ -75,7 +76,7 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
         },
         validation: DPPValidationVersions {
             document_type: DocumentTypeValidationVersions {
-                validate_update: 3,
+                validate_update: 4,
                 ..PLATFORM_V16.dpp.validation.document_type
             },
             data_contract: DataContractValidationVersions {
@@ -192,7 +193,7 @@ mod tests {
         contract_versions.contract_storage_document_type_version = 1;
         let types = &mut contract_versions.document_type_versions;
         types.class_method_versions.try_from_schema = 5;
-        types.schema.check_document_type_schema = 2;
+        types.schema.check_document_type_schema = 3;
         types.schema.apply_property_reference = Some(2);
         types.schema.parse_permission_condition = Some(0);
         types.schema.validate_permissions = Some(0);
@@ -202,7 +203,7 @@ mod tests {
             format!("{contract_versions:?}")
         );
         let mut validation = v16.dpp.validation.clone();
-        validation.document_type.validate_update = 3;
+        validation.document_type.validate_update = 4;
         validation.data_contract.validate_config_update = 3;
         assert_eq!(
             format!("{:?}", mock.dpp.validation),

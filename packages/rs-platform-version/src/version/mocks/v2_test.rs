@@ -585,6 +585,11 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                addresses_public_keys: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
                 recent_address_balance_changes_max_blocks: 100,
                 recent_compacted_address_balance_changes_max_ranges: 25,
             },
@@ -617,6 +622,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
     credit_pool_nullifier_backfill_batch_size: 0,
         estimated_contract_max_serialized_size: 16384,
         max_field_value_size: 5000,
+        max_elected_moderated_field_value_size: None,
         max_document_value_depth: None,
         max_typed_array_items: 1024,
         max_index_property_name_bytes: 255,
@@ -626,6 +632,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_contract_schema_pattern_bytes: 4096,
         max_schema_pattern_case_folded_code_points: 4096,
         max_compiled_contract_size: None,
+        max_expanded_definitions_size: None,
         max_private_document_entry_size: None,
         private_document_store_target_chunk_bytes: None,
         private_document_store_min_chunk_power: None,
@@ -728,6 +735,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_contract_roles: 16, // read only by validate_permissions 0
         max_role_delegation_depth: 4, // read only by validate_permissions 0
         max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
+        max_p2pqsh_keys: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 0,

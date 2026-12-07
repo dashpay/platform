@@ -16,12 +16,14 @@
 
 mod address_history;
 mod address_private_key;
+mod address_public_keys;
 mod contract_moderation;
 mod contract_update;
 mod credits;
 mod dashpay;
 mod dashpay_payment_address;
 mod decision_proposals;
+mod destinations;
 mod dpns_give_up;
 mod dpns_marketplace;
 mod emergency_switches;

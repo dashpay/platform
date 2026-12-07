@@ -1,21 +1,28 @@
-//! Generation 3 of document type update validation: generation 2, then the permission rules.
-//!
-//! A type's permissions are frozen: an update can neither add, remove nor change a rule, nor
-//! give `permissions` to a type that has none or take them from one that has. Generation 2
-//! runs first, so a change to the keyword reaches the schema differ, which freezes
-//! `permissions` and reports every change at its own path. The parsed rules, with the roles
-//! they name, are compared after it, so that no change the differ cannot see (a role whose
-//! declaration parses differently) passes either.
-
-use crate::consensus::state::data_contract::document_type_update_error::DocumentTypeUpdateError;
-use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::DocumentTypeRef;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
+#[cfg(all(test, feature = "validation", feature = "json-conversion"))]
+mod tests;
+
 impl DocumentTypeRef<'_> {
+    /// Generation 3 (protocol version 16): the rules of generation 2, in its order, read from
+    /// the typed definitions of the two document types where both hold theirs
+    /// ([`Self::validate_update_from_definitions`]), with no JSON schema written. This is the
+    /// check the contract update runs for each document type of two contracts held as
+    /// definitions, so a caller judging two such types by themselves gets its verdict.
+    ///
+    /// A document type of a contract stored before protocol version 16 holds its JSON schema,
+    /// and is judged by generation 2, as it was, against the schema of the new type.
+    ///
+    /// Where this type holds a definition and the new one a schema, the new type is read as
+    /// the definition its schema declares and the two are judged by the typed rules, as the
+    /// contract check does for a contract a client built from JSON
+    /// ([`DataContract::validate_update`] generation 3): the transition the client then builds
+    /// carries that definition, so this is the verdict a node gives. A node never holds the
+    /// two this way, since the contract an update carries is built from definitions. A schema
+    /// that reads as no definition is one no transition carries, and is left to generation 2.
     #[inline(always)]
     pub(super) fn validate_update_v3(
         &self,
@@ -23,91 +30,35 @@ impl DocumentTypeRef<'_> {
         new_contract_version: u32,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
-        let result =
-            self.validate_update_v2(new_document_type, new_contract_version, platform_version)?;
-        if !result.is_valid() {
-            return Ok(result);
+        match (self.definition(), new_document_type.definition()) {
+            (Some(definition), Some(new_definition)) => self.validate_update_from_definitions(
+                definition,
+                new_document_type,
+                new_definition,
+                new_contract_version,
+            ),
+            (Some(definition), None) => {
+                let carried = new_document_type.holding_its_definition(platform_version);
+                match carried
+                    .as_ref()
+                    .and_then(|carried| Some((carried.as_ref(), carried.definition()?)))
+                {
+                    Some((carried, new_definition)) => self.validate_update_from_definitions(
+                        definition,
+                        carried,
+                        new_definition,
+                        new_contract_version,
+                    ),
+                    None => self.validate_update_v2(
+                        new_document_type,
+                        new_contract_version,
+                        platform_version,
+                    ),
+                }
+            }
+            (None, _) => {
+                self.validate_update_v2(new_document_type, new_contract_version, platform_version)
+            }
         }
-        if self.permissions() != new_document_type.permissions() {
-            return Ok(SimpleConsensusValidationResult::new_with_error(
-                DocumentTypeUpdateError::new(
-                    self.data_contract_id(),
-                    self.name(),
-                    "document type can not change its permissions: its rules and the roles \
-                     they name are fixed when it is created",
-                )
-                .into(),
-            ));
-        }
-        Ok(result)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::consensus::codes::ErrorWithCode;
-    use crate::data_contract::accessors::v0::DataContractV0Getters;
-    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
-    use crate::data_contract::document_type::DocumentType;
-    use crate::data_contract::DataContract;
-    use crate::tests::fixtures::document_permissions::club;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-
-    /// The club's `event` type, parsed at the permission tables.
-    fn event() -> DocumentType {
-        let value = platform_value::to_value(club()).expect("the club converts");
-        let contract =
-            DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the club registers");
-        contract
-            .document_type_cloned_for_name("event")
-            .expect("the event type")
-    }
-
-    /// The parsed rules decide on their own: two types whose schemas are the same but whose
-    /// parsed permissions differ are refused by this generation, which generation 2 admits.
-    #[test]
-    fn should_refuse_a_change_of_the_parsed_permissions_the_schema_does_not_show() {
-        let stored = event();
-        let mut changed = stored.clone();
-        let DocumentType::V2(v2) = &mut changed else {
-            panic!("the permission tables parse a type V2");
-        };
-        let permissions = v2
-            .permissions
-            .as_mut()
-            .expect("the event type has permissions");
-        permissions.rules.remove("adminsCancel");
-        assert_eq!(stored.schema(), changed.schema());
-
-        let result = stored
-            .as_ref()
-            .validate_update_v2(changed.as_ref(), 2, &TEST_PLATFORM_V5)
-            .expect("generation 2 judges the update");
-        assert!(
-            result.is_valid(),
-            "generation 2 sees no change: {:?}",
-            result.errors
-        );
-
-        let result = stored
-            .as_ref()
-            .validate_update_v3(changed.as_ref(), 2, &TEST_PLATFORM_V5)
-            .expect("generation 3 judges the update");
-        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
-        assert_eq!(result.errors[0].code(), 40212, "{:?}", result.errors);
-        assert!(
-            result.errors[0]
-                .to_string()
-                .contains("document type can not change its permissions"),
-            "{:?}",
-            result.errors
-        );
-
-        let result = stored
-            .as_ref()
-            .validate_update_v3(stored.as_ref(), 2, &TEST_PLATFORM_V5)
-            .expect("generation 3 judges the update");
-        assert!(result.is_valid(), "{:?}", result.errors);
     }
 }

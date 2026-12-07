@@ -199,7 +199,8 @@ fn read_recipient43(env: &mut JNIEnv, arr: &JByteArray) -> Option<[u8; 43]> {
     Some(out)
 }
 
-/// Read an OPTIONAL byte array (e.g. the 21-byte surplus platform address).
+/// Read an OPTIONAL byte array (e.g. the surplus platform address's storage
+/// bytes).
 /// JVM null → `Ok(None)`. Returns `Err(())` (after throwing) on a JNI error.
 fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray) -> Result<Option<Vec<u8>>, ()> {
     if arr.is_null() {
@@ -329,7 +330,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `fundingAccountIndex`, and shields a single real note to `recipientRaw43`
 /// (43-byte raw Orchard address). `coreSignerHandle` is the manager's
 /// `MnemonicResolverHandle` (asset-lock outer ST signature); `surplusOutput`
-/// is the optional 21-byte remainder platform address (null = none). The
+/// is the optional remainder platform address as its storage bytes (21 or
+/// 33 bytes; null = none), passed with its length and decoded by the FFI. The
 /// ~30s Halo 2 proof runs inside the call; nothing is returned on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -658,12 +660,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 // so — unlike the shield / fund paths — NO host signer or mnemonic-resolver
 // handle crosses the boundary; the host only supplies recipient + amount.
 // Each is a single blocking FFI call that runs the ~30s Halo 2 proof on a
-// Rust worker thread and returns only a status code. The retry-semantics-
-// bearing error codes (`ErrorShieldedSpendUnconfirmed` = do NOT retry,
-// `ErrorShieldedNoRecordedAnchor` / `ErrorShieldedBroadcastFailed` /
-// `ErrorShieldedMerkleWitnessUnavailable` = retryable) surface through
+// Rust worker thread and returns only a status code. Errors surface through
 // `take_pwffi_error`'s offset codes and map to the dedicated
-// `DashSdkError.PlatformWallet` types on the Kotlin side.
+// `DashSdkError.PlatformWallet` types on the Kotlin side; whether one may be
+// retried is the result's payment class and `retryable` flag, which
+// `take_pwffi_error` carries across, never the code.
 
 /// Shield from Platform balance (Type 15) — bridges
 /// `platform_wallet_manager_shielded_shield`.
@@ -1070,12 +1071,22 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// registration key-row blob ID-08 uses (built by `IdentityPubkeyCodec`,
 /// decoded by `decode_registration_pubkeys_blob` exactly like
 /// [`Java_..._registerIdentityFromAddresses`]). `fallback_address` is the
-/// REQUIRED 21-byte `PlatformAddress` (1 variant tag + 20 hash) that
-/// receives the value (minus a penalty) if creation fails a stateful check
-/// — it is bound into the transition sighash. `signer_handle` is the
+/// REQUIRED `PlatformAddress`, as its storage bytes (the variant tag and the
+/// hash: 21 bytes for a P2PKH or P2SH address, 33 for a P2PQKH or P2PQSH
+/// one), that receives the value (minus a penalty) if creation fails a
+/// stateful check; it is bound into the transition sighash. The bytes go
+/// with their length to
+/// `platform_wallet_manager_shielded_identity_create_from_pool_typed`, which
+/// decodes them and refuses a malformed address; from protocol version 16
+/// the protocol refuses a P2PKH or P2SH fallback. `signer_handle` is the
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
-/// proof; returns the new 32-byte identity id (written on success AND on the
-/// penalty-fallback path).
+/// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
+/// and the new 32-byte identity id; on an unconfirmed create
+/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `1` tag, the 32-byte derived
+/// id and an optional UTF-8 diagnostic. Every other failure throws without a
+/// payload, including a create proven to have its inputs consumed without its
+/// identity (`ErrorShieldedIdentityCreateInputsConsumed`, 91, one possible
+/// cause being the penalty path).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedIdentityCreateFromPool(
@@ -1116,8 +1127,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             return ptr::null_mut();
         };
 
-        // The 21-byte fallback PlatformAddress (1 variant tag + 20 hash),
-        // REQUIRED for Type-20 — validated exactly here.
+        // The fallback PlatformAddress storage bytes, REQUIRED for Type-20.
+        // Passed with their length; the FFI decodes them.
         let fallback = match read_opt_bytes(env, &fallback_address) {
             Ok(Some(v)) => v,
             Ok(None) => {
@@ -1126,14 +1137,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             }
             Err(()) => return ptr::null_mut(),
         };
-        if fallback.len() != 21 {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!("fallbackAddress must be 21 bytes, got {}", fallback.len()),
-            );
-            return ptr::null_mut();
-        }
 
         // Same rich rows as ID-01 / ID-08 — the caller stamps each key's DPP
         // role and any contract bounds; this path just marshals them.
@@ -1141,7 +1144,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 
         let mut out_id = [0u8; 32];
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_identity_create_from_pool(
+            platform_wallet_ffi::platform_wallet_manager_shielded_identity_create_from_pool_typed(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -1151,6 +1154,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 ffi_rows.len(),
                 denomination as u64,
                 fallback.as_ptr(),
+                fallback.len(),
                 signer_handle as *mut SignerHandle,
                 &mut out_id as *mut [u8; 32],
             )
@@ -1163,10 +1167,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         // the identity may already be live on-chain, so the host must
         // retain the id and hold its derivation slot instead of retrying
         // into a duplicate. Return a tagged variable-length payload
-        // (`[0|1] || identity_id || diagnostic_utf8`) so Kotlin can surface
-        // a typed unconfirmed result without losing the id or native error.
+        // (`[0|2] || identity_id || delivery || retryable || diagnostic_utf8`)
+        // so Kotlin can surface a typed unconfirmed result without losing the
+        // id, the native error, the result's payment-delivery class (the
+        // `PlatformWalletFFIPaymentDelivery` discriminant, `None` = 0 on
+        // success) or whether the wallet allows a retry (`0|1`). The
+        // unconfirmed tag is 2, not the earlier layout's 1 (whose diagnostic
+        // started right after the id), so Kotlin never reads a stale
+        // library's diagnostic bytes as a delivery class and a retry.
         let unconfirmed = result.code
             == platform_wallet_ffi::error::PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed;
+        let delivery = result.payment_delivery as u8;
+        let retryable = u8::from(result.retryable);
         let mut diagnostic = Vec::new();
         if unconfirmed {
             // Preserve the native diagnostic (the underlying DAPI /
@@ -1183,9 +1195,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         } else if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let mut packed = Vec::with_capacity(33 + diagnostic.len());
-        packed.push(u8::from(unconfirmed));
+        let mut packed = Vec::with_capacity(35 + diagnostic.len());
+        packed.push(if unconfirmed { 2 } else { 0 });
         packed.extend_from_slice(&out_id);
+        packed.push(delivery);
+        packed.push(retryable);
         packed.extend_from_slice(&diagnostic);
         env.byte_array_from_slice(&packed)
             .map(|a| a.into_raw())

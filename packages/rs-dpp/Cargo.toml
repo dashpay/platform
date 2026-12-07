@@ -14,16 +14,22 @@ authors = [
 [dependencies]
 # Reach dash-pkc through rust-dashcore so the crates.io release it requires is the
 # only one in the lockfile; a second version would duplicate dash-pkc.
-dashcore-crypto = { workspace = true, optional = true }
+# Consensus-critical: from protocol version 16 its `ml-dsa` and `slh-dsa` modules decide which
+# ML_DSA_65, ML_DSA_65_HASH256 and SLH_DSA_SHA2_128S signatures verify, its `ml-kem` module decides
+# which ML_KEM_768 and ML_KEM_1024 key data is an encapsulation key (the FIPS 203 section 7.2
+# check), its `ecdsa-p384` module decides which ECDSA_P384 keys are points of the curve and which
+# of their signatures verify, its `ml-dsa-ecdsa-p384` module decides which ML_DSA_65_ECDSA_P384
+# composite signatures verify, and each derives the key pair of a seed or a private key. It pins
+# the scheme crates exactly; see the pinned vectors in src/util/ml_dsa_65.rs,
+# src/util/slh_dsa_sha2_128s.rs, src/util/ml_kem.rs, src/util/ecdsa_p384.rs and
+# src/util/ml_dsa_65_ecdsa_p384.rs.
+# `dashcore` depends on it in every build, so it is not optional.
+dashcore-crypto = { workspace = true, features = ["ml-dsa", "slh-dsa", "ml-kem", "ecdsa-p384", "ml-dsa-ecdsa-p384"] }
 # Keep downstream lockfiles from retaining blst versions without WASM aggregate verification.
 # TODO: Remove this constraint once the pinned rust-dashcore dependency graph enforces a compatible blst minimum.
 blst = { version = "0.3.17", default-features = false, optional = true }
-zeroize = { version = "1.9.0", optional = true }
+zeroize = { version = "1.9.0" }
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core"], optional = true }
-# Consensus-critical exact pin: from protocol version 16 this crate decides which ML_DSA_65
-# signatures verify, and derives the key pair of a seed; see the pinned vectors in
-# src/util/ml_dsa_65.rs.
-ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 anyhow = { version = "1.0.81" }
 async-trait = { version = "0.1.79" }
 base64 = "0.22.1"
@@ -72,6 +78,7 @@ serde_repr = { version = "0.1.7" }
 sha2 = { version = "0.10" }
 thiserror = { version = "2.0.17" }
 url = { version = "2.5", optional = true }
+percent-encoding = { version = "2.3", optional = true }
 # Consensus-critical exact pin: ICU 2.4 (Unicode 18) changes `format: "uri"` validity via `url` host parsing; see test should_refuse_a_format_uri_value_whose_host_holds_a_code_point_unassigned_in_unicode_17.
 icu_normalizer = { version = "=2.2.0", default-features = false, optional = true }
 icu_normalizer_data = { version = "=2.2.0", default-features = false, optional = true }
@@ -86,7 +93,9 @@ fraction = { version = "0.15", default-features = false, features = [
 ], optional = true }
 time = { version = "0.3", features = ["parsing", "macros"], optional = true }
 data-contracts = { path = "../data-contracts", optional = true, default-features = false }
-platform-value = { path = "../rs-platform-value" }
+# `json`: a contract held as typed definitions writes a schema back for a caller that asks
+# for one, in every build, through `serde_json` (a dependency of this crate in every build)
+platform-value = { path = "../rs-platform-value", features = ["json"] }
 platform-version = { path = "../rs-platform-version" }
 platform-versioning = { path = "../rs-platform-versioning" }
 platform-serialization = { path = "../rs-platform-serialization" }
@@ -141,6 +150,9 @@ ignored = [
 ]
 
 [features]
+# `dashcore-crypto` used to be an optional dependency, which gave dpp a feature of that name.
+# It is always on now; the feature stays, empty, so a manifest that still asks for it resolves.
+dashcore-crypto = []
 default = ["state-transitions"]
 core_bincode = ["dashcore/bincode"]
 core_verification = ["dashcore/message_verification", "dep:blst"]
@@ -151,7 +163,7 @@ core_key_wallet_manager = ["dep:key-wallet-manager"]
 core_key_wallet_serde = ["dep:key-wallet", "key-wallet/serde"]
 core_spv = ["dep:dash-spv"]
 core_rpc_client = ["dep:dashcore-rpc"]
-bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst", "dep:zeroize"]
+bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst"]
 ed25519-dalek = ["dashcore/eddsa", "dep:ed25519-dalek"]
 all_features = [
   "json-conversion",
@@ -256,6 +268,7 @@ json-schema-validation = [
 validation-schema = [
   "platform-value-json",
   "dep:url",
+  "dep:percent-encoding",
   "dep:icu_normalizer",
   "dep:icu_normalizer_data",
   "dep:icu_properties",
@@ -319,7 +332,9 @@ vote-serde-conversion = ["serde-conversion"]
 core-types = ["bls-signatures"]
 core-types-serialization = ["core-types"]
 core-types-serde-conversion = ["core-types"]
-state-transitions = []
+# A contract transition carries typed definitions from protocol version 16, which its
+# constructors read from the contract's document schemas: that reading is `json-conversion`
+state-transitions = ["json-conversion"]
 system_contracts = ["data-contracts", "factories", "platform-value-json"]
 # All system data contracts
 all-system_contracts = [

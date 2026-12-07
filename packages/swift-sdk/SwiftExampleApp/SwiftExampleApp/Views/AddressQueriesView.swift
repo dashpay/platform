@@ -32,6 +32,19 @@ struct AddressQueriesView: View {
       }
       .accessibilityIdentifier("addressQueries.getAddressesInfos")
 
+      NavigationLink(destination: GetAddressesPublicKeysView()) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Get Addresses Public Keys")
+            .font(.headline)
+          Text("Fetch the public keys Platform addresses have stored")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(2)
+        }
+        .padding(.vertical, 4)
+      }
+      .accessibilityIdentifier("addressQueries.getAddressesPublicKeys")
+
       NavigationLink(destination: GetTrunkStateView()) {
         VStack(alignment: .leading, spacing: 4) {
           Text("Get Trunk State")
@@ -2006,6 +2019,15 @@ struct WithdrawAddressFundsView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             }
+
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Change Amount (credits)")
+                .font(.subheadline)
+                .fontWeight(.medium)
+              TextField("Credits kept on the change address", text: $viewModel.changeAmount)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .keyboardType(.numberPad)
+            }
           }
         }
         .padding()
@@ -2355,6 +2377,7 @@ struct TopUpAddressFromAssetLockView: View {
         }
         .disabled(
           viewModel.isLoading || !viewModel.isFormValid || appState.sdk == nil
+            || !viewModel.permitsTopUp
         )
         .padding(.horizontal)
 
@@ -2374,6 +2397,11 @@ struct TopUpAddressFromAssetLockView: View {
               .padding()
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
+              if let failure = viewModel.paymentFailure {
+                ReleasePaymentHoldButton(failure: failure) {
+                  viewModel.releasePaymentHold()
+                }
+              }
             } else if let result = viewModel.result {
               VStack(alignment: .leading, spacing: 12) {
                 Label("Top Up Successful!", systemImage: "checkmark.circle.fill")

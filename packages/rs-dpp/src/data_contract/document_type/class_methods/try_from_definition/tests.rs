@@ -4,7 +4,8 @@ use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::OrderedMap;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::serialization::PlatformSerializable;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -60,6 +61,7 @@ fn from_definition(
         &BTreeMap::new(),
         &config,
         true,
+        ContestedPatterns::CompiledOnBuild,
         &mut vec![],
         platform_version,
     )
@@ -68,7 +70,7 @@ fn from_definition(
 fn compiled(document_type: &DocumentType) -> DocumentTypeInSerializationFormat {
     DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        None,
+        ContractSchemaDefinitions::None,
         PlatformVersion::latest(),
     )
     .expect("expected the document type to compile")
@@ -185,6 +187,7 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
                     &BTreeMap::new(),
                     &config,
                     full_validation,
+                    ContestedPatterns::CompiledOnBuild,
                     &mut operations,
                     platform_version,
                 )
@@ -289,6 +292,7 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
                         &BTreeMap::new(),
                         contract.config(),
                         full_validation,
+                        ContestedPatterns::CompiledOnBuild,
                         &mut operations,
                         platform_version,
                     )
@@ -313,7 +317,7 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     let compiled = |document_type: &DocumentType| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            None,
+            ContractSchemaDefinitions::None,
             platform_version,
         )
         .expect("expected the document type to compile")
@@ -465,6 +469,7 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
             &BTreeMap::new(),
             &config,
             full_validation,
+            ContestedPatterns::CompiledOnBuild,
             &mut operations,
             version_16,
         );
@@ -585,6 +590,7 @@ fn should_build_references_reading_the_actor_from_a_definition_as_from_a_schema(
             &BTreeMap::new(),
             &config,
             full_validation,
+            ContestedPatterns::CompiledOnBuild,
             &mut vec![],
             platform_version,
         );
@@ -593,7 +599,7 @@ fn should_build_references_reading_the_actor_from_a_definition_as_from_a_schema(
     let compiled = |document_type: &DocumentType| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            None,
+            ContractSchemaDefinitions::None,
             platform_version,
         )
         .expect("expected the document type to compile")
@@ -674,6 +680,7 @@ fn should_bill_a_definition_the_bytes_it_and_the_definitions_encode_to() {
                 &BTreeMap::new(),
                 &config,
                 full_validation,
+                ContestedPatterns::CompiledOnBuild,
                 &mut operations,
                 platform_version,
             )
@@ -725,4 +732,72 @@ fn should_bill_a_definition_the_bytes_it_and_the_definitions_encode_to() {
 
     // A contract read back from state bills nothing
     assert!(sizes(&from_definition(None, &plain, false)).is_empty());
+}
+
+/// A document type with a contested index whose one field match is `pattern`.
+fn contested_schema(pattern: &str) -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string", "maxLength": 63, "position": 0 },
+        },
+        "required": ["label"],
+        "indices": [{
+            "name": "byLabel",
+            "properties": [{ "label": "asc" }],
+            "unique": true,
+            "contested": {
+                "fieldMatches": [{ "field": "label", "regexPattern": pattern }],
+                "resolution": 0,
+                "description": "a contested label",
+            },
+        }],
+        "additionalProperties": false,
+    })
+}
+
+/// Under the rules of registration a contested index's pattern is compiled as the index is
+/// read, and one that does not compile refused, whatever the caller asks of the patterns: a
+/// caller that asks for those rules gets the verdict a node gives. Leaving a pattern to its
+/// first match is for a build without them alone, the one of stored bytes nothing has
+/// authenticated.
+#[test]
+fn should_compile_contested_patterns_under_the_rules_of_registration_whatever_is_asked() {
+    let platform_version = PlatformVersion::latest();
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&contested_schema("("), platform_version)
+            .expect("expected the schema to read as a definition");
+    let config =
+        DataContractConfig::default_for_version(platform_version).expect("expected a config");
+    let built = |full_validation: bool, contested_patterns: ContestedPatterns| {
+        DocumentType::try_from_definition(
+            Identifier::new([1; 32]),
+            1,
+            config.version(),
+            "label",
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            contested_patterns,
+            &mut vec![],
+            platform_version,
+        )
+    };
+
+    let refusal = built(true, ContestedPatterns::CompiledOnBuild)
+        .expect_err("expected registration to refuse the pattern")
+        .to_string();
+    assert!(refusal.contains("regex"), "{refusal}");
+    assert_eq!(
+        built(true, ContestedPatterns::CompiledOnFirstMatch)
+            .expect_err("expected registration to refuse the pattern whatever is asked")
+            .to_string(),
+        refusal
+    );
+
+    // Without those rules the pattern is compiled, or left to its first match, as asked
+    assert!(built(false, ContestedPatterns::CompiledOnBuild).is_err());
+    assert!(built(false, ContestedPatterns::CompiledOnFirstMatch).is_ok());
 }

@@ -34,6 +34,9 @@ use dpp::data_contract::document_type::permissions::{
 use dpp::data_contract::document_type::{
     DocumentPropertyReferenceTarget, WhereCondition, WhereOrdering, WhereOrderingBound,
 };
+use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::errors::DataContractError;
 use dpp::data_contract::DataContract;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -241,8 +244,10 @@ async fn should_refuse_the_worked_examples_at_the_latest_protocol_version() {
     }
 }
 
-/// Without shared roles, `permissions` alone is refused at the latest protocol version by its
-/// schema check, which does not know the key, as a paid error.
+/// Without shared roles, `permissions` alone is refused at the latest protocol version, whose
+/// transitions carry typed definitions: the build of a definition at that version reads no
+/// permissions and refuses one declaring them on every read, so `check_tx` refuses it and the
+/// block refuses it as a paid error.
 #[tokio::test]
 async fn should_refuse_permissions_without_roles_at_the_latest_protocol_version() {
     let owner = owner_at(PlatformVersion::latest().protocol_version);
@@ -260,52 +265,56 @@ async fn should_refuse_permissions_without_roles_at_the_latest_protocol_version(
     });
     let (mut state_transition, _) =
         create_transition(&owner, parsed(&example), PlatformVersion::latest()).await;
-    // `permissions` added to the carried schema, signed again, as a client would send it
+    // `permissions` added to the carried definition, signed again, as a client would send it
+    let note = DocumentTypeDefinition::try_from_schema(
+        &dpp::platform_value::to_value(json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
+            "required": ["text"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+            }
+        }))
+        .expect("the schema converts"),
+        PlatformVersion::latest(),
+    )
+    .expect("the grammar reads `permissions`");
     let bytes = resign_with_contract(
         &mut state_transition,
         |carried| {
-            let schemas = carried
-                .document_schemas_mut()
-                .expect("the carried format holds schemas");
-            schemas.insert(
-                "note".to_string(),
-                dpp::platform_value::to_value(json!({
-                    "type": "object",
-                    "documentsMutable": false,
-                    "canBeDeleted": true,
-                    "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
-                    "required": ["text"],
-                    "additionalProperties": false,
-                    "permissions": {
-                        "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
-                    }
-                }))
-                .expect("the schema converts"),
-            );
+            let DataContractInSerializationFormat::V3(v3) = carried else {
+                panic!("a transition at protocol version 16 carries typed definitions");
+            };
+            v3.document_definitions.insert("note".to_string(), note);
         },
         &owner.key,
         &owner.signer,
     )
     .await;
     let outcome = process_create(&owner, bytes, PlatformVersion::latest());
-    // The mempool admits it as it admits any key its first check does not read: check_tx
-    // parses the contract without full validation. The block refuses it, charging the owner
-    assert_eq!(
-        outcome.check_tx,
-        Ok(vec![]),
-        "check_tx admits the transition"
-    );
-    match &outcome.block {
-        StateTransitionExecutionResult::PaidConsensusError {
-            error: ConsensusError::BasicError(BasicError::JsonSchemaError(error)),
-            ..
-        } => assert!(
-            error.to_string().contains(
-                "additional properties are not allowed ([\"permissions\"] were unexpected)"
-            ),
-            "{error}"
+    let refused = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(BasicError::ContractError(
+                DataContractError::InvalidContractStructure(message)
+            )) if message.contains("declares permissions")
+        )
+    };
+    match &outcome.check_tx {
+        Ok(errors) => assert!(
+            errors.iter().any(refused),
+            "check_tx refuses the definition: {errors:?}"
         ),
-        result => panic!("expected a paid schema refusal of `permissions`, got {result:?}"),
+        Err(error) => panic!("expected check_tx to judge the transition, got {error}"),
+    }
+    match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+            assert!(refused(error), "{error:?}")
+        }
+        result => panic!("expected a paid refusal of `permissions`, got {result:?}"),
     }
 }
 
@@ -329,12 +338,13 @@ async fn should_update_a_contract_only_keeping_its_permissions() {
     changed.set_id(id);
     changed.set_owner_id(owner.identity.id());
     let outcome = process_update(&owner, changed, 2).await;
-    // The schema differ judges an update in state validation, in the block
+    // The update carries typed definitions, judged in state validation, in the block: the
+    // parsed rules differ, which document type `validate_update` 4 refuses
     match &outcome.block {
         StateTransitionExecutionResult::PaidConsensusError { error, .. } => assert_eq!(
             error.code(),
-            10246,
-            "a changed rule is an incompatible schema change: {error:?}"
+            40212,
+            "a changed rule is a refused document type update: {error:?}"
         ),
         result => panic!("expected a paid refusal of the changed rule, got {result:?}"),
     }

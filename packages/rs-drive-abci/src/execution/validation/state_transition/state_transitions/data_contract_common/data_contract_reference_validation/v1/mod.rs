@@ -21,7 +21,6 @@ use dpp::data_contract::document_type::{
     WhereCondition, WhereContainsBound, WhereLiteralKind, WhereNotEqualBound, WhereOrderingBound,
     MAX_INDEX_SIZE,
 };
-use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::{DataContract, INITIAL_DATA_CONTRACT_VERSION};
 use dpp::document::property_names::{CREATOR_ID, ID, OWNER_ID};
 use dpp::errors::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
@@ -860,7 +859,8 @@ fn referenced_where_error_v1(
         leaf,
         referenced_document_type,
         records_creator_id,
-        referenced_contract.schema_defs(),
+        // The referenced contract's `$defs` as it holds them
+        referenced_contract.contract_definitions(),
     )
     .map_err(|error| Error::Protocol(error.into()))?;
     Ok(match refusal {
@@ -1138,7 +1138,10 @@ fn validate_reference_target_declaration_v1(
                     reference_property,
                     kind,
                     referenced_document_type,
-                    referenced_contract.schema_defs(),
+                    // The referenced contract's `$defs` as it holds them: schemas for a
+                    // contract stored before protocol version 16, read as before, and typed
+                    // definitions for one stored from it, read with no schema written back
+                    referenced_contract.contract_definitions(),
                     records_creator_id,
                 )
                 .map_err(|error| Error::Protocol(error.into()))?;
@@ -1424,7 +1427,8 @@ fn validate_reference_target_declaration_v1(
         };
         if let Some(reason) = where_condition_literal_error(
             referenced_document_type,
-            referenced_contract.schema_defs(),
+            // As it holds them, as for the rules' reads above
+            referenced_contract.contract_definitions(),
             referenced_property,
             literal_kind,
             condition,

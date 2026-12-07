@@ -106,17 +106,34 @@
 //! appending can not do: a keyword whose value changes shape, a group grown past its mask,
 //! another layout of the bytes. Generation 0 is in [`v0`].
 //!
-//! No protocol version selects a definition yet: document types are still registered from their
-//! schemas.
+//! From protocol version 16 contract create and update transitions carry definitions (contract
+//! format version 3), and document types are registered from them. From the same version a
+//! contract is stored as its definitions, the contracts stored before it are rewritten as
+//! definitions where that leaves them unchanged, and query responses give a contract held as
+//! definitions in that format. A contract the rewrite keeps as stored still holds schemas.
 
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+mod expanded_size;
 pub mod v0;
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+pub use expanded_size::expanded_definitions_size;
+#[cfg(feature = "validation")]
+pub use expanded_size::first_expanded_definitions_size_error;
+#[cfg(feature = "json-conversion")]
+mod written_depth;
 
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::held_definition::record_definitions_written_back;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::DocumentType;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::errors::DataContractError;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::DefinitionName;
+#[cfg(feature = "json-conversion")]
+use crate::serialization::JsonSafeFields;
 use crate::serialization::PlatformDeserializableUntrusted;
 #[cfg(doc)]
 use crate::serialization::PlatformSerializable;
@@ -131,13 +148,13 @@ use platform_serialization_derive::PlatformSerialize;
 use platform_value::Value;
 #[cfg(feature = "json-conversion")]
 use platform_version::version::PlatformVersion;
-#[cfg(feature = "json-conversion")]
-use serde::{Deserialize, Serialize};
-#[cfg(feature = "json-conversion")]
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use v0::property::Property;
-use v0::support::SortedMap;
+use v0::support::{OrderedMap, SortedMap};
 pub use v0::DocumentTypeDefinitionV0;
+#[cfg(feature = "json-conversion")]
+use written_depth::written_depth;
 
 /// A document type as its author declares it. See the module documentation.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted, From, PlatformSerialize)]
@@ -176,19 +193,35 @@ where
                     "unable to deserialize {name}: {error}"
                 ))
             })?;
-    // Written again, against the bytes it was read from: nothing is sized or kept. What decoded
-    // encodes, so the writing fails only where a byte differs
-    let mut read = MatchingBytes {
-        left: data.get(..consumed).unwrap_or_default(),
-    };
-    let same = bincode::encode_into_writer(&value, &mut read, PLATFORM_BINCODE_CONFIG).is_ok()
-        && read.left.is_empty();
-    if !same {
-        return Err(ProtocolError::PlatformDeserializationError(format!(
-            "unable to deserialize {name}: its bytes are not the ones it is written as"
-        )));
-    }
+    ensure_read_from_its_own_bytes(&value, data.get(..consumed).unwrap_or_default())?;
     Ok((value, consumed))
+}
+
+/// Refuses `value` unless `bytes`, the bytes it was decoded from, are the bytes it encodes to
+/// with the platform bincode configuration: the one form of a value [`decode_in_one_form`]
+/// holds a definition to. A format that holds definitions inside its own bytes calls this at
+/// its own boundary, with the bytes it decoded whole.
+pub(crate) fn ensure_read_from_its_own_bytes<T: Encode>(
+    value: &T,
+    bytes: &[u8],
+) -> Result<(), ProtocolError> {
+    if encodes_to(value, bytes) {
+        Ok(())
+    } else {
+        Err(ProtocolError::PlatformDeserializationError(format!(
+            "unable to deserialize {}: its bytes are not the ones it is written as",
+            std::any::type_name::<T>()
+        )))
+    }
+}
+
+/// Whether `value` encodes to exactly `bytes` with the platform bincode configuration. Written
+/// again, against the bytes: nothing is sized or kept. What decoded encodes, so the writing
+/// fails only where a byte differs.
+pub(crate) fn encodes_to<T: Encode>(value: &T, bytes: &[u8]) -> bool {
+    let mut read = MatchingBytes { left: bytes };
+    bincode::encode_into_writer(value, &mut read, PLATFORM_BINCODE_CONFIG).is_ok()
+        && read.left.is_empty()
 }
 
 /// A writer that takes the bytes it holds, in order, and nothing else.
@@ -237,6 +270,56 @@ impl PlatformDeserializableUntrusted for SchemaDefinitions {
         decode_in_one_form(data)
     }
 }
+
+/// A definition reads from and writes to `serde` as the document schema it declares: its
+/// keywords, without its generation, which only its bytes carry. Reading takes the shape of the
+/// grammar alone, as [`DocumentTypeDefinition::try_from_schema`] does once a schema's
+/// shorthands are expanded, and counts each level of nesting against
+/// [`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH).
+impl Serialize for DocumentTypeDefinition {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            DocumentTypeDefinition::V0(v0) => v0.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DocumentTypeDefinition {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        DocumentTypeDefinitionV0::deserialize(deserializer).map(DocumentTypeDefinition::V0)
+    }
+}
+
+/// The definitions read from and write to `serde` as the `$defs` they declare: a map of names,
+/// each the property schema it names. Reading refuses a name written twice.
+impl Serialize for SchemaDefinitions {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            SchemaDefinitions::V0(definitions) => serializer.collect_map(definitions.iter()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaDefinitions {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let definitions: BTreeMap<String, Property> =
+            OrderedMap::<Property>::deserialize(deserializer)?
+                .into_entries()
+                .into_iter()
+                .collect();
+        Ok(SchemaDefinitions::V0(definitions.into()))
+    }
+}
+
+/// Written as the schema it declares, as format version 1 of a contract writes a schema (a
+/// `platform_value::Value`, which this trait admits): its integers are JSON numbers as a
+/// schema's are.
+#[cfg(feature = "json-conversion")]
+impl JsonSafeFields for DocumentTypeDefinition {}
+
+/// Written as the `$defs` it declares, as [`DocumentTypeDefinition`] is.
+#[cfg(feature = "json-conversion")]
+impl JsonSafeFields for SchemaDefinitions {}
 
 /// The error of a schema that does not read as a definition.
 #[cfg(feature = "json-conversion")]
@@ -339,7 +422,7 @@ fn deeper_than_a_schema_registers(
 
 /// The error of a definition that does not write as a schema.
 #[cfg(feature = "json-conversion")]
-fn write_error(what: &str, error: impl std::fmt::Display) -> ProtocolError {
+fn write_error(what: impl std::fmt::Display, error: impl std::fmt::Display) -> ProtocolError {
     ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
         "{what} does not write as a schema: {error}"
     )))
@@ -354,11 +437,60 @@ fn definition_schema<T: Serialize>(
     definition: &T,
     platform_version: &PlatformVersion,
 ) -> Result<Value, ProtocolError> {
+    record_schema_written();
     let json = serde_json::to_value(definition).map_err(|error| write_error(what, error))?;
     match deeper_than_a_schema_registers(&json, platform_version) {
         Some(deeper) => Err(write_error(what, deeper)),
         None => Ok(Value::from(json)),
     }
+}
+
+/// Refuses `definition` where [`definition_schema`] refuses it, with the same error, and
+/// writes no schema: for a build that is held to what writes back and reads nothing of what
+/// is written. The definition is serialized as it is to be written, into nothing
+/// ([`written_depth`]), so a value of it that refuses to be written refuses here, and the
+/// depth its schema would nest to is counted as it goes. `what` names the definition in the
+/// refusal, and is written only for one: a definition that writes costs no text.
+#[cfg(feature = "json-conversion")]
+fn ensure_definition_writes<T: Serialize>(
+    what: impl std::fmt::Display,
+    definition: &T,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let depth = match written_depth(definition) {
+        Ok(depth) => depth,
+        Err(error) => return Err(write_error(what, error)),
+    };
+    let max_depth = max_schema_depth(platform_version);
+    if depth > max_depth {
+        // The first value the walk of the written schema finds past the bound is one level
+        // past it
+        return Err(write_error(
+            what,
+            deeper_than_registered(max_depth + 1, max_depth),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "json-conversion"))]
+std::thread_local! {
+    static SCHEMAS_WRITTEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has written a definition, a document type's or one of a
+/// contract's, as the schema it declares, since it started: for a test that holds a build to
+/// writing none.
+#[cfg(all(test, feature = "json-conversion"))]
+pub(crate) fn schemas_written() -> u64 {
+    SCHEMAS_WRITTEN.with(std::cell::Cell::get)
+}
+
+/// Records one definition written as a schema. Nothing outside tests.
+#[cfg(feature = "json-conversion")]
+fn record_schema_written() {
+    #[cfg(test)]
+    SCHEMAS_WRITTEN.with(|count| count.set(count.get() + 1));
 }
 
 /// Where two schemas first differ, as a path of keys and positions: at their root when empty.
@@ -481,6 +613,20 @@ impl DocumentTypeDefinition {
             }
         }
     }
+
+    /// Refuses the definition where [`Self::to_schema`] refuses it, with the same error, and
+    /// writes no schema: what a build of a document type asks, which reads the definition and
+    /// nothing of the schema it writes back to.
+    pub fn ensure_writes_as_schema(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        match self {
+            DocumentTypeDefinition::V0(v0) => {
+                ensure_definition_writes("the definition", v0, platform_version)
+            }
+        }
+    }
 }
 
 #[cfg(feature = "json-conversion")]
@@ -526,12 +672,40 @@ impl SchemaDefinitions {
             .map(|definitions| SchemaDefinitions::V0(definitions.into()))
     }
 
+    /// The schema the depth, `$ref` cycle and reference walk of registration reads for a
+    /// contract with these definitions and no document type: a document type's base schema
+    /// holding the `$defs` these write back to, the schema the first document type an update
+    /// adds would be checked with. Registration under full validation walks it
+    /// (`DocumentType::create_document_types_from_definitions`), and `check_tx` walks the same
+    /// schema before its parse, which does not validate. Definitions that do not write back
+    /// are refused with the error registration gives them: a consensus error where the rules of
+    /// registration are compiled.
+    pub fn schema_for_depth_check_without_document_types(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Value, ProtocolError> {
+        let refusal = |error: ProtocolError| match error {
+            ProtocolError::DataContractError(error) => {
+                consensus_or_protocol_data_contract_error(error)
+            }
+            error => error,
+        };
+        let schema_defs = self.to_schema_defs(platform_version).map_err(refusal)?;
+        DocumentType::enrich_with_base_schema(
+            Value::Map(vec![]),
+            Some(Value::from(schema_defs)),
+            platform_version,
+        )
+        .map_err(refusal)
+    }
+
     /// The `$defs` the definitions declare, written as
     /// [`DocumentTypeDefinition::to_schema`] writes a document schema.
     pub fn to_schema_defs(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<DefinitionName, Value>, ProtocolError> {
+        record_definitions_written_back();
         match self {
             SchemaDefinitions::V0(definitions) => definitions
                 .iter()
@@ -544,6 +718,26 @@ impl SchemaDefinitions {
                     .map(|schema| (name.to_string(), schema))
                 })
                 .collect(),
+        }
+    }
+
+    /// Refuses the definitions where [`Self::to_schema_defs`] refuses them, with the same
+    /// error, that of the first of them in the order of their names that does not write, and
+    /// writes no `$defs`.
+    pub fn ensure_write_as_schema_defs(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        match self {
+            SchemaDefinitions::V0(definitions) => {
+                definitions.iter().try_for_each(|(name, property)| {
+                    ensure_definition_writes(
+                        format_args!("the definition `{name}`"),
+                        property,
+                        platform_version,
+                    )
+                })
+            }
         }
     }
 }

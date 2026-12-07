@@ -1331,6 +1331,34 @@ pub enum PlatformWalletError {
         reason: String,
     },
 
+    /// The shielded identity create (Type 20) did not create its identity and can never execute,
+    /// as proven reads show: every nullifier it spends is spent at or before
+    /// `consumed_by_height`, and the identity `identity_id` is absent at a height at or above it.
+    /// The notes stay reserved and the create's recovery record is kept, as for an unconfirmed
+    /// create, until a scan sees the notes spent. The error describes what the reads proved, not
+    /// what history shows: the activity row stays as for an unconfirmed create, and a scan may
+    /// confirm it from the outputs the paid failure path appends. Nothing is to be re-submitted.
+    ///
+    /// The reads show that the inputs are taken, not what took them. One possible cause is
+    /// Platform's paid failure path for this transition (a key-state check failing in the block),
+    /// which credits the denomination minus a penalty to the transition's
+    /// `send_to_address_on_creation_failure`; another, for a create of two or more notes, is the
+    /// same notes spent by another transition (another device holding this wallet's keys), which
+    /// credits nothing there. This error does not say which. A single-note create also carries
+    /// the nullifier of the dummy action that pads it, which no other transition spends, so such a
+    /// spend leaves it unconfirmed ([`Self::ShieldedBroadcastUnconfirmed`]). `reason` carries the result-wait failure that led to the reads,
+    /// for diagnostics; it is not part of the proof.
+    #[error(
+        "Shielded identity create {identity_id} did not create its identity and can no longer \
+         execute: every nullifier it carries is spent (by height {consumed_by_height}) and the identity does not \
+         exist: {reason}"
+    )]
+    ShieldedIdentityCreateInputsConsumed {
+        identity_id: Identifier,
+        consumed_by_height: u64,
+        reason: String,
+    },
+
     /// A previous identity-funded shield is unresolved. This new call did not
     /// build or broadcast a transaction; wait for the original payment's sync.
     #[error("Identity {} has an unresolved shielded debit; this request was not started. Wait for shielded sync", hex::encode(identity_id))]
@@ -1818,8 +1846,10 @@ impl PlatformWalletError {
     /// An error raised before anything was dispatched is
     /// `NotSent` by construction; one raised after a dispatch follows what the
     /// dispatches proved (the crate-private `BroadcastDelivery`), so only
-    /// "never left the wallet", or a proof that it can never execute, reads as
-    /// `NotSent`. A variant whose producers do
+    /// "never left the wallet", or a proof that it can never execute and paid
+    /// nothing, reads as `NotSent`. A proof of nonexecution that leaves a
+    /// payment possible (a shielded identity create whose inputs are consumed,
+    /// which Platform's paid failure path may have charged) is `MaybeSent`. A variant whose producers do
     /// not all prove the payment never left — a stringly catch-all reached
     /// both before and after a broadcast, an SDK error, a consensus verdict
     /// (no proof backs an endpoint's answer) — is `MaybeSent`.
@@ -1965,6 +1995,11 @@ impl PlatformWalletError {
             | Self::ShieldedSpendUnconfirmed { .. }
             | Self::MasternodeWithdrawalUnconfirmed { .. }
             | Self::PublicContactRequestUnconfirmed(_) => MaybeSent,
+            // Never creates its identity, yet it was dispatched, and what took
+            // its notes may be Platform's paid failure path for this very
+            // transition: funds may have moved and a penalty been charged, so a
+            // second create is never offered.
+            Self::ShieldedIdentityCreateInputsConsumed { .. } => MaybeSent,
             // Another payment blocks this request: an earlier one for the
             // same inputs, contact or identity is still settling, or the
             // shielded recovery that would settle it cannot run yet. This
@@ -2308,6 +2343,7 @@ impl PlatformWalletError {
                 Self::TransactionBroadcastUnconfirmed(_)
                 | Self::ShieldedBroadcastMaybeDelivered(_)
                 | Self::ShieldedBroadcastUnconfirmed { .. }
+                | Self::ShieldedIdentityCreateInputsConsumed { .. }
                 | Self::ShieldedSpendUnconfirmed { .. }
                 | Self::MasternodeWithdrawalUnconfirmed { .. }
                 | Self::PublicContactRequestUnconfirmed(_)
@@ -2345,8 +2381,11 @@ impl PlatformWalletError {
 /// [`PlatformWalletError::payment_delivery`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaymentDelivery {
-    /// Nothing was dispatched, or the payment was proved never to execute
-    /// ([`PlatformWalletError::ShieldedSpendNotExecuted`]). It is about this
+    /// Nothing was dispatched, or the payment was proved never to execute and
+    /// to have paid nothing ([`PlatformWalletError::ShieldedSpendNotExecuted`]).
+    /// A proof of nonexecution that leaves a payment possible
+    /// ([`PlatformWalletError::ShieldedIdentityCreateInputsConsumed`]) is
+    /// [`Self::MaybeSent`]. It is about this
     /// attempt alone: an earlier payment may still have to settle. Whether the same
     /// call may be run again is [`PlatformWalletError::is_retryable`].
     NotSent,
@@ -3382,7 +3421,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3523,6 +3562,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
         }
     }
 
@@ -3544,7 +3584,9 @@ mod payment_delivery_tests {
             (E::AccountNotFound(s()), NotSent),
             (
                 E::DashpayAccountBuild {
-                    account_type: key_wallet::AccountType::CoinJoin { index: 0 },
+                    account_type: key_wallet::AccountType::CoinJoin {
+                        index: key_wallet::ChildIndex::ZERO,
+                    },
                     source: key_wallet::Error::KeyError(s()),
                 },
                 NotSent,
@@ -3968,6 +4010,14 @@ mod payment_delivery_tests {
                     reason: s(),
                 },
                 NotSent,
+            ),
+            (
+                E::ShieldedIdentityCreateInputsConsumed {
+                    identity_id: id(),
+                    consumed_by_height: 12,
+                    reason: s(),
+                },
+                MaybeSent,
             ),
             (
                 E::ShieldedSpendUnconfirmed {

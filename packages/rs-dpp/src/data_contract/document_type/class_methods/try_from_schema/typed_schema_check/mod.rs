@@ -57,7 +57,8 @@ const MAX_NAME_CHARS: usize = 64;
 const MAX_INDEX_NAME_CHARS: usize = 32;
 /// The most properties a document type, an object or the contract's definitions declare.
 const MAX_PROPERTIES: usize = 100;
-/// The most indexes a document type declares, and the most properties an index lists.
+/// The most indexes a document type declares. The most properties an index lists is
+/// `MAX_INDEX_PROPERTIES`, beside the typed index, which a reader without this check reads too.
 const MAX_INDEXES: usize = 10;
 /// The most names a ranking's `at`, a `terminal` or a `skipIfAbsent` lists, and the most
 /// entries of a `findBy`, a `where` and a `chooseFirst` ordering.
@@ -76,9 +77,9 @@ const MAX_WHERE_IN: usize = 30;
 const IDENTIFIER_BYTES: u64 = 32;
 
 /// Checks `definition`, the definition of the document type `name`, and the contract's
-/// `definitions` its properties may refer to, against the rules of registration, as generation
-/// 1 of the schema check checks the schema it writes back to: `permissions` is not a keyword
-/// it takes.
+/// `definitions` its properties may refer to, against the rules of registration, as the schema
+/// check of `check_document_type_schema` 1 checks the schema it writes back to: `permissions` is
+/// not a keyword it takes.
 pub(super) fn check_document_type_definition(
     name: &str,
     definition: &DocumentTypeDefinitionV0,
@@ -94,8 +95,8 @@ pub(super) fn check_document_type_definition(
     check_definition_from_root(&root, definition, definitions)
 }
 
-/// [`check_document_type_definition`] of generation 2, as generation 2 of the schema check:
-/// the same rules, with `permissions` a keyword a definition may declare.
+/// [`check_document_type_definition`] of `check_document_type_schema` 3, as the schema check of
+/// that generation: the same rules, with `permissions` a keyword a definition may declare.
 pub(super) fn check_document_type_definition_admitting_permissions(
     name: &str,
     definition: &DocumentTypeDefinitionV0,
@@ -123,6 +124,42 @@ fn check_definition_from_root(
         root.at("$defs", |place| properties::definitions(place, definitions))?;
     }
     Ok(())
+}
+
+/// The refusal [`check_document_type_definition`] gives the first index of `definition`, the
+/// definition of the document type `name`, that lists more properties than an index may.
+/// `None` where no index does.
+///
+/// That one rule alone, and so not always the first refusal registration gives the document
+/// type: for a reader about to build it without validation, which holds an index to what a
+/// registered one lists before it builds the index structure.
+pub(in crate::data_contract) fn first_index_listing_too_many_properties(
+    name: &str,
+    definition: &DocumentTypeDefinitionV0,
+    platform_version: &PlatformVersion,
+) -> Result<Option<ConsensusError>, ProtocolError> {
+    let Some(indices) = &definition.indices else {
+        return Ok(None);
+    };
+    let checked = Place::root(name, platform_version).at("indices", |place| {
+        indexes::check_no_index_lists_too_many_properties(place, indices)
+    });
+    match checked {
+        Ok(()) => Ok(None),
+        Err(ProtocolError::ConsensusError(error)) => Ok(Some(*error)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Checks the contract's `definitions` alone, against the rules a document type holds them to
+/// in [`check_document_type_definition`], for a contract that declares no document type. The
+/// refusal names no document type: its document type name is empty.
+pub(in crate::data_contract::document_type::class_methods) fn check_shared_definitions(
+    definitions: &SortedMap<Property>,
+    platform_version: &PlatformVersion,
+) -> Checked {
+    Place::root("", platform_version)
+        .at("$defs", |place| properties::definitions(place, definitions))
 }
 
 /// A check of one value of a definition, knowing where the value is.

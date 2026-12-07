@@ -9,6 +9,7 @@ use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters, PermissionFields, PermissionSubject,
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
@@ -1268,7 +1269,7 @@ fn should_store_permissions_compiled_and_read_them_back() {
         for document_type in contract.document_types().values() {
             let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
                 document_type.as_ref(),
-                None,
+                ContractSchemaDefinitions::None,
                 &TEST_PLATFORM_V5,
             )
             .expect("the type compiles");
@@ -1289,7 +1290,11 @@ fn should_refuse_compiling_a_type_with_permissions_in_generation_0() {
         .contract_versions
         .contract_storage_document_type_version = 0;
     assert!(matches!(
-        DocumentTypeInSerializationFormat::try_from_document_type(event, None, &generation_0),
+        DocumentTypeInSerializationFormat::try_from_document_type(
+            event,
+            ContractSchemaDefinitions::None,
+            &generation_0
+        ),
         Err(ProtocolError::NotSupported(_))
     ));
 }
@@ -1345,7 +1350,7 @@ fn should_select_the_permission_generations_together() {
     for platform_version in PLATFORM_VERSIONS.iter().chain([&TEST_PLATFORM_V5]) {
         let contract_versions = &platform_version.dpp.contract_versions;
         let types = &contract_versions.document_type_versions;
-        let admits = types.schema.check_document_type_schema >= 2;
+        let admits = types.schema.check_document_type_schema == 3;
         admitting += usize::from(admits);
         let protocol_version = platform_version.protocol_version;
         assert_eq!(

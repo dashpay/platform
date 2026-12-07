@@ -25,6 +25,18 @@ public enum KeyValidation {
             ffiKeyType = 4
         case .mlDsa65:
             ffiKeyType = 5
+        case .mlKem768:
+            ffiKeyType = 6
+        case .mlKem1024:
+            ffiKeyType = 7
+        case .slhDsaSha2128s:
+            ffiKeyType = 8
+        case .mlDsa65Hash256:
+            ffiKeyType = 9
+        case .ecdsaP384:
+            ffiKeyType = 10
+        case .mlDsa65EcdsaP384:
+            ffiKeyType = 11
         }
 
         let result = privateKeyHex.withCString { privateKeyCStr in

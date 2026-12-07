@@ -32,6 +32,30 @@ public enum GroupActionMode: Equatable, Sendable {
     case signExisting(position: UInt16, actionId: Data, actionIsProposer: Bool)
 }
 
+// MARK: - Token price tier
+
+/// One tier of a tiered direct-purchase price schedule
+/// (`TokenPricingSchedule::SetPrices` in rs-dpp): buying at least
+/// `minimumAmount` tokens costs `pricePerToken` credits per token, up to
+/// the next tier.
+public struct TokenPriceTier: Equatable, Sendable {
+    /// The smallest purchase, in raw token units, this tier applies to.
+    public var minimumAmount: UInt64
+    /// Credits per token from `minimumAmount` up to the next tier.
+    public var pricePerToken: UInt64
+
+    public init(minimumAmount: UInt64, pricePerToken: UInt64) {
+        self.minimumAmount = minimumAmount
+        self.pricePerToken = pricePerToken
+    }
+
+    /// The rows `platform_wallet_token_set_price_tiers` reads, in the
+    /// order given. Nothing is sorted, merged or dropped here.
+    static func ffiRows(_ tiers: [TokenPriceTier]) -> [TokenPriceTierFFI] {
+        tiers.map { TokenPriceTierFFI(amount: $0.minimumAmount, price: $0.pricePerToken) }
+    }
+}
+
 // MARK: - Token configuration change
 /// A token configuration item whose value is who may do something: the 26
 /// `TokenConfigurationChangeItem` variants that carry an
@@ -102,11 +126,89 @@ public enum TokenActionTakers: Sendable, Equatable {
     }
 }
 
+/// One localization of a token's name: rs-dpp's
+/// `TokenConfigurationLocalization`. (`TokenLocalization` in this SDK is the
+/// form a stored token keeps, which has no `shouldCapitalize`.)
+public struct TokenNameLocalization: Sendable, Equatable {
+    /// Whether the name is shown capitalized.
+    public var shouldCapitalize: Bool
+    public var singularForm: String
+    public var pluralForm: String
+
+    public init(shouldCapitalize: Bool, singularForm: String, pluralForm: String) {
+        self.shouldCapitalize = shouldCapitalize
+        self.singularForm = singularForm
+        self.pluralForm = pluralForm
+    }
+}
+
+/// A token's conventions, as a configuration update sends them: rs-dpp's
+/// `TokenConfigurationConvention`.
+public struct TokenConventions: Sendable, Equatable {
+    /// The token's names by language code, e.g. `"en"`.
+    public var localizations: [String: TokenNameLocalization]
+    /// How many decimal places an amount of the token is shown with.
+    public var decimals: UInt8
+
+    public init(localizations: [String: TokenNameLocalization], decimals: UInt8) {
+        self.localizations = localizations
+        self.decimals = decimals
+    }
+
+    /// rs-dpp's JSON form of the value: the conventions and each
+    /// localization are tagged by `$formatVersion`. The keys are sorted, so
+    /// equal conventions render the same text.
+    func json() -> String {
+        let wire = Wire(
+            decimals: decimals,
+            localizations: localizations.mapValues {
+                Wire.Localization(
+                    shouldCapitalize: $0.shouldCapitalize,
+                    singularForm: $0.singularForm,
+                    pluralForm: $0.pluralForm
+                )
+            }
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        // Encoding strings, booleans and a small integer cannot fail. If it
+        // ever did, the FFI refuses the null as not being conventions.
+        guard let data = try? encoder.encode(wire) else { return "null" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private struct Wire: Encodable {
+        struct Localization: Encodable {
+            var formatVersion = "0"
+            let shouldCapitalize: Bool
+            let singularForm: String
+            let pluralForm: String
+
+            enum CodingKeys: String, CodingKey {
+                case formatVersion = "$formatVersion"
+                case shouldCapitalize, singularForm, pluralForm
+            }
+        }
+
+        var formatVersion = "0"
+        let decimals: UInt8
+        let localizations: [String: Localization]
+
+        enum CodingKeys: String, CodingKey {
+            case formatVersion = "$formatVersion"
+            case decimals, localizations
+        }
+    }
+}
+
 /// One variant of `dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem`
 /// surfaceable through the FFI.
 ///
-/// The Rust enum has 35 variants; this Swift mirror only carries the
-/// ones the FFI currently knows how to decode. Platform alone decides
+/// The Rust enum has 35 variants. This Swift mirror carries all of them
+/// except two: `TokenConfigurationNoChange`, which changes nothing, and
+/// `PerpetualDistribution`, which Platform refuses as an unsupported feature
+/// at protocol version 16 (the FFI decodes it under tag 33, from rs-dpp's
+/// JSON form of the distribution). Platform alone decides
 /// whether a change is accepted (the signer may make it, and the identity
 /// or group it names exists); its refusal is thrown by `tokenUpdateConfig`. New variants are added
 /// here alongside a matching `change_item_tag` on the Rust side; the
@@ -151,6 +253,16 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// identity up.
     case actionTakers(TokenConfigRuleItem, TokenActionTakers)
 
+    /// Conventions(TokenConfigurationConvention): the token's names by
+    /// language code and its decimals. The change replaces all of them at
+    /// once, so it carries the localizations that stay as well as the ones
+    /// that change. Platform decides whether the signing identity may change
+    /// the conventions. On a configuration update at protocol version 16 it
+    /// does not check the names, the language codes or the decimals, which
+    /// it checks when a contract is created or updated as a whole: what is
+    /// sent here is what the token gets.
+    case conventions(TokenConventions)
+
     /// FFI tag for `change_item_tag`. Must agree with the constants in
     /// `packages/rs-platform-wallet-ffi/src/tokens/update_config.rs`.
     public var ffiTag: UInt8 {
@@ -162,6 +274,7 @@ public enum TokenConfigChange: Sendable, Equatable {
         case .mainControlGroup: return 4
         case .minimumPoolNotesForOutgoing: return 5
         case .actionTakers(let item, _): return item.rawValue
+        case .conventions: return 32
         }
     }
 
@@ -174,7 +287,8 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// MainControlGroup it is `groupPosition` (a number or null); for
     /// MinimumPoolNotesForOutgoing it is `minimumPoolNotes` (string-encoded
     /// u64); for every `actionTakers` item it is `actionTakers`, rs-dpp's
-    /// JSON form of the takers.
+    /// JSON form of the takers; for Conventions it is `conventions`, rs-dpp's
+    /// JSON form of the conventions.
     public func payloadJSON() -> String {
         switch self {
         case .maxSupply(let newValue):
@@ -200,6 +314,8 @@ public enum TokenConfigChange: Sendable, Equatable {
             return "{\"minimumPoolNotes\":\"\(minimum)\"}"
         case .actionTakers(_, let takers):
             return "{\"actionTakers\":\(takers.json())}"
+        case .conventions(let conventions):
+            return "{\"conventions\":\(conventions.json())}"
         }
     }
 }
@@ -692,9 +808,8 @@ extension ManagedPlatformWallet {
     /// the schedule on the Rust side, disabling direct purchase.
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
-    /// Only the flat-price form is exposed at this layer; tiered
-    /// (`SetPrices`) schedules are intentionally unsupported until a
-    /// future wave surfaces them.
+    /// This is the flat-price form. For a tiered (`SetPrices`) schedule
+    /// call `tokenSetPriceTiers`.
     ///
     /// Same signing-key resolution and lifetime contract as
     /// `tokenTransfer` / `tokenBurn`.
@@ -738,6 +853,80 @@ extension ManagedPlatformWallet {
                     }
                 }
             }
+        }.value
+    }
+
+    /// Set a tiered direct-purchase price schedule for the token at
+    /// `tokenPosition` on `contractId`: each tier gives the price per
+    /// token from its `minimumAmount` up, and the smallest
+    /// `minimumAmount` is the minimum purchase. `groupAction` selects
+    /// single-signer vs group-action semantics.
+    ///
+    /// The tiers are sent as given. Platform validates the schedule (it
+    /// refuses an empty one) and its refusal is thrown with the
+    /// consensus code. The one refusal made before the broadcast is for
+    /// two tiers with the same `minimumAmount`, which a schedule cannot
+    /// hold. To clear the schedule or set one flat price call
+    /// `tokenSetPrice`.
+    ///
+    /// - Throws: `PlatformWalletError.invalidParameter`, before anything
+    ///   is signed or sent, for an identity, contract or group action id
+    ///   that is not 32 bytes and for a `publicNote` containing a NUL.
+    ///
+    /// Same signing-key resolution and lifetime contract as
+    /// `tokenTransfer` / `tokenBurn`.
+    public func tokenSetPriceTiers(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        tiers: [TokenPriceTier],
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signer: KeychainSigner
+    ) async throws {
+        try ManagedPlatformWallet.requireTokenSetPriceTiersArguments(
+            identityId: identityId,
+            contractId: contractId,
+            publicNote: publicNote,
+            groupAction: groupAction
+        )
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let identityBytes = identityId.toFFIByteArray()
+        let contractBytes = contractId.toFFIByteArray()
+        let groupTuple = groupAction.toFFITuple()
+        let rows = TokenPriceTier.ffiRows(tiers)
+
+        try await Task.detached(priority: .userInitiated) { [self] in
+            // Pin the wallet and `signer` for the whole FFI call (see
+            // `claimContractFees`).
+            let result = withExtendedLifetime((self, signer)) {
+                identityBytes.withUnsafeBufferPointer { idBp in
+                    contractBytes.withUnsafeBufferPointer { contractBp in
+                        rows.withUnsafeBufferPointer { rowsBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_set_price_tiers(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        rowsBp.baseAddress,
+                                        UInt(rowsBp.count),
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signerHandle
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            try result.check()
         }.value
     }
 
@@ -859,14 +1048,43 @@ extension ManagedPlatformWallet {
             try result.check()
             guard let jsonPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "token_update_config_and_refresh returned no JSON"
+                    "token_update_config_and_refresh returned no JSON",
+                    payment: .maybeSent
                 )
             }
-            return try TokenConfigUpdateOutcome.decode(fromJSON: String(cString: jsonPtr))
+            let json = String(cString: jsonPtr)
+            return try PlatformWalletError.readingPaidOutput {
+                try TokenConfigUpdateOutcome.decode(fromJSON: json)
+            }
         }.value
     }
 
     // MARK: Helpers
+
+    /// Throws for arguments `tokenSetPriceTiers` could not hand to the C
+    /// function as given: an id that is not 32 bytes (lowering it would
+    /// trap) or a note with a NUL in it (the C string would end there and
+    /// Platform would get the prefix). This checks the shape of the call,
+    /// not the schedule.
+    static func requireTokenSetPriceTiersArguments(
+        identityId: Identifier,
+        contractId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode
+    ) throws {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        guard contractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("contractId must be 32 bytes")
+        }
+        if case .signExisting(_, let actionId, _) = groupAction, actionId.count != 32 {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
+        if let publicNote {
+            try KeyDerivation.requireNoNUL(publicNote, "publicNote")
+        }
+    }
 
     /// Run `body` with a NUL-terminated C string for `value`, or NULL
     /// when `value` is nil. Mirrors `createDataContract`'s
@@ -940,8 +1158,12 @@ extension ManagedPlatformWallet {
         let jsonString = String(cString: cStr)
         guard let data = jsonString.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            // Every caller (transfer, burn, mint) is a paid write Rust
+            // reported as done: the balances it returns may not decode, but
+            // the transition already went out.
             throw PlatformWalletError.deserialization(
-                "failed to parse token balances JSON: \(jsonString)"
+                "failed to parse token balances JSON: \(jsonString)",
+                payment: .maybeSent
             )
         }
 
