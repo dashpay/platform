@@ -131,6 +131,33 @@ function isNonEmptyString(value) {
 }
 
 /**
+ * The version a helper image is tagged with, or null when the tag is not a version.
+ *
+ * Only a version tag can be ordered: a locally built helper, an image ID or a
+ * digest says which image runs, not which dashmate it came from.
+ *
+ * @param {*} image
+ * @return {string|null}
+ */
+export function readHelperImageVersion(image) {
+  if (!isNonEmptyString(image)) {
+    return null;
+  }
+
+  // A string with no tag at all is not an image tagged with a version, even
+  // when it reads like one.
+  const colon = image.lastIndexOf(':');
+
+  if (colon === -1) {
+    return null;
+  }
+
+  const tag = image.slice(colon + 1);
+
+  return tag.includes('/') ? null : semver.valid(tag);
+}
+
+/**
  * Whether an image reference is an ID or digest rather than a tag string.
  *
  * @param {string} image

@@ -21,6 +21,7 @@
 #[cfg(all(test, feature = "validation"))]
 mod tests;
 mod v0;
+mod v1;
 
 pub(in crate::data_contract::document_type::class_methods) use v0::refusal_of_the_contract;
 #[cfg(feature = "validation")]
@@ -107,9 +108,23 @@ impl DocumentType {
                 validation_operations,
                 platform_version,
             ),
+            Some(1) => Self::try_from_definition_v1(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                definition,
+                schema_definitions,
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                contested_patterns,
+                validation_operations,
+                platform_version,
+            ),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentType::try_from_definition".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
             None => Err(ProtocolError::NotSupported(format!(

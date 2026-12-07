@@ -14,6 +14,7 @@ use crate::data_contract::document_type::held_definition::HeldDefinition;
 use crate::data_contract::document_type::methods::{
     DocumentTypeBasicMethods, DocumentTypeV0Methods,
 };
+use crate::data_contract::document_type::permissions::DocumentPermissions;
 use crate::data_contract::document_type::private_document::PrivateDocumentConfig;
 use crate::data_contract::document_type::property::DocumentPropertyReferenceTarget;
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
@@ -292,6 +293,12 @@ pub struct DocumentTypeV2 {
     /// cost, rule or reference, and documents neither mutable nor deletable. `None` on every
     /// other type and on every contract that predates the keyword.
     pub(in crate::data_contract) private_document: Option<PrivateDocumentConfig>,
+    /// The type's `permissions` (parser generation 5): the rules granting each document
+    /// action, and the shared roles they name. `None` for a type that declares none, whose
+    /// access follows the shortcut keywords, and for every type an earlier generation parsed.
+    /// An in-memory field, never encoded itself (the compiled form 1 stores it): `None` on every
+    /// type a shipped protocol version parses, so it changes nothing there.
+    pub(in crate::data_contract) permissions: Option<DocumentPermissions>,
 }
 
 impl DocumentTypeBasicMethods for DocumentTypeV2 {
@@ -420,6 +427,7 @@ impl From<DocumentTypeV0> for DocumentTypeV2 {
             documents_ttl_seconds: None,
             derived_index_properties: BTreeMap::new(),
             private_document: None,
+            permissions: None,
         }
     }
 }
@@ -487,6 +495,7 @@ impl From<DocumentTypeV1> for DocumentTypeV2 {
             documents_ttl_seconds: None,
             derived_index_properties: BTreeMap::new(),
             private_document: None,
+            permissions: None,
         }
     }
 }
