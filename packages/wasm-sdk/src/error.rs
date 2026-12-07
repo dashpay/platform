@@ -1,6 +1,7 @@
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
+use dash_sdk::platform::identity_keys::IdentityCreateKeysError;
 use dash_sdk::{error::StateTransitionBroadcastError, Error as SdkError};
 use rs_dapi_client::CanRetry;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -351,6 +352,34 @@ impl From<EncryptedForError> for WasmSdkError {
         Self::new(kind, err.to_string(), None, false)
     }
 }
+impl From<IdentityCreateKeysError> for WasmSdkError {
+    fn from(err: IdentityCreateKeysError) -> Self {
+        match err {
+            // The network could not be asked: the SDK error keeps its kind, so a caller can tell
+            // a retriable failure from keys Platform refuses.
+            IdentityCreateKeysError::NetworkVersion(error) => Self::with_context(
+                "could not prove the network's protocol version to check the identity keys",
+                *error,
+            ),
+            // Platform's refusal, with the code of the consensus error it would give.
+            IdentityCreateKeysError::Refused { network, error } => Self::with_context(
+                &format!("Platform at protocol version {network} would refuse these identity keys"),
+                ProtocolError::ConsensusError(error),
+            ),
+            IdentityCreateKeysError::Check(error) => {
+                Self::with_context("could not check the identity keys", *error)
+            }
+            // Not the keys: this SDK is older than the network.
+            unknown @ IdentityCreateKeysError::UnknownProtocolVersion { .. } => {
+                Self::new(WasmSdkErrorKind::Config, unknown.to_string(), None, false)
+            }
+            not_active @ IdentityCreateKeysError::NotActive { .. } => {
+                Self::invalid_argument(not_active.to_string())
+            }
+        }
+    }
+}
+
 impl From<ProtocolError> for WasmSdkError {
     fn from(err: ProtocolError) -> Self {
         let code = consensus_error_code(&err);

@@ -33,7 +33,7 @@ use platform_version::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION,
     POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
 };
-use platform_version::version::{PlatformVersion, LATEST_VERSION};
+use platform_version::version::{PlatformVersion, LATEST_VERSION, PLATFORM_VERSIONS};
 
 // ============================================================================
 // Test Infrastructure
@@ -2587,4 +2587,53 @@ fn should_verify_a_p2pqsh_witness_signed_by_a_composite_key_of_its_set() {
     )
     .expect_err("should not verify");
     assert!(error.contains("signature verification failed"), "{error}");
+}
+
+/// A transfer is sized before it is signed, with
+/// `AddressFundsTransferTransition::from_inputs_with_witnesses`, which selects the transition's
+/// format by the same version field as the signing constructor but in a match of its own. At
+/// every protocol version the two must know the same formats and build the same transition, or
+/// a transfer that can be signed could not be sized.
+#[tokio::test]
+async fn should_build_with_given_witnesses_the_transition_the_signer_builds_at_every_protocol_version(
+) {
+    let mut signer = TestAddressSigner::new();
+    let input_address = signer.add_p2pkh([1u8; 32]);
+    let inputs = BTreeMap::from([(input_address, (1u32, 1000u64))]);
+    let outputs = BTreeMap::from([(PlatformAddress::P2pkh([99u8; 20]), 900u64)]);
+
+    for platform_version in PLATFORM_VERSIONS {
+        let version = platform_version.protocol_version;
+        let signed = AddressFundsTransferTransition::try_from_inputs_with_signer(
+            inputs.clone(),
+            outputs.clone(),
+            vec![],
+            &signer,
+            0,
+            platform_version,
+        )
+        .await;
+        let witnesses = match &signed {
+            Ok(StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(v0))) => {
+                v0.input_witnesses.clone()
+            }
+            Ok(other) => panic!("protocol version {version}: not a transfer: {other:?}"),
+            Err(_) => Vec::new(),
+        };
+        let given = AddressFundsTransferTransition::from_inputs_with_witnesses(
+            inputs.clone(),
+            outputs.clone(),
+            vec![],
+            witnesses,
+            0,
+            platform_version,
+        );
+        match (signed, given) {
+            (Ok(signed), Ok(given)) => assert_eq!(signed, given, "protocol version {version}"),
+            (Err(_), Err(_)) => {}
+            (signed, given) => {
+                panic!("protocol version {version}: signing gave {signed:?}, sizing gave {given:?}")
+            }
+        }
+    }
 }

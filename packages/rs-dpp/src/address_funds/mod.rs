@@ -2,6 +2,8 @@ mod address_key_set;
 mod address_public_key;
 mod credited_address_types;
 pub mod fee_strategy;
+#[cfg(feature = "core_key_wallet")]
+pub mod hardened_derivation;
 #[cfg(feature = "shielded-client")]
 mod orchard_address;
 mod platform_address;

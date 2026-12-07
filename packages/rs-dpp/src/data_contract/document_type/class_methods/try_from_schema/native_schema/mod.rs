@@ -54,6 +54,7 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::schema::legacy_schema::{
     unique_as_the_meta_schema_check_compared, LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
 };
@@ -83,6 +84,11 @@ mod tests;
 /// The keys a document schema may hold, for the tests guarding what reads them.
 #[cfg(test)]
 pub(in crate::data_contract) use document_type::ROOT_KEYS as DOCUMENT_SCHEMA_ROOT_KEYS;
+
+/// The keys a document schema may hold under generation 3 of the native check, which admits
+/// `permissions`, for the tests guarding what reads them.
+#[cfg(test)]
+pub(in crate::data_contract) use document_type::ROOT_KEYS_WITH_PERMISSIONS as DOCUMENT_SCHEMA_ROOT_KEYS_WITH_PERMISSIONS;
 
 // What the check of a typed definition shares with this one
 pub(super) use document_type::SYSTEM_PROPERTIES;
@@ -264,6 +270,10 @@ pub(in crate::data_contract) enum SchemaRules {
     /// Protocol version 15's (`check_document_type_schema` 1): meta-schema v3's, with the four
     /// rules of its own and the grammar it adds.
     Protocol15,
+    /// Protocol version 15's with document permissions (`check_document_type_schema` 3):
+    /// `permissions` among the keys of a document schema, and `$actorId` naming the writer
+    /// wherever a reference may name `$ownerId`.
+    Protocol15WithPermissions,
 }
 
 /// Checks `root`, a document type's schema with the contract's `$defs` and the base schema
@@ -275,6 +285,17 @@ pub(super) fn check_document_type_schema(
 ) -> Result<(), ProtocolError> {
     let root = validating_json(root)?;
     Checker::new(SchemaRules::Protocol15, platform_version).root(&root)
+}
+
+/// [`check_document_type_schema`] of `check_document_type_schema` 3: the same rules, with
+/// `permissions` among the keys of a document schema and `$actorId` naming the writer wherever
+/// a reference may name `$ownerId` ([`SchemaRules::Protocol15WithPermissions`]).
+pub(super) fn check_document_type_schema_admitting_permissions(
+    root: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let root = validating_json(root)?;
+    Checker::new(SchemaRules::Protocol15WithPermissions, platform_version).root(&root)
 }
 
 /// The document meta-schemas v0 to v2 as written, each with the regex size limit the JSON
@@ -490,6 +511,15 @@ impl Checker<'_> {
                     .max_document_type_requirement_condition_text_length,
             ),
         }
+    }
+
+    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` under
+    /// [`SchemaRules::Protocol15WithPermissions`], the rules of the generation that admits it.
+    /// The entry points of generations 1 and 2 never hold a schema to those rules, so they read
+    /// `$ownerId` alone, as before generation 3 existed.
+    fn is_writer_name(&self, text: &str) -> bool {
+        text == "$ownerId"
+            || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
     }
 }
 
@@ -873,7 +903,7 @@ impl Checker<'_> {
     fn unique(&self, items: &[JsonValue]) -> Checked {
         let unique = match self.rules {
             SchemaRules::MetaSchemaV3 => unique_as_the_meta_schema_check_compared(items),
-            SchemaRules::Protocol15 => is_unique(items),
+            SchemaRules::Protocol15 | SchemaRules::Protocol15WithPermissions => is_unique(items),
         };
         if unique {
             Ok(())
@@ -884,7 +914,10 @@ impl Checker<'_> {
 
     /// Whether the grammar protocol version 15 adds to the checks is admitted.
     fn admits_protocol_15_grammar(&self) -> bool {
-        self.rules == SchemaRules::Protocol15
+        matches!(
+            self.rules,
+            SchemaRules::Protocol15 | SchemaRules::Protocol15WithPermissions
+        )
     }
 
     /// A name of 1 to 64 ASCII letters, digits and underscores.

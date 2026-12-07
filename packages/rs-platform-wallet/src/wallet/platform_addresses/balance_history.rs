@@ -133,13 +133,47 @@ impl PlatformAddressWallet {
     /// cannot use a page proved below what is on screen and drop a change
     /// the screen already shows. The page sizes are the query caps of the
     /// SDK's platform version.
+    ///
+    /// The history covers every platform address of the wallet: the `P2pkh`
+    /// addresses of its platform payment accounts and the `P2pqkh` addresses
+    /// it holds.
     pub async fn balance_history(
         &self,
         include_compacted: bool,
         min_proved_height: BlockHeight,
     ) -> Result<AddressBalanceHistory, PlatformWalletError> {
-        let network = self.network();
+        let mut wallet_addresses = self.all_accounts_address_set().await?;
+        wallet_addresses.extend(
+            self.p2pqkh_addresses()
+                .into_iter()
+                .map(|record| record.address()),
+        );
+        self.balance_history_of(wallet_addresses, include_compacted, min_proved_height)
+            .await
+    }
+
+    /// [`Self::balance_history`] of the wallet's `P2pkh` addresses alone: the
+    /// history a caller takes that can only hold an address as a 20 byte
+    /// hash, as the C ABI's history entries do.
+    pub async fn p2pkh_balance_history(
+        &self,
+        include_compacted: bool,
+        min_proved_height: BlockHeight,
+    ) -> Result<AddressBalanceHistory, PlatformWalletError> {
         let wallet_addresses = self.all_accounts_address_set().await?;
+        self.balance_history_of(wallet_addresses, include_compacted, min_proved_height)
+            .await
+    }
+
+    /// The balance history of `wallet_addresses`, read as
+    /// [`Self::balance_history`] describes.
+    async fn balance_history_of(
+        &self,
+        wallet_addresses: BTreeSet<PlatformAddress>,
+        include_compacted: bool,
+        min_proved_height: BlockHeight,
+    ) -> Result<AddressBalanceHistory, PlatformWalletError> {
+        let network = self.network();
         if wallet_addresses.is_empty() {
             return Ok(AddressBalanceHistory {
                 network,
@@ -192,7 +226,7 @@ impl PlatformAddressWallet {
         })
     }
 
-    /// Every address of every platform payment account on the wallet: each
+    /// Every `P2pkh` address of every platform payment account on the wallet: each
     /// account's transient derived pool united with its hydrated
     /// `address_balances` keys, the same per-account set
     /// [`Self::candidate_address_set`] returns for one account. No address is
