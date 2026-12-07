@@ -30,9 +30,10 @@ public struct EmergencySwitchStatus: Decodable, Sendable, Equatable, Identifiabl
     /// when the switch was never paused. It stays set after the pause ended:
     /// read ``paused`` for whether the feature is paused.
     public let pausedUntilMs: UInt64?
-    /// Whether the feature is paused at the time of the block that answered;
-    /// decided in Rust, never against the device clock. Independent of
-    /// ``off``.
+    /// Whether the feature is paused, and so resumes at ``pausedUntilMs``,
+    /// at the time of the block that answered; decided in Rust, never
+    /// against the device clock. `false` once the switch is ``off``: off is
+    /// latched, so a pause that had not ended says nothing about resuming.
     public let paused: Bool
     /// When the switch turned off, milliseconds since the Unix epoch; `nil`
     /// while it is not off.

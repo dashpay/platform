@@ -36,11 +36,12 @@ use std::ffi::c_char;
 /// functions take. `flippedEvonodes` and `totalEvonodes` are the counts the status was last
 /// advanced with. `pausedUntilMs` and `offSinceMs` are milliseconds since the Unix epoch, null
 /// when the switch was never paused or is not off; `pausedUntilMs` stays set after its pause
-/// has ended. `paused` is whether the feature is paused at the time of the block that answered
-/// (that block's time is before `pausedUntilMs`), the time check tx decides a pause against;
-/// it is decided here so no caller compares `pausedUntilMs` with its own clock. It does not
-/// depend on `off`: a switch that went off in the block a pause fired is both. Free the string
-/// with `dash_sdk_string_free`.
+/// has ended. `paused` is whether the feature is paused, and so resumes at `pausedUntilMs`, at
+/// the time of the block that answered (that block's time is before `pausedUntilMs`), the time
+/// check tx decides a pause against; it is decided here so no caller compares `pausedUntilMs`
+/// with its own clock. It is false once `off` is true: off is latched, so a pause that had not
+/// ended says nothing about when the feature resumes. Free the string with
+/// `dash_sdk_string_free`.
 ///
 /// # Safety
 /// - `sdk_handle` must be a valid pointer to an initialized `SDKHandle`.

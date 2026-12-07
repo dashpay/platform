@@ -33,8 +33,10 @@ data class EmergencySwitchStatus(
     /** Whether the switch is off for good. */
     val off: Boolean,
     /**
-     * Whether the feature is paused at the time of the block that answered the read, as Rust
-     * decides it against that block's time; never compare [pausedUntilMs] with the device clock.
+     * Whether the feature is paused, and so resumes at [pausedUntilMs], at the time of the block
+     * that answered the read, as Rust decides it against that block's time; never compare
+     * [pausedUntilMs] with the device clock. False once the switch is [off]: off is latched, so
+     * a pause that had not ended says nothing about resuming.
      */
     val paused: Boolean,
 ) {
