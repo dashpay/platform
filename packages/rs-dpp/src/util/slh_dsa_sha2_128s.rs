@@ -121,7 +121,10 @@ pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], Pro
 pub struct KeyPair(SlhDsaSha2128sSecretKey);
 
 impl KeyPair {
-    /// Generates the key pair of `seed`.
+    /// Generates the key pair of `seed`. Not inlined, like every function here that runs the
+    /// scheme: generating a key and signing each take some 200 KiB of stack, of the 1 MiB a
+    /// wasm32 module has, and a frame of its own is given back when the function returns.
+    #[inline(never)]
     pub fn from_seed(seed: &[u8; SEED_SIZE]) -> Self {
         // Generation fails only where HKDF-SHA256 cannot expand the seed into 48 bytes, and it
         // gives up to 8,160. Wallets and tests generate key pairs; a node handles public keys
@@ -143,6 +146,7 @@ impl KeyPair {
     }
 
     /// Signs `data` under `context`: the deterministic variant.
+    #[inline(never)]
     fn sign_under_context(
         &self,
         data: &[u8],
@@ -182,6 +186,7 @@ pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, SlhDsaSha212
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key` under
 /// `context`. The size of the key is checked first, then the size of the signature, then the
 /// signature itself.
+#[inline(never)]
 fn verify_under_context(
     data: &[u8],
     signature: &[u8],

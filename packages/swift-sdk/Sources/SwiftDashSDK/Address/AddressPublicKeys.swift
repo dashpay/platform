@@ -57,7 +57,7 @@ extension Addresses {
             throw SDKError.invalidState("SDK not initialized")
         }
         return try await sdk.performBlockingQuery { handle in
-            var result = AddressPublicKeysMarshalling.withAddressRows(addressesBytesList) { pointers, lengths, count in
+            var result = AddressQueryMarshalling.withAddressRows(addressesBytesList) { pointers, lengths, count in
                 dash_sdk_addresses_fetch_public_keys(handle, pointers, lengths, count)
             }
             if let error = result.error {
@@ -76,27 +76,11 @@ extension Addresses {
     }
 }
 
-/// Marshalling of `dash_sdk_addresses_fetch_public_keys`: the address arrays
-/// in, the map out. It reads no type byte and checks no length.
+/// Marshalling of the map `dash_sdk_addresses_fetch_public_keys` answers
+/// with. The addresses go in through
+/// `AddressQueryMarshalling.withAddressRows`, which reads no type byte and
+/// checks no length.
 enum AddressPublicKeysMarshalling {
-    /// Run `body` with `addresses` as the C arrays of pointers and lengths,
-    /// and their count, valid for the duration of `body` only. An empty
-    /// address goes as a null pointer with a zero length, which Rust refuses.
-    static func withAddressRows<R>(
-        _ addresses: [Data],
-        _ body: (UnsafePointer<UnsafePointer<UInt8>?>?, UnsafePointer<UInt>?, UInt) throws -> R
-    ) rethrows -> R {
-        try AddressTransitionMarshalling.withPinnedBytes(addresses) { views in
-            let pointers = views.map(\.pointer)
-            let lengths = views.map(\.length)
-            return try pointers.withUnsafeBufferPointer { pointersBuffer in
-                try lengths.withUnsafeBufferPointer { lengthsBuffer in
-                    try body(pointersBuffer.baseAddress, lengthsBuffer.baseAddress, UInt(views.count))
-                }
-            }
-        }
-    }
-
     /// Copy the entries of `map` out, in its order. The map stays owned by
     /// the caller, who frees it.
     static func entries(of map: DashSDKAddressPublicKeyMap) -> [AddressPublicKeyEntry] {
