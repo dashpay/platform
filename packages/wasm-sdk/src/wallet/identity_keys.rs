@@ -214,17 +214,15 @@ impl WasmSdk {
         options: DeriveIdentityKeyOptionsJs,
     ) -> Result<DerivedIdentityKeyWasm, WasmSdkError> {
         let options: JsValue = options.into();
-        let seed = seed_from_options(&options)?;
         let key_type: KeyType =
             try_from_options_with(&options, "keyType", |value| KeyTypeWasm::try_from(value))?
                 .into();
-        let derived = derive_identity_key(
-            &seed,
-            network_from_options(&options)?,
-            key_type,
-            u32_from_options(&options, "identityIndex")?,
-            u32_from_options(&options, "keyIndex")?,
-        )?;
+        let network = network_from_options(&options)?;
+        let identity_index = u32_from_options(&options, "identityIndex")?;
+        let key_index = u32_from_options(&options, "keyIndex")?;
+        // The secret last, so no other read runs while it is held.
+        let seed = seed_from_options(&options)?;
+        let derived = derive_identity_key(&seed, network, key_type, identity_index, key_index)?;
         Ok(DerivedIdentityKeyWasm {
             private_key: derived.private_key,
             public_key_data: derived.public_key_data,
@@ -244,12 +242,11 @@ impl WasmSdk {
         options: NewIdentityKeysOptionsJs,
     ) -> Result<NewIdentityKeysWasm, WasmSdkError> {
         let options: JsValue = options.into();
+        let network = network_from_options(&options)?;
+        let identity_index = u32_from_options(&options, "identityIndex")?;
+        // The secret last, so no other read runs while it is held.
         let seed = seed_from_options(&options)?;
-        let keys = derive_new_identity_keys(
-            &seed,
-            network_from_options(&options)?,
-            u32_from_options(&options, "identityIndex")?,
-        )?;
+        let keys = derive_new_identity_keys(&seed, network, identity_index)?;
         let mut signer = IdentitySignerWasm::default();
         let mut public_keys = Vec::with_capacity(keys.len());
         for key in keys {
@@ -273,15 +270,13 @@ impl WasmSdk {
         options: IdentitySignerFromSeedOptionsJs,
     ) -> Result<IdentitySignerWasm, WasmSdkError> {
         let options: JsValue = options.into();
-        let seed = seed_from_options(&options)?;
         let public_keys = try_from_options_with(&options, "publicKeys", |value| Ok(value.clone()))?;
         let public_keys = public_keys_from_js(&public_keys, "publicKeys")?;
-        let keys = derive_identity_signing_keys(
-            &seed,
-            network_from_options(&options)?,
-            u32_from_options(&options, "identityIndex")?,
-            &public_keys,
-        )?;
+        let network = network_from_options(&options)?;
+        let identity_index = u32_from_options(&options, "identityIndex")?;
+        // The secret last, so no other read runs while it is held.
+        let seed = seed_from_options(&options)?;
+        let keys = derive_identity_signing_keys(&seed, network, identity_index, &public_keys)?;
         let mut signer = IdentitySignerWasm::default();
         for key in keys {
             signer.add_identity_key_with_private_key(&key.public_key, key.private_key)?;
@@ -333,13 +328,14 @@ impl WasmSdk {
         options: FindIdentitiesFromSeedOptionsJs,
     ) -> Result<Array, WasmSdkError> {
         let options: JsValue = options.into();
-        let seed = seed_from_options(&options)?;
         let start_index = try_from_options_optional_with(&options, "startIndex", |v| {
             try_to_u32(v, "startIndex")
         })?
         .unwrap_or(0);
         let gap_limit =
             try_from_options_optional_with(&options, "gapLimit", |v| try_to_u32(v, "gapLimit"))?;
+        // The secret last, so no other read runs while it is held.
+        let seed = seed_from_options(&options)?;
         let found = find_identities_from_seed(self.inner_sdk(), &seed, start_index, gap_limit)
             .await
             .map_err(|e| WasmSdkError::with_context("Failed to find the wallet's identities", e))?;
