@@ -49,7 +49,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 
 use super::super::identity_handle::{derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX};
-use super::super::signing_key::tests::CapturingStore;
+use super::super::signing_key::tests::{CapturingStore, MismatchedStoredKeys};
 use super::IdentityWallet;
 use crate::changeset::{
     ClientStartState, Merge, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
@@ -935,4 +935,64 @@ async fn assert_persisted_refresh_after_update(landed: bool) {
         assert!(!keys.contains_key(&(id, 2)));
         assert_eq!(held.public_keys(), chain.public_keys());
     }
+}
+
+/// The stored private key of the first MASTER key is not that key's: the update passes
+/// over it and is signed with the next MASTER key, then sent once. The broadcast is the
+/// only thing the update sends, and it is reached after the second key signed.
+#[tokio::test]
+async fn should_send_an_update_once_signed_with_the_next_master_key() {
+    let mut chain = identity_at_revision_1();
+    chain.add_public_key(key(4, SecurityLevel::MASTER));
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let signer = MismatchedStoredKeys::new(&[0]);
+
+    let error = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![],
+            vec![1],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.asked(), vec![0, 4]);
+    assert!(
+        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to broadcast identity update")),
+        "{error:?}"
+    );
+}
+
+/// An update also signs with each key it adds. When the signer reports an added key
+/// unavailable, the update ends there: no MASTER key is passed over for it, none is asked
+/// to sign, and nothing is sent.
+#[tokio::test]
+async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
+    let mut chain = identity_at_revision_1();
+    chain.add_public_key(key(4, SecurityLevel::MASTER));
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let signer = MismatchedStoredKeys::new(&[3]);
+
+    let error = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![key(3, SecurityLevel::HIGH)],
+            vec![],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.asked(), vec![3]);
+    assert!(
+        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to create identity update transition")),
+        "{error:?}"
+    );
 }

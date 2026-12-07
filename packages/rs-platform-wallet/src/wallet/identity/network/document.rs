@@ -27,7 +27,7 @@
 //!     post-broadcast GroveDB proof-verification recursion. The owner's
 //!     balance the proof carries (from protocol version 14) is kept.
 
-use super::signing_key::require_available;
+use super::signing_key::{require_available, SigningAttempts};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -65,6 +65,16 @@ use dash_sdk::platform::{ContextProvider, DocumentQuery, Fetch};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
 use super::*;
+
+/// Whether a put creates its document or changes one Platform already stores,
+/// which decides the key the wallet chooses for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DocumentPut {
+    /// A create: the key's contract bounds must cover every type it consumes.
+    Create,
+    /// A replace of a stored document.
+    Change,
+}
 
 /// Borrowed-signer adapter — same shape as the local `SignerRef` in
 /// `contract.rs` / `dpns.rs` / `transfer.rs`. Lets the
@@ -263,10 +273,9 @@ impl IdentityWallet {
         //    AUTHENTICATION + ECDSA key whose security level satisfies
         //    the document type's requirement (NOT a fixed CRITICAL like
         //    the contract-create path).
-        let signing_key = self
-            .select_document_create_signing_key(owner_identity_id, &document_type, signer)
-            .await?;
-
+        //    A key the signer reports unavailable when asked to sign is
+        //    passed over and the next eligible key signs.
+        //
         // 4. Broadcast via `PutDocument` on the platform-wallet 8 MB
         //    worker stack. `None` entropy -> the SDK generates entropy
         //    and the canonical document id for this revision-1 create;
@@ -278,25 +287,25 @@ impl IdentityWallet {
             }),
             ..Default::default()
         });
-        self.put_document_keeping_owner_balance(
+        self.put_document_with_chosen_key(
             &document,
-            document_type,
+            &document_type,
             None,
-            signing_key,
+            DocumentPut::Create,
             signer,
             settings,
+            |e| {
+                // Preserve a structured key-unavailable signer failure so the
+                // FFI boundary can still restore code 31; only genuine
+                // operation failures get stringified into `InvalidIdentityData`.
+                preserve_signer_key_unavailable_or(e, |e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to put document to platform: {e}"
+                    ))
+                })
+            },
         )
         .await
-        .map_err(|e| {
-            // Preserve a structured key-unavailable signer failure so the
-            // FFI boundary can still restore code 31; only genuine
-            // operation failures get stringified into `InvalidIdentityData`.
-            preserve_signer_key_unavailable_or(e, |e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to put document to platform: {e}"
-                ))
-            })
-        })
     }
 
     /// The key a replace, delete, transfer, set-price or purchase of a
@@ -413,6 +422,70 @@ impl IdentityWallet {
                 document_type_names.join(" + ")
             ))
         })
+    }
+
+    /// [`Self::put_document_keeping_owner_balance`] of a document of
+    /// `document_type`, signed with the key the wallet chooses for the
+    /// document's owner: [`Self::select_document_create_signing_key`] for a
+    /// create, [`Self::select_document_signing_key`] for a change.
+    ///
+    /// A key the signer reports unavailable when asked to sign is passed
+    /// over and the next eligible key signs: nothing was sent with the
+    /// first (see [`SigningAttempts`]). `put_error` gives the put's failure
+    /// the caller's form.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn put_document_with_chosen_key<S>(
+        &self,
+        document: &Document,
+        document_type: &DocumentType,
+        entropy: Option<[u8; 32]>,
+        put: DocumentPut,
+        signer: &S,
+        settings: Option<PutSettings>,
+        put_error: impl Fn(dash_sdk::Error) -> PlatformWalletError,
+    ) -> Result<Document, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let owner_identity_id = &document.owner_id();
+        let signer = &SigningAttempts::new(signer);
+        let put_error = &put_error;
+        signer
+            .sign_with_a_usable_key(
+                || async move {
+                    match put {
+                        DocumentPut::Create => {
+                            self.select_document_create_signing_key(
+                                owner_identity_id,
+                                document_type,
+                                signer,
+                            )
+                            .await
+                        }
+                        DocumentPut::Change => {
+                            self.select_document_signing_key(
+                                owner_identity_id,
+                                document_type,
+                                signer,
+                            )
+                            .await
+                        }
+                    }
+                },
+                |signing_key| async move {
+                    self.put_document_keeping_owner_balance(
+                        document,
+                        document_type.clone(),
+                        entropy,
+                        signing_key,
+                        signer,
+                        settings,
+                    )
+                    .await
+                    .map_err(put_error)
+                },
+            )
+            .await
     }
 
     /// Put `document` (a create at revision 1, a replace above it),
@@ -659,29 +732,35 @@ impl IdentityWallet {
             ))
         })?;
 
-        let signing_key = self
-            .select_document_signing_key(owner_identity_id, &document_type, signer)
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, document_type, document) = (&data_contract, &document_type, &document);
+        let DocumentReplaceResult::Document(confirmed) = signer
+            .sign_with_a_usable_key(
+                || self.select_document_signing_key(owner_identity_id, document_type, signer),
+                |signing_key| async move {
+                    let builder = DocumentReplaceTransitionBuilder::new(
+                        Arc::clone(data_contract),
+                        document_type_name.to_string(),
+                        document.clone(),
+                    );
+                    self.sdk
+                        .document_replace(builder, &signing_key, &SignerRef(signer))
+                        .await
+                        .map_err(|e| {
+                            // Preserve a structured key-unavailable signer failure so the
+                            // FFI boundary can still restore code 31; only genuine
+                            // operation failures get stringified into `InvalidIdentityData`.
+                            crate::error::preserve_signer_key_unavailable_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to replace document: {e}"
+                                ))
+                            })
+                        })
+                },
+            )
             .await?;
-
-        let builder = DocumentReplaceTransitionBuilder::new(
-            data_contract,
-            document_type_name.to_string(),
-            document,
-        );
-        let DocumentReplaceResult::Document(confirmed) = self
-            .sdk
-            .document_replace(builder, &signing_key, &SignerRef(signer))
-            .await
-            .map_err(|e| {
-                // Preserve a structured key-unavailable signer failure so the
-                // FFI boundary can still restore code 31; only genuine
-                // operation failures get stringified into `InvalidIdentityData`.
-                crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to replace document: {e}"
-                    ))
-                })
-            })?;
         Ok(confirmed)
     }
 
@@ -709,36 +788,45 @@ impl IdentityWallet {
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
             .await?;
 
-        let signing_key = self
-            .select_document_signing_key(
-                owner_identity_id,
-                document_type_of(&data_contract, document_type_name)?,
-                signer,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let data_contract = &data_contract;
+        let DocumentDeleteResult::Deleted(deleted_id) = signer
+            .sign_with_a_usable_key(
+                || async move {
+                    self.select_document_signing_key(
+                        owner_identity_id,
+                        document_type_of(data_contract, document_type_name)?,
+                        signer,
+                    )
+                    .await
+                },
+                |signing_key| async move {
+                    // Delete is keyed by (document_id, owner_id); no
+                    // current-document fetch is required.
+                    let builder = DocumentDeleteTransitionBuilder::new(
+                        Arc::clone(data_contract),
+                        document_type_name.to_string(),
+                        *document_id,
+                        *owner_identity_id,
+                    );
+                    self.sdk
+                        .document_delete(builder, &signing_key, &SignerRef(signer))
+                        .await
+                        .map_err(|e| {
+                            // Preserve a structured key-unavailable signer failure so the
+                            // FFI boundary can still restore code 31; only genuine
+                            // operation failures get stringified into `InvalidIdentityData`.
+                            crate::error::preserve_signer_key_unavailable_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to delete document: {e}"
+                                ))
+                            })
+                        })
+                },
             )
             .await?;
-
-        // Delete is keyed by (document_id, owner_id); no current-document
-        // fetch is required.
-        let builder = DocumentDeleteTransitionBuilder::new(
-            data_contract,
-            document_type_name.to_string(),
-            *document_id,
-            *owner_identity_id,
-        );
-        let DocumentDeleteResult::Deleted(deleted_id) = self
-            .sdk
-            .document_delete(builder, &signing_key, &SignerRef(signer))
-            .await
-            .map_err(|e| {
-                // Preserve a structured key-unavailable signer failure so the
-                // FFI boundary can still restore code 31; only genuine
-                // operation failures get stringified into `InvalidIdentityData`.
-                crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to delete document: {e}"
-                    ))
-                })
-            })?;
         Ok(deleted_id)
     }
 
@@ -783,36 +871,51 @@ impl IdentityWallet {
             .await?;
 
         let (values, created_at) = values_from_json(properties_json)?;
-        let builder = DocumentDeleteTransitionBuilder::from_values(
-            Arc::clone(&data_contract),
-            document_type_name.to_string(),
-            *document_id,
-            *owner_identity_id,
-            values,
-            created_at,
-            self.sdk.version(),
-        )
-        .map_err(delete_preparation_error)?;
+        // The values are checked before a key is chosen; each attempt builds
+        // its own transition from them.
+        let delete_by_values = || {
+            DocumentDeleteTransitionBuilder::from_values(
+                Arc::clone(&data_contract),
+                document_type_name.to_string(),
+                *document_id,
+                *owner_identity_id,
+                values.clone(),
+                created_at,
+                self.sdk.version(),
+            )
+            .map_err(delete_preparation_error)
+        };
+        delete_by_values()?;
 
-        let signing_key = self
-            .select_document_signing_key(
-                owner_identity_id,
-                document_type_of(&data_contract, document_type_name)?,
-                signer,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, delete_by_values) = (&data_contract, &delete_by_values);
+        let DocumentDeleteResult::Deleted(deleted_id) = signer
+            .sign_with_a_usable_key(
+                || async move {
+                    self.select_document_signing_key(
+                        owner_identity_id,
+                        document_type_of(data_contract, document_type_name)?,
+                        signer,
+                    )
+                    .await
+                },
+                |signing_key| async move {
+                    let builder = delete_by_values()?;
+                    self.sdk
+                        .document_delete(builder, &signing_key, &SignerRef(signer))
+                        .await
+                        .map_err(|e| {
+                            preserve_signer_key_unavailable_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to delete document: {e}"
+                                ))
+                            })
+                        })
+                },
             )
             .await?;
-
-        let DocumentDeleteResult::Deleted(deleted_id) = self
-            .sdk
-            .document_delete(builder, &signing_key, &SignerRef(signer))
-            .await
-            .map_err(|e| {
-                preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to delete document: {e}"
-                    ))
-                })
-            })?;
         Ok(deleted_id)
     }
 
@@ -924,35 +1027,44 @@ impl IdentityWallet {
             ))
         })?;
 
-        let signing_key = self
-            .select_document_signing_key(
-                owner_identity_id,
-                document_type_of(&data_contract, document_type_name)?,
-                signer,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, document) = (&data_contract, &document);
+        let DocumentTransferResult::Document(confirmed) = signer
+            .sign_with_a_usable_key(
+                || async move {
+                    self.select_document_signing_key(
+                        owner_identity_id,
+                        document_type_of(data_contract, document_type_name)?,
+                        signer,
+                    )
+                    .await
+                },
+                |signing_key| async move {
+                    let builder = DocumentTransferTransitionBuilder::new(
+                        Arc::clone(data_contract),
+                        document_type_name.to_string(),
+                        document.clone(),
+                        *recipient_id,
+                    );
+                    self.sdk
+                        .document_transfer(builder, &signing_key, &SignerRef(signer))
+                        .await
+                        .map_err(|e| {
+                            // Typed trade rejections (not-for-sale / price-changed /
+                            // insufficient credits) and the structured key-unavailable
+                            // signer failure survive; only genuine operation failures
+                            // get stringified into `InvalidIdentityData`.
+                            crate::error::promote_document_trade_error_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to transfer document: {e}"
+                                ))
+                            })
+                        })
+                },
             )
             .await?;
-
-        let builder = DocumentTransferTransitionBuilder::new(
-            data_contract,
-            document_type_name.to_string(),
-            document,
-            *recipient_id,
-        );
-        let DocumentTransferResult::Document(confirmed) = self
-            .sdk
-            .document_transfer(builder, &signing_key, &SignerRef(signer))
-            .await
-            .map_err(|e| {
-                // Typed trade rejections (not-for-sale / price-changed /
-                // insufficient credits) and the structured key-unavailable
-                // signer failure survive; only genuine operation failures
-                // get stringified into `InvalidIdentityData`.
-                crate::error::promote_document_trade_error_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to transfer document: {e}"
-                    ))
-                })
-            })?;
         Ok(confirmed)
     }
 
@@ -993,34 +1105,43 @@ impl IdentityWallet {
             ))
         })?;
 
-        let signing_key = self
-            .select_document_signing_key(
-                owner_identity_id,
-                document_type_of(&data_contract, document_type_name)?,
-                signer,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, document) = (&data_contract, &document);
+        let DocumentSetPriceResult::Document(confirmed) = signer
+            .sign_with_a_usable_key(
+                || async move {
+                    self.select_document_signing_key(
+                        owner_identity_id,
+                        document_type_of(data_contract, document_type_name)?,
+                        signer,
+                    )
+                    .await
+                },
+                |signing_key| async move {
+                    let builder = DocumentSetPriceTransitionBuilder::new(
+                        Arc::clone(data_contract),
+                        document_type_name.to_string(),
+                        document.clone(),
+                        price as Credits,
+                    );
+                    self.sdk
+                        .document_set_price(builder, &signing_key, &SignerRef(signer))
+                        .await
+                        .map_err(|e| {
+                            // Typed trade rejections and the structured key-unavailable
+                            // signer failure survive; only genuine operation failures
+                            // get stringified into `InvalidIdentityData`.
+                            crate::error::promote_document_trade_error_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to set document price: {e}"
+                                ))
+                            })
+                        })
+                },
             )
             .await?;
-
-        let builder = DocumentSetPriceTransitionBuilder::new(
-            data_contract,
-            document_type_name.to_string(),
-            document,
-            price as Credits,
-        );
-        let DocumentSetPriceResult::Document(confirmed) = self
-            .sdk
-            .document_set_price(builder, &signing_key, &SignerRef(signer))
-            .await
-            .map_err(|e| {
-                // Typed trade rejections and the structured key-unavailable
-                // signer failure survive; only genuine operation failures
-                // get stringified into `InvalidIdentityData`.
-                crate::error::promote_document_trade_error_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to set document price: {e}"
-                    ))
-                })
-            })?;
         Ok(confirmed)
     }
 
@@ -1063,38 +1184,47 @@ impl IdentityWallet {
             ))
         })?;
 
-        let signing_key = self
-            .select_document_signing_key(
-                purchaser_identity_id,
-                document_type_of(&data_contract, document_type_name)?,
-                signer,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, document) = (&data_contract, &document);
+        let DocumentPurchaseResult::Document(confirmed) = signer
+            .sign_with_a_usable_key(
+                || async move {
+                    self.select_document_signing_key(
+                        purchaser_identity_id,
+                        document_type_of(data_contract, document_type_name)?,
+                        signer,
+                    )
+                    .await
+                },
+                |signing_key| async move {
+                    let builder = DocumentPurchaseTransitionBuilder::new(
+                        Arc::clone(data_contract),
+                        document_type_name.to_string(),
+                        document.clone(),
+                        *purchaser_identity_id,
+                        price as Credits,
+                    );
+                    self.sdk
+                        .document_purchase(builder, &signing_key, &SignerRef(signer))
+                        .await
+                        .map_err(|e| {
+                            // Typed trade rejections — crucially the price-changed race
+                            // (40109), where the consensus equality check is the backstop
+                            // behind the wallet's pre-flight — and the structured
+                            // key-unavailable signer failure survive; only genuine
+                            // operation failures get stringified into
+                            // `InvalidIdentityData`.
+                            crate::error::promote_document_trade_error_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to purchase document: {e}"
+                                ))
+                            })
+                        })
+                },
             )
             .await?;
-
-        let builder = DocumentPurchaseTransitionBuilder::new(
-            data_contract,
-            document_type_name.to_string(),
-            document,
-            *purchaser_identity_id,
-            price as Credits,
-        );
-        let DocumentPurchaseResult::Document(confirmed) = self
-            .sdk
-            .document_purchase(builder, &signing_key, &SignerRef(signer))
-            .await
-            .map_err(|e| {
-                // Typed trade rejections — crucially the price-changed race
-                // (40109), where the consensus equality check is the backstop
-                // behind the wallet's pre-flight — and the structured
-                // key-unavailable signer failure survive; only genuine
-                // operation failures get stringified into
-                // `InvalidIdentityData`.
-                crate::error::promote_document_trade_error_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to purchase document: {e}"
-                    ))
-                })
-            })?;
         Ok(confirmed)
     }
 }
@@ -1183,8 +1313,8 @@ fn delete_preparation_error(error: dash_sdk::Error) -> PlatformWalletError {
 mod tests {
     use super::super::decision_proposal::tests::proposals_sdk;
     use super::super::signing_key::tests::{
-        available, lock_checking_signer, wallet_with_signing_keys, wallet_with_signing_keys_on,
-        KeyFilter,
+        assert_sent_once_with_the_next_key, available, lock_checking_signer,
+        wallet_with_signing_keys, wallet_with_signing_keys_on, KeyFilter, MismatchedStoredKeys,
     };
     use super::*;
     use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
@@ -1616,6 +1746,148 @@ mod tests {
 
         let buyer_key = auth_key(1, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
         assert_eq!(*signer.0.lock().unwrap(), vec![buyer_key]);
+    }
+
+    /// [`listed_note`] as the wallet's own identity holds it.
+    fn own_note() -> Document {
+        let mut note = listed_note();
+        note.set_owner_id(owner());
+        note
+    }
+
+    /// A wallet on a mock SDK that answers the read of `contract`, of `stored` under
+    /// [`NOTE_ID`] when given, and of the owner's nonce for the contract. It answers no
+    /// broadcast.
+    async fn wallet_reading(
+        contract: &DataContract,
+        document_type_name: &str,
+        stored: Option<Document>,
+    ) -> Arc<PlatformWallet> {
+        let mut sdk = proposals_sdk();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .expect("expects the contract read");
+        if let Some(stored) = stored {
+            let query = DocumentQuery::new(Arc::new(contract.clone()), document_type_name)
+                .expect("the document type")
+                .with_document_id(&Identifier::from(NOTE_ID));
+            sdk.mock()
+                .expect_fetch(query, Some(stored))
+                .await
+                .expect("expects the document read");
+        }
+        sdk.mock()
+            .expect_fetch(
+                (owner(), contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+    }
+
+    /// Every document write that chooses its key passes over a key whose stored private
+    /// key is not the key's and signs with the next one. Nothing is sent with the first
+    /// key, and one state transition is sent with the second: see
+    /// [`assert_sent_once_with_the_next_key`].
+    #[tokio::test]
+    async fn should_send_each_document_write_once_signed_with_the_next_key() {
+        let contract = contract_requiring(SecurityLevel::HIGH);
+        let contract_id = contract.id();
+        let note_id = Identifier::from(NOTE_ID);
+        let other = Identifier::from([0x77; 32]);
+
+        macro_rules! assert_next_key_signs {
+            ($name:literal, $stored:expr, |$wallet:ident, $signer:ident| $operation:expr) => {{
+                let wallet = wallet_reading(&contract, "note", $stored).await;
+                let $wallet = wallet.identity();
+                let signer = MismatchedStoredKeys::new(&[1]);
+                let $signer = &signer;
+                let error = $operation
+                    .await
+                    .map(drop)
+                    .expect_err(concat!($name, ": the mock answers no broadcast"));
+                assert_sent_once_with_the_next_key(&signer, &[1], 2, &($name, error));
+            }};
+        }
+
+        assert_next_key_signs!("create", None, |wallet, signer| wallet
+            .create_document_with_signer(
+                &owner(),
+                &contract_id,
+                "note",
+                r#"{"message":"hi"}"#,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("replace", Some(own_note()), |wallet, signer| wallet
+            .replace_document_with_signer(
+                &owner(),
+                &contract_id,
+                "note",
+                &note_id,
+                r#"{"message":"hello"}"#,
+                signer
+            ));
+        assert_next_key_signs!("delete", None, |wallet, signer| wallet
+            .delete_document_with_signer(&owner(), &contract_id, "note", &note_id, signer));
+        assert_next_key_signs!("transfer", Some(own_note()), |wallet, signer| wallet
+            .transfer_document_with_signer(
+                &owner(),
+                &contract_id,
+                "note",
+                &note_id,
+                &other,
+                signer
+            ));
+        assert_next_key_signs!("set price", Some(own_note()), |wallet, signer| wallet
+            .set_document_price_with_signer(
+                &owner(),
+                &contract_id,
+                "note",
+                &note_id,
+                1_000,
+                signer
+            ));
+        assert_next_key_signs!("purchase", Some(listed_note()), |wallet, signer| wallet
+            .purchase_document_with_signer(
+                &owner(),
+                &contract_id,
+                "note",
+                &note_id,
+                1_000,
+                signer
+            ));
+    }
+
+    /// A delete by values, the delete of an `indexOnly` document, passes over a key whose
+    /// stored private key is not the key's and is sent once, signed with the next key.
+    #[tokio::test]
+    async fn should_send_a_delete_by_values_once_signed_with_the_next_key() {
+        let contract = dpp::tests::json_document::json_document_to_contract(
+            "../rs-drive/tests/supporting_files/contract/yappr-likes/yappr-likes-contract.json",
+            true,
+            PlatformVersion::latest(),
+        )
+        .expect("the likes contract");
+        let wallet = wallet_reading(&contract, "like", None).await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+        let post = bs58::encode([0xe3; 32]).into_string();
+
+        let error = wallet
+            .identity()
+            .delete_document_by_values_with_signer(
+                &owner(),
+                &contract.id(),
+                "like",
+                &Identifier::from(NOTE_ID),
+                &format!(r#"{{"hashtag":"dash","postId":"{post}"}}"#),
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
     }
 
     /// A transfer of a document another identity owns is refused before

@@ -1,5 +1,6 @@
 //! DashPay profile sync + create/update.
 
+use std::future::ready;
 use std::sync::Arc;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -21,6 +22,7 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contracts::SystemDataContract;
 use dpp::prelude::DataContract;
 
+use super::signing_key::SigningAttempts;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -50,6 +52,24 @@ fn profile_signing_key<'a>(
         &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
         &SIGNING_KEY_TYPES,
     )
+}
+
+/// [`profile_signing_key`], or the refusal of a profile write when the identity has no
+/// eligible key at all.
+fn required_profile_signing_key(
+    identity: &Identity,
+    dashpay_contract_id: Identifier,
+    signer: &impl Signer<IdentityPublicKey>,
+) -> Result<IdentityPublicKey, PlatformWalletError> {
+    profile_signing_key(identity, dashpay_contract_id, signer)?
+        .cloned()
+        .ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "No HIGH or CRITICAL authentication key found on identity \
+                 (required for document state transitions)"
+                    .to_string(),
+            )
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -164,7 +184,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         // 3. Look up identity + signing key. The identity_index is not
         // needed here — the signer is supplied externally.
-        let signing_key = {
+        let identity = {
             let wm = self.wallet_manager.read().await;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
@@ -173,30 +193,36 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .identity_manager
                 .managed_identity(identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            let identity = managed.identity.clone();
-            drop(wm);
-            profile_signing_key(&identity, dashpay_contract.id(), signer)?
-                .cloned()
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No HIGH or CRITICAL authentication key found on identity \
-                         (required for document state transitions)"
-                            .to_string(),
-                    )
-                })?
+            managed.identity.clone()
         };
 
-        let (created, owner_balance, metadata) = self
-            .sdk
-            .create_profile_with_owner_balance_and_metadata(
-                &dashpay_contract,
-                *identity_id,
-                fields,
-                &signing_key,
-                signer,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (identity, dashpay_contract, fields) = (&identity, &dashpay_contract, &fields);
+        let (created, owner_balance, metadata) = signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(required_profile_signing_key(
+                        identity,
+                        dashpay_contract.id(),
+                        signer,
+                    ))
+                },
+                |signing_key| async move {
+                    self.sdk
+                        .create_profile_with_owner_balance_and_metadata(
+                            dashpay_contract,
+                            *identity_id,
+                            fields.clone(),
+                            &signing_key,
+                            signer,
+                        )
+                        .await
+                        .map_err(PlatformWalletError::Sdk)
+                },
             )
-            .await
-            .map_err(PlatformWalletError::Sdk)?;
+            .await?;
 
         Ok(self
             .record_own_profile_write(identity_id, &created, owner_balance, metadata)
@@ -227,7 +253,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let fields = profile_fields(input)?;
 
         // 3. Look up signing key.
-        let signing_key = {
+        let identity = {
             let wm = self.wallet_manager.read().await;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
@@ -236,32 +262,38 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .identity_manager
                 .managed_identity(identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            let identity = managed.identity.clone();
-            drop(wm);
-            profile_signing_key(&identity, dashpay_contract.id(), signer)?
-                .cloned()
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No HIGH or CRITICAL authentication key found on identity \
-                         (required for document state transitions)"
-                            .to_string(),
-                    )
-                })?
+            managed.identity.clone()
         };
 
         // The returned profile overwrites the local cache, so it must
         // reflect the merged on-platform state, not the partial input.
-        let (merged, owner_balance, metadata) = self
-            .sdk
-            .update_profile_with_owner_balance_and_metadata(
-                &dashpay_contract,
-                *identity_id,
-                fields,
-                &signing_key,
-                signer,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (identity, dashpay_contract, fields) = (&identity, &dashpay_contract, &fields);
+        let (merged, owner_balance, metadata) = signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(required_profile_signing_key(
+                        identity,
+                        dashpay_contract.id(),
+                        signer,
+                    ))
+                },
+                |signing_key| async move {
+                    self.sdk
+                        .update_profile_with_owner_balance_and_metadata(
+                            dashpay_contract,
+                            *identity_id,
+                            fields.clone(),
+                            &signing_key,
+                            signer,
+                        )
+                        .await
+                        .map_err(PlatformWalletError::Sdk)
+                },
             )
-            .await
-            .map_err(PlatformWalletError::Sdk)?;
+            .await?;
 
         Ok(self
             .record_own_profile_write(identity_id, &merged, owner_balance, metadata)
@@ -663,6 +695,94 @@ mod tests {
         let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
         identity.add_public_key(key.into());
         identity
+    }
+
+    /// A profile create and a profile update pass over a key whose stored private key is
+    /// not the key's, and send one transition, signed with the next key: see
+    /// `assert_sent_once_with_the_next_key`.
+    #[tokio::test]
+    async fn should_send_a_profile_write_once_signed_with_the_next_key() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
+        };
+        use crate::wallet::persister::NoPlatformPersistence;
+        use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+        use dash_sdk::platform::DocumentQuery;
+        use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
+        use dpp::document::DocumentV0;
+
+        let owner = Identifier::default();
+        let contract = super::super::dashpay_contract().unwrap();
+        let sdk_answering_the_nonce = || async {
+            let mut sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(key_wallet::Network::Testnet)
+                .with_version(PlatformVersion::latest())
+                .build()
+                .unwrap();
+            sdk.mock()
+                .expect_fetch(
+                    (owner, contract.id()),
+                    Some(IdentityContractNonceFetcher(3)),
+                )
+                .await
+                .expect("expects the nonce read");
+            sdk
+        };
+        let named = || ProfileUpdate {
+            display_name: Some("Alice".to_string()),
+            ..Default::default()
+        };
+
+        let wallet = wallet_with_signing_keys_on(
+            sdk_answering_the_nonce().await,
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+        let error = wallet
+            .identity()
+            .dashpay()
+            .create_profile_with_external_signer(&owner, named(), &signer)
+            .await
+            .unwrap_err();
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("create", error));
+
+        let query = DocumentQuery::new(Arc::clone(&contract), "profile")
+            .unwrap()
+            .with_where(WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::In,
+                value: Value::Array(vec![owner.into()]),
+            })
+            .with_order_by(OrderClause {
+                field: "$ownerId".into(),
+                ascending: true,
+            })
+            .with_limit(100);
+        let stored = Document::V0(DocumentV0 {
+            id: Identifier::from([0x62; 32]),
+            owner_id: owner,
+            revision: Some(1),
+            properties: [("displayName".into(), Value::Text("Al".to_string()))].into(),
+            ..Default::default()
+        });
+        let mut sdk = sdk_answering_the_nonce().await;
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(
+                query,
+                Some([(stored.id(), Some(stored))].into()),
+            )
+            .await
+            .expect("expects the profile read");
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+        let error = wallet
+            .identity()
+            .dashpay()
+            .update_profile_with_external_signer(&owner, named(), &signer)
+            .await
+            .unwrap_err();
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("update", error));
     }
 
     const DASHPAY: [u8; 32] = [0xDA; 32];

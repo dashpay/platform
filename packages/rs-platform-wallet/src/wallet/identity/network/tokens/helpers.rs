@@ -157,14 +157,25 @@ mod signing_tests {
     use super::*;
     use crate::error::PaymentDelivery;
     use crate::wallet::identity::network::signing_key::tests::{
-        lock_checking_signer, wallet_with_signing_keys, wallet_with_signing_keys_on, KeyFilter,
+        assert_sent_once_with_the_next_key, lock_checking_signer, wallet_with_signing_keys,
+        wallet_with_signing_keys_on, KeyFilter, MismatchedStoredKeys,
     };
     use crate::wallet::persister::NoPlatformPersistence;
+    use dash_sdk::query_types::IdentityContractNonceFetcher;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::associated_token::token_configuration::v1::TokenConfigurationV1;
+    use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
+    use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+    use dpp::data_contract::config::DataContractConfig;
+    use dpp::data_contract::v1::DataContractV1;
+    use dpp::data_contract::TokenConfiguration;
     use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{KeyType, Purpose};
+    use dpp::version::PlatformVersion;
     use std::collections::{BTreeMap, BTreeSet};
 
     /// A wallet on `sdk` whose identity holds, besides its unbound CRITICAL keys 1 and 2, key
@@ -317,5 +328,215 @@ mod signing_tests {
                 if expected { vec![1, 2, 3] } else { vec![1, 2] };
             assert_eq!(*asked.lock().unwrap(), expected_asked, "{memberships:?}");
         }
+    }
+
+    const TOKEN_CONTRACT: [u8; 32] = [0x31; 32];
+
+    /// A contract holding one token at position 0.
+    fn token_contract() -> DataContract {
+        DataContract::V1(DataContractV1 {
+            id: Identifier::from(TOKEN_CONTRACT),
+            version: 1,
+            owner_id: Identifier::from([0x45; 32]),
+            document_types: BTreeMap::new(),
+            config: DataContractConfig::default_for_version(PlatformVersion::latest())
+                .expect("a contract config"),
+            schema_defs: None,
+            created_at: None,
+            updated_at: None,
+            created_at_block_height: None,
+            updated_at_block_height: None,
+            created_at_epoch: None,
+            updated_at_epoch: None,
+            groups: BTreeMap::new(),
+            tokens: BTreeMap::from([(
+                0,
+                TokenConfiguration::V1(TokenConfigurationV1::from_v0(
+                    TokenConfigurationV0::default_most_restrictive(),
+                    false,
+                )),
+            )]),
+            keywords: vec![],
+            description: None,
+        })
+    }
+
+    /// A wallet whose identity holds the unbound CRITICAL keys 1 and 2, on a mock SDK that
+    /// answers the read of [`token_contract`] and of the identity's nonce for it. It answers
+    /// no broadcast.
+    async fn token_wallet() -> Arc<crate::PlatformWallet> {
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        let contract = token_contract();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .expect("expects the contract read");
+        sdk.mock()
+            .expect_fetch(
+                (Identifier::default(), contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+    }
+
+    /// Every token operation that chooses its key passes over a key whose stored private key
+    /// is not the key's and signs with the next one. Nothing is sent with the first key, and
+    /// one state transition is sent with the second: see
+    /// [`assert_sent_once_with_the_next_key`].
+    #[tokio::test]
+    async fn should_send_each_token_operation_once_signed_with_the_next_key() {
+        let owner = Identifier::default();
+        let other = Identifier::from([0x52; 32]);
+        let contract_id = Identifier::from(TOKEN_CONTRACT);
+
+        macro_rules! assert_next_key_signs {
+            ($name:literal, |$wallet:ident, $signer:ident| $operation:expr) => {{
+                let wallet = token_wallet().await;
+                let $wallet = wallet.identity();
+                let signer = MismatchedStoredKeys::new(&[1]);
+                let $signer = &signer;
+                let error = $operation
+                    .await
+                    .map(drop)
+                    .expect_err(concat!($name, ": the mock answers no broadcast"));
+                assert_sent_once_with_the_next_key(&signer, &[1], 2, &($name, error));
+            }};
+        }
+
+        assert_next_key_signs!("burn", |wallet, signer| wallet
+            .token_burn_with_external_signer(owner, contract_id, 0, 5, None, None, signer));
+        assert_next_key_signs!("claim", |wallet, signer| wallet
+            .token_claim_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                TokenDistributionType::Perpetual,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("destroy frozen funds", |wallet, signer| wallet
+            .token_destroy_frozen_funds_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                other,
+                None,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("freeze", |wallet, signer| wallet
+            .token_freeze_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                other,
+                None,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("mint", |wallet, signer| wallet
+            .token_mint_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                Some(other),
+                5,
+                None,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("pause", |wallet, signer| wallet
+            .token_pause_with_external_signer(owner, contract_id, 0, None, None, signer));
+        assert_next_key_signs!("purchase", |wallet, signer| wallet
+            .token_purchase_with_external_signer(owner, contract_id, 0, 5, 50, signer));
+        assert_next_key_signs!("resume", |wallet, signer| wallet
+            .token_resume_with_external_signer(owner, contract_id, 0, None, None, signer));
+        assert_next_key_signs!("set price", |wallet, signer| wallet
+            .token_set_price_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                10,
+                None,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("transfer", |wallet, signer| wallet
+            .token_transfer_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                other,
+                5,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("unfreeze", |wallet, signer| wallet
+            .token_unfreeze_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                other,
+                None,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("config update", |wallet, signer| wallet
+            .token_update_config_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                TokenConfigurationChangeItem::MaxSupply(Some(1_000)),
+                None,
+                None,
+                signer
+            ));
+        assert_next_key_signs!("config update and refresh", |wallet, signer| wallet
+            .token_update_config_and_refresh_with_external_signer(
+                owner,
+                contract_id,
+                0,
+                TokenConfigurationChangeItem::MaxSupply(Some(1_000)),
+                None,
+                None,
+                signer
+            ));
+    }
+
+    /// When the stored private key of every eligible key is not the key's, the operation ends
+    /// in the signer's key-unavailable error after asking each key once, and sends nothing.
+    #[tokio::test]
+    async fn should_end_a_token_operation_unavailable_when_no_key_signs() {
+        let wallet = token_wallet().await;
+        let signer = MismatchedStoredKeys::new(&[1, 2]);
+        let error = wallet
+            .identity()
+            .token_burn_with_external_signer(
+                Identifier::default(),
+                Identifier::from(TOKEN_CONTRACT),
+                0,
+                5,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(signer.asked(), vec![1, 2]);
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+                    dpp::ProtocolError::Generic(message)
+                )) if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
+            ),
+            "{error:?}"
+        );
     }
 }
