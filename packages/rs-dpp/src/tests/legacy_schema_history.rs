@@ -44,6 +44,11 @@
 //!
 //! Not replayed: a moderator's change to a document's fields, which the node also checks
 //! against the type's schema; the fetch script collects no moderation transitions.
+//!
+//! Beside the comparison, the replay counts what the history holds of the three shapes
+//! Platform's own code reads by a rule of its own, where the crate's outcome was not set by
+//! the schema or the value ([`Shape`]): a history holding none of them holds nothing the two
+//! rules could tell apart.
 
 use base64::Engine;
 use crate::block::block_info::BlockInfo;
@@ -108,6 +113,68 @@ const LAST_CRATE_PROTOCOL_VERSION: u32 = 14;
 /// without the top-level document schema keys meta-schema v1 does not know
 /// (`transition_to_version_12`).
 const SCHEMA_STRIP_PROTOCOL_VERSION: u32 = 12;
+
+/// The last protocol version whose document meta-schema (v0) left the root of a document
+/// schema open to keywords it does not name.
+const LAST_OPEN_ROOT_PROTOCOL_VERSION: u32 = 11;
+
+/// A shape Platform's own code reads by a rule of its own.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    /// A `pattern` or a `patternProperties` at the root of a document schema, through
+    /// protocol version 11: the crate read those two, at the root alone, in a second regular
+    /// expression dialect before it compiled them.
+    RootPattern,
+    /// A `dependentSchemas` anywhere in a contract's schemas: beside an
+    /// `unevaluatedProperties`, the order the crate read several in was not set by the schema.
+    DependentSchemas,
+    /// A list of more than 15 items holding both `0.0` and `-0.0`, in a contract's schemas or
+    /// in a document: whether the crate took the two for a repeat was not set by the list.
+    BothZeros,
+}
+
+impl Shape {
+    fn described(self) -> &'static str {
+        match self {
+            Shape::RootPattern => {
+                "contract writes, to version 11, with a pattern or patternProperties at the root \
+                 of a document schema"
+            }
+            Shape::DependentSchemas => "contract writes holding dependentSchemas",
+            Shape::BothZeros => {
+                "contract writes and documents holding a list past 15 items with both zeros"
+            }
+        }
+    }
+}
+
+/// Whether `value` holds, at any depth, a map with the key `key`.
+fn holds_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Map(entries) => entries
+            .iter()
+            .any(|(name, member)| name.as_text() == Some(key) || holds_key(member, key)),
+        Value::Array(items) => items.iter().any(|item| holds_key(item, key)),
+        _ => false,
+    }
+}
+
+/// Whether `value` holds, at any depth, a list of more than 15 items with both `0.0` and
+/// `-0.0` among them.
+fn holds_both_zeros(value: &Value) -> bool {
+    match value {
+        Value::Map(entries) => entries.iter().any(|(_, member)| holds_both_zeros(member)),
+        Value::Array(items) => {
+            let zero = |negative: bool| {
+                items.iter().any(|item| {
+                    matches!(item, Value::Float(float) if *float == 0.0 && float.is_sign_negative() == negative)
+                })
+            };
+            (items.len() > 15 && zero(false) && zero(true)) || items.iter().any(holds_both_zeros)
+        }
+        _ => false,
+    }
+}
 
 /// What a check decided.
 #[derive(Clone, PartialEq, Eq)]
@@ -355,6 +422,10 @@ struct Report {
     documents_held: BTreeSet<(String, u32)>,
     /// Those of them with such a document compared both ways.
     documents_compared: BTreeSet<(String, u32)>,
+    /// Per network: the contract writes and documents read for the shapes, and how many hold
+    /// each ([`Shape`]).
+    read_for_shapes: BTreeMap<String, (u64, u64)>,
+    shapes: BTreeMap<(String, Shape), u64>,
 }
 
 impl Report {
@@ -374,6 +445,10 @@ impl Report {
             self.divergences.push(check);
         }
         true
+    }
+
+    fn shape(&mut self, network: &str, shape: Shape, held: bool) {
+        *self.shapes.entry((network.to_owned(), shape)).or_default() += u64::from(held);
     }
 
     fn skip(&mut self, network: &str, reason: impl Into<String>) {
@@ -556,6 +631,16 @@ fn replay(network: &Network, report: &mut Report) {
                         }
                         _ => continue,
                     };
+                    report
+                        .read_for_shapes
+                        .entry(network.name.clone())
+                        .or_default()
+                        .1 += 1;
+                    report.shape(
+                        &network.name,
+                        Shape::BothZeros,
+                        data.values().any(holds_both_zeros),
+                    );
                     if succeeded {
                         report
                             .documents_held
@@ -715,6 +800,36 @@ fn registration(
 ) {
     let protocol_version = platform_version.protocol_version;
     if protocol_version <= LAST_CRATE_PROTOCOL_VERSION {
+        let schemas = || {
+            format
+                .document_schemas()
+                .values()
+                .chain(format.schema_defs().into_iter().flat_map(BTreeMap::values))
+        };
+        report
+            .read_for_shapes
+            .entry(network.name.clone())
+            .or_default()
+            .0 += 1;
+        let root_patterns = protocol_version <= LAST_OPEN_ROOT_PROTOCOL_VERSION
+            && format.document_schemas().values().any(|schema| {
+                schema.as_map().is_some_and(|entries| {
+                    entries.iter().any(|(name, _)| {
+                        matches!(name.as_text(), Some("pattern" | "patternProperties"))
+                    })
+                })
+            });
+        report.shape(&network.name, Shape::RootPattern, root_patterns);
+        report.shape(
+            &network.name,
+            Shape::DependentSchemas,
+            schemas().any(|schema| holds_key(schema, "dependentSchemas")),
+        );
+        report.shape(
+            &network.name,
+            Shape::BothZeros,
+            schemas().any(holds_both_zeros),
+        );
         report.record(Check {
             network: network.name.clone(),
             transaction: transaction.hash.clone(),
@@ -768,6 +883,15 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
             "{network:<16} {version:>7}  {kind:<18} {:>8} {:>9}",
             tally.checked, tally.diverged
         );
+    }
+    for (network, (contract_writes, documents)) in &report.read_for_shapes {
+        eprintln!(
+            "{network}: {contract_writes} contract writes and {documents} documents read for \
+             the shapes Platform's own code reads by a rule of its own"
+        );
+    }
+    for ((network, shape), count) in &report.shapes {
+        eprintln!("{network}: {count} {}", shape.described());
     }
     for ((network, reason), count) in &report.skipped {
         eprintln!("skipped on {network}: {count} x {reason}");

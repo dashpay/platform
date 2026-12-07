@@ -11,10 +11,16 @@
 //! `patternProperties`, as a regular expression in the dialect of the `fancy-regex` crate,
 //! before the compile read them in the dialect of the `regex` crate. The compile here reads
 //! them, so what is left out is a pattern the second dialect compiles and the first alone
-//! refuses (a word boundary written `\b{start}`, a group clearing the Unicode flag). From
-//! document meta-schema v1 (protocol version 12) the root of a document schema holds neither
-//! keyword, and the schemas the networks registered under meta-schema v0 are held to the
-//! outcome they had by the replay of their history (`legacy_schema_history`).
+//! refuses (a word boundary written `\b{start}`, a group clearing the Unicode flag); the
+//! tests name the forms and hold the two readings to differ on them alone
+//! (`ROOT_PATTERNS_NOT_READ_ALIKE`).
+//!
+//! It cannot change what a block decided. From document meta-schema v1 (protocol version 12)
+//! the root of a document schema holds neither keyword, so the rule applied through protocol
+//! version 11 alone, and no network runs a block of those versions again: their blocks are
+//! history. That history is replayed (`legacy_schema_history`), which holds every schema
+//! registered under meta-schema v0 to the outcome it had, and counts the contracts with
+//! either keyword at the root of a document schema: none, on either network.
 
 use super::compile::{Compiled, Refusal};
 use super::unique::unique_as_the_meta_schema_check_compared;
