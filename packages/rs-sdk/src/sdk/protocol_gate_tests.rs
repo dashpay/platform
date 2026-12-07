@@ -1709,12 +1709,19 @@ async fn should_send_a_v1_non_unique_key_lookup_once_protocol_14_is_verified() {
     assert_eq!(sent(&sdk, &v1).await, 1);
 }
 
+/// The request `R` at version 0 with every field at its default: on the wire, field 1 (the
+/// `v0` arm of the version) with an empty message. A request without a version would be
+/// refused before the gate is asked.
+fn version_0<R: dapi_grpc::Message + Default>() -> R {
+    R::decode(&[0x0a, 0x00][..]).expect("version 0 of the request")
+}
+
 /// Fetches each method protocol 14 added, from a node that answers UNIMPLEMENTED as a 4.x
 /// node does; returns, per method, the result and how many times the request reached it.
 async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch {
         ($object:ty, $request:ty) => {{
-            let request = <$request>::default();
+            let request = version_0::<$request>();
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_with_settings(sdk, request.clone(), once())
                 .await
@@ -1723,7 +1730,7 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
         }};
     }
     let latest_versions = {
-        let request = GetDataContractsLatestVersionsRequest::default();
+        let request = version_0::<GetDataContractsLatestVersionsRequest>();
         answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
         let result =
             DataContractLatestVersion::fetch_many_with_metadata(sdk, request.clone(), Some(once()))
@@ -1772,7 +1779,7 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
 async fn fetch_new_methods_unproved(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch_unproved {
         ($object:ty, $request:ty) => {{
-            let request = <$request>::default();
+            let request = version_0::<$request>();
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_unproved_with_settings(sdk, request.clone(), once())
                 .await
@@ -2756,7 +2763,7 @@ fn should_keep_the_hold_of_the_newest_epoch_when_probes_finish_out_of_order() {
 async fn fetch_methods_protocol_15_added(
     sdk: &Sdk,
 ) -> Vec<(&'static str, [Result<(), Error>; 2], usize)> {
-    let poll_state = GetYesNoVotePollStateRequest::default();
+    let poll_state = version_0::<GetYesNoVotePollStateRequest>();
     answer(
         sdk,
         &poll_state,
@@ -2771,7 +2778,7 @@ async fn fetch_methods_protocol_15_added(
             .await
             .map(drop),
     ];
-    let masternode_vote = GetMasternodeYesNoVoteRequest::default();
+    let masternode_vote = version_0::<GetMasternodeYesNoVoteRequest>();
     answer(
         sdk,
         &masternode_vote,
@@ -2786,15 +2793,21 @@ async fn fetch_methods_protocol_15_added(
             .await
             .map(drop),
     ];
-    let private_entries = GetPrivateDocumentEntriesRequest::default();
-    answer(
-        sdk,
-        &private_entries,
-        Err(Status::unimplemented("unknown method")),
-    )
-    .await;
+    // A read of the entries says in the request whether it asks a proof, and the SDK refuses
+    // a fetch that disagrees with it: one request for each form.
+    let private_entries = version_0::<GetPrivateDocumentEntriesRequest>();
+    let mut proved_private_entries = private_entries.clone();
+    let Some(dapi_grpc::platform::v0::get_private_document_entries_request::Version::V0(v0)) =
+        &mut proved_private_entries.version
+    else {
+        panic!("version 0 of the request");
+    };
+    v0.prove = true;
+    for request in [&private_entries, &proved_private_entries] {
+        answer(sdk, request, Err(Status::unimplemented("unknown method"))).await;
+    }
     let private_entries_results = [
-        PrivateDocumentEntries::fetch_with_settings(sdk, private_entries.clone(), once())
+        PrivateDocumentEntries::fetch_with_settings(sdk, proved_private_entries.clone(), once())
             .await
             .map(drop),
         PrivateDocumentEntries::fetch_unproved_with_settings(sdk, private_entries.clone(), once())
@@ -2815,7 +2828,7 @@ async fn fetch_methods_protocol_15_added(
         (
             private_entries.method_name(),
             private_entries_results,
-            sent(sdk, &private_entries).await,
+            sent(sdk, &private_entries).await + sent(sdk, &proved_private_entries).await,
         ),
     ]
 }
