@@ -1,6 +1,7 @@
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
 import renderGatewayRestartCommand, {
   renderGatewayStartCommand,
+  renderNodeRestartCommand,
 } from '../../../src/ssl/renderGatewayRestartCommand.js';
 import { NODE_STATE } from '../../../src/ssl/readNodeState.js';
 
@@ -57,6 +58,41 @@ describe('renderGatewayStartCommand', () => {
   [NODE_STATE.RUNNING, NODE_STATE.STOPPED, null].forEach((nodeState) => {
     it(`should give no command for ${nodeState}`, () => {
       expect(renderGatewayStartCommand(config, nodeState)).to.equal(null);
+      expect(renderGatewayStartCommand(config, nodeState, { isHelperOutdated: true })).to.equal(null);
     });
+  });
+
+  // The helper belongs to no Compose profile, so starting or restarting
+  // Platform alone recreates it on this dashmate while Core keeps the image an
+  // earlier one started it with. With the helper still on an earlier
+  // dashmate, the whole node is restarted instead.
+  [NODE_STATE.PLATFORM_STOPPED, NODE_STATE.GATEWAY_STOPPED].forEach((nodeState) => {
+    it(`should restart the whole node for ${nodeState} when the helper runs an earlier dashmate`, () => {
+      config.set('core.masternode.enable', false);
+
+      expect(renderGatewayStartCommand(config, nodeState, { isHelperOutdated: true }))
+        .to.equal('dashmate restart --config base');
+    });
+  });
+});
+
+describe('renderNodeRestartCommand', () => {
+  let config;
+
+  beforeEach(() => {
+    config = getBaseConfigFactory()();
+  });
+
+  it('should restart the whole node', () => {
+    config.set('core.masternode.enable', false);
+
+    expect(renderNodeRestartCommand(config)).to.equal('dashmate restart --config base');
+  });
+
+  // Without --safe the stop refuses inside a DKG window.
+  it('should wait for a DKG-safe window on a masternode', () => {
+    config.set('core.masternode.enable', true);
+
+    expect(renderNodeRestartCommand(config)).to.equal('dashmate restart --config base --safe');
   });
 });

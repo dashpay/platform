@@ -2,7 +2,7 @@ import renderCertificateGuidance from './renderCertificateGuidance.js';
 import { RENEWAL_RECORD_STATES } from './renewalRecord/RenewalRecordRepository.js';
 import deriveRenewalGuidance from './renewalGuidance.js';
 import { CERTIFICATE_REASONS } from './checkGatewayCertificateFactory.js';
-import readNodeState from './readNodeState.js';
+import readNodeState, { NODE_STATE } from './readNodeState.js';
 
 /**
  * Everything the certificate check needs to say to an operator, kept out of the
@@ -47,6 +47,8 @@ export function writeDiagnostics(verdict, config, extra = {}) {
  * @param {Object} options.verdict
  * @param {Object} options.dockerCompose
  * @param {getConfigProfiles} options.getConfigProfiles
+ * @param {function(): Promise<string|null>} [options.readOlderHelper] - the
+ *   dashmate the running helper came from, when it is older than this one
  * @param {RenewalRecordRepository} options.renewalRecordRepository
  * @param {Object|null} options.pull
  * @param {boolean} [options.obtainAttemptFailed]
@@ -57,6 +59,7 @@ export async function reportUnresolved({
   verdict,
   dockerCompose,
   getConfigProfiles,
+  readOlderHelper = null,
   renewalRecordRepository,
   pull,
   obtainAttemptFailed = false,
@@ -69,6 +72,14 @@ export async function reportUnresolved({
   // a gateway down beside a running Core is recovered by a different command
   // from a node that is stopped.
   const nodeState = await readNodeState(config, { dockerCompose, getConfigProfiles });
+
+  // Asked only for a gateway stopped beside a running Core, the one state
+  // whose command depends on it: with the helper on an earlier dashmate,
+  // starting Platform alone would recreate the helper ahead of Core.
+  const isGatewayStoppedBesideCore = nodeState === NODE_STATE.PLATFORM_STOPPED
+    || nodeState === NODE_STATE.GATEWAY_STOPPED;
+  const isHelperOutdated = isGatewayStoppedBesideCore && readOlderHelper !== null
+    && await readOlderHelper() !== null;
 
   // Read through the same module the doctor's sample uses, so both surfaces
   // apply one definition of which record still describes this node - a record
@@ -110,6 +121,7 @@ export async function reportUnresolved({
     config,
     verdict,
     nodeState,
+    isHelperOutdated,
     pull,
     obtainAttemptFailed,
     renewal,

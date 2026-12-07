@@ -87,7 +87,9 @@ const RESTART_ADVICE_ALLOWED = {
     + 'running gateway serving the older certificate, and the interactive repair signals it for '
     + 'exactly this reason; and a gateway stopped while Core and other Platform services run, '
     + 'started once a certificate is installed - `dashmate start` refuses while Core runs and the '
-    + 'install signals only a running gateway',
+    + 'install signals only a running gateway - by restarting the whole node when the helper '
+    + 'still runs an earlier dashmate, since restarting Platform alone would recreate the '
+    + 'profile-less helper ahead of Core',
   'src/commands/update.js':
     'a certificate was installed for a gateway stopped while Core and other Platform services '
     + 'run - `dashmate start` refuses while Core runs, the install signals only a running gateway, '

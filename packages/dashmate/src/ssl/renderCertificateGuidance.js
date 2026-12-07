@@ -311,6 +311,8 @@ export function renderHeldRequest(cfg, guidance) {
  * @param {Object} options.verdict
  * @param {string|null} options.nodeState - one of NODE_STATE, or null when it
  *   could not be determined, in which case nothing is said about it
+ * @param {boolean} [options.isHelperOutdated] - the running helper is known to
+ *   come from an earlier dashmate
  * @param {boolean} [options.obtainAttemptFailed] - an obtain was run and threw
  * @param {{ok: boolean, failed: number, total: number}|null} options.pull
  * @param {Object|null} [options.renewal] - the recorded renewal failure, when
@@ -322,6 +324,7 @@ export default function renderCertificateGuidance({
   config,
   verdict,
   nodeState,
+  isHelperOutdated = false,
   pull,
   obtainAttemptFailed = false,
   renewal = null,
@@ -378,7 +381,7 @@ ${obtainAttemptFailed
   // which refuses while anything runs, nor by a new certificate, whose signal
   // a stopped gateway never receives. Its own command comes once, after the
   // repair: starting it first would only serve the certificate being replaced.
-  const gatewayStart = renderGatewayStartCommand(config, nodeState);
+  const gatewayStart = renderGatewayStartCommand(config, nodeState, { isHelperOutdated });
 
   if (gatewayStart !== null) {
     blocks.push(isGatewayLoadable
@@ -435,7 +438,13 @@ ${obtainAttemptFailed
     // nothing replaces the certificate, and starting the gateway on the one it
     // has changes nothing for clients.
     if (gatewayStart !== null && heldRequest === null) {
-      blocks.push(`  Once a certificate is installed, start the gateway:
+      blocks.push(isHelperOutdated
+        ? `  Once a certificate is installed, restart the whole node - its helper still
+  runs an earlier dashmate, and starting Platform alone would leave Core on it:
+
+      ${gatewayStart}
+`
+        : `  Once a certificate is installed, start the gateway:
 
       ${gatewayStart}
 `);

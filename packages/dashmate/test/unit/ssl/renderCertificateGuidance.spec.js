@@ -375,6 +375,39 @@ describe('renderCertificateGuidance', () => {
       expect(output.match(new RegExp(renderGatewayRestartCommand(config), 'g'))).to.have.lengthOf(1);
     });
 
+    // The helper belongs to no Compose profile, so starting Platform alone
+    // would recreate it on this dashmate while Core stays on the earlier one
+    // the helper still runs. The whole node is restarted instead.
+    [NODE_STATE.PLATFORM_STOPPED, NODE_STATE.GATEWAY_STOPPED].forEach((nodeState) => {
+      it(`should restart the whole node, after the repair, for ${nodeState} with an outdated helper`, () => {
+        config.set('core.masternode.enable', true);
+
+        const output = render({ nodeState, isHelperOutdated: true });
+
+        expect(output).to.contain('The gateway is stopped while Core runs');
+        expect(output).to.contain('restart the whole node');
+        expect(output).to.contain('dashmate restart --config base --safe');
+        expect(output).to.not.contain('--platform');
+        expect(output.indexOf('dashmate restart --config base --safe'))
+          .to.be.greaterThan(output.indexOf('ssl obtain'));
+      });
+    });
+
+    it('should finish an interrupted switch with a whole-node restart for an outdated helper', () => {
+      config.set('core.masternode.enable', false);
+
+      const output = render({
+        nodeState: NODE_STATE.PLATFORM_STOPPED,
+        isHelperOutdated: true,
+        verdict: verdict({
+          reasons: [{ code: CERTIFICATE_REASONS.SWITCH_INCOMPLETE, message: 'a switch was interrupted' }],
+        }),
+      });
+
+      expect(output).to.contain('dashmate restart --config base\n');
+      expect(output).to.not.contain('--platform');
+    });
+
     // An interrupted switch needs no certificate, only the setting saved and
     // the gateway started on the pair that is already there - by the command
     // that works in this state, not a restart that finds nothing to stop.

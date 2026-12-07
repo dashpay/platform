@@ -484,6 +484,43 @@ describe('Update command', () => {
       });
     });
 
+    // The certificate is still unresolved, so the apply's guidance is all the
+    // operator gets - and for a gateway stopped beside Core it must not start
+    // Platform alone while the helper is on an earlier dashmate.
+    [
+      ['an earlier dashmate', 'dashpay/dashmate-helper:5.0.0', true],
+      ['this dashmate', DASHMATE_HELPER_DOCKER_IMAGE, false],
+    ].forEach(([name, image, isOutdated]) => {
+      it(`should give an unresolved certificate's stopped gateway the right command on apply with a helper on ${name}`, async () => {
+        const verdict = invalidVerdict();
+        config.set('core.masternode.enable', true);
+        dockerCompose.getContainersList.resolves([
+          core,
+          ...platform.map((service) => (service.Service === 'gateway'
+            ? { ...service, State: 'exited' }
+            : service)),
+          helper(image),
+        ]);
+        dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+        readCertificate.returns(verdict);
+        checkCertificate.callsFake(async (ctx) => {
+          ctx.certificate = verdict;
+          throw new CertificateUnresolvedError(verdict);
+        });
+
+        await apply();
+
+        expect(stderr).to.contain('The gateway is stopped while Core runs');
+
+        if (isOutdated) {
+          expect(stderr).to.not.contain('--platform');
+          expect(stderr).to.contain('dashmate restart --config base --safe');
+        } else {
+          expect(stderr).to.contain('dashmate restart --config base --platform');
+        }
+      });
+    });
+
     it('should leave the node running if any pull fails', async () => {
       updateNode.resolves([{ ...images[0], updated: 'error', error: 'registry down' }]);
 
@@ -2327,6 +2364,42 @@ describe('Update command', () => {
       expect(stderr).to.contain('still runs services started by dashmate 5.0.0');
       expect(stderr).to.contain('Once the certificate above is repaired, apply the update with a'
         + ' DKG-safe restart:');
+    });
+
+    // The certificate guidance and the notice below it must name the same
+    // command for a gateway stopped beside Core: with the helper still on an
+    // earlier dashmate that is the whole-node restart, never Platform alone,
+    // which would recreate the helper ahead of Core.
+    [
+      ['an earlier dashmate', () => helperOn('5.0.0'), true],
+      ['this dashmate', () => [{
+        Service: 'dashmate_helper', State: 'running', ID: 'helper-container', Image: DASHMATE_HELPER_DOCKER_IMAGE,
+      }], false],
+    ].forEach(([name, containers, isOutdated]) => {
+      it(`should give an unresolved certificate's stopped gateway the right command with a helper on ${name}`, async () => {
+        const verdict = invalidVerdict();
+        config.set('core.masternode.enable', false);
+        dockerCompose.getContainersList.resolves(containers());
+        dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+
+        await update({
+          checkGatewayCertificate: () => verdict,
+          gatewayCertificateTask: () => async (ctx) => {
+            ctx.certificate = verdict;
+            throw new CertificateUnresolvedError(verdict);
+          },
+        }).catch((e) => e);
+
+        expect(stderr).to.contain('The gateway is stopped while Core runs');
+
+        if (isOutdated) {
+          expect(stderr).to.not.contain('--platform');
+          expect(stderr).to.contain('dashmate restart --config base\n');
+          expect(dockerCompose.getContainersList).to.have.been.calledOnce();
+        } else {
+          expect(stderr).to.contain('dashmate restart --config base --platform');
+        }
+      });
     });
 
     // Nothing new reaches the node until the images do, so the apply waits for

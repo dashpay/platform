@@ -20,7 +20,7 @@ import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
 import CertificateUnresolvedError from '../ssl/errors/CertificateUnresolvedError.js';
 import readNodeState from '../ssl/readNodeState.js';
-import { renderGatewayStartCommand } from '../ssl/renderGatewayRestartCommand.js';
+import { renderGatewayStartCommand, renderNodeRestartCommand } from '../ssl/renderGatewayRestartCommand.js';
 import {
   CERTIFICATE_STATUS, describeStatus, gatewayCannotLoadCertificate,
 } from '../ssl/checkGatewayCertificateFactory.js';
@@ -31,7 +31,6 @@ import {
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
 import quoteShellArgument from '../util/quoteShellArgument.js';
-import renderConfigFlag from '../util/renderConfigFlag.js';
 import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
@@ -47,26 +46,6 @@ const APPLY_COMMAND = 'dashmate update --apply';
  */
 function formatApplyCommand(configName) {
   return configName ? `${APPLY_COMMAND} --config ${quoteShellArgument(configName)}` : APPLY_COMMAND;
-}
-
-/**
- * The command that restarts the whole node.
- *
- * Every service is recreated on the images this dashmate pins, Core included.
- * Starting or restarting Platform alone does not do that: the helper belongs to
- * no Compose profile, so it is recreated on this dashmate while Core keeps the
- * image an earlier one started it with - and `update --apply` then finds the
- * helper current and leaves Core behind.
- *
- * @param {Config} config
- * @return {string}
- */
-function renderNodeRestartCommand(config) {
-  // Without --safe the stop refuses inside a DKG window, so a masternode is
-  // restarted in the next window that is safe for it instead.
-  const safe = config.get('core.masternode.enable') === true ? ' --safe' : '';
-
-  return `dashmate restart ${renderConfigFlag(config.getName())}${safe}`;
 }
 
 /**
@@ -943,11 +922,22 @@ export default class UpdateCommand extends ConfigBaseCommand {
         + `${isGated ? 'The gateway certificate check is skipped until then.\n' : ''}\n`);
     }
 
+    // The certificate guidance and the notices after it ask which dashmate the
+    // running helper came from, so it is read at most once per run - and only
+    // when one of them needs it.
+    let olderHelperVersion;
+    const readOlderHelper = () => {
+      olderHelperVersion ??= this.readOlderHelperVersion(config, { docker, dockerCompose });
+
+      return olderHelperVersion;
+    };
+
     const reportUnresolved = (verdict, obtainAttemptFailed = false) => reportUnresolved_({
       config,
       verdict,
       dockerCompose,
       getConfigProfiles,
+      readOlderHelper,
       renewalRecordRepository,
       pull: this.pullResult ?? null,
       obtainAttemptFailed,
@@ -1107,15 +1097,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // certificate and the wire: not when the run failed, a pull included,
     // whose own report comes first. An apply says it only if its restart did
     // not happen - the restart starts the gateway anyway.
-    // Both notices below ask which dashmate the running helper came from, so
-    // it is read at most once per run - and only when one of them needs it.
-    let olderHelperVersion;
-    const readOlderHelper = () => {
-      olderHelperVersion ??= this.readOlderHelperVersion(config, { docker, dockerCompose });
-
-      return olderHelperVersion;
-    };
-
     const isStoppedGatewayReportable = context.isGatewayReloadSkipped === true
       && !unresolved && !unexpected && !this.hasPullFailed();
 
