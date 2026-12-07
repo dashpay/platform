@@ -272,8 +272,9 @@ pub(super) const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityL
 /// The security levels [`master_signing_key`] accepts.
 pub(super) const MASTER_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::MASTER];
 
-/// The key that signs a contract create or update: an AUTHENTICATION ECDSA key at one of
-/// `security_levels`, [`CONTRACT_CREATE_SIGNING_LEVELS`] or [`CONTRACT_UPDATE_SIGNING_LEVELS`].
+/// The key that signs a contract create or update: an AUTHENTICATION key of one of
+/// [`WALLET_SIGNING_KEY_TYPES`] at one of `security_levels`,
+/// [`CONTRACT_CREATE_SIGNING_LEVELS`] or [`CONTRACT_UPDATE_SIGNING_LEVELS`].
 /// These are not batches, so a contract-bound key cannot sign them.
 pub(super) fn contract_signing_key<'a>(
     identity: &'a Identity,

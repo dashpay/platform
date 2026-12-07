@@ -196,12 +196,12 @@ impl SigningScope<'_> {
 /// group a key holding its full public key goes before an `ECDSA_HASH160` one, which holds only
 /// the hash of its public key; then the keys are taken by type in the order of `key_types`
 /// (smallest signature first in [`WALLET_SIGNING_KEY_TYPES`]), then the weakest qualifying
-/// security level, then the lowest key id: DIP-11 has clients ask for stronger authentication the stronger the key, so a HIGH
-/// write signs with a HIGH key rather than a CRITICAL one, and a stronger key signs only when
-/// the signer cannot reach a weaker one. A disabled key is skipped, and so is a key whose expiry has
-/// passed the wall clock (the block time trails it by seconds at most), or any key with an
-/// expiry when the system clock reads before the Unix epoch. What is left of a
-/// budget is not known offline; a spent key is refused by Platform.
+/// security level, then the lowest key id: DIP-11 has clients ask for stronger authentication
+/// the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one, and a
+/// stronger key signs only when the signer cannot reach a weaker one. A disabled key is skipped,
+/// and so is a key whose expiry has passed the wall clock (the block time trails it by seconds at
+/// most), or any key with an expiry when the system clock reads before the Unix epoch. What is
+/// left of a budget is not known offline; a spent key is refused by Platform.
 ///
 /// `Ok(None)` means no key is eligible at all; `Err` means at least one eligible key exists
 /// but the signer cannot reach any of them.

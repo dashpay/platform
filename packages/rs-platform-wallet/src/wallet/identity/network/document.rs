@@ -187,8 +187,9 @@ impl IdentityWallet {
     ///   3. Selects the signing `IdentityPublicKey` from the in-memory
     ///      wallet manager: an AUTHENTICATION-purpose key of a type in
     ///      `WALLET_SIGNING_KEY_TYPES` (ECDSA first, `ECDSA_SECP256K1`
-    ///      preferred, then the post-quantum types) whose security level satisfies the document type's
-    ///      `security_level_requirement()` and whose bounds cover the
+    ///      preferred, then the post-quantum types) whose security level
+    ///      satisfies the document type's `security_level_requirement()`
+    ///      and whose bounds cover the
     ///      document type and every type its create may consume (see
     ///      [`document_signing_key`]). Returns a clear error
     ///      if the owner identity isn't loaded or carries no qualifying
@@ -278,7 +279,8 @@ impl IdentityWallet {
 
         // 3. Owner identity + signing key from the wallet manager. The
         //    document state transition must be signed by an
-        //    AUTHENTICATION + ECDSA key whose security level satisfies
+        //    AUTHENTICATION key of one of `WALLET_SIGNING_KEY_TYPES` whose
+        //    security level satisfies
         //    the document type's requirement (NOT a fixed CRITICAL like
         //    the contract-create path).
         //    A key the signer reports unavailable when asked to sign is

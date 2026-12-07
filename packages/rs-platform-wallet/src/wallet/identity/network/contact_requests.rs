@@ -2673,8 +2673,9 @@ fn select_recipient_key_index(recipient_identity: &Identity) -> Result<u32, Plat
 }
 
 /// The key that signs an outgoing document of the `contactRequest` type `contact_request`: an
-/// AUTHENTICATION ECDSA key meeting the level that type requires whose bounds cover creating a
-/// `contactRequest`. MASTER is rejected on document writes. Both come from the
+/// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting the level that type
+/// requires whose bounds cover creating a `contactRequest`. MASTER is rejected on document
+/// writes. Both come from the
 /// [`PreparedContactRequest`](dash_sdk::platform::dashpay::PreparedContactRequest) the key
 /// will sign, so the key is judged by the contract the document is built against.
 fn contact_request_signing_key<'a>(

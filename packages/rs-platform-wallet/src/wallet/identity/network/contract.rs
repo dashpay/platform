@@ -149,9 +149,10 @@ impl IdentityWallet {
     /// beyond `documents_schema_json` is optional and absent when
     /// `None`. The function:
     ///   1. Looks up `owner_identity_id` in the in-memory wallet
-    ///      manager and picks an AUTHENTICATION ECDSA key at HIGH or
-    ///      stronger short of MASTER, the levels DPP accepts for a
-    ///      contract-create signature (HIGH preferred).
+    ///      manager and picks an AUTHENTICATION key of one of
+    ///      `WALLET_SIGNING_KEY_TYPES` at HIGH or stronger short of
+    ///      MASTER, the levels DPP accepts for a contract-create signature
+    ///      (HIGH preferred).
     ///   2. Generates the deterministic contract id from
     ///      `(owner_id, identity_nonce)`.
     ///   3. Assembles a V1 serialization-format payload carrying
@@ -378,8 +379,9 @@ impl IdentityWallet {
     /// from `existing` keeps every untouched section intact. The
     /// function:
     ///   1. Looks up `owner_identity_id` in the in-memory wallet
-    ///      manager and picks a CRITICAL AUTHENTICATION ECDSA key, the
-    ///      only level DPP accepts for a contract-update signature.
+    ///      manager and picks a CRITICAL AUTHENTICATION key of one of
+    ///      `WALLET_SIGNING_KEY_TYPES`, the only level DPP accepts for a
+    ///      contract-update signature.
     ///   2. Fetches the *current* contract from Platform and validates
     ///      that it is actually owned by `owner_identity_id` — this
     ///      runs *before* any nonce fetch/bump so a bad (owner,
@@ -496,7 +498,14 @@ impl IdentityWallet {
         let transition = signer
             .sign_with_a_usable_key_after(
                 first_key,
-                || self.contract_signing_key_now(owner_identity_id, signer, &CONTRACT_UPDATE_SIGNING_LEVELS, "update"),
+                || {
+                    self.contract_signing_key_now(
+                        owner_identity_id,
+                        signer,
+                        &CONTRACT_UPDATE_SIGNING_LEVELS,
+                        "update",
+                    )
+                },
                 |signing_key| async move {
                     let key_id = {
                         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
