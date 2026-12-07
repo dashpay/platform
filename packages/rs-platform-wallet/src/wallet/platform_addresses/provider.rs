@@ -525,24 +525,79 @@ impl PlatformPaymentAddressProvider {
     }
 
     /// Takes the sync cursor of a replayed changeset or of a stored state
-    /// loaded into a wallet that is running: each part given moves the
-    /// provider's forward and never back. The balances that came with the
-    /// cursor were taken by the height rule
-    /// ([`Self::commit_entries`]), which keeps a later state the wallet
-    /// holds; a cursor below the wallet's own would have the next pass
-    /// fetch again what the wallet already has, and one above it is true
-    /// of the rows that came with it.
+    /// loaded into a wallet that is running, when it is ahead of the
+    /// provider's: a cursor never moves back. The balances that came with
+    /// the cursor were taken by the height rule ([`Self::commit_entries`]),
+    /// which keeps a later state the wallet holds; a cursor below the
+    /// wallet's own would have the next pass fetch again what the wallet
+    /// already has.
+    ///
+    /// The cursor is taken whole or not at all. Its parts belong
+    /// together: the timestamp says whether the next pass has to scan
+    /// (the SDK reports none after a scan that left an address
+    /// unresolved), and the recent-block marker says where the pass's
+    /// catch-up resumes. Mixing the height of one cursor with the
+    /// timestamp of another could tell the next pass that a scan it still
+    /// owes has been made. A part the incoming cursor does not carry
+    /// leaves the provider's as it is.
     pub(crate) fn raise_stored_sync_state(
         &mut self,
         height: Option<u64>,
         timestamp: Option<u64>,
         last_known_recent_block: Option<u64>,
     ) {
-        self.sync_height = self.sync_height.max(height.unwrap_or(0));
-        self.sync_timestamp = self.sync_timestamp.max(timestamp.unwrap_or(0));
-        self.last_known_recent_block = self
-            .last_known_recent_block
-            .max(last_known_recent_block.unwrap_or(0));
+        if height.is_none_or(|height| height <= self.sync_height) {
+            return;
+        }
+        self.sync_height = height.unwrap_or(self.sync_height);
+        self.sync_timestamp = timestamp.unwrap_or(self.sync_timestamp);
+        self.last_known_recent_block =
+            last_known_recent_block.unwrap_or(self.last_known_recent_block);
+    }
+
+    /// Records, with a height, the addresses a pass that succeeded proved
+    /// absent: each is kept in the seed as a zero row pinned at the scan's
+    /// `checkpoint`, unless the provider held the address before the pass
+    /// (`before`) at a later height, in which case that state stands.
+    ///
+    /// `sync_finished` has dropped these addresses from the seed already.
+    /// It is not told the checkpoint, so it can neither pin the absence
+    /// nor refuse one that is older than what the seed held. Both are
+    /// settled here, by the rule the stored rows of the pass follow
+    /// (`compute_address_balance_diff`): without a height an address
+    /// proven absent would take any older state as new afterwards, from a
+    /// replayed changeset, a stored state loaded again or a scan answered
+    /// by a node that lags.
+    ///
+    /// An address the pass also found is left alone: the find is from the
+    /// catch-up, which is later than the checkpoint.
+    pub(crate) fn settle_absences(
+        &mut self,
+        before: &BTreeMap<PlatformAddressTag, AddressFunds>,
+        result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
+    ) {
+        for &(tag, address) in &result.absent {
+            if result.found.contains_key(&(tag, address)) {
+                continue;
+            }
+            let (wallet_id, account_index, _) = tag;
+            let Some(account_state) = self
+                .per_wallet
+                .get_mut(&wallet_id)
+                .and_then(|state| state.get_mut(&account_index))
+            else {
+                continue;
+            };
+            let settled = match before.get(&tag) {
+                Some(held) if held.as_of_height > result.checkpoint_height => *held,
+                _ => AddressFunds {
+                    balance: 0,
+                    nonce: 0,
+                    as_of_height: result.checkpoint_height,
+                },
+            };
+            account_state.found.insert(address, settled);
+        }
     }
 
     /// Whether this provider keeps a seed for `account_index` of
@@ -569,18 +624,19 @@ impl PlatformPaymentAddressProvider {
             .copied()
     }
 
-    /// The balance the seed holds for `address`, nothing counting as zero.
+    /// The balance the seed holds for `address`, if it holds the address.
     pub(crate) fn seed_balance(
         &self,
         wallet_id: &WalletId,
         account_index: u32,
         address: &PlatformP2PKHAddress,
-    ) -> u64 {
+    ) -> Option<u64> {
         self.per_wallet
-            .get(wallet_id)
-            .and_then(|state| state.get(&account_index))
-            .and_then(|account_state| account_state.found.get(address))
-            .map_or(0, |funds| funds.balance)
+            .get(wallet_id)?
+            .get(&account_index)?
+            .found
+            .get(address)
+            .map(|funds| funds.balance)
     }
 
     /// Takes the `index <-> address` pairs of a stored state into a
@@ -1152,9 +1208,10 @@ impl PlatformPaymentAddressProvider {
     ///
     /// Zero funds (balance 0, nonce 0 — the address was removed from
     /// Platform state, e.g. a fully consumed input) that survive the guard
-    /// drop the address from `found`, mirroring the sync's absent handling.
-    /// The address is then held without a height, so an entry of it from
-    /// any block is taken afterwards.
+    /// are kept in `found` as a zero row with their height, as the sync
+    /// keeps an address it proved absent ([`Self::settle_absences`]). So
+    /// an older state of the address is still compared with a height and
+    /// loses.
     ///
     /// An address resolved through the live pool is merged into the
     /// bijection so `current_balances` can yield its committed funds.
@@ -1244,11 +1301,14 @@ impl PlatformPaymentAddressProvider {
                 continue;
             }
 
-            if is_removal {
-                state.found.remove(&entry.address);
-            } else {
-                state.found.insert(entry.address, entry.funds);
-            }
+            // A removal is kept as a zero row with its height, not
+            // deleted: the height is what an older state of the address,
+            // from a replay, a load or a lagging scan, is compared with.
+            // Deleted, the address would be held without a height, and
+            // any older row would be taken as new. It is the row a
+            // restarted wallet holds for a removed address anyway (the
+            // store keeps the zero row and it is loaded as it is).
+            state.found.insert(entry.address, entry.funds);
 
             if index_conflict {
                 // A removal under a conflicting index: the credit case
@@ -2162,8 +2222,9 @@ mod tests {
             .get(&WALLET)
             .and_then(|s| s.get(&ACCOUNT))
             .expect("account state present");
-        // In-memory `found` for the removed address is dropped.
-        assert!(!state.found.contains_key(&removed));
+        // In-memory `found` holds the removal as a zero row with its
+        // height, so an older state of the address still loses to it.
+        assert_eq!(state.found.get(&removed), Some(&funds_at(0, 0, 42)));
         // The bijection is unchanged — pre-existing pairing survives.
         assert_eq!(
             state.addresses.get_by_left(&5u32).copied(),
@@ -2394,10 +2455,12 @@ mod tests {
     /// Zero funds (balance 0, nonce 0) means the address was removed from
     /// Platform state (fully consumed input). Pinned at a height above the
     /// committed seed's, the removal wins by height authority (nonces
-    /// cannot order a "gone" state) and drops the address from the
-    /// committed `found` seed, mirroring the sync's absent handling.
+    /// cannot order a "gone" state). The seed keeps it as a zero row with
+    /// that height, so a state of the address from before the removal,
+    /// from a replay, a load or a lagging scan, loses to it, and one from
+    /// after it is taken.
     #[test]
-    fn commit_reconciliation_zero_funds_removes_from_found() {
+    fn commit_reconciliation_zero_funds_keeps_a_zero_row_with_its_height() {
         let addr = p2pkh(0x11);
         let mut provider = provider_with_one_funded_address(addr, funds(700, 5));
 
@@ -2410,10 +2473,89 @@ mod tests {
 
         assert_eq!(outcome.entries.len(), 1);
         assert_eq!(outcome.entries[0].funds, funds_at(0, 0, 42));
-        assert!(
-            provider.current_balances().next().is_none(),
-            "consumed address must be dropped from the found seed"
+        let seed: Vec<_> = provider.current_balances().collect();
+        assert_eq!(seed.len(), 1);
+        assert_eq!(
+            seed[0].2,
+            funds_at(0, 0, 42),
+            "the removal, with its height"
         );
+
+        // The funding from before the removal does not come back.
+        let entry_at = |funds| PlatformAddressBalanceEntry {
+            wallet_id: WALLET,
+            account_index: ACCOUNT,
+            address_index: 0,
+            address: addr,
+            funds,
+        };
+        let older = provider.commit_entries(&WALLET, vec![entry_at(funds_at(700, 5, 30))]);
+        assert!(older.entries.is_empty());
+        assert_eq!(older.stale_skipped, 1);
+        // A credit after the removal does.
+        let later = provider.commit_entries(&WALLET, vec![entry_at(funds_at(9, 0, 50))]);
+        assert_eq!(later.entries.len(), 1);
+        assert_eq!(
+            provider.current_balances().next().expect("seed").2,
+            funds_at(9, 0, 50)
+        );
+    }
+
+    /// A pass that succeeded keeps each address it proved absent as a zero
+    /// row at the scan's checkpoint, and does not let an absence from a
+    /// checkpoint before the state the provider held take that state away.
+    /// An address the pass also found keeps the find.
+    #[test]
+    fn settle_absences_pins_an_absence_and_refuses_an_older_one() {
+        let (gone, newer, refound) = (p2pkh(0x11), p2pkh(0x22), p2pkh(0x33));
+        let mut provider = provider_with_one_funded_address(gone, funds_at(700, 5, 40));
+        {
+            let state = provider
+                .per_wallet
+                .get_mut(&WALLET)
+                .and_then(|state| state.get_mut(&ACCOUNT))
+                .expect("account state");
+            state.insert_persisted_entry(1, newer, funds_at(8, 0, 90));
+            state.insert_persisted_entry(2, refound, funds_at(3, 0, 40));
+        }
+        let before: BTreeMap<PlatformAddressTag, AddressFunds> = provider
+            .current_balances()
+            .map(|(tag, _, funds)| (tag, funds))
+            .collect();
+        // What `sync_finished` leaves: the absent addresses dropped, the
+        // find committed.
+        {
+            let state = provider
+                .per_wallet
+                .get_mut(&WALLET)
+                .and_then(|state| state.get_mut(&ACCOUNT))
+                .expect("account state");
+            state.found.remove(&gone);
+            state.found.remove(&newer);
+            state.found.insert(refound, funds_at(4, 0, 75));
+        }
+        let mut result = AddressSyncResult::new();
+        result.checkpoint_height = 70;
+        for (index, address) in [(0, gone), (1, newer), (2, refound)] {
+            result.absent.insert(((WALLET, ACCOUNT, index), address));
+        }
+        result
+            .found
+            .insert(((WALLET, ACCOUNT, 2), refound), funds_at(4, 0, 75));
+
+        provider.settle_absences(&before, &result);
+
+        let seed: BTreeMap<_, _> = provider
+            .current_balances()
+            .map(|(_, address, funds)| (address, funds))
+            .collect();
+        assert_eq!(
+            seed[&gone],
+            funds_at(0, 0, 70),
+            "absent as of the checkpoint"
+        );
+        assert_eq!(seed[&newer], funds_at(8, 0, 90), "held from a later block");
+        assert_eq!(seed[&refound], funds_at(4, 0, 75), "the find stands");
     }
 
     /// The live-pool fallback must NOT resolve addresses belonging to an
