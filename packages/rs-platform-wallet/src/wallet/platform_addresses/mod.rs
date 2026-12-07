@@ -48,11 +48,10 @@ pub use balance_history::{
     AddressBalanceChange, AddressBalanceChangeEntry, AddressBalanceHistory,
     CompactedAddressBalanceChange, CompactedAddressBalanceChangeEntry,
 };
-pub(crate) use fund_from_asset_lock::funds_address_type;
 pub use p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
-    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, DEFAULT_P2PQKH_KEY_TYPE,
-    P2PQKH_GAP_LIMIT,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
 };
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
@@ -64,12 +63,32 @@ pub use wallet::PlatformAddressWallet;
 pub use withdrawal::WithdrawalPlan;
 
 /// Specifies how input addresses are selected for a transaction.
+///
+/// The wallet's `P2pqkh` addresses are spent with a
+/// [`P2pqkhSeedSigner`] ([`PlatformAddressWallet::p2pqkh_signer`]), by itself
+/// or in front of the signer of the other inputs ([`WithP2pqkhSigner`]).
+/// Name them as explicit inputs, or let [`Self::Auto`] choose them in a
+/// transfer: it takes the account's `P2pqkh` addresses that the transfer's
+/// signer can sign for beside its `P2pkh` ones. A withdrawal's automatic
+/// variants still choose among the `P2pkh` addresses alone.
 pub enum InputSelection {
     /// Explicit inputs with balances (nonces fetched automatically).
     Explicit(BTreeMap<PlatformAddress, Credits>),
     /// Explicit inputs with known nonces and balances.
     ExplicitWithNonces(BTreeMap<PlatformAddress, (AddressNonce, Credits)>),
     /// Automatically select inputs from the account.
+    ///
+    /// In a transfer the candidates are the account's `P2pkh` addresses and
+    /// its `P2pqkh` addresses the signer can sign for. A selection whose
+    /// signed transition would be larger than a state transition may be
+    /// (about a dozen `P2pqkh` inputs) is replaced by one that fits when
+    /// there is one, and refused otherwise, as one above the input cap is.
+    ///
+    /// To choose, it asks Platform for the balance of every candidate
+    /// address by name, in a proved query: the unused ones too, of both
+    /// kinds, whether or not they end up as inputs. The node asked learns
+    /// that those addresses belong together. A caller that wants to name
+    /// only the addresses it spends from uses [`Self::Explicit`].
     ///
     /// Candidates are ordered balance-descending, filtered to balances
     /// `≥ min_input_amount`, and addresses that also appear as outputs

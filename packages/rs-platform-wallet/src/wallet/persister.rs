@@ -801,6 +801,13 @@ impl WalletPersister {
         }
     }
 
+    /// Drop what the store holds of this wallet's platform address state,
+    /// whole or not at all
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`]).
+    pub(crate) fn reset_platform_address_state(&self) -> Result<(), PersistenceError> {
+        self.inner.reset_platform_address_state(self.wallet_id)
+    }
+
     /// Flush this wallet's records, counted in the ledger of its id
     /// ([`FlushLedger::flush`]).
     pub(crate) fn flush(&self) -> Result<(), PersistenceError> {

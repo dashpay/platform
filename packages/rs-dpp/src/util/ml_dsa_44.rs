@@ -103,21 +103,33 @@ pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], Pro
 /// Expanding the seed costs about what signing does, so a caller that needs both the public
 /// key and a signature expands the pair once and asks it for both. Its private half is wiped
 /// when the pair is dropped.
-pub struct KeyPair(MlDsa44SecretKey);
+///
+/// Stack use, as for the other signature schemes here ([`crate::util::ml_dsa_65`]). Expanding
+/// a key and signing with it each take some 200 KiB of stack inside the scheme, and a wasm32
+/// module has 1 MiB in all, so what this module adds is kept off the frames above them:
+/// - the pair is held on the heap. It is some 40 KiB, and by value it sat in the frame of
+///   every `match` over the key types with an arm that makes one, whichever arm ran: signing
+///   with any other key type paid for it;
+/// - a function that expands a key or runs the scheme is `#[inline(never)]`, so its frame is
+///   its own and is given back when it returns.
+pub struct KeyPair(Box<MlDsa44SecretKey>);
 
 impl KeyPair {
     /// Expands `seed` into its key pair. Every seed gives one.
+    #[inline(never)]
     pub fn from_seed(seed: &[u8; SEED_SIZE]) -> Self {
-        KeyPair(MlDsa44SecretKey::from_seed(seed))
+        KeyPair(Box::new(MlDsa44SecretKey::from_seed(seed)))
     }
 
     /// The encoded public key.
+    #[inline(never)]
     pub fn public_key(&self) -> Vec<u8> {
         self.0.public_key().to_bytes().to_vec()
     }
 
     /// Signs `data` as an identity key signs: the deterministic variant, under
     /// [`IDENTITY_KEY_SIGNING_CONTEXT`].
+    #[inline(never)]
     pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>, MlDsa44Error> {
         self.0
             .sign(data, IDENTITY_KEY_SIGNING_CONTEXT)
@@ -142,6 +154,7 @@ pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa44Error
 /// an identity key signs: under [`IDENTITY_KEY_SIGNING_CONTEXT`]. The sizes of the key and of
 /// the signature are checked first, in that order, then that the signature is one `sigDecode`
 /// accepts, then the signature itself.
+#[inline(never)]
 pub fn verify_data_signature(
     data: &[u8],
     signature: &[u8],
