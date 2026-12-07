@@ -92,7 +92,7 @@ use std::os::raw::c_char;
 use std::ptr;
 
 use crate::types::{FFINetwork, Network};
-use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::derive_and_persist_callbacks::{
@@ -100,10 +100,10 @@ use crate::derive_and_persist_callbacks::{
 };
 use crate::error::*;
 use crate::identity_key_preview::IdentityKeyPreviewFFI;
-use crate::identity_keys_from_mnemonic::identity_auth_derivation_path;
 use crate::identity_registration_with_signer::IdentityRegistrationKeyDerivationsFFI;
 use crate::{check_ptr, unwrap_result_or_return};
 use platform_wallet::parse_mnemonic_any_language;
+use platform_wallet::wallet::identity::network::identity_auth_derivation_path_for_type;
 use rs_sdk_ffi::{
     mnemonic_resolver_result, MnemonicResolverHandle, MNEMONIC_RESOLVER_BUFFER_CAPACITY,
 };
@@ -280,7 +280,12 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
     };
 
     for key_index in 0..key_count {
-        let path = match identity_auth_derivation_path(kw_network, identity_index, key_index) {
+        let path = match identity_auth_derivation_path_for_type(
+            kw_network,
+            KeyDerivationType::ECDSA,
+            identity_index,
+            key_index,
+        ) {
             Ok(p) => p,
             Err(detail) => {
                 cleanup(rows);

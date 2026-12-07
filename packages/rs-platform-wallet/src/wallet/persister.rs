@@ -803,6 +803,13 @@ impl WalletPersister {
         }
     }
 
+    /// Drop what the store holds of this wallet's platform address state,
+    /// whole or not at all
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`]).
+    pub(crate) fn reset_platform_address_state(&self) -> Result<(), PersistenceError> {
+        self.inner.reset_platform_address_state(self.wallet_id)
+    }
+
     /// Flush this wallet's records, counted in the ledger of its id
     /// ([`FlushLedger::flush`]).
     pub(crate) fn flush(&self) -> Result<(), PersistenceError> {
@@ -1231,6 +1238,14 @@ impl WalletPersister {
     /// Feature-specific persistence contracts exposed by the backend.
     pub(crate) fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.inner.persistence_capabilities()
+    }
+
+    /// Whether the backend stores and restores the wallet's `P2pqkh` platform
+    /// addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]). A
+    /// wallet holds such addresses only when it does.
+    pub(crate) fn persists_p2pqkh_addresses(&self) -> bool {
+        self.persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
     }
 
     /// Whether the backend stores and restores the private contact request

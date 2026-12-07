@@ -1439,7 +1439,10 @@ impl PlatformWalletPersistence for SqlitePersister {
             .union(PersistenceCapabilities::TRACKED_MASTERNODES)
             .union(PersistenceCapabilities::CORE_SWEEP_REMOVAL)
             .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
-            .union(PersistenceCapabilities::OUTPOINT_LOCKS);
+            .union(PersistenceCapabilities::OUTPOINT_LOCKS)
+            // `platform_addrs::apply` writes the `P2pqkh` entries and
+            // `platform_addrs::load_all` hands every row back.
+            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
         #[cfg(feature = "shielded")]
         {
             capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS)
@@ -1614,6 +1617,42 @@ impl PlatformWalletPersistence for SqlitePersister {
             address.script_pubkey().as_bytes(),
         )
         .map_err(|e| PersistenceError::from(e).after_buffer_committed())
+    }
+
+    /// Drops the wallet's platform address balance rows and sync watermark
+    /// and blanks the proven state of its `P2pqkh` rows, whole or not at
+    /// all, under one hold of the connection.
+    ///
+    /// Two steps, in this order:
+    ///
+    /// 1. Whatever is buffered for the wallet is committed, as `flush`
+    ///    commits it. Those writes are from before the reset; on disk
+    ///    first, they are under it. If this fails, the reset is not
+    ///    attempted and the failure is the answer: the buffered writes are
+    ///    kept or dropped by the rules of a failed flush, and none of them
+    ///    carries a reset.
+    /// 2. The reset runs in a transaction of its own. If it fails, the
+    ///    transaction is rolled back, nothing of it is buffered, and the
+    ///    rows are as they were.
+    ///
+    /// The connection is held from the first step to the end of the
+    /// second, so no flush and no commit of this persister can run between
+    /// the two: every write buffered before the call is on disk under the
+    /// reset or was not written at all.
+    ///
+    /// A `store` in manual flush mode does not take the connection. One
+    /// made while the reset runs is buffered and written by a later flush,
+    /// after the reset. It was handed in during the call, not before it;
+    /// ordering such a write with the reset is the caller's. The wallet
+    /// does it with its own lock, which it holds across the reset and
+    /// across every platform address write.
+    fn reset_platform_address_state(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
+        self.ensure_writable("reset_platform_address_state")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        self.flush_locked(&mut conn, &wallet_id)?;
+        reset_platform_address_state_in_one_tx(&mut conn, &wallet_id)
+            .map_err(PersistenceError::from)
     }
 
     /// In both flush modes: the connection every drain takes is held from
@@ -2408,6 +2447,18 @@ fn merged_identities(
 /// classification + buffer restore happen one level up. Takes the
 /// already-locked connection so the caller can span the take/write
 /// window with a single lock.
+/// The platform address reset of `wallet_id`, in one transaction: committed
+/// whole, or rolled back when the transaction is dropped on an error.
+fn reset_platform_address_state_in_one_tx(
+    conn: &mut Connection,
+    wallet_id: &WalletId,
+) -> Result<(), WalletStorageError> {
+    let tx = conn.transaction()?;
+    schema::platform_addrs::reset(&tx, wallet_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn write_changeset_in_one_tx(
     conn: &mut Connection,
     wallet_id: &WalletId,
@@ -2624,6 +2675,7 @@ mod tests {
             "ignored_senders",
             "platform_address_sync",
             "platform_addresses",
+            "platform_p2pqkh_addresses",
             "wallets",
         ];
         // Not rehydrated by `load()`, but read on demand by a production

@@ -214,6 +214,23 @@ class FfiSmokeTest {
     }
 
     @Test
+    fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
+        NativeLoader.ensureLoaded()
+        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
+        // ML_DSA_65_HASH256 and ML_DSA_44.
+        for (keyType in listOf(0, 2, 5, 8, 9, 12)) {
+            assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
+        }
+        // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
+        // ML_KEM_1024, ECDSA_P384 and ML_DSA_65_ECDSA_P384 (Rust does not
+        // sign either from a stored private key yet), a number that names no
+        // key type, the platform-address tag, and values outside a byte.
+        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 200, 0xFF, 256, -1)) {
+            assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
+        }
+    }
+
+    @Test
     fun mnemonicAndPathSignerSymbolLoadsAndSigns() {
         NativeLoader.ensureLoaded()
         val mnemonicUtf8 = (

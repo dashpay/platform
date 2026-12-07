@@ -370,6 +370,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V5: DriveAbciValidationVersions =
         process_state_transition: 0,
         state_transition_to_execution_event_for_check_tx: 0,
         validate_emergency_switches: None,
+        sha256_block_count: 0,
         penalties: PenaltyAmounts {
             identity_id_not_correct: 50000000,
             unique_key_already_present: 10000000,
@@ -395,6 +396,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V5: DriveAbciValidationVersions =
             shielded_storage_bytes_per_action: 344,
             shielded_identity_action_write_storage_bytes: 0,
             shielded_identity_balance_write_storage_bytes: 20,
+            shielded_unshield_address_storage_bytes: 222,
             shielded_implicit_fee_cap: 20_000_000_000,
             shielded_identity_create_denominations: &[],
         },

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bimap::BiBTreeMap;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::PlatformP2PKHAddress;
 
@@ -280,14 +280,14 @@ impl PlatformPaymentAddressProvider {
                     .iter()
                     .map(|(k, v)| (k, v.account_xpub))
                 {
-                    let account_index = account_key.account;
+                    let account_index = account_key.account.get();
                     if state.contains_key(&account_index) {
                         continue;
                     }
 
                     let Some(managed) = info
                         .core_wallet
-                        .platform_payment_managed_account_at_index(account_index)
+                        .platform_payment_managed_account_at_index(account_key.account)
                     else {
                         // Missing managed state shouldn't happen if the
                         // key is in the HD account map, but skip
@@ -359,9 +359,12 @@ impl PlatformPaymentAddressProvider {
 
                 let mut new_wallet_state = PerWalletPlatformAddressState::new();
                 for (account_index, mut account_state) in wallet_state {
-                    let managed = info
-                        .core_wallet
-                        .platform_payment_managed_account_at_index(account_index)
+                    let managed = ChildIndex::new(account_index)
+                        .ok()
+                        .and_then(|index| {
+                            info.core_wallet
+                                .platform_payment_managed_account_at_index(index)
+                        })
                         .ok_or_else(|| {
                             PlatformWalletError::AddressSync(format!(
                                 "from_persisted: wallet {} has no platform payment account {}",
@@ -456,10 +459,10 @@ impl PlatformPaymentAddressProvider {
                 };
                 let account_indexes: Vec<u32> = state.keys().copied().collect();
                 for account_index in account_indexes {
-                    let Some(managed) = info
-                        .core_wallet
-                        .platform_payment_managed_account_at_index(account_index)
-                    else {
+                    let Some(managed) = ChildIndex::new(account_index).ok().and_then(|index| {
+                        info.core_wallet
+                            .platform_payment_managed_account_at_index(index)
+                    }) else {
                         continue;
                     };
                     let Some(account_state) = state.get_mut(&account_index) else {
@@ -681,10 +684,10 @@ impl AddressProvider for PlatformPaymentAddressProvider {
                 );
                 return;
             };
-            let Some(account) = info
-                .core_wallet
-                .platform_payment_managed_account_at_index_mut(account_index)
-            else {
+            let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
+                info.core_wallet
+                    .platform_payment_managed_account_at_index_mut(index)
+            }) else {
                 tracing::warn!(
                     "on_address_found: no platform payment account {} in wallet {}",
                     account_index,
@@ -774,10 +777,10 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             );
             return;
         };
-        let Some(account) = info
-            .core_wallet
-            .platform_payment_managed_account_at_index_mut(account_index)
-        else {
+        let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
+            info.core_wallet
+                .platform_payment_managed_account_at_index_mut(index)
+        }) else {
             tracing::warn!(
                 "on_address_absent: no platform payment account {} in wallet {}",
                 account_index,
@@ -1563,11 +1566,11 @@ mod tests {
         {
             let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
             let base_path = DerivationPath::from(vec![
-                ChildNumber::from_hardened_idx(9).expect("purpose"),
-                ChildNumber::from_hardened_idx(1).expect("coin type"),
-                ChildNumber::from_hardened_idx(17).expect("feature"),
-                ChildNumber::from_hardened_idx(0).expect("subfeature"),
-                ChildNumber::from_hardened_idx(0).expect("account"),
+                ChildNumber::Hardened(ChildIndex::new_const(9)),
+                ChildNumber::Hardened(ChildIndex::new_const(1)),
+                ChildNumber::Hardened(ChildIndex::new_const(17)),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+                ChildNumber::Hardened(ChildIndex::ZERO),
             ]);
             let pool = AddressPool::new_without_generation(
                 base_path,
@@ -1575,13 +1578,14 @@ mod tests {
                 20,
                 Network::Testnet,
             );
-            let platform_account = ManagedPlatformAccount::new(0, 0, pool, false);
+            let platform_account =
+                ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
             info.core_wallet
                 .accounts
                 .insert_platform_account(platform_account);
             let account = info
                 .core_wallet
-                .platform_payment_managed_account_at_index_mut(ACCOUNT)
+                .platform_payment_managed_account_at_index_mut(ChildIndex::new_const(ACCOUNT))
                 .expect("platform payment account");
             account.set_address_credit_balance(addr, stale_balance, None);
             assert_eq!(account.address_credit_balance(&addr), stale_balance);
@@ -1613,7 +1617,7 @@ mod tests {
             .get_wallet_info(&wallet_id)
             .expect("wallet info")
             .core_wallet
-            .platform_payment_managed_account_at_index(ACCOUNT)
+            .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
             .expect("platform payment account");
         assert_eq!(
             account.address_credit_balance(&addr),

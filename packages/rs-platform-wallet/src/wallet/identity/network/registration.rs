@@ -81,8 +81,10 @@ use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
-use crate::wallet::asset_lock::sync::tracking::not_an_unbound_top_up;
+use crate::wallet::asset_lock::sync::tracking::{not_an_unbound_top_up, TrackedResumeMetadata};
+use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::{min_top_up_duffs, AssetLockBuiltObserver, AssetLockFunding};
+use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
@@ -174,6 +176,39 @@ impl IdentityWallet {
             }
         }
 
+        // Platform's admission rules for the keys at the protocol version the network proves
+        // now, before a lock is broadcast: a registration whose keys it refuses is charged to
+        // the lock. From protocol version 16 it refuses a lasting classical master key.
+        // - A new lock is checked here, before it is funded.
+        // - A resumed lock still recorded as `Built`, with no broadcast recorded, is checked
+        //   here too, as resolving it may broadcast it. `Built` does not prove the lock never
+        //   reached the network (recovery can find a proof for one), so the refusal names the
+        //   lock as held: it stays tracked for a resume.
+        // - A resumed lock already broadcast is checked below, inside the funded-lock phase,
+        //   where a refusal leaves the lock held as well.
+        match &funding {
+            AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+                let only_built = matches!(
+                    self.asset_locks.tracked_resume_metadata(out_point).await,
+                    Some(TrackedResumeMetadata {
+                        status: AssetLockStatus::Built,
+                        ..
+                    })
+                );
+                if only_built {
+                    if let Err(error) =
+                        refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await
+                    {
+                        return Err(self
+                            .asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await);
+                    }
+                }
+            }
+            _ => refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?,
+        }
+
         // Step 2: resolve funding to a proof + derivation path. The
         // resolver catches IS-lock timeouts and surfaces them as a
         // structured outcome carrying the tracked outpoint, so the
@@ -245,6 +280,11 @@ impl IdentityWallet {
         let identity = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
+                // Again before submitting, at the version the network proves now: waiting for
+                // the lock's proof may have taken it across an upgrade. A refusal here, the
+                // version not being provable included, leaves the lock held for a resume.
+                refuse_keys_the_network_refuses_now(&self.sdk, placeholder.public_keys().values())
+                    .await?;
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -1157,6 +1197,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 &signer,
                 None,
@@ -1199,6 +1240,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 &signer,
                 None,
@@ -1245,6 +1287,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 &signer,
                 None,
@@ -1375,6 +1418,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 &signer,
                 None,
@@ -1405,6 +1449,7 @@ mod tests {
         let funding = || AssetLockFunding::FromWalletBalance {
             amount_duffs: below,
             account_index: 0,
+            max_fee_duffs: None,
         };
         let identity = wallet.identity();
         for result in [
@@ -1429,10 +1474,13 @@ mod tests {
     #[test]
     fn should_hold_every_new_top_up_funding_to_the_minimum() {
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+        use key_wallet::ChildIndex;
 
         let min = min_top_up_duffs().unwrap();
         let drain = |minimum_lock_duffs| AssetLockFunding::DrainAccountBalance {
-            account: AssetLockFundingAccount::Bip44 { account_index: 0 },
+            account: AssetLockFundingAccount::Bip44 {
+                account_index: ChildIndex::ZERO,
+            },
             minimum_lock_duffs,
         };
         let floor_of = |funding| match apply_top_up_minimum(funding) {
@@ -1449,6 +1497,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: min,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
             ),
             Ok(AssetLockFunding::FromWalletBalance { amount_duffs, .. })

@@ -219,6 +219,10 @@ wasm-drive-verify:
   - packages/wasm-drive-verify/**
   - *drive
 
+dpp-default-features-tests:
+  - packages/rs-dpp-default-features-tests/**
+  - *dpp
+
 check-features:
   - packages/check-features/**
 

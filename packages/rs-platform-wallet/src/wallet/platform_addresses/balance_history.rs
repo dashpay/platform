@@ -133,13 +133,47 @@ impl PlatformAddressWallet {
     /// cannot use a page proved below what is on screen and drop a change
     /// the screen already shows. The page sizes are the query caps of the
     /// SDK's platform version.
+    ///
+    /// The history covers every platform address of the wallet: the `P2pkh`
+    /// addresses of its platform payment accounts and the `P2pqkh` addresses
+    /// it holds.
     pub async fn balance_history(
         &self,
         include_compacted: bool,
         min_proved_height: BlockHeight,
     ) -> Result<AddressBalanceHistory, PlatformWalletError> {
-        let network = self.network();
+        let mut wallet_addresses = self.all_accounts_address_set().await?;
+        wallet_addresses.extend(
+            self.p2pqkh_addresses()
+                .into_iter()
+                .map(|record| record.address()),
+        );
+        self.balance_history_of(wallet_addresses, include_compacted, min_proved_height)
+            .await
+    }
+
+    /// [`Self::balance_history`] of the wallet's `P2pkh` addresses alone: the
+    /// history a caller takes that can only hold an address as a 20 byte
+    /// hash, as the C ABI's history entries do.
+    pub async fn p2pkh_balance_history(
+        &self,
+        include_compacted: bool,
+        min_proved_height: BlockHeight,
+    ) -> Result<AddressBalanceHistory, PlatformWalletError> {
         let wallet_addresses = self.all_accounts_address_set().await?;
+        self.balance_history_of(wallet_addresses, include_compacted, min_proved_height)
+            .await
+    }
+
+    /// The balance history of `wallet_addresses`, read as
+    /// [`Self::balance_history`] describes.
+    async fn balance_history_of(
+        &self,
+        wallet_addresses: BTreeSet<PlatformAddress>,
+        include_compacted: bool,
+        min_proved_height: BlockHeight,
+    ) -> Result<AddressBalanceHistory, PlatformWalletError> {
+        let network = self.network();
         if wallet_addresses.is_empty() {
             return Ok(AddressBalanceHistory {
                 network,
@@ -192,7 +226,7 @@ impl PlatformAddressWallet {
         })
     }
 
-    /// Every address of every platform payment account on the wallet: each
+    /// Every `P2pkh` address of every platform payment account on the wallet: each
     /// account's transient derived pool united with its hydrated
     /// `address_balances` keys, the same per-account set
     /// [`Self::candidate_address_set`] returns for one account. No address is
@@ -581,7 +615,7 @@ mod tests {
     use dpp::balances::credits::{BlockAwareCreditOperation, CreditOperation};
     use dpp::prelude::BlockHeight;
     use dpp::version::PlatformVersion;
-    use key_wallet::bip32::{ChildNumber, DerivationPath};
+    use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
     use key_wallet::managed_account::address_pool::{
         AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType,
     };
@@ -611,11 +645,13 @@ mod tests {
     /// The DIP-17 base path of platform payment account `account`.
     fn platform_account_path(account: u32) -> DerivationPath {
         DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).expect("purpose"),
-            ChildNumber::from_hardened_idx(1).expect("coin type"),
-            ChildNumber::from_hardened_idx(17).expect("feature"),
-            ChildNumber::from_hardened_idx(0).expect("subfeature"),
-            ChildNumber::from_hardened_idx(account).expect("account"),
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildIndex::new(account)
+                .map(ChildNumber::Hardened)
+                .expect("account"),
         ])
     }
 
@@ -1540,7 +1576,12 @@ mod tests {
         let (mut wm, wallet_id) = wallet_manager_with_empty_wallet();
         {
             let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
-            let mut account = ManagedPlatformAccount::new(0, 0, empty_pool(0), false);
+            let mut account = ManagedPlatformAccount::new(
+                ChildIndex::ZERO,
+                ChildIndex::ZERO,
+                empty_pool(0),
+                false,
+            );
             account.set_address_credit_balance(PlatformP2PKHAddress::new([byte; 20]), 1_000, None);
             info.core_wallet.accounts.insert_platform_account(account);
         }
@@ -1762,11 +1803,21 @@ mod tests {
                 .expect("store the derived row");
             info.core_wallet
                 .accounts
-                .insert_platform_account(ManagedPlatformAccount::new(0, 0, pool, false));
+                .insert_platform_account(ManagedPlatformAccount::new(
+                    ChildIndex::ZERO,
+                    ChildIndex::ZERO,
+                    pool,
+                    false,
+                ));
 
             // Account 1: an empty pool and one address only in the hydrated
             // balance map, as `initialize_from_persisted` leaves it.
-            let mut hydrated_account = ManagedPlatformAccount::new(1, 0, empty_pool(1), false);
+            let mut hydrated_account = ManagedPlatformAccount::new(
+                ChildIndex::new_const(1),
+                ChildIndex::ZERO,
+                empty_pool(1),
+                false,
+            );
             hydrated_account.set_address_credit_balance(
                 PlatformP2PKHAddress::new([hydrated_only_byte; 20]),
                 1_000,
