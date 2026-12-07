@@ -3,7 +3,7 @@
 //! the seed is handed in again.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dash_sdk::platform::address_sync::AddressFunds;
@@ -17,8 +17,8 @@ use zeroize::Zeroizing;
 use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2PQKH_GAP_LIMIT};
 use super::derivation::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE};
 use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressSyncStartState,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
+    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressChangeSet,
+    PlatformAddressSyncStartState, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
@@ -38,6 +38,8 @@ const FIRST_ADDRESS: &str = "d95bdf5e780ea9607d2ca93bdeb74b348c2dd029117f45ae91e
 #[derive(Default)]
 struct RecordingPersister {
     p2pqkh: Mutex<Vec<P2pqkhAddressEntry>>,
+    /// How many stored changesets said the platform address state was reset.
+    resets: AtomicUsize,
     refusing: AtomicBool,
     refusing_flushes: AtomicBool,
     /// Whether it declares that it stores `P2pqkh` addresses.
@@ -72,6 +74,9 @@ impl PlatformWalletPersistence for RecordingPersister {
             )));
         }
         if let Some(addresses) = changeset.platform_addresses {
+            if addresses.reset {
+                self.resets.fetch_add(1, Ordering::SeqCst);
+            }
             self.p2pqkh
                 .lock()
                 .expect("lock")
@@ -571,7 +576,10 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     assert_eq!(platform.p2pqkh_balance().proven, 10);
     assert_eq!(platform.total_credits().await, 10);
 
-    platform.reset_sync_state().await;
+    platform
+        .reset_sync_state()
+        .await
+        .expect("the store takes it");
 
     let after = platform.p2pqkh_addresses();
     assert_eq!(
@@ -597,6 +605,86 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
         .reconcile_address_infos(&holds(addresses[0].address(), 3, 0), 20, "test")
         .await;
     assert_eq!(platform.p2pqkh_balance().proven, 3);
+}
+
+/// A reset is written to the store before anything is cleared in memory, so a wallet opened
+/// again does not come back with what the reset dropped. A store that refuses it leaves the
+/// wallet as it was, and the reset can be asked for again.
+#[tokio::test]
+async fn should_tell_the_store_of_a_reset_and_clear_nothing_when_it_refuses() {
+    let (wallet, persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let address = platform.p2pqkh_addresses()[0].address();
+    platform
+        .reconcile_address_infos(&holds(address, 10, 0), 500, "test")
+        .await;
+    assert_eq!(persister.resets.load(Ordering::SeqCst), 0);
+
+    persister.refuse_stores(true);
+    let refused = platform.reset_sync_state().await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::Persistence(_))),
+        "{refused:?}"
+    );
+    assert_eq!(platform.p2pqkh_balance().proven, 10, "nothing was cleared");
+    assert_eq!(platform.total_credits().await, 10);
+
+    persister.refuse_stores(false);
+    platform
+        .reset_sync_state()
+        .await
+        .expect("the store takes it");
+    assert_eq!(persister.resets.load(Ordering::SeqCst), 1);
+    assert_eq!(platform.p2pqkh_balance().proven, 0);
+    assert_eq!(platform.total_credits().await, 0);
+}
+
+/// A replayed changeset that carries a reset clears what the wallet holds before the rest of
+/// it is taken, as a store applying it does, and writes nothing back to the store it came
+/// from.
+#[tokio::test]
+async fn should_clear_before_taking_the_rest_of_a_replayed_changeset_that_carries_a_reset() {
+    let (wallet, persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let records = platform.p2pqkh_addresses();
+    let wallet_id = wallet.wallet_id();
+    platform
+        .reconcile_address_infos(&holds(records[0].address(), 10, 0), 500, "test")
+        .await;
+    platform
+        .reconcile_address_infos(&holds(records[1].address(), 7, 0), 500, "test")
+        .await;
+    persister.take();
+
+    wallet
+        .apply(PlatformWalletChangeSet {
+            platform_addresses: Some(PlatformAddressChangeSet {
+                reset: true,
+                // From after the reset, at a lower height than the state it replaces.
+                p2pqkh_addresses: vec![P2pqkhAddressEntry {
+                    wallet_id,
+                    slot: records[1].slot,
+                    hash: records[1].hash,
+                    funds: Some(AddressFunds {
+                        balance: 3,
+                        nonce: 0,
+                        as_of_height: 20,
+                    }),
+                    used: true,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect("the changeset applies");
+
+    let after = platform.p2pqkh_addresses();
+    assert_eq!(after[0].balance(), None, "dropped by the reset");
+    assert_eq!(after[1].balance(), Some(3), "from after the reset");
+    assert_eq!(platform.p2pqkh_balance().proven, 3);
+    assert_eq!(persister.resets.load(Ordering::SeqCst), 0);
+    assert!(persister.take().is_empty());
 }
 
 /// Addresses handed in from outside, by a replayed changeset or a restored snapshot, are held

@@ -357,6 +357,12 @@ impl PlatformWalletInfo {
         //    hands them to it, and a load restores them from the
         //    persister's `PlatformAddressSyncStartState`.
         if let Some(addr_cs) = platform_addresses {
+            // A reset comes before the entries, which are from after it.
+            if addr_cs.reset {
+                for account in self.core_wallet.all_platform_payment_managed_accounts_mut() {
+                    account.clear_balances();
+                }
+            }
             for entry in addr_cs.addresses {
                 // An index of 2^31 or above names no account.
                 if let Some(account) = ChildIndex::new(entry.account_index).ok().and_then(|index| {

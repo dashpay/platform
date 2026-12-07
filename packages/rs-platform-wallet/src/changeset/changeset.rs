@@ -1553,6 +1553,24 @@ pub struct PlatformAddressBalanceEntry {
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {
+    /// The wallet's platform address state was reset
+    /// (`PlatformAddressWallet::reset_sync_state`): what the store holds of
+    /// it no longer counts, as when the chain a host follows was started
+    /// again.
+    ///
+    /// A persister applies it BEFORE the rest of this changeset: it drops
+    /// the wallet's stored `P2pkh` balances and its sync watermark, and the
+    /// proven state (balance, nonce, height) of every stored `P2pqkh`
+    /// address. The `P2pqkh` addresses themselves and their used markers
+    /// stay: they cannot be derived again without the seed. Whatever else
+    /// this changeset carries is state from after the reset.
+    ///
+    /// A persister that does not take this field (a host storing through
+    /// the FFI callbacks, which do not carry it) deletes its own rows before
+    /// it asks for the reset; see
+    /// `PlatformWalletManager::reset_platform_address_sync_state`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub reset: bool,
     /// Updated platform addresses produced by the last sync pass.
     /// A `Vec` rather than a map because the diff already deduplicates
     /// per `(wallet, account, address)` within one changeset, and
@@ -1578,6 +1596,20 @@ pub struct PlatformAddressChangeSet {
 
 impl Merge for PlatformAddressChangeSet {
     fn merge(&mut self, other: Self) {
+        // A reset in the later changeset drops what this one gathered
+        // before it, as a persister applying the two in order would: the
+        // balances and the watermark go, and the `P2pqkh` entries keep
+        // their address and used marker and lose their proven state.
+        if other.reset {
+            self.reset = true;
+            self.addresses.clear();
+            for entry in &mut self.p2pqkh_addresses {
+                entry.funds = None;
+            }
+            self.sync_height = None;
+            self.sync_timestamp = None;
+            self.last_known_recent_block = None;
+        }
         // Append-only merge — no dedup, last entry wins at apply
         // time. Duplicates across changesets are rare (each sync's
         // diff covers a different point in time); paying the cost of
@@ -1604,7 +1636,8 @@ impl Merge for PlatformAddressChangeSet {
     }
 
     fn is_empty(&self) -> bool {
-        self.addresses.is_empty()
+        !self.reset
+            && self.addresses.is_empty()
             && self.p2pqkh_addresses.is_empty()
             && self.sync_height.is_none()
             && self.sync_timestamp.is_none()
@@ -2716,6 +2749,8 @@ mod serde_compat_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wallet::platform_addresses::P2pqkhAddressBranch;
+    use dpp::identity::KeyType;
     use key_wallet::bip32::ChildIndex;
 
     fn identity_entry_with_contested(id: Identifier, labels: &[&str]) -> IdentityEntry {
@@ -3408,6 +3443,77 @@ mod tests {
         assert_eq!(a.addresses[0], entry(0, addr1, funds(100, 1)));
         assert_eq!(a.addresses[1], entry(0, addr1, funds(200, 2)));
         assert_eq!(a.addresses[2], entry(1, addr2, funds(50, 3)));
+    }
+
+    /// A reset in the later changeset drops what the earlier one gathered, as a store that
+    /// applied the two in order would: the balances and the watermark go, and a `P2pqkh`
+    /// entry keeps its address and used marker and loses its proven state. What the later
+    /// changeset carries is from after the reset and stays. A reset in the earlier one stays
+    /// set, with the later content after it.
+    #[test]
+    fn should_drop_what_was_gathered_before_a_reset_when_merging() {
+        let wallet_id: WalletId = [9u8; 32];
+        let funds = |balance| AddressFunds {
+            balance,
+            nonce: 0,
+            as_of_height: 500,
+        };
+        let p2pkh = |hash_byte, balance| PlatformAddressBalanceEntry {
+            wallet_id,
+            account_index: 0,
+            address_index: 0,
+            address: PlatformP2PKHAddress::new([hash_byte; 20]),
+            funds: funds(balance),
+        };
+        let p2pqkh = |hash_byte, balance: Option<u64>, used| P2pqkhAddressEntry {
+            wallet_id,
+            slot: P2pqkhAddressBranch::new(0, KeyType::ML_DSA_65).slot(u32::from(hash_byte)),
+            hash: [hash_byte; 32],
+            funds: balance.map(funds),
+            used,
+        };
+
+        let mut before = PlatformAddressChangeSet {
+            addresses: vec![p2pkh(1, 100)],
+            p2pqkh_addresses: vec![p2pqkh(1, Some(700), true)],
+            sync_height: Some(500),
+            sync_timestamp: Some(1_000),
+            last_known_recent_block: Some(490),
+            ..Default::default()
+        };
+        before.merge(PlatformAddressChangeSet {
+            reset: true,
+            addresses: vec![p2pkh(2, 5)],
+            p2pqkh_addresses: vec![p2pqkh(2, Some(3), false)],
+            sync_height: Some(20),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            before,
+            PlatformAddressChangeSet {
+                reset: true,
+                addresses: vec![p2pkh(2, 5)],
+                p2pqkh_addresses: vec![p2pqkh(1, None, true), p2pqkh(2, Some(3), false)],
+                sync_height: Some(20),
+                sync_timestamp: None,
+                last_known_recent_block: None,
+            }
+        );
+
+        let mut reset = PlatformAddressChangeSet {
+            reset: true,
+            ..Default::default()
+        };
+        assert!(!reset.is_empty(), "a reset alone is something to store");
+        reset.merge(PlatformAddressChangeSet {
+            addresses: vec![p2pkh(3, 9)],
+            sync_height: Some(30),
+            ..Default::default()
+        });
+        assert!(reset.reset);
+        assert_eq!(reset.addresses, vec![p2pkh(3, 9)]);
+        assert_eq!(reset.sync_height, Some(30));
     }
 
     #[test]

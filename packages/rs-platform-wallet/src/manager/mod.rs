@@ -1350,6 +1350,21 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// would leave sibling wallets' in-memory watermarks to
     /// re-populate the deleted rows on the next sync.
     ///
+    /// Each wallet's store is told of its reset before anything of that
+    /// wallet is cleared in memory
+    /// ([`PlatformAddressChangeSet::reset`](crate::PlatformAddressChangeSet::reset)),
+    /// so a wallet opened again does not come back with what the reset
+    /// dropped. The SQLite store applies it. The FFI callbacks do not carry
+    /// it: a host that stores through them deletes its own platform address
+    /// rows before it calls this, as the example app does.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::Persistence`](crate::error::PlatformWalletError::Persistence)
+    /// when a wallet's store refused the reset. That wallet and the ones
+    /// after it are unchanged, the ones before it are reset, and the call
+    /// can be made again.
+    ///
     /// Quiesces the platform-address sync manager first so no in-flight
     /// pass can call `update_sync_state` and re-write the watermark (or
     /// re-seed balances) *after* the reset. Does NOT restart the loop —
@@ -1383,7 +1398,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
 
         for wallet in wallets {
-            wallet.platform().reset_sync_state().await;
+            wallet.platform().reset_sync_state().await?;
         }
         Ok(())
     }

@@ -3,17 +3,19 @@
 
 use crate::common;
 
-use common::{ensure_wallet_meta, fresh_persister, wid};
+use common::{ensure_wallet_meta, fresh_persister, fresh_persister_with_mode, wid, FlushMode};
 use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::identity::KeyType;
+use key_wallet::PlatformP2PKHAddress;
 use platform_wallet::changeset::{
-    PersistenceCapabilities, PlatformAddressChangeSet, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+    PersistenceCapabilities, PlatformAddressBalanceEntry, PlatformAddressChangeSet,
+    PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet::wallet::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressRecord,
 };
+use platform_wallet_storage::sqlite::schema::platform_addrs::list_per_wallet;
 use platform_wallet_storage::{
     LoadPolicy, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
 };
@@ -428,4 +430,212 @@ fn should_name_the_conflict_in_the_storage_error() {
     assert!(!err.is_transient());
     assert_eq!(err.error_kind_str(), "p2pqkh_address_conflict");
     assert!(err.to_string().contains("index 7"));
+}
+
+fn p2pkh_entry(
+    wallet_id: WalletId,
+    address_index: u32,
+    hash_byte: u8,
+    funds: AddressFunds,
+) -> PlatformAddressBalanceEntry {
+    PlatformAddressBalanceEntry {
+        wallet_id,
+        account_index: 0,
+        address_index,
+        address: PlatformP2PKHAddress::new([hash_byte; 20]),
+        funds,
+    }
+}
+
+fn store_addresses(
+    persister: &SqlitePersister,
+    wallet_id: WalletId,
+    changeset: PlatformAddressChangeSet,
+) {
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                platform_addresses: Some(changeset),
+                ..Default::default()
+            },
+        )
+        .expect("store");
+}
+
+/// The `P2pkh` balances stored for `wallet_id`, as address index and balance.
+fn stored_p2pkh_balances(persister: &SqlitePersister, wallet_id: &WalletId) -> Vec<(u32, u64)> {
+    list_per_wallet(&persister.lock_conn_for_test(), wallet_id)
+        .expect("rows")
+        .into_iter()
+        .map(|row| (row.address_index, row.funds.balance))
+        .collect()
+}
+
+/// The sync watermark stored for `wallet_id`: height, timestamp and recent block.
+fn stored_watermark(persister: &SqlitePersister, wallet_id: &WalletId) -> Option<(i64, i64, i64)> {
+    persister
+        .lock_conn_for_test()
+        .query_row(
+            "SELECT sync_height, sync_timestamp, last_known_recent_block \
+             FROM platform_address_sync WHERE wallet_id = ?1",
+            [wallet_id.as_slice()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok()
+}
+
+/// A reset reaches the store: a wallet opened again after it does not come back with the
+/// balances and the watermark the reset dropped. The `P2pkh` balance rows and the watermark
+/// go, each `P2pqkh` address loses its proven state and keeps its row and its used marker,
+/// and another wallet's rows are left alone.
+#[test]
+fn should_drop_a_wallets_stored_balances_and_watermark_on_a_reset() {
+    let (persister, _tmp, path) = fresh_persister();
+    let (w, other) = (wid(0xC1), wid(0xC2));
+    for wallet in [w, other] {
+        ensure_wallet_meta(&persister, &wallet);
+        store_addresses(
+            &persister,
+            wallet,
+            PlatformAddressChangeSet {
+                addresses: vec![
+                    p2pkh_entry(wallet, 0, 0x01, funds(500, 1, 900)),
+                    p2pkh_entry(wallet, 1, 0x02, funds(40, 0, 900)),
+                ],
+                p2pqkh_addresses: vec![
+                    entry(wallet, branch(), 0, 0x10, None),
+                    used(entry(wallet, branch(), 1, 0x11, Some(funds(700, 2, 900)))),
+                ],
+                sync_height: Some(900),
+                sync_timestamp: Some(1_700_000_000),
+                last_known_recent_block: Some(890),
+                ..Default::default()
+            },
+        );
+    }
+
+    store_addresses(
+        &persister,
+        w,
+        PlatformAddressChangeSet {
+            reset: true,
+            ..Default::default()
+        },
+    );
+    drop(persister);
+
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopen");
+    assert!(stored_p2pkh_balances(&reopened, &w).is_empty());
+    assert_eq!(stored_watermark(&reopened, &w), None);
+    let state = reopened
+        .load()
+        .expect("load")
+        .platform_addresses
+        .remove(&w)
+        .expect("the wallet still holds its P2pqkh addresses");
+    assert_eq!(
+        (
+            state.sync_height,
+            state.sync_timestamp,
+            state.last_known_recent_block
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        state.p2pqkh.records().collect::<Vec<_>>(),
+        vec![
+            P2pqkhAddressRecord {
+                slot: branch().slot(0),
+                hash: [0x10; 32],
+                funds: None,
+                used: false,
+            },
+            P2pqkhAddressRecord {
+                slot: branch().slot(1),
+                hash: [0x11; 32],
+                funds: None,
+                used: true,
+            },
+        ]
+    );
+
+    assert_eq!(
+        stored_p2pkh_balances(&reopened, &other),
+        vec![(0, 500), (1, 40)]
+    );
+    assert_eq!(
+        stored_watermark(&reopened, &other),
+        Some((900, 1_700_000_000, 890))
+    );
+    assert_eq!(loaded_book(&reopened, &other).balance().proven, 700);
+}
+
+/// What a changeset carries beside its reset is from after it, and is stored: the reset is
+/// applied first. So is what the wallet stores after a reset, at heights below the ones the
+/// reset dropped, as on a chain that was started again. The same rows come out whether each
+/// store is written at once or the three are merged in the write buffer and written as one.
+#[test]
+fn should_store_what_follows_a_reset_at_lower_heights() {
+    for mode in [FlushMode::Immediate, FlushMode::Manual] {
+        let (persister, _tmp, path) = fresh_persister_with_mode(mode);
+        let w = wid(0xC3);
+        ensure_wallet_meta(&persister, &w);
+        store_addresses(
+            &persister,
+            w,
+            PlatformAddressChangeSet {
+                addresses: vec![p2pkh_entry(w, 0, 0x01, funds(500, 1, 900))],
+                p2pqkh_addresses: vec![used(entry(w, branch(), 0, 0x10, Some(funds(700, 2, 900))))],
+                sync_height: Some(900),
+                sync_timestamp: Some(1_700_000_000),
+                last_known_recent_block: Some(890),
+                ..Default::default()
+            },
+        );
+
+        store_addresses(
+            &persister,
+            w,
+            PlatformAddressChangeSet {
+                reset: true,
+                addresses: vec![p2pkh_entry(w, 1, 0x02, funds(9, 0, 20))],
+                sync_height: Some(20),
+                ..Default::default()
+            },
+        );
+        store_addresses(
+            &persister,
+            w,
+            PlatformAddressChangeSet {
+                p2pqkh_addresses: vec![entry(w, branch(), 0, 0x10, Some(funds(3, 0, 25)))],
+                sync_timestamp: Some(1_600_000_000),
+                ..Default::default()
+            },
+        );
+        persister.flush(w).expect("flush");
+        drop(persister);
+
+        let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopen");
+        assert_eq!(
+            stored_p2pkh_balances(&reopened, &w),
+            vec![(1, 9)],
+            "{mode:?}"
+        );
+        assert_eq!(
+            stored_watermark(&reopened, &w),
+            Some((20, 1_600_000_000, 0)),
+            "{mode:?}"
+        );
+        assert_eq!(
+            loaded_book(&reopened, &w).records().collect::<Vec<_>>(),
+            vec![P2pqkhAddressRecord {
+                slot: branch().slot(0),
+                hash: [0x10; 32],
+                funds: Some(funds(3, 0, 25)),
+                used: true,
+            }],
+            "{mode:?}"
+        );
+    }
 }
