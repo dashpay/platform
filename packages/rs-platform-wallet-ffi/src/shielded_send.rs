@@ -2042,6 +2042,7 @@ unsafe fn shielded_identity_create_from_one_time_key_inner(
     // REQUIRED 21-byte fallback PlatformAddress (bound into the sighash).
     let send_to_address_on_creation_failure = match parse_required_platform_address(
         send_to_address_on_creation_failure_bytes,
+        FIXED_PLATFORM_ADDRESS_LEN,
         "send_to_address_on_creation_failure_bytes",
     ) {
         Ok(addr) => addr,

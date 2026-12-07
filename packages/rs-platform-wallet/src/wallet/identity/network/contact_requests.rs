@@ -2920,7 +2920,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     return false;
                 }
                 let key = DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: identity_id.to_buffer(),
                     friend_identity_id: contact_id.to_buffer(),
                 };
