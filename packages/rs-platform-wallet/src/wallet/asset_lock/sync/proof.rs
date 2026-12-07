@@ -4,6 +4,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use std::time::Duration;
 
 use dashcore::{BlockHash, OutPoint, Txid};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::TransactionContext;
@@ -322,10 +323,12 @@ fn funding_accounts(
     accounts: &key_wallet::account::ManagedAccountCollection,
     account_index: u32,
 ) -> impl Iterator<Item = &key_wallet::managed_account::ManagedCoreFundsAccount> {
+    // An index of 2^31 or above names no account in these families.
+    let index = ChildIndex::new(account_index).ok();
     let at_index = [
-        accounts.standard_bip44_accounts.get(&account_index),
-        accounts.standard_bip32_accounts.get(&account_index),
-        accounts.coinjoin_accounts.get(&account_index),
+        index.and_then(|index| accounts.standard_bip44_accounts.get(&index)),
+        index.and_then(|index| accounts.standard_bip32_accounts.get(&index)),
+        index.and_then(|index| accounts.coinjoin_accounts.get(&index)),
     ];
     at_index
         .into_iter()
@@ -1440,7 +1443,7 @@ mod tests {
         ctx.managed_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("default wallet has BIP44 account 0")
             .transactions_mut()
             .insert(txid, record);
@@ -1464,7 +1467,7 @@ mod tests {
         ctx.managed_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("default wallet has BIP44 account 0")
             .transactions_mut()
             .insert(txid, record);
@@ -1540,7 +1543,7 @@ mod tests {
         .expect("single DashPay address pool");
         let mut account = ManagedCoreFundsAccount::new(
             ManagedAccountType::DashpayReceivingFunds {
-                index: 7,
+                index: ChildIndex::new_const(7),
                 user_identity_id,
                 friend_identity_id,
                 addresses,
@@ -1556,7 +1559,7 @@ mod tests {
             .dashpay_receival_accounts
             .insert(
                 DashpayAccountKey {
-                    index: 7,
+                    index: ChildIndex::new_const(7),
                     user_identity_id,
                     friend_identity_id,
                 },
@@ -1597,7 +1600,7 @@ mod tests {
         TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP32Account,
             },
             TransactionContext::Mempool,
@@ -1630,7 +1633,7 @@ mod tests {
         TransactionRecord::new(
             tx,
             AccountType::DashpayReceivingFunds {
-                index,
+                index: ChildIndex::new(index).expect("test index is a valid child index"),
                 user_identity_id,
                 friend_identity_id,
             },
@@ -1657,7 +1660,9 @@ mod tests {
         };
         TransactionRecord::new(
             tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             TransactionContext::Mempool,
             TransactionType::Standard,
             TransactionDirection::Incoming,
@@ -1684,7 +1689,7 @@ mod tests {
         TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -1991,6 +1996,7 @@ mod chain_lock_wait_tests {
     use dpp::prelude::Identifier;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -2244,7 +2250,7 @@ mod chain_lock_wait_tests {
         let record = TransactionRecord::new(
             transaction.clone(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -2291,7 +2297,7 @@ mod chain_lock_wait_tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(out_point.txid, record);
@@ -2364,7 +2370,7 @@ mod chain_lock_wait_tests {
         let record = TransactionRecord::new(
             transaction.clone(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -2399,7 +2405,7 @@ mod chain_lock_wait_tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(out_point.txid, record);
@@ -2463,7 +2469,7 @@ mod chain_lock_wait_tests {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("funded fixture has BIP44 account 0")
             .transactions_mut()
             .get_mut(&ctx.out_point.txid)
@@ -3893,7 +3899,7 @@ mod chain_lock_wait_tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("funded fixture has BIP44 account 0")
             .transactions_mut()
             .remove(&ctx.out_point.txid)

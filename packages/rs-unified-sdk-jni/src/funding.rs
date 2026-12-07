@@ -199,7 +199,8 @@ fn read_recipient43(env: &mut JNIEnv, arr: &JByteArray) -> Option<[u8; 43]> {
     Some(out)
 }
 
-/// Read an OPTIONAL byte array (e.g. the 21-byte surplus platform address).
+/// Read an OPTIONAL byte array (e.g. the surplus platform address's storage
+/// bytes).
 /// JVM null → `Ok(None)`. Returns `Err(())` (after throwing) on a JNI error.
 fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray) -> Result<Option<Vec<u8>>, ()> {
     if arr.is_null() {
@@ -329,7 +330,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `fundingAccountIndex`, and shields a single real note to `recipientRaw43`
 /// (43-byte raw Orchard address). `coreSignerHandle` is the manager's
 /// `MnemonicResolverHandle` (asset-lock outer ST signature); `surplusOutput`
-/// is the optional 21-byte remainder platform address (null = none). The
+/// is the optional remainder platform address as its storage bytes (21 or
+/// 33 bytes; null = none), passed with its length and decoded by the FFI. The
 /// ~30s Halo 2 proof runs inside the call; nothing is returned on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -375,6 +377,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 wid.as_ptr(),
                 funding_account_index as u32,
                 amount_duffs as u64,
+                // No fee ceiling: Kotlin hosts do not pass one.
+                u64::MAX,
                 recipient.as_ptr(),
                 surplus_ptr,
                 surplus_len,
@@ -1069,9 +1073,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// registration key-row blob ID-08 uses (built by `IdentityPubkeyCodec`,
 /// decoded by `decode_registration_pubkeys_blob` exactly like
 /// [`Java_..._registerIdentityFromAddresses`]). `fallback_address` is the
-/// REQUIRED 21-byte `PlatformAddress` (1 variant tag + 20 hash) that
-/// receives the value (minus a penalty) if creation fails a stateful check
-/// — it is bound into the transition sighash. `signer_handle` is the
+/// REQUIRED `PlatformAddress`, as its storage bytes (the variant tag and the
+/// hash: 21 bytes for a P2PKH or P2SH address, 33 for a P2PQKH or P2PQSH
+/// one), that receives the value (minus a penalty) if creation fails a
+/// stateful check; it is bound into the transition sighash. The bytes go
+/// with their length to
+/// `platform_wallet_manager_shielded_identity_create_from_pool_typed`, which
+/// decodes them and refuses a malformed address; from protocol version 16
+/// the protocol refuses a P2PKH or P2SH fallback. `signer_handle` is the
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
 /// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
 /// and the new 32-byte identity id; on an unconfirmed create
@@ -1120,8 +1129,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             return ptr::null_mut();
         };
 
-        // The 21-byte fallback PlatformAddress (1 variant tag + 20 hash),
-        // REQUIRED for Type-20 — validated exactly here.
+        // The fallback PlatformAddress storage bytes, REQUIRED for Type-20.
+        // Passed with their length; the FFI decodes them.
         let fallback = match read_opt_bytes(env, &fallback_address) {
             Ok(Some(v)) => v,
             Ok(None) => {
@@ -1130,14 +1139,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             }
             Err(()) => return ptr::null_mut(),
         };
-        if fallback.len() != 21 {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!("fallbackAddress must be 21 bytes, got {}", fallback.len()),
-            );
-            return ptr::null_mut();
-        }
 
         // Same rich rows as ID-01 / ID-08 — the caller stamps each key's DPP
         // role and any contract bounds; this path just marshals them.
@@ -1145,7 +1146,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 
         let mut out_id = [0u8; 32];
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_identity_create_from_pool(
+            platform_wallet_ffi::platform_wallet_manager_shielded_identity_create_from_pool_typed(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -1155,6 +1156,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 ffi_rows.len(),
                 denomination as u64,
                 fallback.as_ptr(),
+                fallback.len(),
                 signer_handle as *mut SignerHandle,
                 &mut out_id as *mut [u8; 32],
             )

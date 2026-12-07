@@ -1014,9 +1014,11 @@ pub(crate) fn restore_pools(
                     .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
                     .transpose()?;
                 let child = if pool_type == AddressPoolType::AbsentHardened {
-                    key_wallet::bip32::ChildNumber::from_hardened_idx(index)
+                    key_wallet::bip32::ChildIndex::new(index)
+                        .map(key_wallet::bip32::ChildNumber::Hardened)
                 } else {
-                    key_wallet::bip32::ChildNumber::from_normal_idx(index)
+                    key_wallet::bip32::ChildIndex::new(index)
+                        .map(key_wallet::bip32::ChildNumber::Normal)
                 }
                 .map_err(|source| WalletStorageError::AccountRecordInvalid {
                     e: key_wallet::error::Error::Bip32(source),
@@ -1185,6 +1187,7 @@ pub(crate) fn restore_pools(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
 
     /// In-memory connection with the full schema migrated in, so tests insert
     /// through the production DDL.
@@ -1362,17 +1365,17 @@ mod tests {
         )
         .unwrap();
         let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
-        let xpub = wallet.accounts.standard_bip44_accounts[&0].account_xpub;
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
         let address = info
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .unwrap()
             .next_receive_address(Some(&xpub))
             .unwrap();
         let stored = with_pool_of(&mut info, &address, |pool, _| AccountAddressPoolEntry {
             account_type: AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             pool_type: pool.pool_type(),
@@ -1546,7 +1549,7 @@ mod tests {
         let user_identity_id = [0x21; 32];
         let friend_identity_id = [0x43; 32];
         let account_type = AccountType::DashpayReceivingFunds {
-            index: 7,
+            index: ChildIndex::new_const(7),
             user_identity_id,
             friend_identity_id,
         };
@@ -1651,7 +1654,7 @@ mod tests {
         let accounts = [
             AccountType::IdentityRegistration,
             AccountType::IdentityTopUp {
-                registration_index: 0,
+                registration_index: ChildIndex::ZERO,
             },
             AccountType::IdentityTopUpNotBoundToIdentity,
             AccountType::IdentityInvitation,

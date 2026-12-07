@@ -5,7 +5,8 @@
 //! mint, direct purchase and claim that pay into a pool. They share everything but the
 //! transition itself, so the steps live once in
 //! [`submit_identity_signed_token_pool_deposit`] and each kind supplies its build.
-//! [`token_shield_from_identity`] is the shield.
+//! [`token_shield_from_identity`] is the shield and
+//! [`token_direct_purchase_to_pool_from_identity`] the direct purchase.
 //!
 //! # A deposit whose outcome is unknown
 //!
@@ -47,7 +48,9 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::{Identifier, IdentityNonce};
-use dpp::shielded::builder::{build_token_shield_transition, OrchardProver};
+use dpp::shielded::builder::{
+    build_token_direct_purchase_to_pool_transition, build_token_shield_transition, OrchardProver,
+};
 use dpp::shielded::compute_shielded_verification_fee;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
@@ -74,6 +77,10 @@ use crate::wallet::platform_wallet::WalletId;
 
 /// The name a token shield goes by in logs and in an unconfirmed outcome.
 const TOKEN_SHIELD_OPERATION: &str = "token shield from identity";
+
+/// The name a direct purchase into a token's pool goes by in logs and in an unconfirmed
+/// outcome.
+const TOKEN_PURCHASE_TO_POOL_OPERATION: &str = "token purchase to pool from identity";
 
 /// The Orchard actions of a bundle with one output and no spend: Orchard pads it to two.
 const DEPOSIT_NUM_ACTIONS: usize = 2;
@@ -436,10 +443,15 @@ fn deposit_commitment(state_transition: &StateTransition) -> Option<[u8; 32]> {
 /// has a pool (which the wallet then watches, so its scan finds the note and settles the
 /// deposit), that no earlier deposit may have landed unseen, and that the identity holds the
 /// credits consensus asks for. Returns the nonce to build on.
+///
+/// `principal` is what the deposit pays in credits besides its fee: the price a purchase
+/// agreed to, nothing for the kinds that only pay a fee. The identity has to hold it on top
+/// of the fee floor.
 async fn prepare_deposit<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
+    principal: Credits,
 ) -> Result<IdentityNonce, PlatformWalletError> {
     sdk.ensure_protocol_requirement(token_pool_batch_requirement())
         .await?;
@@ -460,7 +472,7 @@ async fn prepare_deposit<S: TokenPoolConnection>(
         .with_token_pool_conn(|conn| insert_watch(conn, depositor.wallet_id, &watch))?;
     let nonce = settle_pending_deposits(sdk, store, depositor).await?;
 
-    let required = deposit_credit_floor(sdk.version())?;
+    let required = deposit_credit_floor(sdk.version())?.saturating_add(principal);
     // A failed read keeps its typed SDK cause; no balance at all is its own refusal.
     let available = IdentityBalance::fetch(sdk, depositor.identity_id)
         .await?
@@ -557,11 +569,12 @@ async fn dispatch_recorded_deposit<S: TokenPoolConnection>(
 /// it is given.
 ///
 /// In order: the protocol version, the token's pool and the wallet's watch of it, the
-/// earlier deposits and the identity's credits ([`prepare_deposit`]); the build; the record,
-/// the broadcast and the wait ([`dispatch_recorded_deposit`]). Everything before the
-/// broadcast is refused as not sent. The proof returned shows the state the transition
-/// affects at the proof's block, not that it executed: the caller reads its own variant out
-/// of it, and the deposit is settled by the scan.
+/// earlier deposits and the identity's credits ([`prepare_deposit`], `principal` being the
+/// credits the deposit pays besides its fee); the build; the record, the broadcast and the
+/// wait ([`dispatch_recorded_deposit`]). Everything before the broadcast is refused as not
+/// sent. The proof returned shows the state the transition affects at the proof's block, not
+/// that it executed: the caller reads its own variant out of it, and the deposit is settled
+/// by the scan.
 ///
 /// The caller holds the wallet's single-flight guard, so no second deposit of the wallet
 /// reads the same nonce meanwhile.
@@ -569,6 +582,7 @@ pub(crate) async fn submit_identity_signed_token_pool_deposit<S, B, Fut>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
+    principal: Credits,
     operation: &'static str,
     build: B,
 ) -> Result<(StateTransitionProofResult, ResponseMetadata), PlatformWalletError>
@@ -577,7 +591,7 @@ where
     B: FnOnce(IdentityNonce) -> Fut,
     Fut: Future<Output = Result<StateTransition, PlatformWalletError>>,
 {
-    let nonce = prepare_deposit(sdk, store, depositor)
+    let nonce = prepare_deposit(sdk, store, depositor, principal)
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
     info!(
@@ -623,6 +637,7 @@ where
         sdk,
         store,
         depositor,
+        0, // a shield pays its fee only
         TOKEN_SHIELD_OPERATION,
         |nonce| async move {
             build_token_shield_transition(
@@ -659,6 +674,104 @@ where
             ),
         }),
     }
+}
+
+/// Read the result proof of a deposit that mints straight into `token_id`'s shielded pool (a
+/// direct purchase, a mint, a claim). Platform proves such a transition with the pool's total
+/// balance, which every deposit and spend of the pool moves, so the proof shows neither that
+/// this transition executed nor what it added: only that it is the answer for this token's
+/// pool. A proof of anything else, or of another token's pool, leaves the deposit
+/// unconfirmed ([`PlatformWalletError::ShieldedSpendUnconfirmed`]).
+fn expect_pool_balance_proof(
+    proved: &StateTransitionProofResult,
+    token_id: Identifier,
+    operation: &'static str,
+) -> Result<(), PlatformWalletError> {
+    match proved {
+        StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(pool, _)
+            if *pool == token_id =>
+        {
+            Ok(())
+        }
+        other => Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+            operation,
+            reason: format!(
+                "the shielded pool balance of token {token_id} was expected, received {other:?}"
+            ),
+        }),
+    }
+}
+
+/// Buy `token_count` of `depositor`'s token at its direct purchase price straight into the
+/// token's shielded pool (`TokenTransition::DirectPurchaseToPool`), as one note to the default
+/// Orchard address of `keys`. The identity signs with `signing_key` through `signer` and pays
+/// the price and the fee in credits; its token balance does not change.
+///
+/// `total_agreed_price` is the most the buyer agrees to pay for the whole count. It is sent as
+/// given: Platform alone resolves the price from the token's current schedule, charges that
+/// price when it is no more than the agreed one, and refuses the purchase when it is more.
+/// Like every refusal that follows the broadcast, that one reads as unconfirmed here. The
+/// identity has to hold the agreed price on top of the fee floor before anything is proved
+/// ([`prepare_deposit`]).
+///
+/// Returns once the result proof shows the token's pool
+/// ([`expect_pool_balance_proof`]). The note appears when a shielded sync finds it. A
+/// purchase left unconfirmed ([`PlatformWalletError::ShieldedSpendUnconfirmed`]) is settled
+/// by the next deposit of the same identity into the same pool
+/// ([`submit_identity_signed_token_pool_deposit`]) and, once a scan has found the note, a
+/// further call is a new purchase (see the module docs).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wallet) async fn token_direct_purchase_to_pool_from_identity<S, Sig, P>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<S>,
+    depositor: &TokenPoolDepositor,
+    keys: &AccountViewingKeys,
+    signing_key: &IdentityPublicKey,
+    token_count: TokenAmount,
+    total_agreed_price: Credits,
+    signer: &Sig,
+    prover: &P,
+) -> Result<(), PlatformWalletError>
+where
+    S: TokenPoolConnection,
+    Sig: Signer<IdentityPublicKey>,
+    P: OrchardProver,
+{
+    let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
+    let (proved, _) = submit_identity_signed_token_pool_deposit(
+        sdk,
+        store,
+        depositor,
+        total_agreed_price,
+        TOKEN_PURCHASE_TO_POOL_OPERATION,
+        |nonce| async move {
+            build_token_direct_purchase_to_pool_transition(
+                depositor.token_id(),
+                depositor.identity_id,
+                depositor.data_contract_id,
+                depositor.token_contract_position,
+                &recipient,
+                token_count,
+                total_agreed_price,
+                [0u8; 36],
+                Some(keys.outgoing_viewing_key.clone()),
+                signing_key,
+                nonce,
+                0, // user_fee_increase
+                signer,
+                prover,
+                sdk.version(),
+            )
+            .await
+            .map_err(map_shield_from_identity_build_error)
+        },
+    )
+    .await?;
+    expect_pool_balance_proof(
+        &proved,
+        depositor.token_id(),
+        TOKEN_PURCHASE_TO_POOL_OPERATION,
+    )
 }
 
 #[cfg(test)]

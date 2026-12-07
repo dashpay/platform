@@ -9,7 +9,7 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{
-    DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
+    schemas_written, DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
 };
 use crate::data_contract::document_type::schema::MemberPositionOrderError;
 use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
@@ -938,6 +938,69 @@ fn should_give_the_depth_check_the_schemas_definitions_write_back_to() {
     }
 }
 
+/// A build asks each definition whether it would write as a schema, and writes none. For every
+/// document type and every `$defs` of every contract the answer is the one writing gives.
+#[test]
+fn should_answer_whether_every_definition_writes_as_writing_it_does() {
+    let latest = PlatformVersion::latest();
+    let (mut document_types, mut with_definitions_of_their_own) = (0, 0);
+    for (origin, contract) in every_contract() {
+        let DataContractInSerializationFormat::V3(v3) = with_definitions(&origin, &contract) else {
+            panic!("{origin}: expected format version 3");
+        };
+        for (name, definition) in &v3.document_definitions {
+            assert_eq!(
+                definition
+                    .ensure_writes_as_schema(latest)
+                    .map_err(|error| error.to_string()),
+                definition
+                    .to_schema(latest)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                "{origin}: {name}"
+            );
+            document_types += 1;
+        }
+        if let Some(definitions) = &v3.definitions {
+            assert_eq!(
+                definitions
+                    .ensure_write_as_schema_defs(latest)
+                    .map_err(|error| error.to_string()),
+                definitions
+                    .to_schema_defs(latest)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                "{origin}"
+            );
+            with_definitions_of_their_own += 1;
+        }
+    }
+    assert!(document_types > 1_000, "{document_types} document types");
+    assert!(
+        with_definitions_of_their_own > 10,
+        "{with_definitions_of_their_own} contracts with `$defs`"
+    );
+}
+
+/// A mempool walks a contract of definitions from the definitions, and writes no schema for
+/// it: not a document type's, and not the contract's `$defs`, whether the contract has
+/// document types or tokens alone.
+#[test]
+fn should_write_no_schema_for_the_depth_check_of_a_mempool() {
+    let latest = PlatformVersion::latest();
+    let mut checked = 0;
+    for (origin, contract) in every_contract() {
+        let format = with_definitions(&origin, &contract);
+        let before = schemas_written();
+        format
+            .first_schema_depth_error_for_mempool(latest)
+            .unwrap_or_else(|error| panic!("{origin}: {error}"));
+        assert_eq!(schemas_written(), before, "{origin} had a schema written");
+        checked += 1;
+    }
+    assert!(checked > 700, "{checked} contracts");
+}
+
 /// A definition whose schema would nest deeper than a schema registers does not write back: the
 /// depth check is refused it with the error the parse of a block gives.
 #[test]
@@ -990,6 +1053,13 @@ fn should_refuse_the_depth_check_a_definition_that_does_not_write_back_as_a_bloc
             let depth_check_error = format
                 .schemas_for_depth_check(latest)
                 .expect_err("expected the definition not to write back");
+            // The mempool is refused it too, and writes no schema to find that
+            let before = schemas_written();
+            let mempool_error = format
+                .first_schema_depth_error_for_mempool(latest)
+                .expect_err("expected the mempool to be refused the definition");
+            assert_eq!(schemas_written(), before);
+            assert_eq!(mempool_error.to_string(), depth_check_error.to_string());
             let block_error =
                 DataContract::try_from_platform_versioned(format, true, &mut vec![], latest)
                     .expect_err("expected the parse to refuse the definition");
@@ -1009,4 +1079,94 @@ fn should_refuse_the_depth_check_a_definition_that_does_not_write_back_as_a_bloc
         .expect("expected the thread to start")
         .join()
         .expect("expected the checks to pass");
+}
+
+/// A document type of `count` string properties and one index listing them all.
+fn indexed_by(count: u64) -> JsonValue {
+    let properties: serde_json::Map<String, JsonValue> = (0..count)
+        .map(|position| (format!("p{position}"), text(position)))
+        .collect();
+    let listed: Vec<JsonValue> = (0..count)
+        .map(|position| json!({ format!("p{position}"): "asc" }))
+        .collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "indices": [{ "name": "all", "properties": listed }],
+        "additionalProperties": false
+    })
+}
+
+/// A mempool refuses a contract of definitions whose index lists more properties than an index
+/// may before it parses the contract, with the refusal a block gives it, and accepts the most
+/// an index may list.
+#[test]
+fn should_refuse_in_a_mempool_an_index_listing_more_properties_than_a_block_admits() {
+    let latest = PlatformVersion::latest();
+
+    let within = definitions_of(json!({ "item": indexed_by(10) }), None);
+    assert_eq!(
+        within
+            .first_schema_depth_error_for_mempool(latest)
+            .expect("expected the check to run"),
+        None
+    );
+    DataContract::try_from_platform_versioned(within, true, &mut vec![], latest)
+        .expect("expected a block to register an index of ten properties");
+
+    // The document type refused is not the first by name: every document type is checked
+    let past = definitions_of(json!({ "a": indexed_by(10), "item": indexed_by(11) }), None);
+    let mempool_error = past
+        .first_schema_depth_error_for_mempool(latest)
+        .expect("expected the check to run")
+        .expect("expected the mempool to refuse the index");
+    let block_error = DataContract::try_from_platform_versioned(past, true, &mut vec![], latest)
+        .expect_err("expected a block to refuse the index");
+    assert_eq!(
+        ProtocolError::ConsensusError(Box::new(mempool_error)).to_string(),
+        block_error.to_string()
+    );
+    assert!(
+        block_error
+            .to_string()
+            .contains("11 entries are not 1 to 10"),
+        "{block_error}"
+    );
+    assert!(
+        block_error.to_string().contains("indices.0.properties"),
+        "{block_error}"
+    );
+}
+
+/// The mempool's refusal of an index does not depend on how many properties past the limit it
+/// lists: an index of thousands is refused as one of eleven is, without the contract being
+/// built.
+#[test]
+fn should_refuse_in_a_mempool_an_index_of_thousands_of_properties_without_building_it() {
+    let latest = PlatformVersion::latest();
+    let mut format = definitions_of(json!({ "item": indexed_by(11) }), None);
+    let DataContractInSerializationFormat::V3(v3) = &mut format else {
+        panic!("expected format version 3");
+    };
+    let DocumentTypeDefinition::V0(definition) = v3
+        .document_definitions
+        .get_mut("item")
+        .expect("expected the document type");
+    let index = definition
+        .indices
+        .as_mut()
+        .and_then(|indices| indices.first_mut())
+        .expect("expected the index");
+    let properties = index.properties.as_mut().expect("expected its properties");
+    let listed = properties.first().expect("expected a property").clone();
+    properties.resize(4000, listed);
+
+    let error = format
+        .first_schema_depth_error_for_mempool(latest)
+        .expect("expected the check to run")
+        .expect("expected the mempool to refuse the index");
+    assert!(
+        error.to_string().contains("4000 entries are not 1 to 10"),
+        "{error}"
+    );
 }

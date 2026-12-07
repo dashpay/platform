@@ -16,6 +16,7 @@
 use std::ffi::CString;
 use std::os::raw::c_char;
 
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::manager::accessors::{
     AccountAddressInfoSnapshot, AccountAddressPoolSnapshot, AccountMetadataSnapshot,
     AccountTransactionSnapshot, AccountUtxoSnapshot, AddressBanInfoSnapshot,
@@ -900,6 +901,12 @@ fn account_type_from_spec_ref(
             spec.type_tag
         )
     })?;
+    // Key-wallet child indexes stop below 2^31; a larger one from the host
+    // names no account.
+    let child_index = |field: &str, value: u32| {
+        ChildIndex::new(value)
+            .map_err(|e| format!("AccountSpecFFI carries invalid {field} {value}: {e}"))
+    };
     Ok(match type_tag {
         AccountTypeTagFFI::Standard => {
             let standard_tag = StandardAccountTypeTagFFI::try_from_u8(spec.standard_tag)
@@ -914,14 +921,16 @@ fn account_type_from_spec_ref(
                 StandardAccountTypeTagFFI::Bip32 => StandardAccountType::BIP32Account,
             };
             AccountType::Standard {
-                index: spec.index,
+                index: child_index("index", spec.index)?,
                 standard_account_type,
             }
         }
-        AccountTypeTagFFI::CoinJoin => AccountType::CoinJoin { index: spec.index },
+        AccountTypeTagFFI::CoinJoin => AccountType::CoinJoin {
+            index: child_index("index", spec.index)?,
+        },
         AccountTypeTagFFI::IdentityRegistration => AccountType::IdentityRegistration,
         AccountTypeTagFFI::IdentityTopUp => AccountType::IdentityTopUp {
-            registration_index: spec.registration_index,
+            registration_index: child_index("registration_index", spec.registration_index)?,
         },
         AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity => {
             AccountType::IdentityTopUpNotBoundToIdentity
@@ -936,18 +945,18 @@ fn account_type_from_spec_ref(
         AccountTypeTagFFI::ProviderOperatorKeys => AccountType::ProviderOperatorKeys,
         AccountTypeTagFFI::ProviderPlatformKeys => AccountType::ProviderPlatformKeys,
         AccountTypeTagFFI::DashpayReceivingFunds => AccountType::DashpayReceivingFunds {
-            index: spec.index,
+            index: child_index("index", spec.index)?,
             user_identity_id: spec.user_identity_id,
             friend_identity_id: spec.friend_identity_id,
         },
         AccountTypeTagFFI::DashpayExternalAccount => AccountType::DashpayExternalAccount {
-            index: spec.index,
+            index: child_index("index", spec.index)?,
             user_identity_id: spec.user_identity_id,
             friend_identity_id: spec.friend_identity_id,
         },
         AccountTypeTagFFI::PlatformPayment => AccountType::PlatformPayment {
-            account: spec.index,
-            key_class: spec.key_class,
+            account: child_index("index", spec.index)?,
+            key_class: child_index("key_class", spec.key_class)?,
         },
         AccountTypeTagFFI::IdentityAuthenticationEcdsa
         | AccountTypeTagFFI::IdentityAuthenticationBls => {

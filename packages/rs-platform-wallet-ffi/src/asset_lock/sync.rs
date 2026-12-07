@@ -109,8 +109,8 @@ fn resume_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result
 
 /// Pass-through that records the bound under `cfg(test)`.
 ///
-/// It stands **in the argument position** of the `resume_asset_lock` calls
-/// below rather than beside them, and that placement is the whole point: a
+/// It stands **in the argument position** of the `resume_asset_lock` and
+/// `catch_up_asset_lock` calls below rather than beside them, and that placement is the whole point: a
 /// recording statement next to the call still records the right value when
 /// the call itself is handed a different one, so the pin passes while the
 /// clamp is gone. Being the argument, what is recorded is what is consumed
@@ -310,7 +310,7 @@ unsafe fn asset_lock_manager_resume_inner(
 /// Fire-and-forget variant of [`asset_lock_manager_resume`] for the
 /// app-launch / app-foreground catch-up flow.
 ///
-/// Calls `resume_asset_lock` internally and drops the returned
+/// Calls `catch_up_asset_lock` internally and drops the returned
 /// `(proof, derivation_path)` tuple — the chain-lock cascade that
 /// `wait_for_proof` drives also queues an `AssetLockChangeSet` via
 /// `advance_asset_lock_status` that writes `statusRaw = 3 +
@@ -318,11 +318,18 @@ unsafe fn asset_lock_manager_resume_inner(
 /// needs. There's no proof or path to plumb out, so the FFI surface
 /// stays free of out-params (and the matching free callbacks).
 ///
-/// Returns `ok` on a successful proof resolution, an error on
-/// timeout / wait failure. The Swift caller is expected to schedule
-/// this on a background queue: the calling thread blocks for the
-/// duration of the wait while the resume is polled on a big-stack
-/// thread.
+/// `catch_up_asset_lock` is `resume_asset_lock` except where that resume
+/// would broadcast the lock's Core transaction for a payment Platform may
+/// refuse at the protocol version the network runs, asked afresh, or where
+/// that version cannot be read: such a lock is left as it is, nothing sent,
+/// for the next catch-up or an explicit resume. This entry point returns
+/// `ok` for it.
+///
+/// Returns `ok` on a successful proof resolution or for such a lock left
+/// as it is, an error on timeout / wait failure. The Swift caller is
+/// expected to schedule this on a background queue: the calling thread
+/// blocks for the duration of the wait while the resume is polled on a
+/// big-stack thread.
 ///
 /// # Timeouts
 ///
@@ -395,7 +402,7 @@ unsafe fn asset_lock_manager_catch_up_blocking_inner(
         // `block_on_worker` because the future borrows `manager` and
         // `out_point`, so it is not `'static`.
         resume_on_big_stack(|| {
-            runtime().block_on(manager.resume_asset_lock(&out_point, forwarded(timeout)))
+            runtime().block_on(manager.catch_up_asset_lock(&out_point, forwarded(timeout)))
         })
     });
     let spawned = match option {
@@ -426,10 +433,17 @@ unsafe fn asset_lock_manager_catch_up_blocking_inner(
         }
     };
     match result {
-        Ok(_) => {
+        Ok(Some(_)) => {
             tracing::info!(
                 outpoint = %out_point,
                 "asset_lock_manager_catch_up_blocking: resume_asset_lock succeeded"
+            );
+            PlatformWalletFFIResult::ok()
+        }
+        Ok(None) => {
+            tracing::info!(
+                outpoint = %out_point,
+                "asset_lock_manager_catch_up_blocking: lock left as it is for an explicit resume"
             );
             PlatformWalletFFIResult::ok()
         }

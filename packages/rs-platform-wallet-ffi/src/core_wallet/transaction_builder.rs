@@ -9,6 +9,7 @@ use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{Address as DashAddress, OutPoint, TxOut, Txid};
 use key_wallet::account::ManagedAccountCollection;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
@@ -529,7 +530,7 @@ impl From<CoreSelectionStrategyFFI> for SelectionStrategy {
 fn managed_account(
     accounts: &ManagedAccountCollection,
     source: AccountTypePreference,
-    account_index: u32,
+    account_index: ChildIndex,
 ) -> Option<&ManagedCoreFundsAccount> {
     source
         .account_type(account_index)
@@ -944,6 +945,9 @@ pub unsafe extern "C" fn core_wallet_tx_builder_set_special_payload(
 /// `platform_wallet_account_utxos` returns). An outpoint not owned by the
 /// account is an error
 ///
+/// An `account_index` of 2^31 or above fails with `ErrorInvalidParameter`,
+/// because it cannot name an account.
+///
 /// # Safety
 /// `builder` must be a valid, non-destroyed pointer; `wallet` a valid platform-wallet handle;
 /// `outpoints` a readable array of `outpoints_len` elements.
@@ -957,6 +961,16 @@ pub unsafe extern "C" fn core_wallet_tx_builder_add_inputs_from_outpoints(
     outpoints_len: usize,
 ) -> PlatformWalletFFIResult {
     check_ptr!(builder);
+
+    let account_index = match ChildIndex::new(account_index) {
+        Ok(index) => index,
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                format!("invalid account index {account_index}: {e}"),
+            );
+        }
+    };
 
     let wallet = unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet, |w| w.clone()));
 
@@ -1189,6 +1203,64 @@ mod pooled_balance_handle_tests {
         };
         assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
         assert_eq!(out, 0);
+    }
+}
+
+#[cfg(test)]
+mod add_inputs_account_index_tests {
+    use platform_wallet::test_support::test_platform_wallet_manager;
+
+    use super::*;
+
+    /// Seeds no outpoints from BIP44 account `account_index`, which still
+    /// resolves the account.
+    unsafe fn add_no_inputs(
+        builder: *mut FFITransactionBuilder,
+        wallet: Handle,
+        account_index: u32,
+    ) -> PlatformWalletFFIResultCode {
+        core_wallet_tx_builder_add_inputs_from_outpoints(
+            builder,
+            wallet,
+            CoreAccountTypeFFI::BIP44,
+            account_index,
+            std::ptr::null(),
+            0,
+        )
+        .code
+    }
+
+    #[test]
+    fn should_refuse_an_account_index_of_2_pow_31_as_a_parameter_error() {
+        let (manager, handle) = runtime().block_on(async {
+            let (manager, wallet_id) = test_platform_wallet_manager().await;
+            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+            (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
+        });
+        let (present, missing, out_of_range) = unsafe {
+            let builder = core_wallet_tx_builder_new(FFINetwork::Testnet);
+            let codes = (
+                add_no_inputs(builder, handle, 0),
+                add_no_inputs(builder, handle, (1 << 31) - 1),
+                add_no_inputs(builder, handle, 1 << 31),
+            );
+            core_wallet_tx_builder_destroy(builder);
+            codes
+        };
+        PLATFORM_WALLET_STORAGE.remove(handle);
+        drop(manager);
+
+        assert_eq!(present, PlatformWalletFFIResultCode::Success);
+        assert_eq!(
+            missing,
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            "a valid index the wallet has no account at"
+        );
+        assert_eq!(
+            out_of_range,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "an index that cannot name an account"
+        );
     }
 }
 

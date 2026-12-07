@@ -796,29 +796,31 @@ mod tests {
         );
     }
 
-    /// The contract registration refuses for its compiled size, 200 document types each
+    /// A contract registration refuses for what it builds to, 200 document types each
     /// referring to an object of 8 objects of 100 integers, is refused as a proof's item too,
-    /// before all of it is built: no node stores it.
+    /// before all of it is built: no node stores it. Registration refuses it before building
+    /// it, for what its document types expand to; a proof reader stops building it once its
+    /// document types compile past the cap.
     #[test]
-    fn should_refuse_a_proof_contract_that_registration_refuses_for_its_compiled_size() {
+    fn should_refuse_a_proof_contract_that_registration_refuses_for_what_it_builds_to() {
         let platform_version = PlatformVersion::latest();
         let format = stored_definitions_referring_to_shared(
             200,
             object_of_objects_of_integers(8, 100),
             platform_version,
         );
-        // Registration builds it, and its size check refuses it
-        let registered = DataContract::try_from_platform_versioned(
+        // Registration refuses it before building it
+        let refusal = DataContract::try_from_platform_versioned(
             format.clone(),
             true,
             &mut vec![],
             platform_version,
         )
-        .expect("expected the contract to register");
-        assert!(!registered
-            .validate_compiled_size(&mut vec![], platform_version)
-            .expect("expected to validate")
-            .is_valid());
+        .expect_err("expected registration to refuse the contract");
+        assert!(
+            refusal.to_string().contains("document types expand to"),
+            "{refusal}"
+        );
 
         let document_types_built = refused_by_the_compiled_size_bound(&encoded(&format));
         assert!(

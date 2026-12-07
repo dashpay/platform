@@ -121,6 +121,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map(TrackedResumeMetadata::of)
     }
 
+    /// Whether the tracked lock is one this wallet built itself for a funding
+    /// that is no wallet drain: its row carries the shielded recipient
+    /// recorded when it was built, and no drain operation id. Both come from
+    /// one read: a row can be swept and reconstructed from the chain, which
+    /// drops both, so two reads could pair a drain's recipient with the
+    /// reconstructed row's missing operation id.
+    pub(crate) async fn built_here_for_no_wallet_drain(&self, out_point: &OutPoint) -> bool {
+        let wm = self.wallet_manager.read().await;
+        wm.get_wallet_info(&self.wallet_id)
+            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .is_some_and(|lock| lock.shielded_recipient.is_some() && lock.operation_id.is_none())
+    }
+
     /// The wallet-drain operation a tracked lock belongs to, if any.
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
@@ -475,7 +488,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// The row moves to [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain),
     /// whose contract is deliberately nonterminal: Core finality is known, but
     /// Platform consumption is not. The proof is retained so a future explicit
-    /// recovery remains possible.
+    /// recovery remains possible. A row already consumed is left as it is and
+    /// the call fails as [`PlatformWalletError::AssetLockAlreadyConsumed`].
     ///
     /// Unlike the ordinary queued status updates, this user-visible recovery
     /// marker is stored and flushed synchronously. A failure rolls back the
@@ -515,6 +529,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .tracked_asset_locks
                 .get_mut(out_point)
                 .ok_or_else(|| PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            // A tombstone is absorbing here as in `advance_asset_lock_status`:
+            // another consumer of this lock may have recorded its spend while
+            // this report was on its way, and an unauthenticated report never
+            // takes that record back.
+            if entry.status.is_consumed() {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            }
             let previous = entry.clone();
             entry.status = AssetLockStatus::RecoveredFromChain;
             entry.proof = Some(chain_proof);

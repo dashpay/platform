@@ -9,6 +9,7 @@ use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use dash_sdk::platform::address_sync::AddressFunds;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::PlatformP2PKHAddress;
 use platform_wallet::changeset::{
     PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletChangeSet,
@@ -92,8 +93,8 @@ fn load_state_reconstructs_per_account_from_registration_and_addresses() {
     let account_index = 7u32;
     let reg = AccountRegistrationEntry {
         account_type: key_wallet::account::AccountType::PlatformPayment {
-            account: account_index,
-            key_class: 0,
+            account: ChildIndex::new(account_index).expect("valid account index"),
+            key_class: ChildIndex::ZERO,
         },
         account_xpub: test_xpub(),
     };
@@ -176,8 +177,8 @@ fn registration_without_addresses_still_surfaces_in_load() {
 
     let reg = AccountRegistrationEntry {
         account_type: key_wallet::account::AccountType::PlatformPayment {
-            account: 3,
-            key_class: 0,
+            account: ChildIndex::new_const(3),
+            key_class: ChildIndex::ZERO,
         },
         account_xpub: test_xpub(),
     };
@@ -237,8 +238,8 @@ fn load_all_reconstructs_only_registered_accounts() {
     let mut cs_a = PlatformWalletChangeSet::default();
     cs_a.account_registrations = vec![AccountRegistrationEntry {
         account_type: key_wallet::account::AccountType::PlatformPayment {
-            account: registered,
-            key_class: 0,
+            account: ChildIndex::new(registered).expect("valid account index"),
+            key_class: ChildIndex::ZERO,
         },
         account_xpub: test_xpub(),
     }];
@@ -1855,7 +1856,7 @@ fn should_load_wallet_from_one_snapshot_during_an_external_commit() {
             PlatformWalletChangeSet {
                 account_registrations: vec![AccountRegistrationEntry {
                     account_type: AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     account_xpub: test_xpub(),

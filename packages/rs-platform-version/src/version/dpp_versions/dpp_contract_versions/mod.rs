@@ -33,6 +33,14 @@ pub struct DPPContractVersions {
     /// the one it is checked against: which formats a node accepts is the transition's active
     /// version range.
     pub contract_transition_serialization_version: FeatureVersion,
+    /// The format a contract's bytes are given to a client in: a query answered without a
+    /// proof, and the bytes an SDK or a wallet keeps a contract in
+    /// (`DataContract::serialize_to_bytes_with_platform_version`). 0 gives every contract in
+    /// the format `contract_serialization_version` selects, which holds JSON schemas. 1
+    /// (protocol version 16) gives a contract in the form it is held in: one held as typed
+    /// definitions in format version 3, the bytes a node stores it in and a proof carries, and
+    /// one held as JSON schemas as 0 does. Read back, the contract is then held as it was.
+    pub contract_client_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
     /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a
@@ -208,7 +216,11 @@ pub struct DocumentTypeSchemaVersions {
     /// which also compiles the schema. 1 (protocol version 15): with the rules of document
     /// meta-schema v3 in Platform's own code, an index property name held to 255 bytes, and
     /// the type required to have a typed validation schema, which its documents are checked
-    /// against natively (`validate_document` 2).
+    /// against natively (`validate_document` 2). 2: as 0 decides, in Platform's own code
+    /// where `document_type_schema` is 3 (the rules of document meta-schema v3 as the
+    /// `jsonschema` crate read them, then what compiling the schema refused), and through the
+    /// crate for the earlier meta-schemas; every other rule keyed on this choice reads 2 as
+    /// it reads 0. No protocol version selects it yet.
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
@@ -332,7 +344,7 @@ mod tests {
                     .document_type_versions
                     .schema
                     .check_document_type_schema
-                    >= 1
+                    == 1
             })
             .collect();
         assert!(

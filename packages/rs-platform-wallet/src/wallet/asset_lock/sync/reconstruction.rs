@@ -141,7 +141,7 @@ fn funding_account_index(info: &PlatformWalletInfo, txid: &dashcore::Txid) -> u3
         .chain(accounts.standard_bip32_accounts.iter())
         .chain(accounts.coinjoin_accounts.iter())
         .find(|(_, account)| account.transactions().contains_key(txid))
-        .map(|(index, _)| *index)
+        .map(|(index, _)| index.get())
         .unwrap_or(0)
 }
 
@@ -208,7 +208,7 @@ fn reconstruct_candidates(
                 transaction: record.transaction.clone(),
                 account_index,
                 funding_type,
-                identity_index,
+                identity_index: identity_index.get(),
                 amount: credit_output.value,
                 status,
                 proof,
@@ -517,6 +517,7 @@ mod tests {
     use dashcore::{BlockHash, Network, OutPoint, Transaction};
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
@@ -604,7 +605,7 @@ mod tests {
         };
         let mut account = ManagedCoreFundsAccount::new(
             ManagedAccountType::Standard {
-                index: 7,
+                index: ChildIndex::new_const(7),
                 standard_account_type: StandardAccountType::BIP32Account,
                 external_addresses: pool(),
                 internal_addresses: pool(),
@@ -619,7 +620,7 @@ mod tests {
             record_for(
                 &tx,
                 AccountType::Standard {
-                    index: 7,
+                    index: ChildIndex::new_const(7),
                     standard_account_type: StandardAccountType::BIP32Account,
                 },
                 chainlocked_context(9),
@@ -628,7 +629,7 @@ mod tests {
         ctx.managed_wallet
             .accounts
             .standard_bip32_accounts
-            .insert(7, account);
+            .insert(ChildIndex::new_const(7), account);
 
         let info = PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
@@ -790,7 +791,7 @@ mod tests {
         let record = record_for(
             &tx,
             AccountType::IdentityTopUp {
-                registration_index: TOPUP_INDEX,
+                registration_index: ChildIndex::new_const(TOPUP_INDEX),
             },
             chainlocked_context(50),
         );
@@ -949,7 +950,7 @@ mod tests {
         // (and must not take the wallet-manager write lock).
         let unrelated: BTreeMap<AccountType, Vec<dashcore::Txid>> = BTreeMap::from([(
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             vec![tx.txid()],
@@ -1031,7 +1032,7 @@ mod tests {
         let standard = record_for(
             &tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             chainlocked_context(10),

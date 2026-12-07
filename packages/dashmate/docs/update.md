@@ -2,20 +2,59 @@
 
 This guide explains how to update Dashmate and your node to the latest version.
 
+For a dashnet-managed host, follow dashnet's update procedure.
+
 ## Basic Update
 
-The `update` command is used to quickly get the latest patches for dashmate components. It is necessary to restart the node after the update is complete.
+Run `dashmate update` in a terminal. Dashmate checks the installation channel and asks before installing a newer release and restarting the selected node. If the package is current but the node still runs older services, the offer is for a restart only. Press Enter to decline and check the gateway certificate and pull images as usual. A bare non-interactive invocation does the usual check and pull, with no package lookup or restart.
 
-```
-USAGE
-  $ dashmate update [-v] [--config <value>]
+Use `dashmate update --upgrade` to authorize a package upgrade within the current major version. On Debian installations Dashmate uses apt and refreshes its package lists before installing. On npm installations the command trusts the npm registry as `npm install -g` does. The Debian package comes from Dash's signed apt repository.
 
-FLAGS
-  -v, --verbose     use verbose mode for output
-  --config=<value>  configuration name to use
-  --format=<option>  [default: plain] display output format
-                   <options: json|plain>
+Use the terminal offer to install a new major version. If a new major is available, the package is held, or the candidate cannot be determined, `--upgrade` applies the installed release if needed and exits 1.
+
+### Install and apply while the node is running
+
+For 5.1 → 5.2 and later upgrades within the same major version, install the new release using the same channel as your current installation. On a Debian package installation with the Dash apt repository configured, use apt.
+
+```bash
+sudo apt update && sudo apt install --only-upgrade dashmate
 ```
+
+On an npm installation, use npm.
+
+```bash
+npm install -g dashmate
+```
+
+Confirm the new version with `dashmate --version`, then apply it as the user who owns the Dashmate home directory.
+
+```bash
+dashmate update --apply
+```
+
+When upgrading or applying as root, use a root-owned Dashmate home with root-owned files and directories that only root can write. Set `DASHMATE_HOME_DIR` in the environment to the real path if the home is in a custom location or behind a symlink. When run as root, `--upgrade`, `--apply`, and the terminal offer ignore the working directory's `.env` file.
+
+If the running helper is missing or uses a different release, Dashmate pulls the images, renders the service files, and waits for a DKG-safe window before restarting the node. The wait can take minutes and has no upper bound. Use tmux or screen for remote sessions and avoid wrapping the command in `timeout`. If you interrupt the restart and the node is down, run `dashmate start`.
+
+For a host with multiple configs, run the command once per config using `--config=<name>`. Stopped nodes stay stopped. Helpers built from local sources skip the restart. For a local network, follow [Local Network Updates](#local-network-updates).
+
+### Update from cron
+
+For a root-owned Dashmate home, run this in root's crontab. The `flock -n` guard skips a run if the preceding run still holds the lock.
+
+```cron
+15 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --upgrade --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
+```
+
+For an apt installation with a dedicated node user, pin `dashmate` to the installed major in apt preferences (or select a version within the installed major in root's cron) before using cron or unattended-upgrades so an unattended upgrade does not cross major versions. Run the apply job as the user who owns the Dashmate home directory.
+
+```cron
+45 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --apply --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
+```
+
+For several configs, run them sequentially inside one locked job instead of separate staggered cron entries (otherwise a long DKG wait can cause a later `flock -n` entry to skip its config for the day). Continue through the remaining configs if one exits non-zero, and return a non-zero exit status if any config failed. The package is shared, so the next config can apply the version the earlier step installed. See the [command reference](commands/update.md) for JSON output and exit status.
+
+## Update with the node stopped
 
 ### Installing the new dashmate version
 
@@ -57,7 +96,7 @@ else
 fi
 ```
 
-Use these commands rather than `sudo apt upgrade`, which installs the new dashmate as well, but while the node is still running.
+Use these commands to download the package before stopping the node and install only Dashmate.
 If the download step prints `No new dashmate package`, there is no dashmate package to install, so leave the node running and skip the install step: a prerelease is offered only if you [follow prereleases](installation.md#prereleases). The component images can still have updates, so go on with `dashmate update` (see the [example update process](#example-update-process)).
 Without `--error-on=any`, `apt update` succeeds even when it cannot reach a repository and goes on with the indexes it already has, so the block could miss a new release or report one apt can no longer download. With it, an error in any configured repository stops the block, so fix or disable a failing repository of another vendor before you update.
 

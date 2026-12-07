@@ -283,6 +283,10 @@ fn samples() -> Vec<WalletStorageError> {
             account_type: "provider_platform",
             address_index: 0,
         },
+        WalletStorageError::P2pqkhAddressConflict {
+            account_index: 0,
+            address_index: 0,
+        },
         // BincodeEncode / BincodeDecode / HashDecode / ConsensusCodec
         // need real upstream errors; omitted but covered by their arms.
         WalletStorageError::BlobDecode {
@@ -482,6 +486,7 @@ fn tc_p2_005_is_transient_table() {
                 (false, "provider_key_account_conflict")
             }
             WalletStorageError::TypedPoolKeyConflict { .. } => (false, "typed_pool_key_conflict"),
+            WalletStorageError::P2pqkhAddressConflict { .. } => (false, "p2pqkh_address_conflict"),
             WalletStorageError::MissingAccount { .. } => {
                 (false, "missing_account_registration_entry")
             }
