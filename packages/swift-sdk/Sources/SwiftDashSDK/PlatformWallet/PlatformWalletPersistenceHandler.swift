@@ -5392,8 +5392,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // The row's own key type picks the path, through the same Rust
             // formatter the persister uses: a row whose type Rust does not
             // derive (or whose stored type does not read) has no path and
-            // fails the check, and a post-quantum row passes only with its
-            // hardened-tree path.
+            // fails the check, and a row of the hardened tree or the P-384
+            // tree passes only with its own tree's path.
             guard
                 let rowKeyType = UInt8(row.keyType),
                 let expectedPath = try? KeyDerivation.identityKeyDerivationPath(
@@ -5883,9 +5883,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let walletId: Data?
         /// `(identity_index, key_index)` slot, present when Rust gives the key
         /// one: registration and identity updates give an ECDSA key the slot
-        /// they added it at, by its type alone; a post-quantum key gets one
-        /// only from discovery and loading, after Rust derived the key of its
-        /// type there and found it is the key. The breadcrumb path for the
+        /// they added it at, by its type alone; a key of the hardened tree or
+        /// the P-384 tree (post-quantum, ML-KEM, ECDSA P-384, composite) gets
+        /// one only from discovery and loading, after Rust derived the key of
+        /// its type there and found it is the key. The breadcrumb path for the
         /// slot comes from Rust by key type, and the signer signs at it
         /// through Rust, which derives the key of the requested type there
         /// and signs only when it is the key (no secret crosses the FFI).

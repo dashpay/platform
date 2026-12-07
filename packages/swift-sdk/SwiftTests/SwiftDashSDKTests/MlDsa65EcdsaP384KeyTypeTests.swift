@@ -7,9 +7,11 @@ import XCTest
 /// ML-DSA-65 and ECDSA P-384): a 2,001-byte public key (the 1,952-byte
 /// ML-DSA-65 key, then the 49-byte compressed P-384 point) whose private key
 /// is 80 bytes (the 32-byte ML-DSA-65 seed, then the 48-byte P-384 scalar).
-/// The wallet can store and show such a key but cannot derive or sign with
-/// it: Rust does not sign it from a stored private key
-/// (`dash_sdk_identity_private_key_signs_key_type`, dpp's
+/// The wallet derives such a key (in the hardened tree, under type 11), and
+/// stores and shows it, but does not sign with it: Rust does not sign it
+/// from a stored or a derived private key
+/// (`dash_sdk_identity_private_key_signs_key_type` and
+/// `dash_sdk_resolver_signs_identity_key_type`, from dpp's
 /// `KeyType::signs_with_private_key`), so `KeychainSigner` refuses it.
 @MainActor
 final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {

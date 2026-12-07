@@ -315,8 +315,10 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 
 /// Resolver-keyed derive of the identity key of `keyType` at
 /// `(identityIndex, keyIndex)`, as the wallet derives that key type (the
-/// ECDSA identity path for `ECDSA_SECP256K1` / `ECDSA_HASH160`, the hardened
-/// tree for the post-quantum signature types). Thin marshaler over
+/// ECDSA identity path for `ECDSA_SECP256K1` / `ECDSA_HASH160` /
+/// `EDDSA_25519_HASH160`, the hardened tree for the post-quantum, ML-KEM and
+/// composite types, the P-384 tree for `ECDSA_P384`; BLS and a script hash
+/// are refused). Thin marshaler over
 /// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`.
 ///
 /// Safe from the **persistence callback**: that callback fires synchronously
@@ -331,7 +333,9 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 /// back only when it is that key, and otherwise fails with
 /// `PlatformWalletFFIResultCode::NotFound` (thrown as `1000 + 98`); `null`
 /// skips the check. Returns `[privateKey, publicKeyData]`: the private key is
-/// variable length (the form the key's type signs with). The Rust struct is
+/// variable length, in the form dpp takes it for the key's type (32 bytes for
+/// a secp256k1 scalar or an ML-DSA or SLH-DSA seed, 48 for a P-384 scalar, 64
+/// for an ML-KEM seed, 80 for the composite). The Rust struct is
 /// freed through the zeroizing `dash_sdk_derived_identity_key_free` on every
 /// path; the private half is copied out in a `Zeroizing` buffer first, so the
 /// only copy left is the JVM array, which the caller zeroes.
@@ -459,7 +463,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_derive
 /// with the platform-wallet code offset by 1000: `NotFound` (98) when the
 /// wallet derives no private key of this key at the path,
 /// `ErrorInvalidParameter` (2) for a key type the wallet does not sign this
-/// way or a path that does not parse, `ErrorSigningKeyUnavailable` (31) when
+/// way (anything but `0`, `2`, `5`, `8`, `9` and `12`) or a path that does
+/// not parse, `ErrorSigningKeyUnavailable` (31) when
 /// the resolver holds no mnemonic for the wallet, `ErrorWalletOperation` (6)
 /// otherwise. The Rust signature buffer is copied out and freed with
 /// `platform_wallet_bytes_free`.

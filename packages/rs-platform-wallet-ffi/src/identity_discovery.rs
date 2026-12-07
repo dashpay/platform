@@ -40,11 +40,10 @@
 //!   `wallet_id`), turn it into the wallet's BIP-39 seed, and drive
 //!   `discover_from_seed` (the scan probes with the ECDSA master key it
 //!   builds from the seed, and derives each found key's breadcrumb
-//!   candidate by key type, post-quantum keys from the hardened tree
-//!   that starts at the seed). The mnemonic and seed live in
-//!   `Zeroizing` buffers and are scrubbed before this function
-//!   returns. This is the path
-//!   the iOS app takes. If the resolver is null for such a wallet, the
+//!   candidate by key type, the keys of the hardened tree and the P-384
+//!   tree from the seed those trees start at). The mnemonic and seed live in
+//!   `Zeroizing` buffers and are scrubbed before this function returns. This
+//!   is the path the iOS app takes. If the resolver is null for such a wallet, the
 //!   call returns an error hinting that a mnemonic resolver handle is
 //!   required for this wallet shape.
 //!

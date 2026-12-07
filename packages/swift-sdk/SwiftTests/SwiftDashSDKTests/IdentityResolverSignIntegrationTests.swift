@@ -154,6 +154,7 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
             (KeyType.mlDsa65, 3_309),
             (KeyType.slhDsaSha2128s, 7_856),
             (KeyType.mlDsa65Hash256, 5_261),
+            (KeyType.mlDsa44, 2_420),
         ] {
             let container = try DashModelContainer.createInMemory()
             let walletId = Data(repeating: 0x7C, count: 32)
@@ -191,6 +192,61 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
                 continue
             }
             XCTAssertEqual(signature.count, signatureSize, keyType.name)
+        }
+    }
+
+    /// The keys the wallet derives but does not sign with (ML-KEM-768 and
+    /// 1024, ECDSA P-384, ML-DSA-65 ECDSA P-384): a breadcrumb row whose data
+    /// and path are the ones Rust derives and formats for its type, with the
+    /// wallet's mnemonic stored, is neither preflighted nor signed, through
+    /// the resolver or the stored-key path. Rust's predicates decide; Swift
+    /// routes nothing by key type.
+    func testNoKeyTheWalletDerivesButDoesNotSignWithIsSigned() throws {
+        for keyType in [KeyType.mlKem768, .mlKem1024, .ecdsaP384, .mlDsa65EcdsaP384] {
+            let container = try DashModelContainer.createInMemory()
+            let walletId = Data(repeating: 0x7D, count: 32)
+            let storage = InMemoryWalletStorage()
+            try storage.storeMnemonic(mnemonic, for: walletId)
+
+            let key = try deriveKey(
+                keyType: keyType, identityIndex: 1, keyIndex: 2, walletId: walletId, storage: storage)
+            XCTAssertEqual(
+                key.path,
+                try KeyDerivation.identityKeyDerivationPath(
+                    network: .testnet, keyType: keyType.rawValue, identityIndex: 1, keyIndex: 2),
+                keyType.name
+            )
+
+            let ctx = ModelContext(container)
+            let row = PersistentPublicKey(
+                keyId: 2, purpose: .authentication, securityLevel: .high,
+                keyType: keyType, publicKeyData: key.publicKeyData, identityId: "id1")
+            row.walletId = walletId
+            row.identityDerivationPath = key.path
+            ctx.insert(row)
+            try ctx.save()
+
+            let signer = KeychainSigner(modelContainer: container, network: .testnet, storage: storage)
+            XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: keyType.rawValue), keyType.name)
+            XCTAssertFalse(IdentityPrivateKeySigner.signsKeyType(keyType.rawValue), keyType.name)
+            XCTAssertNil(
+                signer.resolveIdentityKeyContext(publicKey: key.publicKeyData, keyType: keyType.rawValue),
+                keyType.name
+            )
+            XCTAssertFalse(signer.canSign(publicKey: key.publicKeyData, keyType: keyType.rawValue), keyType.name)
+            XCTAssertFalse(signer.canSign(identityPublicKey: key.publicKeyData), keyType.name)
+            XCTAssertNil(
+                signer.signIdentityKeyOnDemand(
+                    publicKey: key.publicKeyData, keyType: keyType.rawValue, data: Data("x".utf8)),
+                keyType.name
+            )
+            let result = signer.signOnDemand(
+                publicKey: key.publicKeyData, keyType: keyType.rawValue, data: Data("x".utf8))
+            guard case .failure(.unsupportedKeyType(let refused)) = result else {
+                XCTFail("\(keyType.name): expected unsupportedKeyType, got \(result)")
+                continue
+            }
+            XCTAssertEqual(refused, keyType.rawValue, keyType.name)
         }
     }
 
@@ -273,7 +329,7 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(signature.count, 7_856)
 
-        for requested in [KeyType.mlDsa65Hash256, .ecdsaSecp256k1, .ecdsaHash160] {
+        for requested in [KeyType.mlDsa65Hash256, .ecdsaSecp256k1, .ecdsaHash160, .mlDsa44] {
             XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: requested.rawValue), requested.name)
             XCTAssertFalse(
                 signer.canSign(publicKey: key.publicKeyData, keyType: requested.rawValue),

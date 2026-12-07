@@ -49,8 +49,9 @@ pub(crate) fn identity_key_with_data(
 ///   (`IdentityPublicKey::check_private_key`), so a key that matches here signs: an
 ///   `ECDSA_SECP256K1` key is matched by its point, held compressed (33 bytes) or uncompressed
 ///   (65 bytes).
-/// - Every other key type (EdDSA, BLS, ML-KEM) is checked by computing its key from the private
-///   key (`IdentityPublicKey::validate_private_key_slice`).
+/// - Every other key type (EdDSA, BLS, ML-KEM, `ECDSA_P384` and `ML_DSA_65_ECDSA_P384`) is
+///   checked by computing its key from the private key
+///   (`IdentityPublicKey::validate_private_key_slice`).
 ///
 /// A private key of the wrong size for the type does not match. A type dpp cannot compute a key
 /// from a private key for (a script hash), and any other failure, is [`CannotCheck`].
@@ -113,6 +114,7 @@ mod tests {
             KeyType::ML_DSA_65,
             KeyType::SLH_DSA_SHA2_128S,
             KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_44,
             KeyType::ML_KEM_768,
             KeyType::ML_KEM_1024,
             KeyType::ECDSA_P384,

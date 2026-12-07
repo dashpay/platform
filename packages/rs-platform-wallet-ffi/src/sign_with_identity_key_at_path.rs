@@ -33,8 +33,10 @@ use crate::unwrap_result_or_return;
 
 /// Whether [`dash_sdk_sign_with_identity_key_at_path_with_resolver`] signs for
 /// identity keys of `key_type`: the two ECDSA forms and the post-quantum
-/// signature types (`signs_with_derived_identity_key`). A byte that is no key
-/// type answers `false`.
+/// signature types, `0`, `2`, `5`, `8`, `9` and `12`
+/// (`signs_with_derived_identity_key`). A byte that is no key type answers
+/// `false`, and so does a type the wallet derives but does not sign with
+/// (EdDSA, ML-KEM, `ECDSA_P384`, `ML_DSA_65_ECDSA_P384`).
 ///
 /// For a preflight (a `canSign` check) that has no data to sign. Agrees with
 /// the sign export for every byte: it refuses exactly the types this answers
@@ -58,8 +60,8 @@ fn signs_with_key_type(key_type: u8) -> bool {
 /// breadcrumb.
 ///
 /// The signature is in the scheme of the key's type: 65 bytes for an ECDSA
-/// key, 3,309 for ML-DSA-65, 5,261 for ML-DSA-65-HASH256 (the public key, then
-/// the signature) and 7,856 for SLH-DSA-SHA2-128s.
+/// key, 2,420 for ML-DSA-44, 3,309 for ML-DSA-65, 5,261 for ML-DSA-65-HASH256
+/// (the public key, then the signature) and 7,856 for SLH-DSA-SHA2-128s.
 ///
 /// # Returns
 /// - `Success`: `*out_signature` points to `*out_signature_len` Rust-owned
@@ -323,6 +325,7 @@ mod tests {
             (KeyType::ML_DSA_65, 3_309),
             (KeyType::SLH_DSA_SHA2_128S, 7_856),
             (KeyType::ML_DSA_65_HASH256, 5_261),
+            (KeyType::ML_DSA_44, 2_420),
         ] {
             let key = derived(key_type, 1, 2);
             let path = path_of(key_type, 1, 2);
@@ -368,6 +371,8 @@ mod tests {
     /// A key type the wallet does not sign for with a derived key, a path that
     /// does not parse and a null pointer are refused before the resolver is
     /// asked; a resolver holding no mnemonic gives `ErrorSigningKeyUnavailable`.
+    /// A key type the wallet derives but does not sign with is refused at its
+    /// own path with its own data too.
     #[test]
     fn should_refuse_unsigned_key_types_bad_input_and_a_missing_mnemonic() {
         // Reaching this resolver gives `ErrorSigningKeyUnavailable`, so an
@@ -379,13 +384,29 @@ mod tests {
             KeyType::BLS12_381 as u8,
             KeyType::EDDSA_25519_HASH160 as u8,
             KeyType::ML_KEM_768 as u8,
-            10,
+            KeyType::ECDSA_P384 as u8,
+            KeyType::ML_DSA_65_ECDSA_P384 as u8,
+            13,
             0xFF,
         ] {
             assert_eq!(
                 sign(resolver, key_type, &ecdsa_path, &ecdsa.public_key_data).0,
                 ErrorInvalidParameter,
                 "{key_type}"
+            );
+        }
+        for key_type in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            let key = derived(key_type, 0, 1);
+            let own_path = path_of(key_type, 0, 1);
+            assert_eq!(
+                sign(resolver, key_type as u8, &own_path, &key.public_key_data).0,
+                ErrorInvalidParameter,
+                "{key_type} at its own path"
             );
         }
         for path in ["not a path", "m/9'/1'/x'"] {
@@ -460,8 +481,10 @@ mod tests {
 
     /// The preflight predicate and the sign export agree for every byte: the
     /// export refuses with `ErrorInvalidParameter` exactly the types the
-    /// predicate answers `false` for. The ECDSA path keeps it cheap: no
-    /// post-quantum key is derived, since the path is not their identity path.
+    /// predicate answers `false` for, and the predicate answers `true` for
+    /// exactly the ECDSA forms and the post-quantum signature types. The
+    /// ECDSA path keeps it cheap: no post-quantum key is derived, since the
+    /// path is not their identity path.
     #[test]
     fn should_agree_with_the_sign_export_for_every_key_type_byte() {
         let resolver = test_mnemonic_resolver();
@@ -475,9 +498,13 @@ mod tests {
                 code != ErrorInvalidParameter,
                 "predicate and sign export disagree for key type {key_type} ({code:?})"
             );
-        }
-        for key_type in [0, 2, 5, 8, 9] {
-            assert!(unsafe { dash_sdk_resolver_signs_identity_key_type(key_type) });
+            // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
+            // ML_DSA_65_HASH256 and ML_DSA_44.
+            assert_eq!(
+                signs,
+                [0, 2, 5, 8, 9, 12].contains(&key_type),
+                "key type {key_type}"
+            );
         }
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }

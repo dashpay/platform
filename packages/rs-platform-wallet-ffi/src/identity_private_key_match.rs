@@ -56,9 +56,11 @@ impl From<IdentityPrivateKeyMatch> for IdentityPrivateKeyMatchFFI {
 ///   signs: an `ECDSA_SECP256K1` key matches by its point, held compressed
 ///   (33 bytes) or uncompressed (65 bytes).
 /// - Every other key type (`EDDSA_25519_HASH160`, `BLS12_381`, `ECDSA_P384`,
-///   whose private key is a 48 byte scalar, and the ML-KEM types, whose
-///   private key is a 64 byte seed) is checked by computing its key from the
-///   private key (`IdentityPublicKey::validate_private_key_slice`).
+///   whose private key is a 48 byte scalar, the ML-KEM types, whose private
+///   key is a 64 byte seed, and `ML_DSA_65_ECDSA_P384`, whose private key is
+///   the 32 byte ML-DSA-65 seed then the 48 byte P-384 scalar) is checked by
+///   computing its key from the private key
+///   (`IdentityPublicKey::validate_private_key_slice`).
 ///
 /// A private key of another key, or of the wrong size for the type, is
 /// [`IdentityPrivateKeyMatchFFI::DoesNotMatch`]. A type dpp cannot compute a
@@ -115,6 +117,10 @@ mod tests {
     /// order).
     const P384_PRIVATE_KEY: [u8; 48] = [0x21; 48];
     const OTHER_P384_PRIVATE_KEY: [u8; 48] = [0x22; 48];
+    /// An `ML_DSA_65_ECDSA_P384` private key: the 32 byte ML-DSA-65 seed,
+    /// then a 48 byte P-384 scalar (below the curve's order).
+    const COMPOSITE_PRIVATE_KEY: [u8; 80] = [0x21; 80];
+    const OTHER_COMPOSITE_PRIVATE_KEY: [u8; 80] = [0x22; 80];
 
     /// Runs the export over borrowed slices.
     fn check(
@@ -145,9 +151,9 @@ mod tests {
     /// key matches, another private key does not, and a private key of the
     /// wrong size does not: the signing types (ECDSA, HASH160, the
     /// post-quantum signature types) and the others (EdDSA, BLS, ML-KEM, whose
-    /// private key is a 64 byte seed, and ECDSA P-384, whose private key is a
-    /// 48 byte scalar, so a 32 byte one is of the wrong size for either)
-    /// alike.
+    /// private key is a 64 byte seed, ECDSA P-384, whose private key is a 48
+    /// byte scalar, and the ML-DSA-65 + ECDSA P-384 composite, whose private
+    /// key is 80 bytes, so a 32 byte one is of the wrong size for each) alike.
     #[test]
     fn should_match_a_private_key_only_against_its_own_key_for_every_key_type() {
         for key_type in [
@@ -158,6 +164,7 @@ mod tests {
             KeyType::ML_DSA_65,
             KeyType::SLH_DSA_SHA2_128S,
             KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_44,
         ] {
             let data = key_data(key_type, &PRIVATE_KEY);
             assert_eq!(
@@ -208,6 +215,23 @@ mod tests {
             check(p384, &p384_data, &PRIVATE_KEY),
             DoesNotMatch,
             "ECDSA_P384 with a private key of 32 bytes"
+        );
+
+        let composite_data = key_data(KeyType::ML_DSA_65_ECDSA_P384, &COMPOSITE_PRIVATE_KEY);
+        let composite = KeyType::ML_DSA_65_ECDSA_P384 as u8;
+        assert_eq!(
+            check(composite, &composite_data, &COMPOSITE_PRIVATE_KEY),
+            Matches
+        );
+        assert_eq!(
+            check(composite, &composite_data, &OTHER_COMPOSITE_PRIVATE_KEY),
+            DoesNotMatch,
+            "ML_DSA_65_ECDSA_P384 with another private key"
+        );
+        assert_eq!(
+            check(composite, &composite_data, &PRIVATE_KEY),
+            DoesNotMatch,
+            "ML_DSA_65_ECDSA_P384 with a private key of 32 bytes"
         );
     }
 

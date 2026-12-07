@@ -44,7 +44,8 @@ pub(crate) enum FoldStoreFailure {
 ///   shape uses: its seed lives outside the in-process wallet manager, so
 ///   the resident-wallet derive would fail with
 ///   `External signable wallet has no private key`. The seed also gives
-///   the found identity's post-quantum keys their breadcrumbs.
+///   the found identity's keys of the hardened tree and the P-384 tree
+///   their breadcrumbs.
 enum LoadKeyHashSource<'a> {
     /// Derive the probe hash from the in-memory wallet under a read lock
     /// on the shared `WalletManager`.

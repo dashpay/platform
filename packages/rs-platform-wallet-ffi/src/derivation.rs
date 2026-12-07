@@ -140,16 +140,19 @@ pub unsafe extern "C" fn platform_wallet_identity_authentication_path(
 
 /// Returns the derivation path of the identity key of `key_type` at
 /// `(identity_index, key_index)` on `network`, as the wallet derives that key
-/// type: DIP-9's ECDSA identity authentication path for `ECDSA_SECP256K1` and
-/// `ECDSA_HASH160` (`m/9'/5'/5'/0'/0'/3'/0'` on mainnet, the path
-/// [`platform_wallet_identity_authentication_path`] gives), the hardened
-/// tree's path with the key type's number at the key type level for a
-/// post-quantum signature type (`m/9'/5'/5'/0'/5'/3'/0'` for an ML_DSA_65
-/// key). A host keeps it as a key's derivation breadcrumb and signs at it with
-/// `dash_sdk_sign_with_identity_key_at_path_with_resolver`.
+/// type: DIP-9's ECDSA identity authentication path for `ECDSA_SECP256K1`,
+/// `ECDSA_HASH160` and `EDDSA_25519_HASH160` (`m/9'/5'/5'/0'/0'/3'/0'` on
+/// mainnet, the path [`platform_wallet_identity_authentication_path`] gives),
+/// the hardened tree's path with the key type's number at the key type level
+/// for a post-quantum, ML-KEM or composite type (`m/9'/5'/5'/0'/5'/3'/0'` for
+/// an ML_DSA_65 key), and the P-384 tree's path for an `ECDSA_P384` key
+/// (`m/9'/5'/5'/0'/10'/3'/0'`). A host keeps it as a key's derivation
+/// breadcrumb, and signs at it with
+/// `dash_sdk_sign_with_identity_key_at_path_with_resolver` for the types
+/// `dash_sdk_resolver_signs_identity_key_type` accepts.
 ///
 /// A `key_type` that is no key type, or one the wallet does not derive (BLS,
-/// ML-KEM, a script hash), and an index at `2^31` or above, fail with
+/// a script hash), and an index at `2^31` or above, fail with
 /// `ErrorInvalidParameter`. On success the caller owns `*out_path` and must
 /// free it via [`crate::xpub_render::platform_wallet_free_string`]; on failure
 /// `*out_path` is null.
@@ -329,9 +332,10 @@ mod tests {
 
     /// The key type's path: the ECDSA identity path for both ECDSA forms (the
     /// one `platform_wallet_identity_authentication_path` gives), the hardened
-    /// tree's path with the key type's number for a post-quantum signature
-    /// type. A type the wallet does not derive, a byte that is no key type and
-    /// an index out of the hardened range have none.
+    /// tree's path with the key type's number for a post-quantum, ML-KEM or
+    /// composite type, the P-384 tree's path for ECDSA_P384. A type the wallet
+    /// does not derive (BLS, a script hash), a byte that is no key type and an
+    /// index out of the hardened range have none.
     #[test]
     fn should_format_each_derived_key_types_path() {
         let path = |network, key_type, identity_index, key_index| {
@@ -396,6 +400,10 @@ mod tests {
             )
             .as_deref(),
             Ok("m/9'/5'/5'/0'/11'/0'/0'")
+        );
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::ML_DSA_44 as u8, 1, 2).as_deref(),
+            Ok("m/9'/1'/5'/0'/12'/1'/2'")
         );
         for key_type in [
             KeyType::BLS12_381 as u8,

@@ -29,9 +29,10 @@ pub enum IdentityKeyDerivation {
 /// derive from the seed alone (`KeyType::seed_derivation_tree`, which the JavaScript wallets
 /// follow too) places it: the hardened tree for `ML_DSA_65`, `ML_KEM_768`, `ML_KEM_1024`,
 /// `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` and `ML_DSA_44`, each under
-/// its own number, and the P-384 tree for `ECDSA_P384`. The wallet derives no BLS identity key (BIP32 on
-/// the BLS curve is a different derivation from the secp256k1 one) and no script hash key. The
-/// match is exhaustive on purpose: a key type added later does not compile until it is placed.
+/// its own number, and the P-384 tree for `ECDSA_P384`. The wallet derives no BLS identity key
+/// (BIP32 on the BLS curve is a different derivation from the secp256k1 one) and no script hash
+/// key. The match is exhaustive on purpose: a key type added later does not compile until it is
+/// placed.
 pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivation> {
     match key_type {
         KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 | KeyType::EDDSA_25519_HASH160 => {
@@ -74,9 +75,11 @@ pub(crate) fn takes_a_derivation_breadcrumb(key_type: KeyType) -> bool {
 
 /// Whether the wallet signs for an identity key of `key_type` with the key it derives for it:
 /// a type the wallet derives ([`identity_key_derivation`]) whose private key alone signs
-/// ([`KeyType::signs_with_private_key`]). The two ECDSA forms and the three post-quantum
-/// signature types; not an EdDSA key, which the wallet derives but Platform checks no
-/// signature by.
+/// ([`KeyType::signs_with_private_key`]). The two ECDSA forms and the four post-quantum
+/// signature types (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256` and `ML_DSA_44`).
+/// Not an EdDSA key, which the wallet derives but Platform checks no signature by, nor the
+/// ML-KEM, `ECDSA_P384` and `ML_DSA_65_ECDSA_P384` keys, which the wallet derives but does not
+/// sign with.
 pub fn signs_with_derived_identity_key(key_type: KeyType) -> bool {
     identity_key_derivation(key_type).is_some() && key_type.signs_with_private_key()
 }
@@ -86,7 +89,8 @@ mod tests {
     use super::*;
 
     /// The types the wallet signs for with a derived key are exactly the ECDSA forms and the
-    /// post-quantum signature types.
+    /// post-quantum signature types; the ML-KEM, `ECDSA_P384` and `ML_DSA_65_ECDSA_P384` keys it
+    /// derives are not among them.
     #[test]
     fn should_sign_with_a_derived_key_for_the_ecdsa_and_post_quantum_signature_types() {
         for key_type in KeyType::all_key_types() {
@@ -99,6 +103,7 @@ mod tests {
                         | KeyType::ML_DSA_65
                         | KeyType::SLH_DSA_SHA2_128S
                         | KeyType::ML_DSA_65_HASH256
+                        | KeyType::ML_DSA_44
                 ),
                 "{key_type}"
             );

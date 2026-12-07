@@ -1790,7 +1790,10 @@ extension ManagedPlatformWallet {
         /// The key's data as an identity holds it: the secp256k1 key for
         /// `ECDSA_SECP256K1`, its 20-byte HASH160 for `ECDSA_HASH160`, the
         /// 20-byte HASH160 of an Ed25519 key for `EDDSA_25519_HASH160`, the
-        /// public key (or its hash) of a post-quantum key.
+        /// public key (or its hash) of a post-quantum key, the encapsulation
+        /// key of an ML-KEM key, the compressed point of an `ECDSA_P384` key,
+        /// or the ML-DSA-65 key then the compressed P-384 point of an
+        /// `ML_DSA_65_ECDSA_P384` key.
         ///
         /// A checked derive (`expectedPublicKeyData` given) returns the
         /// expected data verbatim, so an `ECDSA_SECP256K1` key comes back in
@@ -1805,10 +1808,13 @@ extension ManagedPlatformWallet {
         /// RIPEMD160(SHA256) of it for every other type. Do not hash
         /// ``publicKeyData`` again.
         public let publicKeyHash: Data
-        /// The private key in the form the key's type signs with: a
-        /// secp256k1 scalar or a post-quantum key's seed. Its length is
-        /// whatever Rust handed back for the type. Sensitive material:
-        /// persist it into the Keychain and drop the reference.
+        /// The private key in the form Rust takes it for the key's type: 32
+        /// bytes for a secp256k1 scalar or an ML-DSA or SLH-DSA seed, 48 for
+        /// a P-384 scalar, 64 for an ML-KEM seed, 80 for an
+        /// `ML_DSA_65_ECDSA_P384` key (the ML-DSA-65 seed, then the P-384
+        /// scalar). Its length is whatever Rust handed back for the type.
+        /// Sensitive material: persist it into the Keychain and drop the
+        /// reference.
         public let privateKeyData: Data
 
         /// ``publicKeyData`` as lowercase hex.
@@ -1831,8 +1837,9 @@ extension ManagedPlatformWallet {
     /// lives in a Swift `String` outside the resolver trampoline's
     /// stack frame, satisfying the `swift-sdk/CLAUDE.md` "no
     /// mnemonic round-tripping" rule. Rust picks the derivation (DIP-9's
-    /// ECDSA path, or the hardened tree for a post-quantum type) from the
-    /// key type; Swift passes the byte through.
+    /// ECDSA path, the hardened tree for a post-quantum, ML-KEM or composite
+    /// type, the P-384 tree for `ECDSA_P384`) from the key type; Swift passes
+    /// the byte through.
     ///
     /// With `expectedPublicKeyData` (the identity key's data as stored),
     /// Rust hands the key back only when the derived key is that key, and
@@ -1864,7 +1871,7 @@ extension ManagedPlatformWallet {
     ///
     /// - Throws: `PlatformWalletError` from the FFI on any failure:
     ///   `invalidParameter` for a key type the wallet does not derive (BLS,
-    ///   ML-KEM, a script hash) or a bad slot, `notFound` when the derived
+    ///   a script hash) or a bad slot, `notFound` when the derived
     ///   key is not `expectedPublicKeyData`'s key, `walletOperation` when the
     ///   mnemonic is missing or the derivation fails.
     ///

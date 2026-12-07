@@ -501,7 +501,7 @@ pub(crate) fn master_key_from_seed(
 /// An identity key derived from a wallet's seed at a slot.
 pub struct DerivedIdentityKey {
     /// The private key, in the form dpp takes it (`KeyType::private_key_size`): a secp256k1
-    /// scalar or the seed of an ML-DSA-65 or SLH-DSA key (32 bytes), a P-384 scalar (48), the
+    /// scalar or the seed of an ML-DSA or SLH-DSA key (32 bytes), a P-384 scalar (48), the
     /// seed `d || z` of an ML-KEM key (64), or the ML-DSA-65 seed and the P-384 scalar of a
     /// composite key (80). Wiped on drop.
     pub private_key: Zeroizing<Vec<u8>>,
@@ -681,7 +681,8 @@ pub fn identity_key_slot_from_derivation_path(
 
 /// Signs `data` for the identity key of `key_type` whose data is `public_key_data`, with the
 /// key the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type:
-/// a 65 byte ECDSA signature, or an ML-DSA-65 or SLH-DSA-SHA2-128s one.
+/// a 65 byte ECDSA signature, or an ML-DSA-44, ML-DSA-65, ML-DSA-65-HASH256 or SLH-DSA-SHA2-128s
+/// one.
 ///
 /// `path` is the key's derivation breadcrumb as [`identity_key_derivation_path`] gives it.
 /// `Ok(None)`, and no signature, when the wallet derives no private key of this key there:
@@ -931,7 +932,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// key is derived at its DIP-9 path, a post-quantum or composite key in the hardened tree
     /// and an ECDSA_P384 key in the P-384 tree (both need a wallet holding its BIP39 seed). The
     /// private key has the size dpp takes for the key type (`KeyType::private_key_size`): 32
-    /// bytes for a secp256k1 scalar or an ML-DSA-65 or SLH-DSA seed, 48 for a P-384 scalar, 64
+    /// bytes for a secp256k1 scalar or an ML-DSA or SLH-DSA seed, 48 for a P-384 scalar, 64
     /// for an ML-KEM seed, 80 for a composite key.
     ///
     /// Returns the bytes wrapped in [`Zeroizing`] so they are automatically
@@ -1324,6 +1325,11 @@ mod tests {
                 KeyType::ML_DSA_65_ECDSA_P384,
                 "m/9'/5'/5'/0'/11'/1'/2'",
             ),
+            (
+                Network::Testnet,
+                KeyType::ML_DSA_44,
+                "m/9'/1'/5'/0'/12'/1'/2'",
+            ),
         ] {
             let derived = identity_key_derivation_path(network, key_type, 1, 2)
                 .expect("the wallet derives the key type");
@@ -1395,9 +1401,6 @@ mod tests {
         }
     }
 
-    /// The key derived for an identity key is kept only when its public key data is the key's:
-    /// the slot of another key gives nothing, and so does a BLS key's data at a slot whose ECDSA
-    /// key it is, because the wallet derives no BLS key.
     /// An `ECDSA_SECP256K1` identity key may hold its point uncompressed (65 bytes): the checked
     /// derive keeps the key the wallet derives at the slot for it, as the signer accepts it, and
     /// still refuses another slot's key.
@@ -1437,6 +1440,10 @@ mod tests {
         .is_none());
     }
 
+    /// The key derived for an identity key is kept only when its public key data is the key's,
+    /// for every type the wallet derives, whatever the size of its private key: the slot of
+    /// another key gives nothing, and so does a BLS key's data at a slot whose ECDSA key it is,
+    /// because the wallet derives no BLS key.
     #[test]
     fn should_keep_a_derived_key_only_when_it_is_the_identity_key() {
         let network = Network::Testnet;
@@ -1449,6 +1456,11 @@ mod tests {
             KeyType::ML_DSA_65,
             KeyType::SLH_DSA_SHA2_128S,
             KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_44,
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
         ] {
             let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2)
                 .expect("the wallet derives the key");
@@ -1498,7 +1510,8 @@ mod tests {
     /// Signing at a key's path gives a signature Platform accepts for the key, for every type
     /// the wallet signs for with a derived key. A path of another slot or another key type, and
     /// the data of another key, give no signature; a key type the wallet does not sign for with
-    /// a derived key (BLS, EdDSA) is refused.
+    /// a derived key is refused: BLS, which it does not derive, and EdDSA, ML-KEM, ECDSA_P384
+    /// and ML_DSA_65_ECDSA_P384, which it derives, each at its own path, but does not sign with.
     #[test]
     fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
         use dpp::serialization::PlatformMessageSignable;
@@ -1514,6 +1527,7 @@ mod tests {
             KeyType::ML_DSA_65,
             KeyType::SLH_DSA_SHA2_128S,
             KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_44,
         ] {
             let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2)
                 .expect("the wallet derives the key");
@@ -1606,6 +1620,29 @@ mod tests {
             assert!(
                 sign_with_identity_key_at_path_from_seed(
                     &seed, network, key_type, &path, &[0; 48], data
+                )
+                .is_err(),
+                "{key_type}"
+            );
+        }
+        // Refused at the key's own path, with the key's own data.
+        for key_type in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2)
+                .expect("the wallet derives the key");
+            let own_path = identity_key_derivation_path(network, key_type, 1, 2).expect("a path");
+            assert!(
+                sign_with_identity_key_at_path_from_seed(
+                    &seed,
+                    network,
+                    key_type,
+                    &own_path,
+                    &derived.public_key_data,
+                    data
                 )
                 .is_err(),
                 "{key_type}"

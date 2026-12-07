@@ -303,7 +303,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_identity
 /// Whether `private_key` is the private key of the identity key of the DPP `key_type` whose
 /// data is `public_key`, without signing anything: platform-wallet-ffi's
 /// `dash_sdk_identity_private_key_match`, the wallet's one rule, for every key type a private
-/// key can belong to (EdDSA, BLS and ML-KEM included). Returns its discriminant:
+/// key can belong to (EdDSA, BLS, ML-KEM, `ECDSA_P384` and `ML_DSA_65_ECDSA_P384` included).
+/// Returns its discriminant:
 /// `0` matches, `1` does not match (another key's private key, or one of the wrong size for the
 /// type), `2` cannot be checked (a script hash key, a byte that is no key type, a value outside
 /// a byte, an argument JNI cannot read, or any other failure; never a mismatch). Throws

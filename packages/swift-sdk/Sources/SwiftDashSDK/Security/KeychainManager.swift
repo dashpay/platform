@@ -877,8 +877,9 @@ extension KeychainManager {
         }
     }
 
-    /// Store a 32-byte ECDSA private key derived from a wallet
-    /// mnemonic at `derivationPath`. The keychain item's account is
+    /// Store an identity key's private key derived from a wallet
+    /// mnemonic at `derivationPath`, of whatever size Rust handed back for
+    /// the key's type (32, 48, 64 or 80 bytes). The keychain item's account is
     /// namespaced as `identity_privkey.<derivationPath>` so the
     /// explorer can categorise it under "Identity Private Keys"
     /// without scanning metadata, and the `metadata` encodes into

@@ -65,9 +65,9 @@ struct WalletKeyHealth: Identifiable {
         /// wallet does not derive (Rust refuses it: BLS, a script hash), so
         /// the diagnostic can neither confirm nor rule out that the key
         /// belongs to this wallet. No repair, no deletion. Every type the
-        /// wallet derives (the ECDSA and EdDSA types, the post-quantum
-        /// signature types, ML-KEM, ECDSA P-384 and ML-DSA-65 ECDSA P-384)
-        /// is derived by type and compared.
+        /// wallet derives (the ECDSA and EdDSA types; the post-quantum
+        /// signature types, ML-DSA-44 among them; ML-KEM; ECDSA P-384; and
+        /// ML-DSA-65 ECDSA P-384) is derived by type and compared.
         case notSupported(reason: String)
     }
 
@@ -201,8 +201,9 @@ enum WalletKeyHealthChecker {
     /// Whether this wallet claimed the key's slot: the row carries this
     /// wallet's derivation breadcrumb (its `walletId` and a derivation path).
     /// Registration and identity updates stamp the slot of an ECDSA or EdDSA
-    /// key they added by its type; a post-quantum key has one only once Rust
-    /// derived it there and found it is the key (discovery, loading).
+    /// key they added by its type; a key of the hardened tree or the P-384
+    /// tree has one only once Rust derived it there and found it is the key
+    /// (discovery, loading).
     static func walletClaimedSlot(of row: PersistentPublicKey, walletId: Data) -> Bool {
         guard let rowWalletId = row.walletId, rowWalletId == walletId,
               let path = row.identityDerivationPath, !path.isEmpty
@@ -428,9 +429,12 @@ enum WalletKeyHealthChecker {
         // Rust derives the key of the stored key's type at the slot and hands
         // it back only when it is the stored key (its data is the row's,
         // whatever form the type stores: a compressed pubkey, a HASH160, a
-        // post-quantum key or its hash). A type the wallet does not derive
-        // (BLS, a script hash) is refused, so the diagnostic can
-        // neither confirm nor rule out that the key belongs to this wallet.
+        // post-quantum key or its hash, an ML-KEM encapsulation key, a P-384
+        // point, a composite key). The private key Rust hands back is of the
+        // size the type takes (32, 48, 64 or 80 bytes) and is compared with
+        // the Keychain bytes as they are. A type the wallet does not derive
+        // (BLS, a script hash) is refused, so the diagnostic can neither
+        // confirm nor rule out that the key belongs to this wallet.
         let derived: ManagedPlatformWallet.DerivedIdentityKey
         do {
             derived = try probes.deriveAtSlot(identityIndex, key.keyId, keyType, key.publicKeyData)

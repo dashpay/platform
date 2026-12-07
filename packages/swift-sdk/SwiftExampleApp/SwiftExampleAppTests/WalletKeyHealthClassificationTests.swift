@@ -154,7 +154,7 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
             .storedKeyRefused(reason: "refused, unclaimed", canDeleteStoredCopy: false),
             .external(reason: "imported"),
             .unverified(reason: "no recovery phrase"),
-            .notSupported(reason: "ML-KEM"),
+            .notSupported(reason: "BLS"),
         ]
         XCTAssertEqual(report(perKey).severity, .healthy)
         XCTAssertEqual(report(perKey + [.needsRederive(reason: "missing")]).severity, .needsRederive)
@@ -294,6 +294,106 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
         let fresh = ModelContext(container)
         XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<PersistentPublicKey>()), 3, "no row is deleted")
         XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<PersistentIdentity>()), 1, "the identity stays")
+    }
+
+    // MARK: - Every key type the wallet derives, derived by its type
+
+    /// Hands the resolver one recovery phrase for any wallet, in memory, so
+    /// the check derives through Rust without the real Keychain.
+    private final class FixedMnemonicStorage: WalletStorage {
+        private let mnemonic: String
+
+        init(mnemonic: String) {
+            self.mnemonic = mnemonic
+            super.init()
+        }
+
+        override func retrieveMnemonicUTF8Bytes(for walletId: Data) throws -> Data {
+            Data(mnemonic.utf8)
+        }
+    }
+
+    /// The check derives each key by its own type through Rust, so the keys
+    /// of the hardened tree and the P-384 tree (ML-KEM-768 and 1024, ECDSA
+    /// P-384, ML-DSA-65 ECDSA P-384 and ML-DSA-44, whose private keys are 64,
+    /// 64, 48, 80 and 32 bytes) are diagnosed like an ECDSA key: healthy when
+    /// the Keychain holds the derived private key, to re-derive when it holds
+    /// none, and another slot's key of the type is not this slot's.
+    func testTheCheckDiagnosesEveryKeyTypeTheWalletDerivesByItsType() throws {
+        let phrase =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        let keyTypes: [KeyType] = [.mlKem768, .mlKem1024, .ecdsaP384, .mlDsa65EcdsaP384, .mlDsa44]
+        let derived = try keyTypes.enumerated().map { index, keyType in
+            try wallet.deriveIdentityAuthKeyAtSlot(
+                identityIndex: 0, keyId: UInt32(index), keyType: keyType, network: .testnet,
+                storage: FixedMnemonicStorage(mnemonic: phrase))
+        }
+        XCTAssertEqual(derived.map(\.privateKeyData.count), [64, 64, 48, 80, 32])
+        XCTAssertEqual(
+            derived.map(\.derivationPath),
+            [
+                "m/9'/1'/5'/0'/6'/0'/0'", "m/9'/1'/5'/0'/7'/0'/1'", "m/9'/1'/5'/0'/10'/0'/2'",
+                "m/9'/1'/5'/0'/11'/0'/3'", "m/9'/1'/5'/0'/12'/0'/4'",
+            ]
+        )
+        // Key 5: the ML-KEM-768 key the wallet derives at slot (0, 0), held
+        // under key id 5, whose slot derives another key.
+        let identityId = Data(repeating: 0x7E, count: 32)
+        let snapshot = { (keyId: UInt32, keyType: KeyType, data: Data) in
+            WalletKeyHealthChecker.KeySnapshot(
+                identityId: identityId, keyId: keyId, keyType: keyType,
+                keyTypeRaw: String(keyType.rawValue), keyTypeLabel: keyType.name,
+                publicKeyData: data, walletClaimedSlot: true)
+        }
+        let keys = derived.enumerated().map { index, key in
+            snapshot(UInt32(index), key.keyType, key.publicKeyData)
+        } + [snapshot(5, .mlKem768, derived[0].publicKeyData)]
+
+        // The Keychain holds the derived private key of keys 0, 2 and 4 at
+        // their accounts, and nothing for keys 1 and 3.
+        let walletIdHex = walletId.toHexString()
+        var keychainBytes: [String: Data] = [:]
+        for index in [0, 2, 4] {
+            keychainBytes["identity_privkey.\(walletIdHex).\(derived[index].derivationPath)"] =
+                derived[index].privateKeyData
+        }
+        let stored = keychainBytes
+        let probes = WalletKeyHealthChecker.Probes(
+            deriveAtSlot: { identityIndex, keyId, keyType, expected in
+                try wallet.deriveIdentityAuthKeyAtSlot(
+                    identityIndex: identityIndex, keyId: keyId, keyType: keyType,
+                    expectedPublicKeyData: expected, network: .testnet,
+                    storage: FixedMnemonicStorage(mnemonic: phrase))
+            },
+            storedPrivateKeyMatch: { _, _ in .absent },
+            keychainBytes: { account in .success(stored[account]) }
+        )
+        let outcomes = WalletKeyHealthChecker.classify(
+            [WalletKeyHealthChecker.IdentitySnapshot(identityIndex: 0, keys: keys)],
+            walletIdHex: walletIdHex,
+            probes: probes
+        )
+        let byKeyId = Dictionary(uniqueKeysWithValues: outcomes.map { ($0.key.keyId, $0) })
+        for keyId: UInt32 in [0, 2, 4] {
+            let outcome = try XCTUnwrap(byKeyId[keyId])
+            guard case .healthy = outcome.status else {
+                XCTFail("\(keyTypes[Int(keyId)].name): expected healthy, got \(outcome.status)")
+                continue
+            }
+            XCTAssertEqual(outcome.derivedPublicKeyHex, derived[Int(keyId)].publicKeyHex)
+        }
+        for keyId: UInt32 in [1, 3] {
+            let outcome = try XCTUnwrap(byKeyId[keyId])
+            guard case .needsRederive = outcome.status else {
+                XCTFail("\(keyTypes[Int(keyId)].name): expected needsRederive, got \(outcome.status)")
+                continue
+            }
+        }
+        let otherSlot = try XCTUnwrap(byKeyId[5])
+        guard case .slotMismatch = otherSlot.status else {
+            return XCTFail("another slot's ML-KEM-768 key: expected slotMismatch, got \(otherSlot.status)")
+        }
     }
 
     // MARK: - Joining outcomes back to the rows

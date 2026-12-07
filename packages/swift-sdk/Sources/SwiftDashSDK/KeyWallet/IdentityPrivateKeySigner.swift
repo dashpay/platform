@@ -10,10 +10,10 @@ import Foundation
 /// preflight `dash_sdk_identity_private_key_signs_key_type`. Rust decides
 /// which key types sign this way, checks that the private key is the key's,
 /// and signs: a 65 byte ECDSA signature for `ECDSA_SECP256K1` and
-/// `ECDSA_HASH160`, 3,309 bytes for `ML_DSA_65`, 5,261 bytes for
-/// `ML_DSA_65_HASH256`, 7,856 bytes for `SLH_DSA_SHA2_128S` and 2,420 bytes
-/// for `ML_DSA_44`. This type only
-/// marshals the bytes in and the signature or Rust's error out.
+/// `ECDSA_HASH160`, 2,420 bytes for `ML_DSA_44`, 3,309 bytes for `ML_DSA_65`,
+/// 5,261 bytes for `ML_DSA_65_HASH256` and 7,856 bytes for
+/// `SLH_DSA_SHA2_128S`. This type only marshals the bytes in and the
+/// signature or Rust's error out.
 enum IdentityPrivateKeySigner {
     /// Whether ``sign(data:keyType:publicKey:privateKeyBuffer:network:)``
     /// signs for an identity key of the DPP `keyType` byte, answered by Rust
@@ -42,9 +42,10 @@ enum IdentityPrivateKeySigner {
     /// signing anything (`dash_sdk_identity_private_key_match`, the wallet's
     /// one rule), for every key type a private key can belong to: the types
     /// ``sign(data:keyType:publicKey:privateKey:network:)`` signs for are
-    /// checked as it checks them, and EdDSA, BLS and ML-KEM keys by computing
-    /// the key from the private key. Rust reads `privateKey` in place and
-    /// keeps no copy; the caller resets it.
+    /// checked as it checks them, and EdDSA, BLS, ML-KEM, ECDSA P-384 and
+    /// ML-DSA-65 ECDSA P-384 keys by computing the key from the private key
+    /// (of 32, 48, 64 or 80 bytes, as the type takes). Rust reads
+    /// `privateKey` in place and keeps no copy; the caller resets it.
     static func match(
         keyType: UInt8,
         publicKey: Data,

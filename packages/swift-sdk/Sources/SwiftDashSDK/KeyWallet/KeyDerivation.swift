@@ -23,15 +23,17 @@ public class KeyDerivation {
     /// The derivation path of the identity key of `keyType` at
     /// `(identityIndex, keyIndex)`, as the wallet derives that key type
     /// (`platform_wallet_identity_key_derivation_path`): the ECDSA identity
-    /// path for `ECDSA_SECP256K1` and `ECDSA_HASH160` (the path
+    /// path for `ECDSA_SECP256K1`, `ECDSA_HASH160` and `EDDSA_25519_HASH160`
+    /// (the path
     /// ``getIdentityAuthenticationPath(network:identityIndex:keyIndex:)``
-    /// gives), the hardened tree's path for a post-quantum signature type.
-    /// A key's derivation breadcrumb is this path.
+    /// gives), the hardened tree's path for a post-quantum, ML-KEM or
+    /// composite type, and the P-384 tree's path for `ECDSA_P384`. A key's
+    /// derivation breadcrumb is this path.
     ///
     /// - Parameter keyType: the key's DPP key type byte, passed through.
     /// - Throws: `PlatformWalletError.invalidParameter` for a byte that is no
-    ///   key type or a type the wallet does not derive (BLS, ML-KEM, a script
-    ///   hash), and for an index at `2^31` or above.
+    ///   key type or a type the wallet does not derive (BLS, a script hash),
+    ///   and for an index at `2^31` or above.
     public static func identityKeyDerivationPath(
         network: Network,
         keyType: UInt8,

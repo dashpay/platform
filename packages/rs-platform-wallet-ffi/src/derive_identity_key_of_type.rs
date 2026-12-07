@@ -5,8 +5,9 @@
 //! [`crate::derive_identity_key_at_slot::dash_sdk_derive_identity_key_at_slot_with_resolver`].
 //! This one takes the key type and derives as the wallet derives that type
 //! ([`derive_identity_key_from_seed`]): DIP-9's ECDSA identity path for
-//! `ECDSA_SECP256K1` and `ECDSA_HASH160`, the hardened tree for the
-//! post-quantum signature types. Given the identity key's data, it hands back
+//! `ECDSA_SECP256K1`, `ECDSA_HASH160` and `EDDSA_25519_HASH160`, the hardened
+//! tree for the post-quantum, ML-KEM and composite types, and the P-384 tree
+//! for `ECDSA_P384`. Given the identity key's data, it hands back
 //! the derived key only when it is that key
 //! ([`derive_identity_key_from_seed_for_key`]).
 
@@ -36,8 +37,8 @@ use crate::{check_ptr, unwrap_result_or_return};
 #[repr(C)]
 pub struct DerivedIdentityKeyFFI {
     /// The private key in the form dpp takes it for the key's type
-    /// (`KeyType::private_key_size`): a 32-byte secp256k1 scalar or ML-DSA-65
-    /// or SLH-DSA seed, a 64-byte ML-KEM seed (`d || z`), a 48-byte P-384
+    /// (`KeyType::private_key_size`): a 32-byte secp256k1 scalar or ML-DSA-44,
+    /// ML-DSA-65 or SLH-DSA seed, a 64-byte ML-KEM seed (`d || z`), a 48-byte P-384
     /// scalar, or the 80 bytes of an ML-DSA-65 + P-384 composite key (the
     /// ML-DSA-65 seed, then the P-384 scalar). Its length depends on the key
     /// type; read `private_key_len` bytes.
@@ -46,7 +47,7 @@ pub struct DerivedIdentityKeyFFI {
     pub private_key_len: usize,
     /// The key's data as an identity holds it (`IdentityPublicKey::data()`):
     /// the secp256k1 key, its HASH160, the HASH160 of an Ed25519 key, an
-    /// ML-DSA-65 or SLH-DSA-SHA2-128s public key, the SHA-256 of an
+    /// ML-DSA-44, ML-DSA-65 or SLH-DSA-SHA2-128s public key, the SHA-256 of an
     /// ML-DSA-65 key, an ML-KEM encapsulation key, a compressed P-384 key, or
     /// a composite ML-DSA-65 + P-384 key.
     ///
@@ -342,12 +343,13 @@ mod tests {
     /// The key types the wallet derives, of every private key size: 32 bytes
     /// (the ECDSA forms and the post-quantum signature types), 64 (ML-KEM), 48
     /// (ECDSA_P384) and 80 (ML_DSA_65_ECDSA_P384).
-    const DERIVED_TYPES: [KeyType; 9] = [
+    const DERIVED_TYPES: [KeyType; 10] = [
         KeyType::ECDSA_SECP256K1,
         KeyType::ECDSA_HASH160,
         KeyType::ML_DSA_65,
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_HASH256,
+        KeyType::ML_DSA_44,
         KeyType::ML_KEM_768,
         KeyType::ML_KEM_1024,
         KeyType::ECDSA_P384,

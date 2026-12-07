@@ -32,8 +32,9 @@ use super::*;
 ///   the iOS Keychain-backed `WalletType::ExternalSignable` shape uses: its
 ///   seed lives outside the in-process wallet manager, so the resident-wallet
 ///   derive would fail with `External signable wallet has no private key`.
-///   The seed, not a master key, because the post-quantum keys are derived in
-///   the hardened tree, which starts from the seed.
+///   The seed, not a master key, because the post-quantum, ML-KEM and
+///   composite keys are derived in the hardened tree, and ECDSA_P384 keys in
+///   the P-384 tree, both of which start from the seed.
 enum KeyHashSource<'a> {
     /// Derive each probe hash from the in-memory wallet under a per-index
     /// read lock on the shared `WalletManager`.
@@ -51,7 +52,8 @@ enum KeyHashSource<'a> {
 ///
 /// The candidates are derived by key type with the one derivation rule
 /// (`identity_key_derivation`): an ECDSA key's on the DIP-9 ECDSA path, a
-/// post-quantum key's in the hardened tree. Whether a candidate is the key is
+/// post-quantum, ML-KEM or composite key's in the hardened tree, an
+/// ECDSA_P384 key's in the P-384 tree. Whether a candidate is the key is
 /// dpp's decision (`IdentityPublicKey::validate_private_key_slice`), the rule
 /// the hosts' derive export checks with too, so a change to it reaches both.
 /// A key that is NOT reproducible from this wallet's seed stays watch-only: a
@@ -217,8 +219,8 @@ impl IdentityWallet {
     /// path) and hands it in here; the probe goes through the same
     /// [`derive_identity_auth_key_hash_from_master`] the registration path
     /// uses, so a rescan derives exactly the key material a key-resident
-    /// wallet would. A found post-quantum key gets its breadcrumb here too:
-    /// the hardened tree it is derived in starts from the seed.
+    /// wallet would. A found key of the hardened tree or the P-384 tree gets
+    /// its breadcrumb here too: both trees start from the seed.
     ///
     /// `seed` is the wallet's BIP39 seed (`mnemonic.to_seed("")`).
     pub async fn discover_from_seed(
@@ -259,8 +261,8 @@ impl IdentityWallet {
     /// is derived, so the key generation (an SLH-DSA key pair takes
     /// milliseconds) never holds the wallet manager. A resident wallet made
     /// from an extended private key has no seed: its ECDSA keys are derived
-    /// under the lock (cheap), and its post-quantum keys, which the hardened
-    /// tree derives from the seed only, stay watch-only. A key of a type the
+    /// under the lock (cheap), and its keys of the hardened tree and the P-384
+    /// tree, which derive from the seed only, stay watch-only. A key of a type the
     /// wallet does not derive gets no candidate. `key_index == key_id` mirrors
     /// the registration path; the per-key verify makes a wrong assumption fail
     /// safe (watch-only).
@@ -289,7 +291,7 @@ impl IdentityWallet {
                 if resident_seed.is_none() {
                     // No seed: the ECDSA keys from the extended private key,
                     // under the lock; `derive_identity_key_bytes` refuses the
-                    // post-quantum ones.
+                    // keys of the seed trees.
                     for (key_id, key) in identity.public_keys() {
                         if let Ok(private_key) =
                             Self::derive_identity_key_bytes(wallet, network, identity_index, key)
@@ -983,7 +985,7 @@ mod tests {
     }
 
     /// A post-quantum key the wallet derives at its slot in the hardened tree
-    /// earns its breadcrumb, for each of the three post-quantum signature
+    /// earns its breadcrumb, for each of the four post-quantum signature
     /// types, alongside an ECDSA key; one of those types at a slot whose key
     /// is another stays watch-only.
     #[test]
@@ -1011,9 +1013,14 @@ mod tests {
                 KeyType::ML_DSA_65_HASH256,
                 derived_key_data(KeyType::ML_DSA_65_HASH256, identity_index, 3),
             ),
-            // The ML_DSA_65 key of another slot under key id 4.
             auth_key(
                 4,
+                KeyType::ML_DSA_44,
+                derived_key_data(KeyType::ML_DSA_44, identity_index, 4),
+            ),
+            // The ML_DSA_65 key of another slot under key id 5.
+            auth_key(
+                5,
                 KeyType::ML_DSA_65,
                 derived_key_data(KeyType::ML_DSA_65, identity_index, 9),
             ),
@@ -1027,14 +1034,14 @@ mod tests {
             &seed_candidates(&identity, identity_index),
         );
         let by_id = by_id(&decisions);
-        for key_id in 0..4 {
+        for key_id in 0..5 {
             assert_eq!(
                 by_id[&key_id].breadcrumb,
                 Some((wallet_id, identity_index, key_id)),
                 "key {key_id}"
             );
         }
-        assert_eq!(by_id[&4].breadcrumb, None, "another slot's key");
+        assert_eq!(by_id[&5].breadcrumb, None, "another slot's key");
     }
 
     /// The keys the wallet derives in the hardened tree that sign nothing or

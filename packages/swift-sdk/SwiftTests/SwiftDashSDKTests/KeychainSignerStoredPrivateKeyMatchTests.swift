@@ -8,7 +8,9 @@ import XCTest
 /// `KeychainSigner.storedPrivateKeyMatch`, Rust's check of the private key
 /// stored on this device for one identity key (named by its identity and key
 /// id), made without signing, for every key type a private key belongs to
-/// (EdDSA, BLS and ML-KEM included, which the signer does not sign with); and
+/// (EdDSA, BLS, ML-KEM, ECDSA P-384 and ML-DSA-65 ECDSA P-384 included, which
+/// the signer does not sign with, and whose private keys are 32, 64, 48 and
+/// 80 bytes); and
 /// `deleteStoredPrivateKeyThatDoesNotMatch`, which deletes only that key's own
 /// stored copy, only while Rust refuses it, and only that one Keychain item.
 @MainActor
@@ -137,7 +139,7 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
     func testStoredPrivateKeyMatchAnswersForEveryKeyType() throws {
         for keyType in [
             KeyType.ecdsaSecp256k1, .ecdsaHash160, .eddsa25519Hash160, .bls12_381,
-            .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256,
+            .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44,
         ] {
             let container = try DashModelContainer.createInMemory()
             let keychain = makeKeychain()
@@ -154,8 +156,10 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         }
     }
 
-    /// An ML-KEM key's private key is its 64 byte seed and an ECDSA P-384
-    /// key's its 48 byte scalar: each matches, and a 32 byte private key does
+    /// An ML-KEM key's private key is its 64 byte seed, an ECDSA P-384 key's
+    /// its 48 byte scalar, and an ML-DSA-65 ECDSA P-384 key's the 32 byte
+    /// ML-DSA-65 seed then the 48 byte P-384 scalar (80 bytes): each is
+    /// stored, read back whole and matches, and a 32 byte private key does
     /// not. A script hash key cannot be checked against a stored private key,
     /// which is never a mismatch.
     func testStoredPrivateKeyMatchChecksAnMlKemSeedAndCannotCheckAScriptHash() throws {
@@ -185,6 +189,16 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         XCTAssertEqual(match(signer, .ecdsaP384, p384Data, keyId: 2), .matches)
         try storeItem(privateKey, keyType: .ecdsaP384, data: p384Data, keyId: 2, in: keychain)
         XCTAssertEqual(match(signer, .ecdsaP384, p384Data, keyId: 2), .doesNotMatch)
+
+        let compositeKey = Data(repeating: 0x21, count: 80)
+        let compositeData = try keyData(.mlDsa65EcdsaP384, privateKey: compositeKey)
+        try insertRow(.mlDsa65EcdsaP384, data: compositeData, keyId: 3, identifier: account(3), in: container)
+        defer { keychain.deleteKeyData(identifier: account(3)) }
+        try storeItem(compositeKey, keyType: .mlDsa65EcdsaP384, data: compositeData, keyId: 3, in: keychain)
+        XCTAssertEqual(keychain.retrieveKeyData(identifier: account(3)), compositeKey, "read back whole")
+        XCTAssertEqual(match(signer, .mlDsa65EcdsaP384, compositeData, keyId: 3), .matches)
+        try storeItem(privateKey, keyType: .mlDsa65EcdsaP384, data: compositeData, keyId: 3, in: keychain)
+        XCTAssertEqual(match(signer, .mlDsa65EcdsaP384, compositeData, keyId: 3), .doesNotMatch)
 
         try storeItem(privateKey, keyType: .bip13ScriptHash, data: scriptHash, keyId: 1, in: keychain)
         XCTAssertEqual(match(signer, .bip13ScriptHash, scriptHash, keyId: 1), .cannotCheck)

@@ -89,8 +89,8 @@ async fn within_budget<F: std::future::Future>(deadline: Instant, future: F) -> 
 
 /// Produces the BIP39 seed an identity scan needs, on demand: the scan probes
 /// with the ECDSA master key built from it, and derives the found keys'
-/// breadcrumb candidates by key type, post-quantum keys from the hardened tree
-/// that starts at the seed.
+/// breadcrumb candidates by key type, the keys of the hardened tree and the
+/// P-384 tree from the seed those trees start at.
 ///
 /// **Lazy is the point.** Which branches scan is this module's decision — a
 /// wallet with an identity on file does not — and a caller that resolves up

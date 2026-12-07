@@ -5,9 +5,10 @@ import XCTest
 
 /// Identity key type 10, ECDSA P-384 (ECDSA on NIST P-384 with SHA-384): a
 /// 49-byte compressed public key whose private key is the 48-byte scalar.
-/// The wallet can store and show such a key but cannot derive or sign with
-/// it: Rust does not sign it from a stored private key
-/// (`dash_sdk_identity_private_key_signs_key_type`, dpp's
+/// The wallet derives such a key (in the P-384 tree), and stores and shows
+/// it, but does not sign with it: Rust does not sign it from a stored or a
+/// derived private key (`dash_sdk_identity_private_key_signs_key_type` and
+/// `dash_sdk_resolver_signs_identity_key_type`, from dpp's
 /// `KeyType::signs_with_private_key`), so `KeychainSigner` refuses it.
 @MainActor
 final class EcdsaP384KeyTypeTests: XCTestCase {
@@ -237,9 +238,9 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
     }
 
     /// A stored ECDSA P-384 row gets no derive-sign breadcrumb even when it
-    /// carries a wallet id and derivation path: the resolver derive-signs
-    /// ECDSA secp256k1 only, so the key falls through to the stored-key
-    /// lookup, which refuses it on Rust's predicate.
+    /// carries a wallet id and derivation path: Rust's resolver predicate
+    /// does not derive-sign ECDSA P-384, so the key falls through to the
+    /// stored-key lookup, which refuses it on Rust's predicate.
     func testEcdsaP384RowYieldsNoDeriveSignBreadcrumb() throws {
         let signer = try signerWithStoredEcdsaP384Key(breadcrumb: true)
 
