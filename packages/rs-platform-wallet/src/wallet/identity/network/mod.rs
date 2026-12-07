@@ -81,7 +81,8 @@ pub use key_selection::{
 };
 pub(crate) use key_selection::{
     has_group_bound_authentication_key, token_key_after_group_fallback,
-    token_key_bound_to_a_covering_group, usable_authentication_key,
+    token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
+    usable_authentication_key,
 };
 mod withdrawal;
 pub(crate) use withdrawal::{

@@ -233,35 +233,10 @@ fn usable_signing_key_at<'a>(
     scope: SigningScope<'_>,
     now: Option<u64>,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    ranked_signing_key(
-        identity,
-        signer,
-        purpose,
-        security_levels,
-        key_types,
-        scope,
-        now,
-        |check| check == SigningBoundsCheck::Allowed,
-    )
-}
-
-/// [`usable_signing_key_at`] among the keys whose [`SigningScope::bounds_check`] verdict
-/// `bounds_admit` accepts.
-#[allow(clippy::too_many_arguments)]
-fn ranked_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    purpose: Purpose,
-    security_levels: &[SecurityLevel],
-    key_types: &[KeyType],
-    scope: SigningScope<'_>,
-    now: Option<u64>,
-    bounds_admit: impl Fn(SigningBoundsCheck) -> bool,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     let qualifies = |key: &IdentityPublicKey| {
         check_signing_key_eligibility(key, &[purpose], security_levels, key_types, scope).is_ok()
             && !expired_or_unknown(key, now)
-            && bounds_admit(scope.bounds_check(key))
+            && scope.bounds_check(key) == SigningBoundsCheck::Allowed
     };
     let mut candidates: Vec<&IdentityPublicKey> = identity
         .public_keys()
@@ -283,14 +258,43 @@ fn ranked_signing_key<'a>(
     first_available(candidates.into_iter(), signer)
 }
 
-/// The key for an operation on the token at `token_contract_position` of `token_contract_id`
-/// when no key [`usable_signing_key`] takes for that token scope can sign: the first
-/// AUTHENTICATION key at one of `security_levels` and of one of `key_types` bound to a
-/// contract group that `memberships` (the token contract's, read from Platform) records as
-/// holding the token or its whole contract, by the rule consensus applies
-/// (`ContractGroupMembershipsForContract::group_covers`), that `signer` can sign with. Keys are
-/// taken in [`usable_signing_key`]'s order, and the signer is asked only about such keys.
-/// [`token_key_after_group_fallback`] gives the answer of both steps.
+/// Choosing the key for an operation on the token at `token_contract_position` of
+/// `token_contract_id`, among the AUTHENTICATION keys of `identity` at one of
+/// `security_levels` and of one of `key_types`, goes in two steps:
+///
+/// 1. [`token_key_authorized_outright`]: a key without contract bounds, or one whose bounds DPP
+///    allows for that token outright (`ContractBounds::check_token_operation`, the rule
+///    consensus applies to a token transition);
+/// 2. only when no such key can sign, [`token_key_bound_to_a_covering_group`]: a key bound to a
+///    contract group that holds the token or its whole contract, by the token contract's group
+///    memberships read from Platform and the rule consensus applies
+///    (`ContractGroupMembershipsForContract::group_covers`). [`token_key_after_group_fallback`]
+///    gives the answer of both steps.
+///
+/// A key bound to another contract, to a document type, or to a group not holding the token is
+/// never taken. Inside each step, keys are taken in the order of [`usable_authentication_key`],
+/// and the signer is asked about each key once.
+pub(crate) fn token_key_authorized_outright<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    token_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    first_signable_key(identity, signer, key_types, |key| {
+        token_authentication_key_at_level(key, security_levels)
+            && matches!(
+                token_bounds_check(key, token_contract_id, token_contract_position),
+                None | Some(BatchedTransitionBoundsCheck::Allowed)
+            )
+    })
+}
+
+/// Step 2 of choosing a token key ([`token_key_authorized_outright`]): the first key bound to
+/// a contract group that `memberships` (the token contract's, read from Platform) records as
+/// holding the token or its whole contract, that `signer` can sign with. Asks the signer only
+/// about such keys.
 pub(crate) fn token_key_bound_to_a_covering_group<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -300,35 +304,23 @@ pub(crate) fn token_key_bound_to_a_covering_group<'a>(
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    ranked_signing_key(
-        identity,
-        signer,
-        Purpose::AUTHENTICATION,
-        security_levels,
-        key_types,
-        SigningScope::Token {
-            contract_id: token_contract_id,
-            position: token_contract_position,
-        },
-        wall_clock_ms(),
-        |check| match check {
-            SigningBoundsCheck::RequiresContractGroupMemberships {
-                contract_group_id,
-                members,
-                ..
-            } => members
-                .iter()
-                .all(|member| memberships.group_covers(&contract_group_id, member)),
-            SigningBoundsCheck::Allowed | SigningBoundsCheck::Denied => false,
-        },
-    )
+    first_signable_key(identity, signer, key_types, |key| {
+        token_authentication_key_at_level(key, security_levels)
+            && matches!(
+                token_bounds_check(key, token_contract_id, token_contract_position),
+                Some(BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                    contract_group_id,
+                    member,
+                    ..
+                }) if memberships.group_covers(&contract_group_id, &member)
+            )
+    })
 }
 
-/// The answer for a token key when the first step (`outright`) found no key the signer can
-/// sign with and [`token_key_bound_to_a_covering_group`] (`group_bound`) ran: its key; else,
-/// when only group-bound keys are eligible and the signer can sign with none of them, its
-/// signer-unavailable error; else the first step's answer (no eligible key at all, or the
-/// signer-unavailable error for its keys).
+/// The answer for a token key when step 1 (`outright`) found no key the signer can sign with
+/// and step 2 (`group_bound`) ran: step 2's key; else, when only group-bound keys are eligible
+/// and the signer can sign with none of them, step 2's signer-unavailable error; else step 1's
+/// answer (no eligible key at all, or the signer-unavailable error for its keys).
 pub(crate) fn token_key_after_group_fallback<'a>(
     outright: Result<Option<&'a IdentityPublicKey>, dash_sdk::Error>,
     group_bound: Result<Option<&'a IdentityPublicKey>, dash_sdk::Error>,
@@ -338,6 +330,39 @@ pub(crate) fn token_key_after_group_fallback<'a>(
         (Ok(None), Err(error)) => Err(error),
         (outright, _) => outright,
     }
+}
+
+/// The first TRANSFER key of `identity` at one of `security_levels` and of one of `key_types`
+/// that `signer` can sign with, in [`usable_authentication_key`]'s order: consensus takes one
+/// for a lone token transfer or claim, whatever its contract bounds.
+pub(crate) fn token_transfer_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    first_signable_key(identity, signer, key_types, |key| {
+        key.purpose() == Purpose::TRANSFER && security_levels.contains(&key.security_level())
+    })
+}
+
+/// Whether `key` is an AUTHENTICATION key at one of `security_levels`.
+fn token_authentication_key_at_level(
+    key: &IdentityPublicKey,
+    security_levels: &[SecurityLevel],
+) -> bool {
+    key.purpose() == Purpose::AUTHENTICATION && security_levels.contains(&key.security_level())
+}
+
+/// What signing an operation on the token with `key` needs, by its contract bounds; `None` for
+/// a key without bounds.
+fn token_bounds_check(
+    key: &IdentityPublicKey,
+    token_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+) -> Option<BatchedTransitionBoundsCheck> {
+    key.contract_bounds()
+        .map(|bounds| bounds.check_token_operation(token_contract_id, token_contract_position))
 }
 
 /// Whether `identity` has an enabled, unexpired AUTHENTICATION key at one of `security_levels`
@@ -361,6 +386,34 @@ pub(crate) fn has_group_bound_authentication_key(
                 Some(ContractBounds::ContractGroup { .. })
             )
     })
+}
+
+/// The first key of `identity` that `eligible` admits and `signer` can sign with, in the
+/// wallet's order: every key without limits before any key with limits, inside each tier by
+/// type in the order of `key_types`, then by key id. A key of a type outside `key_types`, a
+/// disabled key and one whose expiry has passed the wall clock, or cannot be checked against
+/// it, are never taken.
+fn first_signable_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    key_types: &[KeyType],
+    eligible: impl Fn(&IdentityPublicKey) -> bool,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    let now = wall_clock_ms();
+    let keys = identity.public_keys();
+    let eligible = &eligible;
+    let candidates = [false, true].into_iter().flat_map(|limited| {
+        key_types.iter().flat_map(move |key_type| {
+            keys.values().filter(move |key| {
+                key.key_type() == *key_type
+                    && key.has_limits() == limited
+                    && !key.is_disabled()
+                    && !expired_or_unknown(key, now)
+                    && eligible(key)
+            })
+        })
+    });
+    first_available(candidates, signer)
 }
 
 /// Check a key the caller chose to sign in `scope` against the rules [`usable_signing_key`]
@@ -1932,16 +1985,13 @@ pub(super) mod tests {
                 let signer = KeyFilter(|_| true);
                 let levels = [SecurityLevel::CRITICAL];
                 let contract = Identifier::from(CONTRACT);
-                let outright = usable_signing_key(
+                let outright = token_key_authorized_outright(
                     identity,
                     &signer,
-                    Purpose::AUTHENTICATION,
+                    contract,
+                    0,
                     &levels,
                     &WALLET_SIGNING_KEY_TYPES,
-                    SigningScope::Token {
-                        contract_id: contract,
-                        position: 0,
-                    },
                 );
                 match (outright, memberships) {
                     (Ok(Some(key)), _) => Ok(Some(key)),

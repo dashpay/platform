@@ -12,12 +12,11 @@
 //! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
 use super::super::key_selection::{
-    check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-    WALLET_SIGNING_KEY_TYPES,
+    check_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
 use super::super::{
     has_group_bound_authentication_key, token_key_after_group_fallback,
-    token_key_bound_to_a_covering_group,
+    token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
 };
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dash_sdk::platform::Fetch;
@@ -28,7 +27,7 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -39,8 +38,8 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
-/// The security levels [`token_signing_key`] accepts: consensus takes only CRITICAL for a
-/// batch with a token transition.
+/// The security levels a token key may have: consensus takes only CRITICAL for a batch with a
+/// token transition.
 const TOKEN_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
 /// The purposes a key may have to sign a token `action`, as consensus rules them
@@ -51,46 +50,11 @@ fn token_signing_purposes(action: TokenTransitionActionType) -> &'static [Purpos
     BatchTransitionV1::signing_key_purposes(Some(action))
 }
 
-/// The key that signs a token `action` on the token at `position` of `token_contract_id`: a
-/// CRITICAL key of one of [`WALLET_SIGNING_KEY_TYPES`] with one of the purposes
-/// [`token_signing_purposes`] allows, whose bounds cover that token. A purpose is tried only
-/// when no key of the ones before it qualifies, so an identity holding a qualifying
-/// AUTHENTICATION key keeps the outcome it always had, the signer-unavailable error
-/// included, and a TRANSFER key signs only for an identity without one. Within one purpose
-/// the order is [`usable_signing_key`]'s.
-///
-/// `Ok(None)` means no key of any allowed purpose is eligible; `Err` means the first purpose
-/// with an eligible key has none the signer reaches.
-fn token_signing_key<'a>(
-    identity: &'a Identity,
-    token_contract_id: Identifier,
-    position: TokenContractPosition,
-    signer: &impl Signer<IdentityPublicKey>,
-    action: TokenTransitionActionType,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    for &purpose in token_signing_purposes(action) {
-        let key = usable_signing_key(
-            identity,
-            signer,
-            purpose,
-            &TOKEN_SIGNING_LEVELS,
-            &WALLET_SIGNING_KEY_TYPES,
-            SigningScope::Token {
-                contract_id: token_contract_id,
-                position,
-            },
-        )?;
-        if key.is_some() {
-            return Ok(key);
-        }
-    }
-    Ok(None)
-}
-
 /// Check a key the caller chose to sign a token `action` on the token at `position` of
-/// `data_contract` by the rules [`token_signing_key`] applies, except that any key type
-/// Platform verifies is accepted, so a key Platform would refuse fails before any request.
-/// Contract bounds limit only an AUTHENTICATION key.
+/// `data_contract` by the rules [`IdentityWallet::token_resolve_signing_key`] applies, except
+/// that any key type Platform verifies is accepted and a group-bound key is left to Platform,
+/// so a key Platform would refuse fails before any request. Contract bounds limit only an
+/// AUTHENTICATION key.
 pub(super) fn check_token_signing_key(
     key: &IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,
@@ -182,12 +146,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// where the caller brings the `Signer` and we just need to pick
     /// which on-chain key id to sign with.
     ///
-    /// Key selection is a fixed canonical policy:
-    /// a purpose `action` allows × `SecurityLevel::CRITICAL` × `WALLET_SIGNING_KEY_TYPES`,
-    /// bounds covering the token at `token_position` of `token_contract_id` (see
-    /// `token_signing_key`); failing those, an AUTHENTICATION key bound to a contract group
-    /// Platform records as holding the token or its whole contract (read, proved, only when
-    /// no other key can sign and the identity has such a key).
+    /// Key selection is a fixed canonical policy: `Purpose::AUTHENTICATION`
+    /// at `SecurityLevel::CRITICAL`, of a type in `WALLET_SIGNING_KEY_TYPES`, without
+    /// contract bounds or with bounds DPP allows for the token at
+    /// `token_contract_position` of `token_contract_id`; for a lone transfer or claim, when
+    /// none qualifies, a CRITICAL TRANSFER key, which consensus also takes for one; failing
+    /// those, a key bound to a contract group Platform records as holding the token or its
+    /// whole contract (read, proved, only when no other key can sign and the
+    /// identity has such a key). No qualifying key is `NoUsableSigningKey`.
     /// Callers that pass a `signing_key_id` over FFI are advisory —
     /// this Rust path is authoritative and Drive validates the chosen
     /// key matches what the state transition needs.
@@ -195,7 +161,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         identity_id: &Identifier,
         token_contract_id: Identifier,
-        token_position: TokenContractPosition,
+        token_contract_position: TokenContractPosition,
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
@@ -211,9 +177,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
-        // A key Platform authorizes outright is chosen without asking Platform anything.
-        let outright =
-            token_signing_key(&identity, token_contract_id, token_position, signer, action);
+        // A key Platform authorizes outright is chosen without asking Platform anything. A lone
+        // transfer or claim also takes a TRANSFER key, when no AUTHENTICATION key qualifies.
+        let outright = match token_key_authorized_outright(
+            &identity,
+            signer,
+            token_contract_id,
+            token_contract_position,
+            &TOKEN_SIGNING_LEVELS,
+            &WALLET_SIGNING_KEY_TYPES,
+        ) {
+            Ok(None) if token_signing_purposes(action).contains(&Purpose::TRANSFER) => {
+                token_transfer_key(
+                    &identity,
+                    signer,
+                    &TOKEN_SIGNING_LEVELS,
+                    &WALLET_SIGNING_KEY_TYPES,
+                )
+            }
+            outright => outright,
+        };
         let chosen = match outright {
             Ok(Some(key)) => Ok(Some(key)),
             // None can sign: a key bound to a contract group may, if its group holds the token
@@ -240,7 +223,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         &identity,
                         signer,
                         token_contract_id,
-                        token_position,
+                        token_contract_position,
                         &memberships,
                         &TOKEN_SIGNING_LEVELS,
                         &WALLET_SIGNING_KEY_TYPES,
@@ -712,12 +695,13 @@ mod signing_tests {
             key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
             key(3, SecurityLevel::CRITICAL),
         ]);
-        let chosen = token_signing_key(
+        let chosen = token_key_authorized_outright(
             &identity,
+            &KeyFilter(|_| true),
             token_contract,
             0,
-            &KeyFilter(|_| true),
-            TokenTransitionActionType::Burn,
+            &TOKEN_SIGNING_LEVELS,
+            &WALLET_SIGNING_KEY_TYPES,
         )
         .unwrap();
         assert_eq!(
@@ -763,37 +747,117 @@ mod signing_tests {
         assert_no_usable_key(error, identity_id, SecurityLevel::CRITICAL);
     }
 
-    #[test]
-    fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_token_transfer() {
+    #[tokio::test]
+    async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_token_transfer() {
         use crate::wallet::identity::network::key_selection::tests::identity;
 
         let identity = identity(vec![
             transfer_key(SecurityLevel::CRITICAL),
             key(2, SecurityLevel::CRITICAL),
         ]);
-        let pick = |signer: &KeyFilter<fn(&IdentityPublicKey) -> bool>| {
-            token_signing_key(
-                &identity,
-                Identifier::default(),
-                0,
-                signer,
-                TokenTransitionActionType::Transfer,
-            )
-            .map(|key| key.map(|key| key.id()))
+        let identity_id = identity.id();
+        let wallet = wallet_with_identity(identity).await;
+        let pick = |signer: KeyFilter<fn(&IdentityPublicKey) -> bool>| {
+            let wallet = &wallet;
+            async move {
+                wallet
+                    .identity()
+                    .token_resolve_signing_key(
+                        &identity_id,
+                        Identifier::default(),
+                        0,
+                        &signer,
+                        TokenTransitionActionType::Transfer,
+                    )
+                    .await
+                    .map(|key| key.id())
+            }
         };
         assert_eq!(
-            pick(&KeyFilter(|_| true)).unwrap(),
-            Some(2),
+            pick(KeyFilter(|_| true)).await.unwrap(),
+            2,
             "the AUTHENTICATION key an identity already signs token operations with goes first"
         );
-        let unreachable = pick(&KeyFilter(|key| key.purpose() == Purpose::TRANSFER))
+        let unreachable = pick(KeyFilter(|key| key.purpose() == Purpose::TRANSFER))
+            .await
             .expect_err("a qualifying AUTHENTICATION key the signer cannot reach is reported");
         assert!(
-            matches!(&unreachable, dash_sdk::Error::Protocol(ProtocolError::Generic(message))
-                if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
-                    && message.contains("Signing key 2 ")),
+            matches!(&unreachable, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+                ProtocolError::Generic(message)
+            )) if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
+                && message.contains("Signing key 2 ")),
             "a TRANSFER key stands in only when no AUTHENTICATION key qualifies, so an \
              identity with one keeps the outcome it had: {unreachable:?}"
+        );
+    }
+
+    /// Consensus takes a CRITICAL TRANSFER key for a lone token transfer or claim, and only an
+    /// AUTHENTICATION key for any other token operation.
+    #[tokio::test]
+    async fn should_pick_a_transfer_key_for_a_token_transfer_or_claim_but_not_for_a_mint() {
+        let identity = identity_with_keys(
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+        );
+        let identity_id = identity.id();
+        let wallet = wallet_with_identity(identity).await;
+        let pick = |action| {
+            let wallet = &wallet;
+            async move {
+                wallet
+                    .identity()
+                    .token_resolve_signing_key(
+                        &identity_id,
+                        Identifier::default(),
+                        0,
+                        &KeyFilter(|_| true),
+                        action,
+                    )
+                    .await
+            }
+        };
+        for action in [
+            TokenTransitionActionType::Transfer,
+            TokenTransitionActionType::Claim,
+        ] {
+            let chosen = pick(action).await;
+            assert_eq!(
+                chosen.as_ref().ok().map(|key| key.purpose()),
+                Some(Purpose::TRANSFER),
+                "{action:?}: {chosen:?}"
+            );
+        }
+        let error = pick(TokenTransitionActionType::Mint).await.unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_no_usable_key(error, identity_id, SecurityLevel::CRITICAL);
+    }
+
+    /// The explicit check takes a CRITICAL TRANSFER key where the wallet's choice would: for a
+    /// lone token transfer or claim, never for a mint.
+    #[test]
+    fn should_accept_an_explicit_transfer_key_for_a_token_transfer_or_claim_but_not_for_a_mint() {
+        let contract = some_contract();
+        let check = |action| {
+            check_token_signing_key(
+                &transfer_key(SecurityLevel::CRITICAL),
+                &KeyFilter(|_| true),
+                &contract,
+                0,
+                action,
+            )
+        };
+        for action in [
+            TokenTransitionActionType::Transfer,
+            TokenTransitionActionType::Claim,
+        ] {
+            assert!(check(action).is_ok(), "{action:?}");
+        }
+        let mint = check(TokenTransitionActionType::Mint).unwrap_err();
+        assert_eq!(
+            refused_purposes(&mint),
+            Some(vec![Purpose::AUTHENTICATION]),
+            "{mint:?}"
         );
     }
 
