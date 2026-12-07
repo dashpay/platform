@@ -70,6 +70,7 @@ pub const CONTRACT_VERSIONS_V4: DPPContractVersions = DPPContractVersions {
             expand_property_type_shorthands: None,
             parse_permission_condition: None,
             validate_permissions: None,
+            compile_role: None,
             validate_max_depth: 0,
             max_depth: 256,
             recursive_schema_validator_versions: RecursiveSchemaValidatorVersions {

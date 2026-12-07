@@ -96,7 +96,8 @@ fn is_owner_value(name: &str) -> bool {
 }
 
 /// Generation 0 of [`compile_role`](super::compile_role): `declaration` compiled, each leaf
-/// read through the shared reference parse of `platform_version`.
+/// read through the shared reference parse of `platform_version`, which reads `"$actorId"` in
+/// the tables that select this generation (`apply_property_reference` 2).
 pub(super) fn compile_role_v0(
     declaration: &Reference,
     platform_version: &PlatformVersion,

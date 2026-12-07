@@ -336,6 +336,11 @@ pub struct DocumentTypeSchemaVersions {
     /// The per-type check refuses a `None` instead: only parser generation 5 reaches it, and a
     /// table selecting that parser selects this slot too.
     pub validate_permissions: OptionalFeatureVersion,
+    /// Compiles a shared role of a contract (`config.roles`) into the target a permission
+    /// rule naming it reads (`compile_role`). `None` on versions that read no shared roles.
+    /// Read by parser generation 5, `validate_permissions` 0 and Drive ABCI's
+    /// `data_contract_reference_validation` 1.
+    pub compile_role: OptionalFeatureVersion,
     pub validate_max_depth: FeatureVersion,
     pub max_depth: u16,
     pub recursive_schema_validator_versions: RecursiveSchemaValidatorVersions,

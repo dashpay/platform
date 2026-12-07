@@ -27,6 +27,7 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 ///   `permissions` and the writer `$actorId`;
 /// - `parse_permission_condition` and `validate_permissions` 0: the `when` of a rule, and the
 ///   registration checks of the rules and the roles;
+/// - `compile_role` 0: a shared role compiled into the target a rule naming it reads;
 /// - `validate_schema_compatibility` 3: an update's schema diff freezes `permissions`;
 /// - `apply_property_reference` 2: a reference reads `$actorId`, the identity that signs the
 ///   transition, wherever it reads the writer, and shared roles name the actor so;
@@ -63,6 +64,7 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
                     apply_property_reference: Some(2),
                     parse_permission_condition: Some(0),
                     validate_permissions: Some(0),
+                    compile_role: Some(0),
                     validate_schema_compatibility: 3,
                     ..PLATFORM_V16
                         .dpp
@@ -197,6 +199,7 @@ mod tests {
         types.schema.apply_property_reference = Some(2);
         types.schema.parse_permission_condition = Some(0);
         types.schema.validate_permissions = Some(0);
+        types.schema.compile_role = Some(0);
         types.schema.validate_schema_compatibility = 3;
         assert_eq!(
             format!("{:?}", mock.dpp.contract_versions),
