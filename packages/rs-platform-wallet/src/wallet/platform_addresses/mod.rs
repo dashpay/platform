@@ -50,7 +50,7 @@ pub use balance_history::{
 };
 pub use p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
-    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhSeedSigner, WithP2pqkhSigner,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
     DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
 };
 pub use provider::{

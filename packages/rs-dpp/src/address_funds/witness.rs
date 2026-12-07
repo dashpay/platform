@@ -590,6 +590,25 @@ impl AddressWitness {
         store_public_key: bool,
     ) -> Result<Self, ProtocolError> {
         let public_key = AddressPublicKey::from_private_key(key_type, private_key)?;
+        Self::p2pqkh_carrying_public_key(&public_key, private_key, signable_bytes, store_public_key)
+    }
+
+    /// A `P2pqkh` witness that carries `public_key`, signed over `signable_bytes` with
+    /// `private_key`, for a caller that already holds the public key of its private key and
+    /// need not have it generated again ([`Self::p2pqkh_from_private_key`] generates it).
+    ///
+    /// The caller vouches that `public_key` is the public key of `private_key`. A witness
+    /// made with another key's public key does not verify: the signature is not that key's.
+    ///
+    /// # Errors
+    /// As `AddressPublicKey::sign_witness`.
+    pub fn p2pqkh_carrying_public_key(
+        public_key: &AddressPublicKey,
+        private_key: &[u8],
+        signable_bytes: &[u8],
+        store_public_key: bool,
+    ) -> Result<Self, ProtocolError> {
+        let key_type = public_key.key_type();
         let form = if store_public_key {
             P2pqkhWitnessForm::CarriesPublicKeyToStore
         } else {

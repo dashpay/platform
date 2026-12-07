@@ -113,7 +113,9 @@ pub fn apply(
 ///
 /// An entry records its address, and its proven state when it carries one:
 /// an entry without funds leaves the stored state of a row it finds as it
-/// is, so a derivation recorded again never forgets a balance.
+/// is, so a derivation recorded again never forgets a balance. The used
+/// marker is only ever set: an entry that does not carry it leaves a stored
+/// one as it is.
 ///
 /// A row is one slot's one address for good. An entry that names another
 /// address for a stored slot is refused with
@@ -131,13 +133,14 @@ fn apply_p2pqkh(
     let mut stmt = tx.prepare_cached(
         "INSERT INTO platform_p2pqkh_addresses \
             (wallet_id, account_index, key_class, key_type, address_index, address, \
-             balance, nonce, as_of_height) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             balance, nonce, as_of_height, used) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
          ON CONFLICT(wallet_id, account_index, key_class, key_type, address_index) \
          DO UPDATE SET \
             balance = COALESCE(excluded.balance, balance), \
             nonce = COALESCE(excluded.nonce, nonce), \
-            as_of_height = COALESCE(excluded.as_of_height, as_of_height) \
+            as_of_height = COALESCE(excluded.as_of_height, as_of_height), \
+            used = MAX(used, excluded.used) \
          WHERE address = excluded.address",
     )?;
     for entry in entries {
@@ -179,6 +182,7 @@ fn apply_p2pqkh(
             funds.map(|(balance, _, _)| balance),
             funds.map(|(_, nonce, _)| nonce),
             funds.map(|(_, _, as_of_height)| as_of_height),
+            entry.used,
         ])?;
         // The upsert's `WHERE` skipped the row: the slot holds another address.
         if written == 0 {
@@ -528,53 +532,59 @@ fn all_address_rows(
 ///
 /// A row that cannot be read fails its whole wallet, as a
 /// `platform_addresses` row does: these rows carry a balance too, and a
-/// skipped one would quietly lower what the wallet reports.
+/// skipped one would quietly lower what the wallet reports. It fails that
+/// wallet only: the other wallets of the file load.
 fn all_p2pqkh_rows(conn: &Connection) -> Result<PerWallet<P2pqkhAddressBook>, WalletStorageError> {
-    // length(address) is read first (O(1)) so a wrong-width address blob is
-    // caught before materializing the Vec.
+    // length(address) is read before the address (O(1)) so a wrong-width
+    // address blob is caught before materializing the Vec.
     let mut stmt = conn.prepare(
         "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address), \
-                address, balance, nonce, as_of_height \
+                address, balance, nonce, as_of_height, used \
          FROM platform_p2pqkh_addresses \
          ORDER BY wallet_id, account_index, key_class, key_type, address_index",
     )?;
     let mut rows = stmt.query([])?;
     let mut out: PerWallet<P2pqkhAddressBook> = BTreeMap::new();
     while let Some(row) = rows.next()? {
+        // Only the id is read before the row has an owner: an unattributable
+        // id stays file-fatal, as in the sync scan. Everything after it is
+        // part of that wallet's result, so a column that does not read (text
+        // in a number column, say) costs that wallet and no other.
         let wid_bytes: Vec<u8> = row.get(0)?;
-        let account_index: i64 = row.get(1)?;
-        let key_class: i64 = row.get(2)?;
-        let key_type: i64 = row.get(3)?;
-        let address_index: i64 = row.get(4)?;
-        let address_width: i64 = row.get(5)?;
-        let address_bytes: Vec<u8> = row.get(6)?;
-        let balance: Option<i64> = row.get(7)?;
-        let nonce: Option<i64> = row.get(8)?;
-        let as_of_height: Option<i64> = row.get(9)?;
-        // Same rule as the sync scan: an unattributable id stays file-fatal.
         let wallet_id = wallet_id_from_bytes(&wid_bytes)?;
-        let decoded = blob::check_fixed_width(
-            address_width,
-            32,
-            "platform_p2pqkh_addresses.address is not 32 bytes",
-        )
-        .and_then(|()| {
-            decode_p2pqkh_row(
+        let decoded = (|| {
+            let account_index: i64 = row.get(1)?;
+            let key_class: i64 = row.get(2)?;
+            let key_type: i64 = row.get(3)?;
+            let address_index: i64 = row.get(4)?;
+            let address_width: i64 = row.get(5)?;
+            blob::check_fixed_width(
+                address_width,
+                32,
+                "platform_p2pqkh_addresses.address is not 32 bytes",
+            )?;
+            let address_bytes: Vec<u8> = row.get(6)?;
+            let balance: Option<i64> = row.get(7)?;
+            let nonce: Option<i64> = row.get(8)?;
+            let as_of_height: Option<i64> = row.get(9)?;
+            let used: bool = row.get(10)?;
+            let (slot, hash, funds) = decode_p2pqkh_row(
                 account_index,
                 key_class,
                 key_type,
                 address_index,
                 &address_bytes,
                 balance.zip(nonce).zip(as_of_height),
-            )
-        });
+            )?;
+            Ok::<_, WalletStorageError>((slot, hash, funds, used))
+        })();
         match decoded {
-            Ok((slot, hash, funds)) => {
+            Ok((slot, hash, funds, used)) => {
                 let agrees = match out
                     .entry(wallet_id)
                     .or_insert_with(|| Ok(P2pqkhAddressBook::default()))
                 {
-                    Ok(book) => book.restore(slot, hash, funds),
+                    Ok(book) => book.restore(slot, hash, funds, used),
                     // A wallet already recorded as failed keeps its first
                     // cause; its remaining rows cannot change the outcome.
                     Err(_) => true,

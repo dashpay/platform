@@ -352,8 +352,9 @@ impl PlatformWalletInfo {
         //    `entry.wallet_id` because `PlatformWalletInfo` doesn't
         //    know its own id.
         //
-        //    `p2pqkh_addresses` are not replayed here: they belong to the
-        //    wallet's `PlatformAddressWallet`, which is restored from the
+        //    `p2pqkh_addresses` are not applied here: they belong to the
+        //    wallet's `PlatformAddressWallet`. `PlatformWallet::apply`
+        //    hands them to it, and a load restores them from the
         //    persister's `PlatformAddressSyncStartState`.
         if let Some(addr_cs) = platform_addresses {
             for entry in addr_cs.addresses {

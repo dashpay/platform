@@ -408,6 +408,22 @@ pub async fn sync_address_balances<P: AddressProvider>(
         scan_height
     };
 
+    // What the scan was asked for and did not resolve, read before anything
+    // else touches `found`: after this point a balance change can put an
+    // address there that the scan never gave a balance to start from.
+    if needs_full_scan {
+        result.unresolved = provider
+            .pending_addresses()
+            .filter(|key| !result.found.contains_key(key) && !result.absent.contains(key))
+            .collect();
+        if !result.unresolved.is_empty() {
+            warn!(
+                "Address sync: the tree scan left {} address(es) unresolved",
+                result.unresolved.len()
+            );
+        }
+    }
+
     // Seed base balances the scan missed (invariant-violating bridge case).
     // Runs after the authoritative scan inserts, so the scan wins on overlap;
     // fills gaps so a later `AddToCredits` delta is `existing + X`, not `0 + X`.
@@ -417,7 +433,10 @@ pub async fn sync_address_balances<P: AddressProvider>(
     // Queries recent first to get a proof, then checks if the boundary height
     // still exists in the recent tree. If it does, compacted is skipped.
     // If not (compaction detected), compacted is fetched first, then recent applied.
-    let last_known_recent_block = provider.last_known_recent_block_height();
+    let last_known_recent_block = recent_cursor_for_pass(
+        provider.last_known_recent_block_height(),
+        needs_full_scan.then_some(catch_up_from),
+    );
     incremental_catch_up(
         sdk,
         &key_to_tag,
@@ -435,6 +454,23 @@ pub async fn sync_address_balances<P: AddressProvider>(
     provider.sync_finished().await;
 
     Ok(result)
+}
+
+/// The recent-block cursor a pass hands its catch-up: the provider's, from its
+/// previous pass, unless a tree scan of this pass took its balances at a
+/// checkpoint below that cursor (`scan_checkpoint`), in which case none.
+///
+/// The cursor makes the recent query start after it. That is right for a
+/// pass that continues from the balances of the previous one, and for a scan
+/// whose checkpoint is at or above the cursor. A scan below the cursor took
+/// its balances before the blocks between the two, so starting after the
+/// cursor would skip the changes in them: the catch-up then starts from the
+/// checkpoint itself.
+fn recent_cursor_for_pass(provider_cursor: u64, scan_checkpoint: Option<u64>) -> u64 {
+    match scan_checkpoint {
+        Some(checkpoint) if provider_cursor > checkpoint => 0,
+        _ => provider_cursor,
+    }
 }
 
 /// Seed `result.found` with the provider's known base balances for any
@@ -1457,6 +1493,24 @@ mod tests {
         );
         assert_eq!(config.min_privacy_count, 32);
         assert_eq!(config.max_iterations, 50);
+    }
+
+    /// A tree scan takes its balances at its checkpoint. The provider's recent-block cursor
+    /// may be ahead of it: the provider synced to 110, then asked for a scan (it gained an
+    /// address no pass had looked up), and the scan was served at checkpoint 100. Starting
+    /// the recent query after 110 would skip the changes of blocks 101 to 110, so the cursor
+    /// is dropped and the catch-up starts from the checkpoint.
+    #[test]
+    fn should_drop_a_recent_cursor_that_is_ahead_of_the_scan_checkpoint() {
+        assert_eq!(recent_cursor_for_pass(110, Some(100)), 0);
+        // At or below the checkpoint the cursor stands: the recent query then starts at or
+        // before the checkpoint, and a change at or below it is dropped by the height pin.
+        assert_eq!(recent_cursor_for_pass(100, Some(100)), 100);
+        assert_eq!(recent_cursor_for_pass(90, Some(100)), 90);
+        assert_eq!(recent_cursor_for_pass(0, Some(100)), 0);
+        // A pass without a scan continues from the previous one and keeps its cursor.
+        assert_eq!(recent_cursor_for_pass(110, None), 110);
+        assert_eq!(recent_cursor_for_pass(0, None), 0);
     }
 
     #[test]

@@ -199,6 +199,7 @@ impl PlatformAddressWallet {
                 self.wallet_id,
                 &p2pqkh.found,
                 &p2pqkh.absent,
+                &p2pqkh.unresolved,
                 result.checkpoint_height,
             ),
             ..Default::default()

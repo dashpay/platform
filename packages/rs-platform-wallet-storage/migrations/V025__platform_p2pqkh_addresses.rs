@@ -16,6 +16,11 @@
 //! proof has spoken for the address, which is how a load tells an address
 //! that was never synced from one proven to hold nothing.
 //!
+//! `used` says the address is known to have held credits at some time. It is
+//! only ever set: an address that was paid and then emptied reads, in the
+//! three columns above, like one that was never paid, and the wallet must
+//! not offer it again nor forget how far its addresses are in use.
+//!
 //! A table of its own rather than more rows of `platform_addresses`: that
 //! table's `address` is a 20 byte HASH160 and its `address_index` an index
 //! of the account's BIP32 pool, and a row here needs the key class and the
@@ -35,6 +40,7 @@ CREATE TABLE platform_p2pqkh_addresses (
     balance INTEGER,
     nonce INTEGER,
     as_of_height INTEGER,
+    used INTEGER NOT NULL DEFAULT 0 CHECK (used IN (0, 1)),
     PRIMARY KEY (wallet_id, account_index, key_class, key_type, address_index),
     UNIQUE (wallet_id, address),
     CHECK ((balance IS NULL) = (nonce IS NULL) AND (balance IS NULL) = (as_of_height IS NULL)),

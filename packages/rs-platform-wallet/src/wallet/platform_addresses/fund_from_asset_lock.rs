@@ -925,6 +925,7 @@ mod tests {
     use crate::test_support::{
         cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
         platform_address_wallet_in, test_platform_wallet_manager,
+        test_platform_wallet_manager_with, P2pqkhStoringTestPersister,
     };
     use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
     use crate::PaymentDelivery;
@@ -1716,7 +1717,9 @@ mod tests {
         sdk: dash_sdk::Sdk,
         post_quantum: bool,
     ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
-        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        // A wallet holds `P2pqkh` addresses only on a backend that stores them.
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
         let signer =
             fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
@@ -1893,6 +1896,76 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// A host whose persistence does not store `P2pqkh` addresses would take the funding's
+    /// changeset and keep nothing of the credited address, then reopen with a consumed lock and
+    /// no record of what it paid. A wallet on such a backend holds no `P2pqkh` address, so an
+    /// address of that type cannot be its remainder: the request is refused before any lock is
+    /// built, also on a network that would credit it.
+    #[tokio::test]
+    async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_addresses() {
+        // The address the same seed derives, taken from a wallet on a backend that stores it.
+        let derived = {
+            let (manager, wallet_id) =
+                test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
+            manager
+                .get_wallet(&wallet_id)
+                .await
+                .expect("wallet handle")
+                .platform()
+                .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+                .expect("an address derived at registration")
+        };
+
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+        assert!(wallet.platform().p2pqkh_addresses().is_empty());
+        let signer =
+            fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
+        let platform = platform_address_wallet_in(
+            Arc::new(pinned_mock_sdk_on_network_at(16)),
+            Arc::clone(wallet.wallet_manager()),
+            wallet_id,
+        );
+        let seen = Mutex::new(Vec::new());
+        let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+        let error = platform
+            .fund_from_asset_lock(
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs: minimum_address_funding_asset_lock_duffs(
+                        1,
+                        PlatformVersion::latest(),
+                    ),
+                    account_index: 0,
+                },
+                0,
+                BTreeMap::from([(derived, None)]),
+                vec![],
+                &NullAddressSigner,
+                &signer,
+                None,
+                Some(&observer),
+            )
+            .await
+            .expect_err("the wallet does not hold the address");
+
+        assert!(
+            matches!(&error, PlatformWalletError::AddressNotFound(message)
+                if message.contains("Remainder (change) address P2PQKH(")),
+            "{error:?}"
+        );
+        assert!(
+            seen.into_inner().unwrap().is_empty(),
+            "no lock may be built"
+        );
+        let wm = wallet.wallet_manager().read().await;
+        assert!(wm
+            .get_wallet_info(&wallet_id)
+            .expect("wallet registered")
+            .tracked_asset_locks
+            .is_empty());
     }
 
     /// One lock was built, was never sent and is untracked again, and no consensus rule

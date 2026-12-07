@@ -135,7 +135,7 @@ pub use wallet::PlatformAddressTag;
 pub use wallet::PlatformWallet;
 pub use wallet::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
-    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhSeedSigner, WithP2pqkhSigner,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
     DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
 };
 

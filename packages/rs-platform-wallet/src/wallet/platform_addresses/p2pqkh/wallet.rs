@@ -4,17 +4,16 @@
 use std::collections::BTreeSet;
 
 use dpp::address_funds::PlatformAddress;
-use dpp::fee::Credits;
 use dpp::identity::KeyType;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::Network;
 
-use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord};
+use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2pqkhBalance};
 use super::derivation::{
     seed_derives_platform_payment_account, P2pqkhAddressBranch, P2PQKH_KEY_CLASS,
 };
 use super::signer::P2pqkhSeedSigner;
-use crate::changeset::PlatformAddressChangeSet;
+use crate::changeset::{PersistenceCapabilities, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::PlatformAddressWallet;
 
@@ -25,9 +24,13 @@ impl PlatformAddressWallet {
         self.p2pqkh_book().records().collect()
     }
 
-    /// The credits Platform is proven to hold across the wallet's `P2pqkh` addresses.
-    pub fn p2pqkh_total_credits(&self) -> Credits {
-        self.p2pqkh_book().total_credits()
+    /// The credits of the wallet's `P2pqkh` addresses as far as proofs have spoken for them:
+    /// the sum over the proven addresses, and how many addresses no sync has reached yet. An
+    /// address in the second count may hold credits, so until it is zero
+    /// ([`P2pqkhBalance::is_complete`]) the sum is a lower bound, not the balance: after a
+    /// restore, a hand-in of the seed or a reset, and before the next sync.
+    pub fn p2pqkh_balance(&self) -> P2pqkhBalance {
+        self.p2pqkh_book().balance()
     }
 
     /// Whether `address` is a `P2pqkh` address the wallet holds.
@@ -90,9 +93,11 @@ impl PlatformAddressWallet {
     /// state yet, so the next [`sync_balances`](Self::sync_balances) scans the address tree
     /// for it.
     ///
-    /// Derivation runs outside the wallet's locks. A failure to store the new addresses is
-    /// logged and not returned: they stay held in memory, and the same seed derives them
-    /// again.
+    /// Derivation runs outside the wallet's locks. The new addresses are stored before the
+    /// wallet holds them: when the store refuses them, the call fails, the wallet holds none
+    /// of them and offers none, and the same call derives and stores them again. An address
+    /// is therefore never shown to be received at while no stored row would make a restarted
+    /// wallet watch it.
     ///
     /// # Errors
     /// - [`PlatformWalletError::SeedMismatch`] when `seed` is not the seed of this wallet:
@@ -102,12 +107,26 @@ impl PlatformAddressWallet {
     ///   may use.
     /// - [`PlatformWalletError::AddressOperation`] when a derived address disagrees with one
     ///   the wallet holds.
+    /// - [`PlatformWalletError::PersisterStore`] when the store refuses the new addresses.
+    /// - [`PlatformWalletError::Persistence`] when the wallet's backend does not store
+    ///   `P2pqkh` addresses at all
+    ///   ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]).
+    /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
+    ///   account, and so nothing to check the seed against or to derive an address in.
     /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
     pub async fn derive_p2pqkh_addresses(
         &self,
         seed: &[u8; 64],
         key_type: KeyType,
     ) -> Result<Vec<P2pqkhAddressRecord>, PlatformWalletError> {
+        // An address the backend does not store is one a restarted wallet no longer
+        // watches: on such a backend the wallet holds none.
+        if !self.persister.persists_p2pqkh_addresses() {
+            return Err(PlatformWalletError::Persistence(format!(
+                "deriving P2PQKH addresses requires persistence capabilities {:?}",
+                PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.names()
+            )));
+        }
         let (network, accounts) = self.platform_payment_accounts().await?;
         self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
 
@@ -117,23 +136,25 @@ impl PlatformAddressWallet {
         let book: P2pqkhAddressBook = self.p2pqkh_book().clone();
         let derived = book.derive_missing(seed, network, &branches)?;
 
+        // First against the copy: which of them are new, and none disagrees with an address
+        // the wallet holds. Nothing is stored for a set that cannot be held.
+        let mut checked = book;
         let mut records = Vec::new();
-        {
-            let mut book = self.p2pqkh_book_mut();
-            for (slot, hash) in derived {
-                if book.insert_derived(slot, hash)? {
-                    records.push(P2pqkhAddressRecord {
-                        slot,
-                        hash,
-                        funds: None,
-                    });
-                }
+        for (slot, hash) in derived {
+            if checked.insert_derived(slot, hash)? {
+                records.push(P2pqkhAddressRecord {
+                    slot,
+                    hash,
+                    funds: None,
+                    used: false,
+                });
             }
         }
         if records.is_empty() {
             return Ok(records);
         }
 
+        // Stored, and only then held.
         let changeset = PlatformAddressChangeSet {
             p2pqkh_addresses: records
                 .iter()
@@ -142,19 +163,82 @@ impl PlatformAddressWallet {
                     slot: record.slot,
                     hash: record.hash,
                     funds: None,
+                    used: false,
                 })
                 .collect(),
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset.into()) {
-            tracing::error!(
-                wallet_id = %hex::encode(self.wallet_id),
-                error = %e,
-                "failed to store newly derived P2PQKH addresses; they are held in memory and \
-                 derive again from the seed"
-            );
+        self.persister
+            .store(changeset.into())
+            .map_err(|e| self.persister.classify_store_failure(e))?;
+
+        let mut book = self.p2pqkh_book_mut();
+        for record in &records {
+            // A call that ran beside this one may have recorded the same addresses: that is
+            // no disagreement.
+            book.insert_derived(record.slot, record.hash)?;
         }
         Ok(records)
+    }
+
+    /// Takes the `P2pqkh` entries of a replayed changeset into the book, each by the rule a
+    /// stored address is restored by ([`P2pqkhAddressBook::restore`]): a later proven state
+    /// the wallet holds stands. An entry of another wallet, or one that disagrees with an
+    /// address the wallet holds, is left out. Returns how many were left out.
+    pub(crate) fn apply_p2pqkh_entries(&self, entries: &[P2pqkhAddressEntry]) -> usize {
+        let mut book = self.p2pqkh_book_mut();
+        let left_out = entries
+            .iter()
+            .filter(|entry| {
+                entry.wallet_id != self.wallet_id
+                    || !book.restore(entry.slot, entry.hash, entry.funds, entry.used)
+            })
+            .count();
+        if left_out > 0 {
+            tracing::error!(
+                wallet_id = %hex::encode(self.wallet_id),
+                left_out,
+                "replayed P2PQKH addresses name another wallet or disagree with the ones the \
+                 wallet holds; they were left out"
+            );
+        }
+        left_out
+    }
+
+    /// Refuses `seed` unless it derives the key of every one of `accounts`, the wallet's
+    /// platform payment accounts: the check in front of everything derived from a seed the
+    /// wallet is handed.
+    ///
+    /// # Errors
+    /// [`PlatformWalletError::SeedMismatch`] for a seed that does not derive one of them, and
+    /// [`PlatformWalletError::AccountNotFound`] for a wallet with no such account: with
+    /// nothing to check a seed against, no seed is taken.
+    fn refuse_a_seed_of_another_wallet(
+        &self,
+        seed: &[u8; 64],
+        network: Network,
+        accounts: &[(u32, ExtendedPubKey)],
+    ) -> Result<(), PlatformWalletError> {
+        if accounts.is_empty() {
+            return Err(PlatformWalletError::AccountNotFound(format!(
+                "wallet {} has no platform payment account to hold P2PQKH addresses in",
+                hex::encode(self.wallet_id)
+            )));
+        }
+        for (account_index, account_xpub) in accounts {
+            if !seed_derives_platform_payment_account(
+                seed,
+                network,
+                *account_index,
+                P2PQKH_KEY_CLASS,
+                account_xpub,
+            )? {
+                return Err(PlatformWalletError::SeedMismatch {
+                    wallet_id: hex::encode(self.wallet_id),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A signer for the `P2pqkh` addresses the wallet holds now, with keys derived from its
@@ -171,6 +255,8 @@ impl PlatformAddressWallet {
     ///
     /// # Errors
     /// - [`PlatformWalletError::SeedMismatch`] when `seed` is not the seed of this wallet.
+    /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
+    ///   account: there is nothing to check the seed against, so no seed is taken.
     /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
     pub async fn p2pqkh_signer(
         &self,
@@ -179,32 +265,6 @@ impl PlatformAddressWallet {
         let (network, accounts) = self.platform_payment_accounts().await?;
         self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
         Ok(P2pqkhSeedSigner::new(seed, network, &self.p2pqkh_book()))
-    }
-
-    /// Refuses `seed` unless it derives the key of every one of `accounts`, the wallet's
-    /// platform payment accounts: the check in front of everything derived from a seed the
-    /// wallet is handed. A wallet with no such account has nothing to check a seed against,
-    /// and holds no `P2pqkh` address to derive or sign for either.
-    fn refuse_a_seed_of_another_wallet(
-        &self,
-        seed: &[u8; 64],
-        network: Network,
-        accounts: &[(u32, ExtendedPubKey)],
-    ) -> Result<(), PlatformWalletError> {
-        for (account_index, account_xpub) in accounts {
-            if !seed_derives_platform_payment_account(
-                seed,
-                network,
-                *account_index,
-                P2PQKH_KEY_CLASS,
-                account_xpub,
-            )? {
-                return Err(PlatformWalletError::SeedMismatch {
-                    wallet_id: hex::encode(self.wallet_id),
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Hands the wallet the `P2pqkh` addresses derived for it while it still held its seed,

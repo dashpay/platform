@@ -80,8 +80,10 @@ pub unsafe extern "C" fn platform_address_wallet_balance_history(
             let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
             let wallet = unwrap_option_or_return!(option);
             let result = block_on_worker(async move {
+                // The entries hold an address as a 20 byte hash, so this is the
+                // history of the wallet's `P2pkh` addresses.
                 wallet
-                    .balance_history(include_compacted, min_proved_height)
+                    .p2pkh_balance_history(include_compacted, min_proved_height)
                     .await
             });
             let history = unwrap_result_or_return!(result);

@@ -1433,7 +1433,10 @@ impl PlatformWalletPersistence for SqlitePersister {
             .union(PersistenceCapabilities::TRACKED_MASTERNODES)
             .union(PersistenceCapabilities::CORE_SWEEP_REMOVAL)
             .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
-            .union(PersistenceCapabilities::OUTPOINT_LOCKS);
+            .union(PersistenceCapabilities::OUTPOINT_LOCKS)
+            // `platform_addrs::apply` writes the `P2pqkh` entries and
+            // `platform_addrs::load_all` hands every row back.
+            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
         #[cfg(feature = "shielded")]
         {
             capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS)

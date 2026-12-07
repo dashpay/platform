@@ -72,6 +72,10 @@ pub(crate) struct P2pqkhSyncOutcome {
     pub(crate) found: BTreeMap<P2pqkhAddressHash, AddressFunds>,
     /// The addresses the scan of the address tree proved absent.
     pub(crate) absent: BTreeSet<P2pqkhAddressHash>,
+    /// The addresses the scan of the address tree was asked for and could neither find nor
+    /// prove absent. What [`Self::found`] holds for one of them rests on no balance the scan
+    /// established.
+    pub(crate) unresolved: BTreeSet<P2pqkhAddressHash>,
 }
 
 /// The provider of one sync pass over both kinds of addresses of a wallet.
@@ -181,6 +185,7 @@ pub(crate) fn split_sync_result(
     let AddressSyncResult {
         found,
         absent,
+        unresolved,
         metrics,
         checkpoint_height,
         new_sync_height,
@@ -224,6 +229,19 @@ pub(crate) fn split_sync_result(
             _ => {}
         }
     }
+    for (tag, address) in unresolved {
+        match (tag, address) {
+            (UnifiedAddressTag::P2pkh(tag), PlatformAddress::P2pkh(hash)) => {
+                p2pkh
+                    .unresolved
+                    .insert((tag, PlatformP2PKHAddress::new(hash)));
+            }
+            (UnifiedAddressTag::P2pqkh(_), PlatformAddress::P2pqkh(hash)) => {
+                p2pqkh.unresolved.insert(hash);
+            }
+            _ => {}
+        }
+    }
     (p2pkh, p2pqkh)
 }
 
@@ -249,14 +267,14 @@ mod tests {
     #[test]
     fn should_snapshot_every_address_and_the_proven_ones_as_balances() {
         let mut book = P2pqkhAddressBook::default();
-        book.restore(slot(0), [0; 32], Some(funds(5)));
-        book.restore(slot(1), [1; 32], None);
+        book.restore(slot(0), [0; 32], Some(funds(5)), true);
+        book.restore(slot(1), [1; 32], None, false);
         let snapshot = P2pqkhSyncSnapshot::of(&book);
         assert_eq!(snapshot.addresses.len(), 2);
         assert_eq!(snapshot.balances, vec![(slot(0), [0; 32], funds(5))]);
         assert!(snapshot.has_unproven());
 
-        book.restore(slot(1), [1; 32], Some(funds(0)));
+        book.restore(slot(1), [1; 32], Some(funds(0)), false);
         assert!(!P2pqkhSyncSnapshot::of(&book).has_unproven());
         assert!(!P2pqkhSyncSnapshot::default().has_unproven());
     }
@@ -292,6 +310,14 @@ mod tests {
             UnifiedAddressTag::P2pqkh(slot(1)),
             PlatformAddress::P2pqkh([9; 32]),
         ));
+        result.unresolved.insert((
+            UnifiedAddressTag::P2pkh((wallet_id, 0, 6)),
+            PlatformAddress::P2pkh([6; 20]),
+        ));
+        result.unresolved.insert((
+            UnifiedAddressTag::P2pqkh(slot(2)),
+            PlatformAddress::P2pqkh([10; 32]),
+        ));
 
         let (p2pkh, p2pqkh) = split_sync_result(result);
         assert_eq!(
@@ -302,6 +328,10 @@ mod tests {
             p2pkh.absent,
             BTreeSet::from([((wallet_id, 0, 5), PlatformP2PKHAddress::new([5; 20]))])
         );
+        assert_eq!(
+            p2pkh.unresolved,
+            BTreeSet::from([((wallet_id, 0, 6), PlatformP2PKHAddress::new([6; 20]))])
+        );
         assert_eq!(p2pkh.checkpoint_height, 100);
         assert_eq!(p2pkh.new_sync_height, 120);
         assert_eq!(p2pkh.new_sync_timestamp, 1_700_000_000);
@@ -311,6 +341,7 @@ mod tests {
             P2pqkhSyncOutcome {
                 found: BTreeMap::from([([8; 32], funds(80))]),
                 absent: BTreeSet::from([[9; 32]]),
+                unresolved: BTreeSet::from([[10; 32]]),
             }
         );
     }

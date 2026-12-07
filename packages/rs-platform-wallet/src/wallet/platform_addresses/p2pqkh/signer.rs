@@ -38,8 +38,9 @@ use super::derivation::{
 /// which checks that the seed is the wallet's. It signs for the addresses the wallet held
 /// when it was built; build another after deriving more.
 pub struct P2pqkhSeedSigner {
-    /// The wallet's BIP39 seed. Wiped on drop.
-    seed: Zeroizing<[u8; 64]>,
+    /// The wallet's BIP39 seed, on the heap, so that moving the signer moves a pointer and
+    /// leaves no copy of the seed behind where the signer was. Wiped on drop.
+    seed: Box<Zeroizing<[u8; 64]>>,
     /// The wallet's network, which decides the coin type its keys derive under.
     network: Network,
     /// Where the key of each address the wallet holds is derived.
@@ -61,8 +62,11 @@ impl P2pqkhSeedSigner {
     /// caller vouches that `seed` is the seed the addresses were derived from; a key that
     /// turns out not to hash to its address is refused when it is asked to sign.
     pub(crate) fn new(seed: &[u8; 64], network: Network, book: &P2pqkhAddressBook) -> Self {
+        // Written into its heap allocation, not built on the stack and moved there.
+        let mut held = Box::new(Zeroizing::new([0u8; 64]));
+        held.copy_from_slice(seed);
         Self {
-            seed: Zeroizing::new(*seed),
+            seed: held,
             network,
             slots: book
                 .records()
@@ -123,9 +127,11 @@ impl Signer<PlatformAddress> for P2pqkhSeedSigner {
         key: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        let (slot, derived) = self.key_of(key)?;
-        AddressWitness::p2pqkh_from_private_key(
-            slot.branch.key_type,
+        // With the public key `key_of` generated and checked against the address, so the key
+        // pair is generated once per signature.
+        let (_, derived) = self.key_of(key)?;
+        AddressWitness::p2pqkh_carrying_public_key(
+            &derived.public_key,
             &derived.private_key,
             data,
             false,
@@ -145,12 +151,21 @@ impl Signer<PlatformAddress> for P2pqkhSeedSigner {
 /// An address signer that signs for a wallet's `P2pqkh` addresses with a
 /// [`P2pqkhSeedSigner`] and hands every other address to `other`: the signer of a transition
 /// that spends from addresses of both kinds.
-#[derive(Debug)]
 pub struct WithP2pqkhSigner<'a, S> {
     /// Signs for the `P2pqkh` addresses it holds a key for.
     pub p2pqkh: &'a P2pqkhSeedSigner,
     /// Signs for every other address.
     pub other: &'a S,
+}
+
+impl<S> fmt::Debug for WithP2pqkhSigner<'_, S> {
+    /// The seed signer as it prints itself, without its seed. The other signer is not
+    /// printed: it is the caller's, and what it holds is not this type's to show.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WithP2pqkhSigner")
+            .field("p2pqkh", &self.p2pqkh)
+            .finish_non_exhaustive()
+    }
 }
 
 #[async_trait]
@@ -348,6 +363,19 @@ mod tests {
         assert!(printed.contains("addresses: 2"));
         assert!(!printed.to_lowercase().contains("ab, ab"));
         assert!(!printed.contains("171"));
+
+        // Nor does the combined signer, which prints nothing of the other signer either.
+        let other = OtherSigner;
+        let combined = format!(
+            "{:?}",
+            WithP2pqkhSigner {
+                p2pqkh: &signer,
+                other: &other,
+            }
+        );
+        assert!(combined.contains("addresses: 2"));
+        assert!(!combined.contains("OtherSigner"));
+        assert!(!combined.contains("171"));
     }
 
     /// A signer of another kind of address, which records what it was asked.

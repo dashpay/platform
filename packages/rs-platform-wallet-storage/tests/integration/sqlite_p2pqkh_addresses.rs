@@ -7,13 +7,16 @@ use common::{ensure_wallet_meta, fresh_persister, wid};
 use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::identity::KeyType;
 use platform_wallet::changeset::{
-    PlatformAddressChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
+    PersistenceCapabilities, PlatformAddressChangeSet, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet::wallet::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressRecord,
 };
-use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig, WalletStorageError};
+use platform_wallet_storage::{
+    LoadPolicy, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
+};
 
 fn branch() -> P2pqkhAddressBranch {
     P2pqkhAddressBranch::new(0, KeyType::ML_DSA_65)
@@ -39,6 +42,15 @@ fn entry(
         slot: branch.slot(address_index),
         hash: [hash_byte; 32],
         funds,
+        used: false,
+    }
+}
+
+/// `entry`, saying the address is known to have held credits.
+fn used(entry: P2pqkhAddressEntry) -> P2pqkhAddressEntry {
+    P2pqkhAddressEntry {
+        used: true,
+        ..entry
     }
 }
 
@@ -82,7 +94,7 @@ fn should_load_the_addresses_a_wallet_stored_with_their_proven_states() {
         w,
         vec![
             entry(w, branch(), 0, 0x10, None),
-            entry(w, branch(), 1, 0x11, Some(funds(700, 2, 55))),
+            used(entry(w, branch(), 1, 0x11, Some(funds(700, 2, 55)))),
             entry(w, slh_dsa, 0, 0x20, Some(funds(0, 0, 55))),
         ],
     )
@@ -98,22 +110,110 @@ fn should_load_the_addresses_a_wallet_stored_with_their_proven_states() {
                 slot: branch().slot(0),
                 hash: [0x10; 32],
                 funds: None,
+                used: false,
             },
             P2pqkhAddressRecord {
                 slot: branch().slot(1),
                 hash: [0x11; 32],
                 funds: Some(funds(700, 2, 55)),
+                used: true,
             },
             P2pqkhAddressRecord {
                 slot: slh_dsa.slot(0),
                 hash: [0x20; 32],
                 funds: Some(funds(0, 0, 55)),
+                used: false,
             },
         ]
     );
     // An address no proof has spoken for is told from one proven to hold nothing.
     assert!(book.has_unproven());
-    assert_eq!(book.total_credits(), 700);
+    assert_eq!(book.balance().proven, 700);
+    assert_eq!(book.balance().unproven_addresses, 1);
+}
+
+/// The used marker is only ever set: once stored it survives an entry that
+/// does not carry it, also one that empties the address, so a reloaded
+/// wallet does not offer the address again.
+#[test]
+fn should_keep_the_used_marker_once_it_is_stored() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w = wid(0xAC);
+    ensure_wallet_meta(&persister, &w);
+    let record = |persister: &SqlitePersister| {
+        loaded_book(persister, &w)
+            .records()
+            .next()
+            .expect("the address")
+    };
+
+    store(&persister, w, vec![entry(w, branch(), 0, 0x10, None)]).expect("store");
+    assert!(!record(&persister).used);
+    store(
+        &persister,
+        w,
+        vec![used(entry(w, branch(), 0, 0x10, Some(funds(500, 0, 30))))],
+    )
+    .expect("store");
+    assert!(record(&persister).used);
+
+    // Emptied and gone from state: no balance, no nonce, and an entry that says nothing
+    // of its past.
+    store(
+        &persister,
+        w,
+        vec![entry(w, branch(), 0, 0x10, Some(funds(0, 0, 31)))],
+    )
+    .expect("store");
+    store(&persister, w, vec![entry(w, branch(), 0, 0x10, None)]).expect("store");
+    let stored = record(&persister);
+    assert_eq!(stored.funds, Some(funds(0, 0, 31)));
+    assert!(stored.used);
+}
+
+/// A row that does not read costs its own wallet's platform state under the
+/// recovery policy, and no other wallet's: the scan goes on past it.
+#[test]
+fn should_fail_only_the_wallet_of_a_row_that_does_not_read() {
+    let (persister, _tmp, path) = fresh_persister();
+    let (damaged, sound) = (wid(0xAD), wid(0xAE));
+    ensure_wallet_meta(&persister, &damaged);
+    ensure_wallet_meta(&persister, &sound);
+    store(
+        &persister,
+        sound,
+        vec![entry(sound, branch(), 0, 0x30, Some(funds(8, 0, 2)))],
+    )
+    .expect("store");
+    // Text in the balance column: the nullability check passes, the read does not.
+    persister
+        .lock_conn_for_test()
+        .execute(
+            "INSERT INTO platform_p2pqkh_addresses \
+                (wallet_id, account_index, key_class, key_type, address_index, address, \
+                 balance, nonce, as_of_height) \
+             VALUES (?1, 0, 0, 5, 0, ?2, 'not a number', 0, 0)",
+            rusqlite::params![damaged.as_slice(), [1u8; 32].as_slice()],
+        )
+        .expect("insert");
+    assert!(
+        persister.load().is_err(),
+        "the strict policy fails the load"
+    );
+    drop(persister);
+
+    let recovery = SqlitePersister::open(
+        SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+    )
+    .expect("open under the recovery policy");
+    let state = recovery.load().expect("the recovery policy loads the rest");
+    assert!(!state.platform_addresses.contains_key(&damaged));
+    assert_eq!(
+        state.platform_addresses[&sound]
+            .p2pqkh
+            .funds_of(&[0x30; 32]),
+        Some(funds(8, 0, 2))
+    );
 }
 
 /// A wallet whose only platform state is its `P2pqkh` addresses is still
@@ -282,6 +382,16 @@ fn should_fail_the_load_of_a_row_with_an_unknown_key_type() {
         )
         .expect("insert");
     assert!(persister.load().is_err());
+}
+
+/// The wallet holds `P2pqkh` addresses only on a backend that declares it
+/// stores and restores them; this one does both, as the tests above show.
+#[test]
+fn should_declare_that_it_stores_p2pqkh_addresses() {
+    let (persister, _tmp, _path) = fresh_persister();
+    assert!(persister
+        .persistence_capabilities()
+        .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES));
 }
 
 /// Deleting the wallet deletes its addresses.

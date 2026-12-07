@@ -2,6 +2,7 @@
 //! seed, held and stored once it does not, proven by a transition's proof, and topped up when
 //! the seed is handed in again.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider};
@@ -9,6 +10,7 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use dpp::identity::signer::Signer;
 use dpp::version::PlatformVersion;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
@@ -18,8 +20,8 @@ use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2PQKH_GAP_LIMIT};
 use super::derivation::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE};
 use super::sync::{P2pqkhSyncSnapshot, UnifiedAddressProvider, UnifiedAddressTag};
 use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformAddressSyncStartState, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressSyncStartState,
+    PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
@@ -39,11 +41,19 @@ const FIRST_ADDRESS: &str = "d95bdf5e780ea9607d2ca93bdeb74b348c2dd029117f45ae91e
 #[derive(Default)]
 struct RecordingPersister {
     p2pqkh: Mutex<Vec<P2pqkhAddressEntry>>,
+    refusing: AtomicBool,
+    /// Whether it declares that it stores `P2pqkh` addresses.
+    forgets_p2pqkh_addresses: bool,
 }
 
 impl RecordingPersister {
     fn take(&self) -> Vec<P2pqkhAddressEntry> {
         std::mem::take(&mut *self.p2pqkh.lock().expect("lock"))
+    }
+
+    /// Makes every store fail, or succeed again.
+    fn refuse_stores(&self, refuse: bool) {
+        self.refusing.store(refuse, Ordering::SeqCst);
     }
 }
 
@@ -53,6 +63,11 @@ impl PlatformWalletPersistence for RecordingPersister {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        if self.refusing.load(Ordering::SeqCst) {
+            return Err(PersistenceError::backend(std::io::Error::other(
+                "the store refuses",
+            )));
+        }
         if let Some(addresses) = changeset.platform_addresses {
             self.p2pqkh
                 .lock()
@@ -68,6 +83,14 @@ impl PlatformWalletPersistence for RecordingPersister {
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        if self.forgets_p2pqkh_addresses {
+            PersistenceCapabilities::NONE
+        } else {
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+        }
     }
 }
 
@@ -88,8 +111,15 @@ fn branch() -> P2pqkhAddressBranch {
 /// A testnet wallet of [`MNEMONIC`] registered with a manager on a mock SDK, and the persister
 /// that records what it stores.
 async fn registered_wallet() -> (Arc<PlatformWallet>, Arc<RecordingPersister>) {
+    registered_wallet_on(RecordingPersister::default()).await
+}
+
+/// As [`registered_wallet`], on `persister`.
+async fn registered_wallet_on(
+    persister: RecordingPersister,
+) -> (Arc<PlatformWallet>, Arc<RecordingPersister>) {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-    let persister = Arc::new(RecordingPersister::default());
+    let persister = Arc::new(persister);
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -168,6 +198,35 @@ async fn should_hold_and_store_the_first_addresses_of_a_registered_wallet() {
     assert_eq!(stored[0].hash, addresses[0].hash);
 }
 
+/// A backend that does not declare that it stores `P2pqkh` addresses would take the wallet's
+/// changesets and keep none of them, so after a restart the wallet would no longer watch an
+/// address it had shown. On such a backend the wallet holds none: none at registration, none
+/// from a hand-in of the seed, and so none to receive at.
+#[tokio::test]
+async fn should_hold_no_address_on_a_backend_that_does_not_store_them() {
+    let (wallet, persister) = registered_wallet_on(RecordingPersister {
+        forgets_p2pqkh_addresses: true,
+        ..Default::default()
+    })
+    .await;
+    let platform = wallet.platform();
+
+    assert!(platform.p2pqkh_addresses().is_empty());
+    assert!(persister.take().is_empty());
+    assert!(matches!(
+        platform.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE),
+        Err(PlatformWalletError::AddressNotFound(_))
+    ));
+    assert!(matches!(
+        platform
+            .derive_p2pqkh_addresses(&seed(), DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::Persistence(_))
+    ));
+    assert!(platform.p2pqkh_addresses().is_empty());
+    assert!(persister.take().is_empty());
+}
+
 #[tokio::test]
 async fn should_refuse_to_derive_from_the_seed_of_another_wallet() {
     let (wallet, persister) = registered_wallet().await;
@@ -228,15 +287,18 @@ async fn should_record_what_a_transition_proves_and_derive_past_a_used_address()
     assert_eq!(changeset.p2pqkh_addresses[0].slot, credited.slot);
     assert_eq!(changeset.p2pqkh_addresses[0].funds, Some(proven));
     assert_eq!(persister.take(), changeset.p2pqkh_addresses);
-    assert_eq!(platform.p2pqkh_total_credits(), 50_000);
+    assert_eq!(platform.p2pqkh_balance().proven, 50_000);
+    assert!(!platform.p2pqkh_balance().is_complete());
     assert_eq!(platform.p2pqkh_addresses()[3].funds, Some(proven));
+    // The wallet-wide total counts it.
+    assert_eq!(platform.total_credits().await, 50_000);
 
     // A proof of an earlier height does not undo it.
     let changeset = platform
         .reconcile_address_infos(&holds(credited.address(), 1, 0), 90, "test")
         .await;
     assert!(changeset.p2pqkh_addresses.is_empty());
-    assert_eq!(platform.p2pqkh_total_credits(), 50_000);
+    assert_eq!(platform.p2pqkh_balance().proven, 50_000);
     // An address of another wallet in a proof changes nothing.
     let changeset = platform
         .reconcile_address_infos(&holds(PlatformAddress::P2pqkh([9; 32]), 7, 0), 101, "test")
@@ -315,6 +377,46 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
     );
 }
 
+/// A wallet made with BIP44 accounts only has no platform payment account, so there is no
+/// account key to check a seed against. It then takes no seed at all, its own included: not
+/// for a signer, which would hold the seed for nothing, and not to derive addresses.
+#[tokio::test]
+async fn should_take_no_seed_for_a_wallet_without_a_platform_payment_account() {
+    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let manager = Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(RecordingPersister::default()),
+        event_handler,
+    ));
+    let wallet = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed(),
+            WalletAccountCreationOptions::BIP44AccountsOnly([ChildIndex::ZERO].into()),
+            Some(0),
+        )
+        .await
+        .expect("the wallet registers");
+    let platform = wallet.platform();
+    assert!(platform.p2pqkh_addresses().is_empty());
+
+    let mut other = *seed();
+    other[0] ^= 1;
+    for candidate in [*seed(), other] {
+        assert!(matches!(
+            platform.p2pqkh_signer(&candidate).await,
+            Err(PlatformWalletError::AccountNotFound(_))
+        ));
+        assert!(matches!(
+            platform
+                .derive_p2pqkh_addresses(&candidate, DEFAULT_P2PQKH_KEY_TYPE)
+                .await,
+            Err(PlatformWalletError::AccountNotFound(_))
+        ));
+    }
+}
+
 #[tokio::test]
 async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
     let (wallet, _persister) = registered_wallet().await;
@@ -360,9 +462,9 @@ async fn should_take_stored_states_into_the_addresses_it_holds() {
     };
 
     let mut stored = P2pqkhAddressBook::default();
-    assert!(stored.restore(addresses[2].slot, addresses[2].hash, Some(proven)));
+    assert!(stored.restore(addresses[2].slot, addresses[2].hash, Some(proven), true));
     // A stored row that disagrees with what the seed derived is left out.
-    assert!(stored.restore(addresses[5].slot, [0xEE; 32], Some(proven)));
+    assert!(stored.restore(addresses[5].slot, [0xEE; 32], Some(proven), true));
     platform
         .initialize_from_persisted(PlatformAddressSyncStartState {
             p2pqkh: stored,
@@ -376,7 +478,131 @@ async fn should_take_stored_states_into_the_addresses_it_holds() {
     assert_eq!(restored[2].funds, Some(proven));
     assert_eq!(restored[5].hash, addresses[5].hash);
     assert_eq!(restored[5].funds, None);
-    assert_eq!(platform.p2pqkh_total_credits(), 9_000);
+    assert_eq!(platform.p2pqkh_balance().proven, 9_000);
+
+    // The wallet moves on: the address is spent in full at a later height.
+    platform
+        .reconcile_address_infos(&holds(addresses[2].address(), 0, 2), 90, "test")
+        .await;
+    // The same, now older, snapshot read in again rolls nothing back.
+    let mut stale = P2pqkhAddressBook::default();
+    assert!(stale.restore(addresses[2].slot, addresses[2].hash, Some(proven), true));
+    platform
+        .initialize_from_persisted(PlatformAddressSyncStartState {
+            p2pqkh: stale,
+            ..Default::default()
+        })
+        .await
+        .expect("restores");
+    assert_eq!(platform.p2pqkh_balance().proven, 0);
+    assert_eq!(
+        platform.p2pqkh_addresses()[2].funds,
+        Some(AddressFunds {
+            balance: 0,
+            nonce: 2,
+            as_of_height: 90,
+        })
+    );
+}
+
+/// A changeset replayed into a wallet hands it its `P2pqkh` addresses and their states, so a
+/// wallet rebuilt that way watches them from the replayed cursor on.
+#[tokio::test]
+async fn should_take_the_addresses_of_a_replayed_changeset() {
+    let (wallet, _persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let addresses = platform.p2pqkh_addresses();
+    let proven = AddressFunds {
+        balance: 1_234,
+        nonce: 0,
+        as_of_height: 60,
+    };
+    let branch_of_another_type =
+        P2pqkhAddressBranch::new(0, dpp::identity::KeyType::SLH_DSA_SHA2_128S);
+
+    wallet
+        .apply(PlatformWalletChangeSet {
+            platform_addresses: Some(crate::changeset::PlatformAddressChangeSet {
+                p2pqkh_addresses: vec![
+                    // A state for an address the wallet holds.
+                    P2pqkhAddressEntry {
+                        wallet_id: wallet.wallet_id(),
+                        slot: addresses[1].slot,
+                        hash: addresses[1].hash,
+                        funds: Some(proven),
+                        used: true,
+                    },
+                    // An address the wallet did not hold yet.
+                    P2pqkhAddressEntry {
+                        wallet_id: wallet.wallet_id(),
+                        slot: branch_of_another_type.slot(0),
+                        hash: [0x51; 32],
+                        funds: None,
+                        used: false,
+                    },
+                    // An entry of another wallet, and one that disagrees with a held slot.
+                    P2pqkhAddressEntry {
+                        wallet_id: [0xEE; 32],
+                        slot: branch_of_another_type.slot(1),
+                        hash: [0x52; 32],
+                        funds: None,
+                        used: false,
+                    },
+                    P2pqkhAddressEntry {
+                        wallet_id: wallet.wallet_id(),
+                        slot: addresses[0].slot,
+                        hash: [0x53; 32],
+                        funds: Some(proven),
+                        used: true,
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect("applies");
+
+    let held = platform.p2pqkh_addresses();
+    assert_eq!(held.len(), addresses.len() + 1);
+    assert_eq!(held[1].funds, Some(proven));
+    assert!(held[1].used);
+    assert!(platform.holds_p2pqkh_address(&PlatformAddress::P2pqkh([0x51; 32])));
+    assert!(!platform.holds_p2pqkh_address(&PlatformAddress::P2pqkh([0x52; 32])));
+    assert!(!platform.holds_p2pqkh_address(&PlatformAddress::P2pqkh([0x53; 32])));
+    assert_eq!(held[0].hash, addresses[0].hash);
+}
+
+/// The store refuses the addresses a hand-in of the seed derived. The call fails, the wallet
+/// holds none of them, and the same call again, once the store takes them, derives and
+/// stores them: no address is offered that a restarted wallet would not watch.
+#[tokio::test]
+async fn should_not_hold_derived_addresses_the_store_refused() {
+    let (wallet, persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let slh_dsa = dpp::identity::KeyType::SLH_DSA_SHA2_128S;
+    let before = platform.p2pqkh_addresses();
+    persister.take();
+
+    persister.refuse_stores(true);
+    assert!(matches!(
+        platform.derive_p2pqkh_addresses(&seed(), slh_dsa).await,
+        Err(PlatformWalletError::PersisterStore(_))
+    ));
+    assert_eq!(platform.p2pqkh_addresses(), before);
+    assert!(matches!(
+        platform.p2pqkh_receive_address(0, slh_dsa),
+        Err(PlatformWalletError::AddressNotFound(_))
+    ));
+
+    persister.refuse_stores(false);
+    let derived = platform
+        .derive_p2pqkh_addresses(&seed(), slh_dsa)
+        .await
+        .expect("the store takes them now");
+    assert!(!derived.is_empty());
+    assert_eq!(persister.take().len(), derived.len());
+    assert!(platform.p2pqkh_receive_address(0, slh_dsa).is_ok());
 }
 
 #[tokio::test]
@@ -387,11 +613,26 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     platform
         .reconcile_address_infos(&holds(addresses[0].address(), 10, 0), 5, "test")
         .await;
-    assert_eq!(platform.p2pqkh_total_credits(), 10);
+    assert_eq!(platform.p2pqkh_balance().proven, 10);
 
     platform.reset_sync_state().await;
-    assert_eq!(platform.p2pqkh_addresses(), addresses);
-    assert_eq!(platform.p2pqkh_total_credits(), 0);
+    let after = platform.p2pqkh_addresses();
+    assert_eq!(
+        after.iter().map(|r| r.hash).collect::<Vec<_>>(),
+        addresses.iter().map(|r| r.hash).collect::<Vec<_>>()
+    );
+    // Nothing is proven any more, which is not the same as holding nothing.
+    assert!(after.iter().all(|record| record.balance().is_none()));
+    assert_eq!(platform.p2pqkh_balance().proven, 0);
+    assert_eq!(platform.p2pqkh_balance().unproven_addresses, after.len());
+    // The address that was paid is still known to have been used.
+    assert!(after[0].used);
+    assert_ne!(
+        platform
+            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .expect("a receive address"),
+        addresses[0].address()
+    );
 }
 
 /// One sync pass offers the wallet's `P2pkh` and `P2pqkh` addresses together, each under the

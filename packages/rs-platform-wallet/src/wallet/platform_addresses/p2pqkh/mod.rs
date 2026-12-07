@@ -14,7 +14,9 @@ mod wallet;
 #[cfg(test)]
 mod wallet_tests;
 
-pub use book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2PQKH_GAP_LIMIT};
+pub use book::{
+    P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2pqkhBalance, P2PQKH_GAP_LIMIT,
+};
 pub use derivation::{
     derive_p2pqkh_address_from_seed, derive_p2pqkh_address_key_from_seed,
     seed_derives_platform_payment_account, DerivedP2pqkhAddressKey, P2pqkhAddressBranch,
