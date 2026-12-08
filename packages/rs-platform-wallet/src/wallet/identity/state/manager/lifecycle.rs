@@ -94,7 +94,9 @@ impl IdentityManager {
     /// onto the value at insert time.
     ///
     /// Errors if an identity with the same id already exists in either
-    /// bucket.
+    /// bucket, or if the wallet already holds another identity at
+    /// `identity_index` (see [`Self::add_identity_unstored`]). Nothing is
+    /// changed then.
     ///
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn add_identity(
@@ -142,7 +144,8 @@ impl IdentityManager {
     ///
     /// Best-effort, and the only owner of that rule: the identity exists on
     /// chain whatever happens here, so every failure (the id already held,
-    /// a store) is logged under `flow` and none is returned. A returned
+    /// the index held by another identity, a store) is logged under `flow`
+    /// and none is returned. A returned
     /// error would make the calling flow report a failed registration and
     /// skip what it still owes after acceptance (consuming the asset lock,
     /// reconciling the funding addresses).
@@ -180,7 +183,8 @@ impl IdentityManager {
                 identity_index,
                 error = %e,
                 "identity accepted by Platform but not added to the local manager; \
-                 the entry it already holds under this id is left as it is"
+                 what the manager already holds under this id or at this index is left \
+                 as it is"
             );
             return;
         }
@@ -221,6 +225,15 @@ impl IdentityManager {
     /// identity, never after a breadcrumb-less snapshot of them that could
     /// commit on its own (a disk that fills between the two writes would
     /// otherwise leave every key row without its breadcrumb).
+    ///
+    /// A wallet holds one identity at an identity index: its keys are stored
+    /// and derived by `(identity_index, key_id)`. An index that already holds
+    /// an identity is refused, with nothing changed. Platform refuses a second
+    /// registration with the same MASTER key, but from protocol version 16 an
+    /// identity can be registered with a post-quantum MASTER key at an index
+    /// where an older one carries a secp256k1 key. Inserting it would replace
+    /// the older identity in its bucket while the index of locations still
+    /// names it, so a lookup by its id would answer with the new identity.
     pub(crate) fn add_identity_unstored(
         &mut self,
         identity: Identity,
@@ -231,6 +244,15 @@ impl IdentityManager {
 
         if self.identity(&identity_id).is_some() {
             return Err(PlatformWalletError::IdentityAlreadyExists(identity_id));
+        }
+        if self
+            .identity_id_at_index(&wallet_id, identity_index)
+            .is_some()
+        {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity index {identity_index} of this wallet already holds another \
+                 identity; this one is not added over it"
+            )));
         }
 
         let mut managed_identity = ManagedIdentity::new(identity, identity_index);
@@ -871,5 +893,65 @@ mod tests {
         assert_eq!(managed.wallet_id, None);
         assert_eq!(manager.identity_index(&identity_id), None);
         assert_eq!(backend.stores.lock().unwrap().len(), stores_before);
+    }
+
+    /// A wallet holds one identity at an identity index. Adding another one there is
+    /// refused and changes nothing: the identity that holds the index is still found by its
+    /// id and at its index, and the other is not held. Before, the second identity replaced
+    /// the first in its bucket while the first's location still named the index, so a lookup
+    /// by the first's id answered with the second.
+    #[test]
+    fn should_refuse_a_second_identity_at_an_index_a_wallet_holds() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let holder = identity_with_keys([5u8; 32], &[0]);
+        let other = identity_with_keys([6u8; 32], &[0]);
+        manager
+            .add_identity(holder.clone(), IDENTITY_INDEX, WALLET_ID, &recording)
+            .unwrap();
+        let stores_before = backend.stores.lock().unwrap().len();
+
+        let refused = manager.add_identity(other.clone(), IDENTITY_INDEX, WALLET_ID, &recording);
+        assert!(
+            matches!(refused, Err(PlatformWalletError::InvalidIdentityData(_))),
+            "{refused:?}"
+        );
+        // A registration Platform accepted at that index is logged, not added.
+        manager.record_new_identity(
+            other.clone(),
+            IDENTITY_INDEX,
+            WALLET_ID,
+            NewIdentityKeyOrigin::derived_at_key_id(),
+            "test_flow",
+            &recording,
+        );
+
+        assert_eq!(
+            manager.identity_id_at_index(&WALLET_ID, IDENTITY_INDEX),
+            Some(holder.id())
+        );
+        assert_eq!(
+            manager
+                .identity(&holder.id())
+                .expect("still held")
+                .identity
+                .id(),
+            holder.id()
+        );
+        assert!(manager.identity(&other.id()).is_none());
+        assert_eq!(backend.stores.lock().unwrap().len(), stores_before);
+
+        // Another index of the wallet, and the same index of another wallet, are free.
+        manager
+            .add_identity(other.clone(), IDENTITY_INDEX + 1, WALLET_ID, &recording)
+            .unwrap();
+        manager
+            .add_identity(
+                identity_with_keys([7u8; 32], &[0]),
+                IDENTITY_INDEX,
+                [8u8; 32],
+                &recording,
+            )
+            .unwrap();
     }
 }
