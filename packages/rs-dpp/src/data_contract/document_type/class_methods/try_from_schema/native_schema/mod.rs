@@ -111,18 +111,9 @@ const OWNER_ID_OR_PATH_PATTERN: &str =
 /// The meta-schema's pattern of what a rule may read of a referenced document.
 const REFERENCED_PROPERTY_PATTERN: &str = "^(\\$id|\\$ownerId|\\$creatorId|\\$(created|updated|transferred)At(BlockHeight|CoreBlockHeight)?|[a-zA-Z0-9_]{1,64}(\\.[a-zA-Z0-9_]{1,64})*)$";
 
-/// The system timestamps a rule or a `where` bound may read.
-pub(super) const TIMESTAMP_PROPERTIES: [&str; 9] = [
-    "$createdAt",
-    "$updatedAt",
-    "$transferredAt",
-    "$createdAtBlockHeight",
-    "$updatedAtBlockHeight",
-    "$transferredAtBlockHeight",
-    "$createdAtCoreBlockHeight",
-    "$updatedAtCoreBlockHeight",
-    "$transferredAtCoreBlockHeight",
-];
+// The system timestamps a rule or a `where` bound may read, and the names a path is made of:
+// limits every build holds, defined once
+pub(super) use super::super::reference_shape::{is_path, is_word, TIMESTAMP_PROPERTIES};
 
 /// Refuses a key an object of the document `schema` of the type `name`, or of the contract's
 /// `schema_defs`, names more than once, at the schema's root or anywhere below it, as full
@@ -1077,16 +1068,6 @@ const fn concatenated<const A: usize, const B: usize, const N: usize>(
         index += 1;
     }
     keys
-}
-
-/// Words joined by dots, as the meta-schema's property path pattern reads them.
-pub(super) fn is_path(text: &str) -> bool {
-    text.split('.').all(is_word)
-}
-
-/// A name of 1 to 64 ASCII letters, digits and underscores.
-pub(super) fn is_word(text: &str) -> bool {
-    (1..=64).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether `number` is an integer as the meta-schema check read one: unsigned, signed, or

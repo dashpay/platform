@@ -7,15 +7,11 @@
 //! where it sits: on a property, on the elements of an array, as an operand of `anyOf` or
 //! `allOf`, or as `ownerRefersTo` or `creatorRefersTo`.
 
-use super::super::native_schema::{
-    is_path, SchemaRules, REFERRING_DOCUMENT_PREFIX, TIMESTAMP_PROPERTIES,
-};
+use super::super::native_schema::{is_path, REFERRING_DOCUMENT_PREFIX, TIMESTAMP_PROPERTIES};
 use super::{
     is_short_path, Checked, Place, MAX_LISTED, MAX_NAME_CHARS, MAX_PARAMS, MAX_SHORT_TEXT_CHARS,
     MAX_WHERE_IN,
 };
-use crate::consensus::basic::BasicError;
-use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::nested::Nested;
 use crate::data_contract::document_type::definition::v0::reference::{
     ChooseFirstOrder, ConditionSubject, ConditionValue, ContractId, ContractRequirements,
@@ -26,8 +22,6 @@ use crate::data_contract::document_type::definition::v0::reference::{
 use crate::data_contract::document_type::definition::v0::support::{
     NameOrConstant, OneOrMany, OrderedMap, Scalar,
 };
-use crate::ProtocolError;
-use platform_version::version::PlatformVersion;
 
 /// The kinds of document a reference naming its target through the referring document
 /// points at.
@@ -233,54 +227,6 @@ fn where_entries(place: &Place<'_>, conditions: &OrderedMap<WhereCondition>) -> 
         })?;
     }
     Ok(())
-}
-
-/// Why the leaf `reference` of a shared role breaks the shape a reference keeps, `None` where
-/// it keeps it: the rules [`refers_to`] makes of the keywords a role leaf takes, `contractId`,
-/// `documentType`, `inList`, `findBy` and `where`, checked in that order, under the rules that
-/// read `$actorId` as the writer. Each is a rule of the grammar, whatever the protocol version,
-/// so a role compiles only within the shape an `ownerRefersTo` is held to: an `in` of at most 30
-/// values, lists and names of bounded length. The refusal names where in the leaf the rule is
-/// broken.
-pub(in crate::data_contract::document_type::class_methods) fn role_leaf_shape_refusal(
-    reference: &Reference,
-    platform_version: &PlatformVersion,
-) -> Result<Option<String>, ProtocolError> {
-    let root = Place::root("", SchemaRules::Protocol15WithPermissions, platform_version);
-    let checked = (|| {
-        if let Some(contract_id) = &reference.contract_id {
-            root.at("contractId", |place| named_contract(place, contract_id))?;
-        }
-        if let Some(document_type) = &reference.document_type {
-            root.at("documentType", |place| {
-                named_document_type(place, document_type)
-            })?;
-        }
-        if let Some(path) = &reference.in_list {
-            root.at("inList", |place| place.property_path(path))?;
-        }
-        if let Some(find_by) = &reference.find_by {
-            root.at("findBy", |place| lookup_keys(place, find_by))?;
-        }
-        if let Some(conditions) = &reference.conditions {
-            root.at("where", |place| where_entries(place, conditions))?;
-        }
-        Ok(())
-    })();
-    match checked {
-        Ok(()) => Ok(None),
-        Err(ProtocolError::ConsensusError(error)) => match error.as_ref() {
-            ConsensusError::BasicError(BasicError::InvalidDocumentTypeDefinitionError(error)) => {
-                Ok(Some(format!(
-                    "breaks the shape of a reference at {}: {}",
-                    error.path(),
-                    error.message()
-                )))
-            }
-            _ => Err(ProtocolError::ConsensusError(error)),
-        },
-        Err(error) => Err(error),
-    }
 }
 
 /// Which keywords of `reference` go together, and which do not.

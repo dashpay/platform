@@ -254,6 +254,7 @@ jobs:
           cargo clippy \
             -p dpp-default-features-tests \
             --test untrusted_decoder \
+            --test role_shape \
             --locked \
             -- --no-deps -D warnings
 
@@ -590,7 +591,7 @@ jobs:
           else
             RUN=(cargo test)
           fi
-          "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --locked
+          "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --test role_shape --locked
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"

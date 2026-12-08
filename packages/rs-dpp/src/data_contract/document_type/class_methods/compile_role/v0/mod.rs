@@ -42,9 +42,8 @@
 
 use super::compiled::rounded_number_refusal;
 use super::located;
+use crate::data_contract::document_type::class_methods::reference_shape::role_leaf_shape_refusal;
 use crate::data_contract::document_type::class_methods::try_from_schema::apply_property_reference;
-#[cfg(feature = "validation")]
-use crate::data_contract::document_type::class_methods::try_from_schema::typed_schema_check::role_leaf_shape_refusal;
 use crate::data_contract::document_type::definition::v0::reference::{
     ContractId, LookupSource, Reference, WhereComparison, WhereCondition as DeclaredWhere,
 };
@@ -378,9 +377,8 @@ fn compile_leaf(
         return Ok(Err(at_path(path, refusal)));
     }
     // Within the shape an `ownerRefersTo` is held to before the reference parse reads it, on
-    // every compile: the grammar's limits, which no protocol version changes
-    #[cfg(feature = "validation")]
-    if let Some(refusal) = role_leaf_shape_refusal(reference, platform_version)? {
+    // every compile and in every build: the grammar's limits, which no protocol version changes
+    if let Some(refusal) = role_leaf_shape_refusal(reference) {
         return Ok(Err(at_path(path, refusal)));
     }
     let id_source = reference

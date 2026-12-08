@@ -2422,6 +2422,7 @@ name = "dpp-default-features-tests"
 version = "5.1.1"
 dependencies = [
  "dpp",
+ "platform-version",
  "strum",
 ]
 
