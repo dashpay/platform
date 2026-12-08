@@ -981,6 +981,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// Source-list form of [`Self::create_funded_asset_lock_proof`]: pools
+    /// `funding_sources` at `source_index` with the amount semantics of
+    /// `amount` (exact or whole-balance [`AssetLockBuildAmount::DrainAll`]),
+    /// running the same build → track → broadcast → proof pipeline.
+    ///
+    /// Pass [`ASSET_LOCK_FUNDING_SOURCES`] with
+    /// [`AssetLockBuildAmount::DrainAll`] to drain BIP44, BIP32 and every
+    /// DashPay receiving account into one asset lock with no change output.
+    /// CoinJoin funding remains drain-only and unpooled (enforced by
+    /// key-wallet's builder).
+    pub async fn create_funded_asset_lock_proof_with_sources<S: ExtendedPubKeySigner>(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_sources: &[AccountTypePreference],
+        source_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        signer: &S,
+    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+        self.create_funded_asset_lock_proof_pooled(
+            amount,
+            funding_sources,
+            source_index,
+            funding_type,
+            identity_index,
+            None,
+            signer,
+            None,
+            |_| {},
+        )
+        .await
+    }
+
     /// [`Self::create_funded_asset_lock_proof_with_funding`] that reports the
     /// built lock's outpoint to `on_built` (see [`AssetLockBuiltObserver`]).
     #[allow(clippy::too_many_arguments)]
@@ -7121,5 +7154,157 @@ mod tests {
             vec![spare],
             "the drain must leave the collateral alone"
         );
+    }
+
+    #[derive(Default)]
+    struct CapturingRejectedBroadcaster {
+        captured: Mutex<Vec<Transaction>>,
+    }
+
+    #[async_trait]
+    impl TransactionBroadcaster for CapturingRejectedBroadcaster {
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            self.captured
+                .lock()
+                .expect("captured mutex")
+                .push(transaction.clone());
+            Err(BroadcastError::Rejected {
+                reason: "test capture".to_string(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn should_create_funded_asset_lock_proof_with_sources_drain_pooled_without_change() {
+        let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+            funded_wallet_manager_with_contact(&[4_999_547], &[5_000_000]).await;
+        let broadcaster = Arc::new(CapturingRejectedBroadcaster::default());
+        let (manager, _persistence) =
+            asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+
+        let err = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("capturing broadcaster rejects after recording the signed lock");
+        assert!(
+            matches!(err, PlatformWalletError::TransactionBroadcast(_)),
+            "expected broadcast rejection, got {err:?}"
+        );
+
+        {
+            let captured = broadcaster.captured.lock().expect("captured mutex");
+            assert_eq!(captured.len(), 1);
+            let tx = &captured[0];
+            assert_eq!(
+                tx.input.len(),
+                2,
+                "must spend both BIP44 and contact inputs"
+            );
+            assert_eq!(
+                tx.output.len(),
+                1,
+                "pooled drain must emit only the burn output, no change"
+            );
+            assert!(tx.output[0].script_pubkey.is_op_return());
+            let total = 4_999_547 + 5_000_000;
+            let locked = tx.output[0].value;
+            let fee = total - locked;
+            let tx_bytes = dashcore::consensus::encode::serialize(tx).len() as u64;
+            assert!(
+                fee > 0 && fee < total,
+                "drain must deduct miner fee from locked amount (fee {fee}, locked {locked})"
+            );
+            assert!(
+                tx_bytes < 400,
+                "2-input drain with no change output should be under 400 bytes, got {tx_bytes}"
+            );
+            match &tx.special_transaction_payload {
+                Some(
+                    dashcore::blockdata::transaction::special_transaction::TransactionPayload::AssetLockPayloadType(payload),
+                ) => {
+                    assert_eq!(payload.credit_outputs.len(), 1);
+                    assert_eq!(payload.credit_outputs[0].value, locked);
+                }
+                other => panic!("expected AssetLockPayloadType, got {other:?}"),
+            }
+        }
+
+        let second_err = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("rejection must have released reservations in every contributing account");
+        assert!(
+            matches!(second_err, PlatformWalletError::TransactionBroadcast(_)),
+            "retry after rejection must rebuild across both accounts, got {second_err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_refuse_pooled_drain_below_minimum_and_coinjoin_pooling() {
+        let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+            funded_wallet_manager_with_contact(&[500_000], &[500_000]).await;
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, _persistence) =
+            asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+
+        let undersized = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1_000_000),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                undersized,
+                Err(PlatformWalletError::AssetLockInsufficientFunds { .. })
+            ),
+            "expected insufficient funds below drain floor, got {undersized:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0);
+
+        let mixed_pool = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &[
+                    AccountTypePreference::BIP44,
+                    AccountTypePreference::CoinJoin,
+                ],
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            mixed_pool.is_err(),
+            "CoinJoin must never be pooled with transparent sources"
+        );
+        assert_eq!(broadcaster.calls(), 0);
     }
 }
