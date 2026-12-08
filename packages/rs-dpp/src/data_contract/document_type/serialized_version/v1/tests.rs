@@ -94,6 +94,148 @@ fn should_refuse_to_decode_a_role_nested_past_the_decode_bound() {
     assert_eq!(decoded, at_bound);
 }
 
+/// Permissions holding every variant the stored form writes: a rule for each action, each
+/// subject kind, both forms of `fields`, a `when`, and roles holding a lookup bounded by the actor
+/// through `notEqual` and `contains`, a by-id leaf, an `anyOf` and an `allOf`.
+fn every_stored_variant() -> DocumentPermissions {
+    use crate::data_contract::document_type::property::{
+        DocumentReferenceLookup, LookupKeySource, WhereCondition, WhereContainsBound, WhereLiteral,
+        WhereNotEqualBound,
+    };
+    let lookup = |document_type_name: &str, where_conditions| {
+        RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
+            contract_id: None,
+            document_type_name: document_type_name.to_string(),
+            property_agreement: BTreeMap::new(),
+            where_conditions,
+            lookup: DocumentReferenceLookup::new(BTreeMap::from([(
+                "identityId".to_string(),
+                LookupKeySource::ActorId,
+            )])),
+        })
+    };
+    let gated = lookup(
+        "member",
+        BTreeMap::from([
+            (
+                "$ownerId".to_string(),
+                WhereCondition::NotEqual(WhereNotEqualBound::Actor),
+            ),
+            (
+                "rank".to_string(),
+                WhereCondition::In(vec![WhereLiteral::Integer(1), WhereLiteral::Integer(2)]),
+            ),
+        ]),
+    );
+    let listed = lookup(
+        "council",
+        BTreeMap::from([(
+            "seats".to_string(),
+            WhereCondition::Contains(WhereContainsBound::Actor),
+        )]),
+    );
+    let by_id = RoleTarget::ById(RoleDocumentById {
+        contract_id: Some(Identifier::from([3u8; 32])),
+        document_type_name: "project".to_string(),
+        id_property: "projectId".to_string(),
+        property_agreement: BTreeMap::new(),
+        where_conditions: BTreeMap::from([(
+            "$ownerId".to_string(),
+            WhereCondition::Constant(WhereLiteral::Text("x".to_string())),
+        )]),
+    });
+    let rule = |subjects: Vec<PermissionSubject>,
+                actions: &[DocumentAction],
+                fields: Option<PermissionFields>,
+                when: Option<PropertyConstraint>| PermissionRule {
+        subjects,
+        actions: actions.iter().copied().collect(),
+        fields,
+        when,
+    };
+    DocumentPermissions {
+        rules: BTreeMap::from([
+            (
+                "create".to_string(),
+                rule(
+                    vec![
+                        PermissionSubject::ContractOwner,
+                        PermissionSubject::Authenticated,
+                    ],
+                    &[DocumentAction::Create],
+                    Some(PermissionFields::All),
+                    None,
+                ),
+            ),
+            (
+                "edit".to_string(),
+                rule(
+                    vec![PermissionSubject::Owner, PermissionSubject::Creator],
+                    &[DocumentAction::Replace, DocumentAction::Delete],
+                    Some(PermissionFields::Named(BTreeSet::from(
+                        ["body".to_string()],
+                    ))),
+                    Some(PropertyConstraint::IdentifierCompareProperties {
+                        comparison: ConstraintComparison::NotEqual,
+                        left: "$actorId".to_string(),
+                        right: "$old.$ownerId".to_string(),
+                    }),
+                ),
+            ),
+            (
+                "trade".to_string(),
+                rule(
+                    vec![PermissionSubject::Role("staff".to_string())],
+                    &[
+                        DocumentAction::Erase,
+                        DocumentAction::Transfer,
+                        DocumentAction::UpdatePrice,
+                        DocumentAction::Purchase,
+                    ],
+                    None,
+                    None,
+                ),
+            ),
+        ]),
+        roles: BTreeMap::from([(
+            "staff".to_string(),
+            RoleTarget::AnyOf(RoleOperands::new(vec![
+                RoleTarget::AllOf(RoleOperands::new(vec![gated, listed])),
+                by_id,
+            ])),
+        )]),
+    }
+}
+
+/// The bytes the stored form writes for permissions holding every stored variant, pinned when
+/// the generation was introduced: length and SHA-256. A variant or a field reordered, added
+/// before another or removed changes them, which a round trip, decoding what it encoded, does
+/// not see.
+#[test]
+fn should_store_every_stored_permission_variant_as_pinned() {
+    use crate::util::hash::hash_single;
+    use platform_serialization::PLATFORM_BINCODE_CONFIG;
+    let permissions = every_stored_variant();
+    let stored = StoredPermissions::from(&permissions);
+    let bytes = bincode::encode_to_vec(&stored, PLATFORM_BINCODE_CONFIG).expect("encodes");
+    assert_eq!(
+        (bytes.len(), hex::encode(hash_single(&bytes)).as_str()),
+        (
+            247,
+            "f29783d7ab4710f64dc9274979052eb410348511ce4d8d3539451cd97fd83d22"
+        ),
+        "{}",
+        hex::encode(&bytes)
+    );
+    let (decoded, read): (StoredPermissions, usize) =
+        bincode::decode_from_slice(&bytes, PLATFORM_BINCODE_CONFIG).expect("decodes");
+    assert_eq!(read, bytes.len());
+    assert_eq!(
+        DocumentPermissions::try_from(decoded).expect("reads back"),
+        permissions
+    );
+}
+
 #[test]
 fn should_read_back_the_permissions_it_stores() {
     let permissions = sample_permissions();

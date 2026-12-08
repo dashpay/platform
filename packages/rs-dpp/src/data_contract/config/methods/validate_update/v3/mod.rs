@@ -227,6 +227,86 @@ mod tests {
         }
     }
 
+    /// A config version is never lowered: generation 3 refuses every update sending a config
+    /// of a lower version than the stored one, V3 to V2 as V2 to V1 and every lower pair, roles
+    /// or not, through the dispatch of the version selecting it.
+    #[test]
+    fn should_refuse_every_lowering_of_the_config_version() {
+        use crate::data_contract::config::v0::DataContractConfigV0;
+        use crate::data_contract::config::v1::DataContractConfigV1;
+        assert_eq!(
+            TEST_PLATFORM_V5
+                .dpp
+                .validation
+                .data_contract
+                .validate_config_update,
+            3
+        );
+        let contract_id = Identifier::new([1u8; 32]);
+        let configs = [
+            DataContractConfig::V0(DataContractConfigV0::default()),
+            DataContractConfig::V1(DataContractConfigV1::default()),
+            DataContractConfig::V2(DataContractConfigV2::default()),
+            with_roles(&[]),
+        ];
+        let mut lowerings = 0;
+        for stored in &configs {
+            for sent in &configs {
+                if sent.version() >= stored.version() {
+                    continue;
+                }
+                lowerings += 1;
+                let result = stored
+                    .validate_update(sent, contract_id, &TEST_PLATFORM_V5)
+                    .expect("the version selects a generation");
+                assert_refused(
+                    result,
+                    &format!(
+                        "can not lower its config from version {} to version {}",
+                        stored.version(),
+                        sent.version()
+                    ),
+                );
+            }
+        }
+        assert_eq!(lowerings, 6);
+    }
+
+    /// Generation 2, which the shipped protocol versions select, is unchanged: it admits a stored
+    /// V2 config without moderation resent as a V1, which generation 3 refuses.
+    #[test]
+    fn should_keep_admitting_a_v2_config_resent_as_v1_in_generation_2() {
+        use crate::data_contract::config::v1::DataContractConfigV1;
+        let contract_id = Identifier::new([1u8; 32]);
+        let stored = DataContractConfig::V2(DataContractConfigV2::default());
+        let sent = DataContractConfig::V1(DataContractConfigV1::default());
+        for protocol_version in [14, 15, 16] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("a known protocol version");
+            assert_eq!(
+                platform_version
+                    .dpp
+                    .validation
+                    .data_contract
+                    .validate_config_update,
+                2,
+                "protocol version {protocol_version}"
+            );
+            let result = stored
+                .validate_update(&sent, contract_id, platform_version)
+                .expect("the version selects a generation");
+            assert!(
+                result.is_valid(),
+                "protocol version {protocol_version}: {:?}",
+                result.errors
+            );
+        }
+        assert_refused(
+            stored.validate_update_v3(&sent, contract_id, &TEST_PLATFORM_V5),
+            "can not lower its config from version 2 to version 1",
+        );
+    }
+
     /// A stored V2 config may be sent as a V3 one declaring no roles: nothing it holds is
     /// lost, and no role is added.
     #[test]

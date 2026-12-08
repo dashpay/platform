@@ -119,6 +119,49 @@ mod tests {
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 
+    /// A type gains or loses `permissions` in no update, whatever form it is held in: as its
+    /// schema the keyword's change is refused at its path, as its definition by the comparison of
+    /// definitions, each with one error naming the keyword.
+    #[test]
+    fn should_refuse_adding_or_removing_permissions_on_a_type_held_as_its_definition() {
+        let mut without_permissions = club();
+        without_permissions["documentSchemas"]["event"]
+            .as_object_mut()
+            .expect("the event schema is an object")
+            .remove("permissions");
+        let with = event();
+        let without = event_of(without_permissions);
+        assert!(without.as_ref().permissions().is_none());
+        let held = |document_type: &DocumentType| {
+            document_type
+                .holding_its_definition(&TEST_PLATFORM_V5)
+                .expect("the event type reads as its definition")
+        };
+        for (stored, changed, change) in [(&without, &with, "added"), (&with, &without, "removed")]
+        {
+            for (stored, changed, form) in [
+                (stored.clone(), changed.clone(), "schema"),
+                (held(stored), held(changed), "definition"),
+            ] {
+                let result = stored
+                    .as_ref()
+                    .validate_update_v4(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+                    .expect("generation 4 judges the update");
+                assert_eq!(
+                    result.errors.len(),
+                    1,
+                    "{change} as {form}: {:?}",
+                    result.errors
+                );
+                assert!(
+                    result.errors[0].to_string().contains("permissions"),
+                    "{change} as {form}: {:?}",
+                    result.errors
+                );
+            }
+        }
+    }
+
     /// The declared rules are frozen whatever form a type is held in: a subject respelled as
     /// a list of one (`"@admin"` as `["@admin"]`) parses as the same rule, and an update
     /// making that edit is refused for a type held as its definition as it is for one held

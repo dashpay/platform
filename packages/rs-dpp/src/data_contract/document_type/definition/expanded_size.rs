@@ -11,6 +11,10 @@
 //! A reference counts where the build follows it: a property's own `$ref`, and those of the
 //! schemas it holds, its `items`, its `contains` and its members. The same text in a literal,
 //! an example or an allowed value, is a value the build keeps, counted in its bytes alone.
+//!
+//! A shared role of the contract's config is declared once and built into every document type
+//! whose permission rules name it, so each role a document type names counts too, at the bytes
+//! its declaration encodes to, once for each type naming it.
 
 use super::v0::property::{referred_definition_name, Property};
 use super::v0::support::SortedMap;
@@ -19,6 +23,8 @@ use super::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::consensus::basic::data_contract::DataContractExpandedDefinitionsSizeExceededError;
 #[cfg(feature = "validation")]
 use crate::consensus::ConsensusError;
+use crate::data_contract::config::role::ContractRole;
+use crate::data_contract::document_type::permissions::ROLE_PREFIX;
 use crate::data_contract::DocumentName;
 #[cfg(feature = "validation")]
 use crate::version::PlatformVersion;
@@ -26,7 +32,7 @@ use crate::ProtocolError;
 use bincode::enc::write::SizeWriter;
 use bincode::Encode;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The bytes the document types `document_definitions` encode to, each `$ref` to one of the
 /// contract's `definitions` counted at the size that definition expands to: its own encoded
@@ -38,17 +44,46 @@ use std::collections::BTreeMap;
 /// being measured, adds nothing: registration refuses both, by its walk of the definitions.
 /// Definitions no document type refers to add nothing either: no document type is built from
 /// them.
+///
+/// Each of the contract's shared `roles` a document type's permission rules name adds the bytes
+/// its declaration encodes to, once for each document type naming it, however many of its rules
+/// do; each role is measured once, the first time a type names it. A name no role is declared
+/// under adds nothing: registration refuses it.
 pub fn expanded_definitions_size(
     document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
     definitions: Option<&SchemaDefinitions>,
+    roles: Option<&BTreeMap<String, ContractRole>>,
 ) -> Result<u64, ProtocolError> {
     let expanded = match definitions {
         Some(SchemaDefinitions::V0(definitions)) => expanded_sizes(definitions)?,
         None => BTreeMap::new(),
     };
+    // The bytes of each role a type names, measured the first time one does
+    let mut role_sizes: BTreeMap<&str, u64> = BTreeMap::new();
     let mut total: u64 = 0;
     for DocumentTypeDefinition::V0(definition) in document_definitions.values() {
         total = total.saturating_add(encoded_size(definition)?);
+        if let (Some(roles), Some(rules)) = (roles, &definition.permissions) {
+            let named: BTreeSet<&str> = rules
+                .iter()
+                .flat_map(|(_, rule)| rule.roles.as_slice())
+                .filter_map(|subject| subject.strip_prefix(ROLE_PREFIX))
+                .collect();
+            for (name, role) in named
+                .into_iter()
+                .filter_map(|name| roles.get_key_value(name))
+            {
+                let size = match role_sizes.get(name.as_str()) {
+                    Some(size) => *size,
+                    None => {
+                        let size = encoded_size(role)?;
+                        role_sizes.insert(name.as_str(), size);
+                        size
+                    }
+                };
+                total = total.saturating_add(size);
+            }
+        }
         // Without definitions a reference names none, and adds nothing
         if expanded.is_empty() {
             continue;
@@ -61,8 +96,9 @@ pub fn expanded_definitions_size(
 }
 
 /// The refusal of a contract whose document types `document_definitions`, with the contract's
-/// `definitions`, expand past `max_expanded_definitions_size` ([`expanded_definitions_size`]):
-/// `None` where they are within it, and at a protocol version that sets no cap.
+/// `definitions` and the shared `roles` its config declares, expand past
+/// `max_expanded_definitions_size` ([`expanded_definitions_size`]): `None` where they are within
+/// it, and at a protocol version that sets no cap.
 ///
 /// Registration and update run it before anything of the definitions is built, and a mempool
 /// before its parse, with the same refusal.
@@ -70,13 +106,14 @@ pub fn expanded_definitions_size(
 pub fn first_expanded_definitions_size_error(
     document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
     definitions: Option<&SchemaDefinitions>,
+    roles: Option<&BTreeMap<String, ContractRole>>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<ConsensusError>, ProtocolError> {
     let Some(max_expanded_size) = platform_version.system_limits.max_expanded_definitions_size
     else {
         return Ok(None);
     };
-    let expanded_size = expanded_definitions_size(document_definitions, definitions)?;
+    let expanded_size = expanded_definitions_size(document_definitions, definitions, roles)?;
     Ok((expanded_size > u64::from(max_expanded_size)).then(|| {
         DataContractExpandedDefinitionsSizeExceededError::new(expanded_size, max_expanded_size)
             .into()
@@ -186,6 +223,52 @@ mod tests {
             .len() as u64
     }
 
+    /// Each role a type's rules name counts its encoded bytes once for that type, however many
+    /// of its rules name it, and once again for each other type naming it; a role no type names,
+    /// and a name no role is declared under, add nothing.
+    #[test]
+    fn should_count_each_named_role_once_per_naming_type() {
+        use crate::data_contract::config::role::ContractRole;
+        let role = |document_type: &str| {
+            platform_value::from_value::<ContractRole>(Value::from(json!({
+                "$formatVersion": "0",
+                "documentType": document_type,
+                "findBy": { "identityId": "$actorId" }
+            })))
+            .expect("the role reads")
+        };
+        let roles = BTreeMap::from([
+            ("member".to_string(), role("member")),
+            ("spare".to_string(), role("spareMembership")),
+        ]);
+        let naming = |rules: serde_json::Value| {
+            let mut schema =
+                object(json!({ "text": { "type": "string", "maxLength": 9, "position": 0 } }));
+            schema["permissions"] = rules;
+            document_type(schema)
+        };
+        let document_definitions = BTreeMap::from([
+            (
+                "board".to_string(),
+                naming(json!({
+                    "post": { "roles": "@member", "actions": ["create"], "fields": ["*"] },
+                    "remove": { "roles": ["@member", "$owner"], "actions": ["delete"] }
+                })),
+            ),
+            (
+                "notice".to_string(),
+                naming(json!({
+                    "post": { "roles": ["@member", "@undeclared"], "actions": ["create"], "fields": ["*"] }
+                })),
+            ),
+        ]);
+        let without_roles =
+            expanded_definitions_size(&document_definitions, None, None).expect("measures");
+        let with_roles =
+            expanded_definitions_size(&document_definitions, None, Some(&roles)).expect("measures");
+        assert_eq!(with_roles, without_roles + 2 * encoded(&roles["member"]));
+    }
+
     fn document_type(schema: serde_json::Value) -> DocumentTypeDefinition {
         DocumentTypeDefinition::try_from_schema(&Value::from(schema), PlatformVersion::latest())
             .expect("expected the schema to read as a definition")
@@ -250,13 +333,14 @@ mod tests {
         let DocumentTypeDefinition::V0(plain_v0) = &plain_type;
 
         assert_eq!(
-            expanded_definitions_size(&document_definitions, Some(&shared))
+            expanded_definitions_size(&document_definitions, Some(&shared), None)
                 .expect("expected to measure"),
             2 * (encoded(referring_v0) + twice) + encoded(plain_v0)
         );
         // Without the contract's definitions the references name nothing, and add nothing
         assert_eq!(
-            expanded_definitions_size(&document_definitions, None).expect("expected to measure"),
+            expanded_definitions_size(&document_definitions, None, None)
+                .expect("expected to measure"),
             2 * encoded(referring_v0) + encoded(plain_v0)
         );
     }
@@ -276,7 +360,7 @@ mod tests {
                 .into_iter()
                 .collect();
         assert_eq!(
-            expanded_definitions_size(&document_definitions, Some(&cyclic))
+            expanded_definitions_size(&document_definitions, Some(&cyclic), None)
                 .expect("expected to measure"),
             encoded(referring_v0) + own_size(&cyclic, "a") + own_size(&cyclic, "b")
         );
@@ -308,7 +392,7 @@ mod tests {
             .map(|link| own_size(&chain, &format!("d{link}")))
             .sum();
         assert_eq!(
-            expanded_definitions_size(&document_definitions, Some(&chain))
+            expanded_definitions_size(&document_definitions, Some(&chain), None)
                 .expect("expected to measure"),
             encoded(referring_v0) + links
         );
@@ -355,7 +439,7 @@ mod tests {
                     .into_iter()
                     .collect();
             assert_eq!(
-                expanded_definitions_size(&document_definitions, Some(&shared))
+                expanded_definitions_size(&document_definitions, Some(&shared), None)
                     .expect("expected to measure"),
                 encoded(definition_v0) + references * leaf,
                 "{references} references"
@@ -399,20 +483,29 @@ mod tests {
         let referring_type = document_type(object(json!({ "p": referring("leaf", 0) })));
         let document_definitions: BTreeMap<DocumentName, DocumentTypeDefinition> =
             [("one".to_string(), referring_type)].into_iter().collect();
-        let size = expanded_definitions_size(&document_definitions, Some(&shared))
+        let size = expanded_definitions_size(&document_definitions, Some(&shared), None)
             .expect("expected to measure");
         assert!(size < u64::from(max));
         assert_eq!(
-            first_expanded_definitions_size_error(&document_definitions, Some(&shared), latest)
-                .expect("expected to check"),
+            first_expanded_definitions_size_error(
+                &document_definitions,
+                Some(&shared),
+                None,
+                latest
+            )
+            .expect("expected to check"),
             None
         );
 
         let mut lowered = latest.clone();
         lowered.system_limits.max_expanded_definitions_size = Some(size as u32 - 1);
-        let refusal =
-            first_expanded_definitions_size_error(&document_definitions, Some(&shared), &lowered)
-                .expect("expected to check");
+        let refusal = first_expanded_definitions_size_error(
+            &document_definitions,
+            Some(&shared),
+            None,
+            &lowered,
+        )
+        .expect("expected to check");
         assert!(
             matches!(
                 &refusal,
@@ -426,8 +519,13 @@ mod tests {
         let mut uncapped = lowered.clone();
         uncapped.system_limits.max_expanded_definitions_size = None;
         assert_eq!(
-            first_expanded_definitions_size_error(&document_definitions, Some(&shared), &uncapped)
-                .expect("expected to check"),
+            first_expanded_definitions_size_error(
+                &document_definitions,
+                Some(&shared),
+                None,
+                &uncapped
+            )
+            .expect("expected to check"),
             None
         );
         for protocol_version in 1..16 {

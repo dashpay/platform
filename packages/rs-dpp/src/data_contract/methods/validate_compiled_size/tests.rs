@@ -855,7 +855,7 @@ fn should_refuse_definitions_expanding_past_the_cap_before_building_them_in_a_bl
         panic!("expected typed definitions");
     };
     let expanded_size =
-        expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref())
+        expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref(), None)
             .expect("expected to measure");
     assert!(expanded_size > u64::from(max_expanded_size));
     let refused = |error: &ConsensusError| {
@@ -890,7 +890,7 @@ fn should_refuse_definitions_expanding_past_the_cap_before_building_them_in_a_bl
         panic!("expected typed definitions");
     };
     assert!(
-        expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref())
+        expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref(), None)
             .expect("expected to measure")
             <= u64::from(max_expanded_size)
     );
