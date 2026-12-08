@@ -122,6 +122,12 @@
     "platform_wallet_split_contract_update_source": "packages/rs-platform-wallet-ffi/src/data_contract.rs",
     "platform_wallet_sync_contested_dpns_names": "packages/rs-platform-wallet-ffi/src/dpns.rs",
     "platform_wallet_sync_private_contact_requests": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
+    "platform_wallet_token_config_update_history": "packages/rs-platform-wallet-ffi/src/tokens/history.rs",
+    "platform_wallet_token_emergency_action_history": "packages/rs-platform-wallet-ffi/src/tokens/history.rs",
+    "platform_wallet_token_history_by_date": "packages/rs-platform-wallet-ffi/src/tokens/history.rs",
+    "platform_wallet_token_history_by_identity": "packages/rs-platform-wallet-ffi/src/tokens/history.rs",
+    "platform_wallet_token_history_kind_is_indexed_by_date": "packages/rs-platform-wallet-ffi/src/tokens/history.rs",
+    "platform_wallet_token_history_kind_is_indexed_by_identity": "packages/rs-platform-wallet-ffi/src/tokens/history.rs",
     "platform_wallet_token_purchase": "packages/rs-platform-wallet-ffi/src/tokens/purchase.rs",
     "platform_wallet_token_set_price_tiers": "packages/rs-platform-wallet-ffi/src/tokens/set_price.rs",
     "platform_wallet_token_transfer": "packages/rs-platform-wallet-ffi/src/tokens/transfer.rs",
@@ -2747,6 +2753,52 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "TOK-27",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "tokens.history_read",
+      "title": "Read a token's event history, one page at a time",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_history_by_date",
+        "platform_wallet_token_history_by_identity",
+        "platform_wallet_token_emergency_action_history",
+        "platform_wallet_token_config_update_history",
+        "platform_wallet_token_history_kind_is_indexed_by_date",
+        "platform_wallet_token_history_kind_is_indexed_by_identity"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.tokenHistory (by date, and by an identity as actor or subject), tokenEmergencyActionHistory and tokenConfigUpdateHistory each call one export of packages/rs-platform-wallet-ffi/src/tokens/history.rs and decode its page JSON into TokenHistoryPage as received; which reads exist, their order and the protocol version they need are the Rust wallet's, and TokenHistoryKind.isIndexedByDate() and isIndexed(byIdentityAs:) ask it which reads a kind has. SwiftExampleApp has no history screen yet."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge binds none of the six token history exports. Bind them, then port TokenHistoryPage, TokenHistoryEntry and TokenHistoryEvent from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/Tokens/TokenHistory.swift; the page JSON is documented at the top of packages/rs-platform-wallet-ffi/src/tokens/history.rs."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/history.rs",
+          "id": "should_render_a_page_with_the_cursor_of_the_next_one",
+          "command": "cargo test -p platform-wallet-ffi --lib tokens::history",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenHistoryDecodingTests.swift",
+          "id": "testShouldDecodeTheEnvelopeOfAnEntryAndTheCursorOfTheNextPage",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenHistoryDecodingTests",
           "covers_restart": false
         }
       ]

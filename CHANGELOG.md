@@ -58,6 +58,20 @@
   `registerFromAddressesAuto` and
   `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum`. A Swift
   `switch` over every `PlatformWalletError` needs the new arm.
+- **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
+  held a document type's schema and its documents to JSON Schema, are behind
+  the new feature `legacy-schema-validation`. A node's features turn it on
+  (`abci`, and drive's `server`). A build with `validation` alone, as the SDKs
+  build dpp, gives no verdict at those versions: validating a document
+  (`validate_document`, `validate_document_properties`) and building a
+  contract under full validation (`full_validation: true`) each return
+  `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`. `DataContract::reopen_untrusted` refuses a contract of
+  JSON schemas at those versions in that build, as not supported.
+  `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
+  build it got.
 - **platform-wallet (breaking for a persister of your own):** the platform
   address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
   `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
