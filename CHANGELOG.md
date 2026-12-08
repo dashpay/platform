@@ -59,8 +59,11 @@
   `toBase64`, `toObject` and `toJSON` refuse a contract that is not whole at
   the `platformVersion` they write at, where they lowered it to what that
   version carries and said nothing. A contract is whole at a version when its
-  bytes written there read back there as the same contract, its document types
-  included. Before protocol version 9 the format has no tokens, groups,
+  bytes written there read back there, as `fromBytes(bytes, false,
+  platformVersion)` reads them, as a copy of the contract, its document types
+  included. (Through protocol version 14 a contract built with full validation
+  checks documents with the schema as it was compiled then until it is copied;
+  the bytes are those of a copy.) Before protocol version 9 the format has no tokens, groups,
   keywords or description and the config no `sizedIntegerTypes`; moderation
   needs protocol version 14; and an earlier version's parser builds another
   document type from a keyword it does not read. The error has
