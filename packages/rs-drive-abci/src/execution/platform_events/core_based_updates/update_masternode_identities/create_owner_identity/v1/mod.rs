@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeListItem;
@@ -15,12 +16,15 @@ where
         masternode: &MasternodeListItem,
         platform_version: &PlatformVersion,
     ) -> Result<Identity, Error> {
-        let payout_address = masternode.state.payout_address.ok_or_else(|| {
-            Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
-                "masternode {} has no payout address",
-                masternode.pro_tx_hash
-            )))
-        })?;
+        // Inert for every protocol version selecting this generation: the 20 bytes of the
+        // payout address are what Core's RPC client gave here before it gave the address.
+        let payout_address =
+            payout_hash(masternode.state.payout_address.as_ref()).ok_or_else(|| {
+                Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
+                    "masternode {} has no payout address",
+                    masternode.pro_tx_hash
+                )))
+            })?;
         let owner_address = masternode.state.owner_address.ok_or_else(|| {
             Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
                 "masternode {} has no owner address",
