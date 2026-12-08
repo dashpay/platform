@@ -249,26 +249,27 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let (identity, proved_time) = self.held_identity(identity_id).await?;
         // A key the signer reports unavailable when asked to sign is passed over and the next
         // key allowed to raise limits signs (`SigningAttempts`, the innermost signer, below
         // `GatedSigner`): the refused signature took no gate, and the SDK signs before it
-        // broadcasts, so nothing was sent with a key passed over. Only this path: a reviewed
-        // update commits to the signing key the user was shown, and keeps it.
-        let attempts = SigningAttempts::new(signer);
-        let select_preview = || {
-            preview_to_submit(
+        // broadcasts, so nothing was sent with a key passed over. Each key is chosen from the
+        // identity as the wallet holds it then, so a key disabled or added while the host
+        // signed is judged as it stands, and the update is signed for that identity. Only this
+        // path: a reviewed update commits to the signing key the user was shown, and keeps it.
+        let attempts = &SigningAttempts::new(signer);
+        let chosen = std::sync::Mutex::new(None);
+        let select_signing_key = || async {
+            let (identity, proved_time) = self.held_identity(identity_id).await?;
+            let preview = preview_to_submit(
                 &identity,
                 key_id,
                 add_budget,
                 expires_at,
                 proved_time,
                 None,
-                &attempts,
-            )
-        };
-        let signing_key_of = |preview: IdentityKeyLimitsUpdatePreview| {
-            identity
+                attempts,
+            )?;
+            let signing_key = identity
                 .public_keys()
                 .get(&preview.signing_key_id)
                 .cloned()
@@ -277,28 +278,39 @@ impl IdentityWallet {
                         "the identity holds no key {} to sign the update with",
                         preview.signing_key_id
                     ))
-                })
+                })?;
+            *chosen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((identity, preview));
+            Ok::<_, PlatformWalletError>(signing_key)
         };
-        let preview = select_preview()?;
-        let (identity, signing_key_of, select_preview) =
-            (&identity, &signing_key_of, &select_preview);
+        let chosen = &chosen;
         attempts
             .sign_with_a_usable_key_after(
-                signing_key_of(preview)?,
-                || async move { select_preview().and_then(signing_key_of) },
-                |signing_key| {
-                    let preview = IdentityKeyLimitsUpdatePreview {
-                        signing_key_id: signing_key.id(),
-                        ..preview
-                    };
-                    self.submit_key_limits_update(
-                        identity.clone(),
-                        identity_id,
-                        key_id,
-                        preview,
-                        &attempts,
-                        settings,
-                    )
+                select_signing_key().await?,
+                select_signing_key,
+                |_signing_key| {
+                    // The identity and preview the key was chosen from, just now.
+                    let chosen = chosen
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    async move {
+                        let (identity, preview) = chosen.ok_or_else(|| {
+                            PlatformWalletError::InvalidIdentityData(
+                                "no key was chosen to sign the update with".to_string(),
+                            )
+                        })?;
+                        self.submit_key_limits_update(
+                            identity,
+                            identity_id,
+                            key_id,
+                            preview,
+                            attempts,
+                            settings,
+                        )
+                        .await
+                    }
                 },
             )
             .await
@@ -999,5 +1011,50 @@ mod tests {
             .await
             .expect_err("the reviewed key is unavailable");
         assert_eq!(signer.asked(), vec![1], "{error:?}");
+    }
+
+    /// The next key is chosen from the identity as the wallet holds it then: key 2, disabled
+    /// while the host refused key 1, is not asked, and key 3 signs the one transition sent.
+    #[tokio::test]
+    async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
+        use super::super::signing_key::tests::{
+            sdk_answering_the_identity_nonce, wallet_and_signer_disabling_key_2,
+        };
+
+        // Keys 1, 2 and 3 may raise limits; key 4 has a budget to raise.
+        let (wallet, signer) =
+            wallet_and_signer_disabling_key_2(sdk_answering_the_identity_nonce().await).await;
+        {
+            let identity_wallet = wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+                .expect("wallet info")
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .expect("the identity")
+                .identity
+                .add_public_key(
+                    authentication_key(4, SecurityLevel::HIGH).with_limits(Some(1_000), None),
+                );
+        }
+
+        let error = wallet
+            .identity()
+            .update_identity_key_limits_with_external_signer(
+                &Identifier::default(),
+                4,
+                Some(100),
+                None,
+                &signer,
+                None,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "expected the mock's refusal of the one broadcast, got {error:?}"
+        );
     }
 }
