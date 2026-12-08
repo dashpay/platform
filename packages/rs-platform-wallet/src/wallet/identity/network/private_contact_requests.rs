@@ -15599,6 +15599,9 @@ mod tests {
         /// While it refuses the first key, the wallet's copy of this identity has this key
         /// disabled, as an identity update landing meanwhile leaves it.
         disables: Option<(Arc<PlatformWallet>, Identifier, KeyID)>,
+        /// While it refuses the first key, this wallet is removed and imported again from the
+        /// same seed: the manager holds the same wallet and identities under a new generation.
+        replaces: Option<Arc<PlatformWallet>>,
     }
 
     impl FirstSigningKeyUnavailable {
@@ -15615,6 +15618,16 @@ mod tests {
                 inner,
                 asked: Mutex::default(),
                 disables: None,
+                replaces: None,
+            }
+        }
+
+        /// [`Self::new`], removing `wallet` and importing it again while it refuses the first
+        /// key.
+        fn replacing(phrase: &str, identity: &Identity, wallet: &Arc<PlatformWallet>) -> Self {
+            Self {
+                replaces: Some(Arc::clone(wallet)),
+                ..Self::new(phrase, identity)
             }
         }
 
@@ -15659,6 +15672,15 @@ mod tests {
                         .get_mut(disables)
                         .expect("the key")
                         .set_disabled_at(1);
+                }
+                if let Some(wallet) = &self.replaces {
+                    use crate::wallet::core::WalletGeneration;
+
+                    let iw = wallet.identity();
+                    let mut wm = iw.wallet_manager.write().await;
+                    wm.get_wallet_info_mut(&wallet.wallet_id())
+                        .expect("wallet info")
+                        .generation = Arc::new(WalletGeneration::new());
                 }
                 return Err(ProtocolError::Generic(format!(
                     "{}the stored private key is not key {}'s",
@@ -15923,6 +15945,59 @@ mod tests {
             .await;
         assert!(refused(&private), "{private:?}");
         assert_eq!(signer.asked(), vec![SIGNING_KEY_ID]);
+        assert!(
+            kept.lock().expect("kept").is_empty(),
+            "nothing was paid for"
+        );
+    }
+
+    /// The next key is chosen only from the wallet generation the send started on: the wallet,
+    /// removed and imported again from the same seed while the host refused the first key,
+    /// supplies no key, so the second is never asked, and nothing was signed, held or paid
+    /// for, for a public and for a private request.
+    #[tokio::test]
+    async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_refused() {
+        let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
+        let public = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &signer,
+                &alice_crypto,
+            )
+            .await;
+        assert!(public.is_err(), "{public:?}");
+        assert_eq!(signer.asked(), vec![SIGNING_KEY_ID], "{public:?}");
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let private = alice_wallet
+            .identity()
+            .dashpay()
+            .send_private_contact_request(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &signer,
+                &alice_crypto,
+                append_entry(&alice_wallet, 0, vec![], &kept),
+            )
+            .await;
+        assert!(private.is_err(), "{private:?}");
+        assert_eq!(signer.asked(), vec![SIGNING_KEY_ID], "{private:?}");
         assert!(
             kept.lock().expect("kept").is_empty(),
             "nothing was paid for"
