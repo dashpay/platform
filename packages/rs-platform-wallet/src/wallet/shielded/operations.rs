@@ -1971,6 +1971,19 @@ pub(super) async fn ensure_token_has_shielded_pool(
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
 ) -> Result<(), PlatformWalletError> {
+    fetch_shielded_pool_token_contract(sdk, data_contract_id, token_contract_position)
+        .await
+        .map(|_| ())
+}
+
+/// [`ensure_token_has_shielded_pool`], handing back the verified contract it read, which holds
+/// a token with a shielded pool at `token_contract_position`: for a caller that reads more of
+/// that token's configuration and should not fetch the contract twice.
+pub(super) async fn fetch_shielded_pool_token_contract(
+    sdk: &Arc<dash_sdk::Sdk>,
+    data_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+) -> Result<Arc<DataContract>, PlatformWalletError> {
     let token_id = Identifier::from(calculate_token_id(
         &data_contract_id.to_buffer(),
         token_contract_position,
@@ -1990,13 +2003,14 @@ pub(super) async fn ensure_token_has_shielded_pool(
                 "contract {data_contract_id} has no token at position {token_contract_position}"
             ))
         })?;
+    let contract = Arc::new(contract);
     if let Some(provider) = sdk.context_provider() {
-        provider.register_data_contract(Arc::new(contract));
+        provider.register_data_contract(Arc::clone(&contract));
     }
     if !has_shielded_pool {
         return Err(PlatformWalletError::TokenShieldedPoolDisabled { token_id });
     }
-    Ok(())
+    Ok(contract)
 }
 
 /// Whether a token pool transition signed at `platform_version` binds its token bundle to its

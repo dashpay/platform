@@ -269,6 +269,54 @@ impl ShieldedTokenPurchaser {
         }
         result
     }
+
+    /// Mint `amount` of the token at `token_contract_position` of
+    /// `data_contract_id`, signed and paid for by `identity_id`, straight
+    /// into the token's shielded pool as a note to `account`'s default
+    /// address
+    /// ([`PlatformWallet::shielded_token_mint_to_pool_from_identity`]), then
+    /// request a shielded sync when one has something to find
+    /// ([`deposit_needs_shielded_sync`]). `public_note` is passed on as
+    /// given.
+    ///
+    /// The operation watches the token's pool itself, once it has verified
+    /// the token has one and that the identity may mint into it, so the sync
+    /// finds the note.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mint_to_pool_from_identity<S, P>(
+        &self,
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        public_note: Option<String>,
+        signer: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let result = self
+            .wallet
+            .shielded_token_mint_to_pool_from_identity(
+                &self.coordinator,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                amount,
+                public_note,
+                signer,
+                prover,
+            )
+            .await;
+        if deposit_needs_shielded_sync(&result) {
+            request_shielded_sync(&self.sync);
+        }
+        result
+    }
 }
 
 impl ShieldedTokenPurchaser {
