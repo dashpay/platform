@@ -2,6 +2,20 @@
 
 ### Changed
 
+- **platform-wallet (breaking for a persister of your own):** the platform
+  address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
+  `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
+  that is `Some` replaces the stored one, also when it is lower or zero; a part
+  that is `None` leaves it. `Merge` and the SQLite store kept the larger of each
+  part before, and a sync pass left a zero part out; a pass now writes all
+  three, and `sync_timestamp: Some(0)` says that the next pass has to scan the
+  address tree again. A persister that keeps the larger value has to keep the
+  value it is given, in the order the changesets were written. A cursor such a
+  persister already holds ahead of its balance rows is not repaired by this:
+  open that wallet with the changed persister and run one `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
+  they are and a cursor that fits them.
+
 - **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
   updated to `546138ac`, where the Core RPC client gives a masternode payout as
   the address Dash Core printed instead of its 20 bytes

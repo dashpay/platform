@@ -31,6 +31,7 @@ members = [
     "packages/rs-dash-async",
     "packages/dash-platform-queries",
     "packages/rs-sdk",
+    "packages/rs-sdk-address-scan-tests",
     "packages/strategy-tests",
     "packages/simple-signer",
     "packages/rs-json-schema-compatibility-validator",

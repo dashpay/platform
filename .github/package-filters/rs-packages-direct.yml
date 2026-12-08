@@ -178,6 +178,9 @@ dpp-default-features-tests:
 check-features:
   - packages/check-features/**
 
+sdk-address-scan-tests:
+  - packages/rs-sdk-address-scan-tests/**
+
 dash-platform-balance-checker:
   - packages/dash-platform-balance-checker/**
 

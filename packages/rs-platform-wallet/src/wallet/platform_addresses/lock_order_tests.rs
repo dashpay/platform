@@ -3,7 +3,7 @@
 //! managed account the total is read from, under one hold of the second.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +40,7 @@ pub(super) struct CountingStore {
     address_writes: AtomicUsize,
     last_address_write: Mutex<Option<PlatformAddressChangeSet>>,
     hold_next_address_write: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    refuse_next_address_write: AtomicBool,
     stored_state: Mutex<Option<(WalletId, PlatformAddressSyncStartState)>>,
 }
 
@@ -62,6 +63,12 @@ impl CountingStore {
         *self.stored_state.lock().expect("lock") = Some((wallet_id, stored));
     }
 
+    /// Has the store refuse the next write of platform address state, and take the ones
+    /// after it.
+    pub(super) fn refuse_next_address_write(&self) {
+        self.refuse_next_address_write.store(true, Ordering::SeqCst);
+    }
+
     /// Has the next write of platform address state say on `entered` that it has begun, and
     /// then stay in the store until `release` is sent to or dropped.
     pub(super) fn hold_next_address_write(&self, entered: Sender<()>, release: Receiver<()>) {
@@ -76,6 +83,11 @@ impl PlatformWalletPersistence for CountingStore {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         if let Some(addresses) = changeset.platform_addresses {
+            if self.refuse_next_address_write.swap(false, Ordering::SeqCst) {
+                return Err(PersistenceError::backend(std::io::Error::other(
+                    "the store refuses this write",
+                )));
+            }
             self.address_writes.fetch_add(1, Ordering::SeqCst);
             *self.last_address_write.lock().expect("lock") = Some(addresses);
             let hold = self.hold_next_address_write.lock().expect("lock").take();
@@ -206,7 +218,7 @@ pub(super) async fn seed_of(
 
 /// The wallet's sync cursor: the height its next pass catches up from, the time of its last
 /// scan if it has one, and the recent block it knows.
-async fn cursor(wallet: &PlatformWallet) -> (u64, Option<u64>, u64) {
+pub(super) async fn cursor(wallet: &PlatformWallet) -> (u64, Option<u64>, u64) {
     let guard = wallet.platform().provider.read().await;
     let provider = guard.as_ref().expect("provider");
     (
@@ -484,6 +496,7 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
     let read_for_the_order: BTreeSet<String> = [
         // Diagnostics: a blocking read, with no other lock held.
         "manager/accessors.rs",
+        "wallet/platform_addresses/cursor_tests.rs",
         "wallet/platform_addresses/lock_order_tests.rs",
         "wallet/platform_addresses/p2pqkh/wallet_tests.rs",
         "wallet/platform_addresses/provider.rs",
