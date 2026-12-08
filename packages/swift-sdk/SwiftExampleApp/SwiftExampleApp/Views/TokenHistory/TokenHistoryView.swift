@@ -18,7 +18,6 @@ struct TokenHistoryView: View {
 
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var walletManager: PlatformWalletManager
-    @Query private var localIdentities: [PersistentIdentity]
 
     @StateObject private var loader = ModerationPagedLoader<TokenHistoryEntry, Data>()
     @State private var support: TokenHistoryKindSupport?
@@ -41,20 +40,6 @@ struct TokenHistoryView: View {
         let seed = identity?.identityIdBase58 ?? ""
         self._identityText = State(initialValue: seed)
         self._submittedIdentityText = State(initialValue: seed)
-        // Same SDK-side predicate `TokenActionPermissionsView` uses; a
-        // hand-rolled `#Predicate` over `networkRaw` crashes SwiftData.
-        let network: Network? = token.dataContract.flatMap { Network(rawValue: $0.networkRaw) }
-        if let network {
-            self._localIdentities = Query(
-                filter: PersistentIdentity.walletOwnedIdentitiesPredicate(network: network),
-                sort: [SortDescriptor(\.identityIndex), SortDescriptor(\.alias)]
-            )
-        } else {
-            self._localIdentities = Query(
-                filter: PersistentIdentity.walletOwnedIdentitiesPredicate,
-                sort: [SortDescriptor(\.identityIndex), SortDescriptor(\.alias)]
-            )
-        }
     }
 
     // MARK: Derived
@@ -195,16 +180,11 @@ struct TokenHistoryView: View {
             .buttonStyle(.borderless)
             .accessibilityIdentifier("tokenHistory.identityId.paste")
             Spacer()
-            if !localIdentities.isEmpty {
-                Menu("Local identities") {
-                    ForEach(localIdentities, id: \.identityId) { local in
-                        Button(local.displayName) {
-                            identityText = local.identityIdBase58
-                            submit()
-                        }
-                    }
-                }
-                .accessibilityIdentifier("tokenHistory.identityId.local")
+            TokenHistoryLocalIdentitiesMenu(
+                network: token.dataContract.flatMap { Network(rawValue: $0.networkRaw) }
+            ) { identityId in
+                identityText = identityId
+                submit()
             }
         }
         .font(.caption)
@@ -353,6 +333,46 @@ struct TokenHistoryView: View {
                 tokenId: tokenId, changeItemType: changeItemType,
                 startAfter: startAfter, limit: request.limit
             )
+        }
+    }
+}
+
+/// The wallet-owned identities on the token's network, as a menu that hands
+/// the picked one's id back.
+///
+/// The query lives here and not on `TokenHistoryView`: a `Query` built in an
+/// initialiser never compares equal to the previous one, and a pushed screen
+/// whose value differs on every evaluation of the screen below it makes the
+/// navigation stack re-evaluate both without end.
+private struct TokenHistoryLocalIdentitiesMenu: View {
+    let onPick: (String) -> Void
+    @Query private var localIdentities: [PersistentIdentity]
+
+    init(network: Network?, onPick: @escaping (String) -> Void) {
+        self.onPick = onPick
+        // Same SDK-side predicate `TokenActionPermissionsView` uses; a
+        // hand-rolled `#Predicate` over `networkRaw` crashes SwiftData.
+        if let network {
+            self._localIdentities = Query(
+                filter: PersistentIdentity.walletOwnedIdentitiesPredicate(network: network),
+                sort: [SortDescriptor(\.identityIndex), SortDescriptor(\.alias)]
+            )
+        } else {
+            self._localIdentities = Query(
+                filter: PersistentIdentity.walletOwnedIdentitiesPredicate,
+                sort: [SortDescriptor(\.identityIndex), SortDescriptor(\.alias)]
+            )
+        }
+    }
+
+    var body: some View {
+        if !localIdentities.isEmpty {
+            Menu("Local identities") {
+                ForEach(localIdentities, id: \.identityId) { local in
+                    Button(local.displayName) { onPick(local.identityIdBase58) }
+                }
+            }
+            .accessibilityIdentifier("tokenHistory.identityId.local")
         }
     }
 }
