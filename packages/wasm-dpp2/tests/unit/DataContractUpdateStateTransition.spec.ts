@@ -265,9 +265,10 @@ describe('DataContractUpdateTransition', () => {
         .with.property('name', 'DataContractNotWhole');
 
       newDataContract.rebuildAt(latest);
+      const written = writtenFor(newDataContract, latest);
 
-      dataContractTransition.setDataContract(newDataContract, latest);
-      expect(new wasm.DataContractUpdateTransition(newDataContract, BigInt(1), latest))
+      dataContractTransition.setDataContract(written, latest);
+      expect(new wasm.DataContractUpdateTransition(written, BigInt(1), latest))
         .to.be.an.instanceof(wasm.DataContractUpdateTransition);
     });
   });
@@ -379,7 +380,11 @@ describe('DataContractUpdateTransition', () => {
       const latest = PlatformVersion.latest();
       const dataContract = wasm.DataContract.fromJSON(withGroupAndToken, false, latest);
       for (const version of [15, latest.version]) {
-        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const transition = new wasm.DataContractUpdateTransition(
+          writtenFor(dataContract, new PlatformVersion(version)),
+          BigInt(1),
+          new PlatformVersion(version),
+        );
         const { dataContract: carried } = transition.toObject();
         assertPlainCarriedContract(carried);
         expect(carried.createdAt).to.be.a('bigint');

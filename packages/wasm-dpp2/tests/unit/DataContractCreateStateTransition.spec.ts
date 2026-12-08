@@ -110,7 +110,11 @@ describe('DataContractCreateTransition', () => {
 
       dataContract.rebuildAt(latest);
 
-      const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), latest);
+      const transition = new wasm.DataContractCreateTransition(
+        writtenFor(dataContract, latest),
+        BigInt(1),
+        latest,
+      );
       expect(transition.toJSON().dataContract.$formatVersion).to.equal('3');
     });
   });
@@ -372,7 +376,11 @@ describe('DataContractCreateTransition', () => {
       const latest = PlatformVersion.latest();
       const dataContract = wasm.DataContract.fromJSON(withGroupAndToken, false, latest);
       for (const version of [15, latest.version]) {
-        const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const transition = new wasm.DataContractCreateTransition(
+          writtenFor(dataContract, new PlatformVersion(version)),
+          BigInt(1),
+          new PlatformVersion(version),
+        );
         const { dataContract: carried } = transition.toObject();
         assertPlainCarriedContract(carried);
         expect(carried.createdAt).to.be.a('bigint');

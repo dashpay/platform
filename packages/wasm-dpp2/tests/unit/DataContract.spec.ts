@@ -105,6 +105,8 @@ describe('DataContract', () => {
     it('should let a contract written before be carried by a transition of the latest version', () => {
       const latest = PlatformVersion.latest();
       const dataContract = wasm.DataContract.fromJSON(json, false, latest);
+      // The config a network at the latest version registers, which is checked first
+      dataContract.rebuildAt(latest);
 
       expect(() => new wasm.DataContractCreateTransition(dataContract, BigInt(1), latest))
         .to.throw(/names no type a value is stored as/);
