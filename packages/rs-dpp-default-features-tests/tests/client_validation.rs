@@ -46,17 +46,19 @@ fn note() -> Value {
 fn contract_at(
     schemas: Value,
     protocol_version: ProtocolVersion,
-) -> Result<DataContract, ProtocolError> {
-    DataContractFactory::new(protocol_version)?
+) -> Result<DataContract, Box<ProtocolError>> {
+    let factory = DataContractFactory::new(protocol_version).map_err(Box::new)?;
+    factory
         .create_with_value_config(Identifier::new([7; 32]), 1, schemas, None, None)
         .map(|created| created.data_contract_owned())
+        .map_err(Box::new)
 }
 
 fn check(
     contract: &DataContract,
     properties: Value,
     protocol_version: ProtocolVersion,
-) -> Result<bool, ProtocolError> {
+) -> Result<bool, Box<ProtocolError>> {
     let platform_version = PlatformVersion::get(protocol_version).expect("a protocol version");
     contract
         .validate_document_properties(
@@ -66,6 +68,7 @@ fn check(
             platform_version,
         )
         .map(|result| result.is_valid())
+        .map_err(Box::new)
 }
 
 #[test]
@@ -80,7 +83,7 @@ fn should_give_no_verdict_on_a_document_through_protocol_version_14() {
         ] {
             let verdict = check(&contract, properties, protocol_version);
             assert!(
-                matches!(verdict, Err(ProtocolError::NotSupported(_))),
+                matches!(&verdict, Err(error) if matches!(**error, ProtocolError::NotSupported(_))),
                 "protocol version {protocol_version}: {verdict:?}"
             );
         }
@@ -141,7 +144,7 @@ fn should_check_a_schema_under_full_validation_from_protocol_version_15() {
             protocol_version,
         );
         assert!(
-            matches!(built, Err(ProtocolError::ConsensusError(_))),
+            matches!(&built, Err(error) if matches!(**error, ProtocolError::ConsensusError(_))),
             "protocol version {protocol_version}: {:?}",
             built.map(|contract| contract.id())
         );
