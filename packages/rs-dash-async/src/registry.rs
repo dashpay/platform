@@ -1561,23 +1561,36 @@ mod tests {
         // Release gen-1 only once the restart below has moved the slot to a
         // new generation, so quiesce can never see gen-1 finish while the
         // slot is still on gen-1. The restart's bounded prior-reap then
-        // joins it.
+        // joins it. A restart that never lands (a failed thread spawn rolls
+        // the generation back) releases gen-1 at the deadline and fails the
+        // test below instead of hanging it.
         let reg_r = Arc::clone(&reg);
         let releaser = std::thread::spawn(move || {
-            while reg_r
-                .lock_slots()
-                .get("k")
-                .is_some_and(|slot| slot.generation == gen1)
-            {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let advanced = loop {
+                if reg_r
+                    .lock_slots()
+                    .get("k")
+                    .is_some_and(|slot| slot.generation != gen1)
+                {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
                 std::thread::sleep(Duration::from_millis(1));
-            }
-            gen1_release_tx.send(()).expect("release gen-1");
+            };
+            let _ = gen1_release_tx.send(());
+            advanced
         });
 
         // Restart: cancel is now None, so this proceeds — it takes gen-1's
         // live handle as its prior (parked) and installs gen-2.
         start_clean(&reg, "k", WorkerConfig::default());
-        releaser.join().expect("releaser thread");
+        assert!(
+            releaser.join().expect("releaser thread"),
+            "the restart never moved the slot past gen-1"
+        );
 
         // The superseded quiesce must NOT park gen-2 / report Timeout.
         let status = q.await.unwrap();

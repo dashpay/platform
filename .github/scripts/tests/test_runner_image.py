@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 import tempfile
@@ -33,7 +34,7 @@ class SelectorTests(unittest.TestCase):
         self.event = Path(self.temp.name) / "event.json"
         self.output = Path(self.temp.name) / "output"
         self.pr = {"number": 5151, "state": "open", "changed_files": 1,
-                   "head": {"sha": HEAD}}
+                   "head": {"sha": HEAD}, "base": {"ref": "v5.2-dev"}}
         self.responses = {
             "pulls/5151": self.pr,
             "pulls/5151/files?per_page=100&page=1": [{"filename": runner.MANIFEST}],
@@ -235,6 +236,41 @@ class SelectorTests(unittest.TestCase):
                 sleep.assert_called_once_with(20)
                 self.assertEqual(self.status_calls(), [STATUS_PATH, STATUS_PATH])
                 self.assertEqual([call.args[0] for call in self.api.call_args_list].count("pulls/5151"), 3)
+
+    def test_should_refuse_a_requirements_change_on_a_base_without_candidates_at_once(self):
+        # Tests runs on stacked pull requests too; the publisher builds only
+        # for the bases in its branch filter, so waiting would last until the
+        # job's time limit.
+        for base in ("feat/parent", "ci/a/b"):
+            with self.subTest(base=base):
+                self.pr["base"]["ref"] = base
+                with patch.object(runner.time, "sleep") as sleep:
+                    with self.assertRaisesRegex(ValueError, f"built only for pull requests into .*targets {base}"):
+                        self.select(wait_seconds=600)
+                sleep.assert_not_called()
+                self.assertEqual(self.status_calls(), [])
+                self.assertFalse(self.output.exists())
+
+    def test_should_not_wait_for_a_candidate_on_a_base_change(self):
+        good = FIXTURE["statuses"][0]
+        event = {"action": "edited", "pull_request": self.pr}
+        self.responses[STATUS_PATH] = [dict(good, state="pending")]
+        with patch.object(runner.time, "monotonic", return_value=0), \
+             patch.object(runner.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "a base change builds none"):
+                self.select(event, wait_seconds=600)
+        sleep.assert_not_called()
+        # A candidate already published for this head is used as on a push.
+        self.responses[STATUS_PATH] = [good]
+        self.assertEqual(self.select(event, wait_seconds=600)["image_changed"], "true")
+
+    def test_should_keep_candidate_bases_equal_to_the_publisher_branches(self):
+        workflow = (ROOT / ".github/workflows/runner-image-candidate.yml").read_text()
+        branches = re.search(r"^\s+branches: \[(.*)\]$", workflow, re.M).group(1)
+        self.assertEqual(
+            tuple(item.strip().strip("'\"") for item in branches.split(",")),
+            runner.CANDIDATE_BASES,
+        )
 
     def test_should_reject_head_change_or_closure_during_candidate_retry(self):
         good = FIXTURE["statuses"][0]

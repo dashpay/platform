@@ -17,6 +17,16 @@ ARM64_MANIFEST = ".github/runner-requirements.arm64.json"
 REPO = "dashpay/platform"
 # Only this already-provisioned AMD64 contract may use legacy generic labels.
 LEGACY_AMD64_FINGERPRINT = "d272d01bcf3dfa620bbab1e9f31c3e1987862d33ec876bbad83c80f29de41a58"
+# The bases runner-image-candidate.yml publishes candidates for (its
+# `branches:` list; tests/test_runner_image.py keeps the two equal). Tests runs
+# on pull requests into any base, so a requirements change elsewhere must stop
+# at once instead of waiting for a candidate that is never built.
+CANDIDATE_BASES = ("master", "v*-dev", "ci/*")
+
+
+def publishes_candidates_for(base):
+    """Whether a GitHub branch filter in CANDIDATE_BASES matches `base` (`*` stops at `/`)."""
+    return any(re.fullmatch(re.escape(pattern).replace(r"\*", "[^/]*"), base) for pattern in CANDIDATE_BASES)
 
 
 def require(condition, message):
@@ -169,6 +179,15 @@ def select(manifest, kind, output, wait_seconds, arch=None, validation=False):
             expected = json.loads(base64.b64decode(remote["content"]))
             require(fingerprint(expected) == fingerprint(manifest),
                     "Merge-tree requirements differ from PR head; rebase before building a candidate")
+            base = pr["base"]["ref"]
+            require(publishes_candidates_for(base),
+                    f"Runner image candidates are built only for pull requests into "
+                    f"{', '.join(CANDIDATE_BASES)}; this one targets {base}. Move the change to "
+                    ".github/runner-requirements.json into a pull request on one of those bases.")
+            # The publisher runs on a push, not on a base change: a run started
+            # by a retarget (`edited`) uses a candidate already published for
+            # this head, or stops at once.
+            retargeted = event.get("action") == "edited"
             deadline = time.monotonic() + wait_seconds
             context = f"Runner image candidate / PR {pr['number']}"
             while True:
@@ -196,6 +215,9 @@ def select(manifest, kind, output, wait_seconds, arch=None, validation=False):
                         labels = ["self-hosted", "Linux", "X64",
                                   f"platform-image-pr-{pr['number']}-{head}-{candidate['description'][7:]}-{kind}"]
                         break
+                require(not retargeted,
+                        "No runner image candidate is published for this head, and a base change builds none. "
+                        "Push to the pull request to publish one.")
                 require(time.monotonic() < deadline,
                         "Candidate image was not published in time. Check Runner image candidate CI and bootstrap setup.")
                 current = api(f"pulls/{pr['number']}")
