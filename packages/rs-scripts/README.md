@@ -96,6 +96,20 @@ The private key must correspond to an `AUTHENTICATION` + `CRITICAL` +
 `ECDSA_SECP256K1` key on the identity — that's the only key shape DPP
 accepts on a contract-create signature.
 
+The file is registered as written. A network from protocol version 12 does
+not register a contract config whose `$formatVersion` is `"0"`, and a file
+with no `config` is read with such a config, so the transition is refused
+before it is signed. Give the file a `config` that the network registers,
+beside its other top-level fields:
+
+```json
+"config": { "$formatVersion": "1", "sizedIntegerTypes": false }
+```
+
+Settings the `config` leaves out take their defaults, and
+`sizedIntegerTypes: false` keeps every integer property a 64-bit integer, as
+a file without a `config` has them.
+
 ### Example
 
 Register the `family` fixture contract under a testnet identity:

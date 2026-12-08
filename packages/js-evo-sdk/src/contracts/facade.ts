@@ -100,16 +100,18 @@ export class ContractsFacade {
 
   /**
    * Publishes a new data contract. The network builds it by the rules of the protocol
-   * version it runs. A contract built at another protocol version may
-   * hold document types the network builds otherwise, and then refuses proofs the network
-   * gives, such as the sum of a summed property. Rebuild it for the network first:
+   * version it runs. A contract built at another protocol version may hold document types
+   * the network builds otherwise, and then refuses proofs the network gives, such as the
+   * sum of a summed property. Rebuild it for the network first, at the version a verified
+   * response reports:
    *
    * ```ts
-   * dataContract.rebuildAt(sdk.version());
+   * const { metadata } = await sdk.epoch.currentWithProof();
+   * dataContract.rebuildAt(metadata.protocolVersion);
    * ```
    *
-   * `sdk.version()` is the network's protocol version unless this SDK was pinned to another
-   * one; with a pinned SDK, rebuild at the version the network runs.
+   * `sdk.version()` is the version this SDK works at: the one it was pinned to, or the one
+   * it started at until a verified response shows the network runs a later one.
    *
    * A contract whose config the network does not register (`$formatVersion: "0"`, from
    * protocol version 12) is refused before it is signed, with an error of kind
@@ -121,18 +123,18 @@ export class ContractsFacade {
   }
 
   /**
-   * Updates a data contract. A contract fetched by this SDK is built at the version the SDK
-   * reads at (`sdk.version()`). One built at another version than the network's, such as
-   * one read from saved bytes, may hold document types the network builds otherwise, and
-   * then refuses proofs the network gives, such as the sum of a summed property. Rebuild it
-   * first:
+   * Updates a data contract. One built at another protocol version than the network's,
+   * such as one read from saved bytes, may hold document types the network builds
+   * otherwise, and then refuses proofs the network gives, such as the sum of a summed
+   * property. Rebuild it first, at the version a verified response reports:
    *
    * ```ts
-   * dataContract.rebuildAt(sdk.version());
+   * const { metadata } = await sdk.epoch.currentWithProof();
+   * dataContract.rebuildAt(metadata.protocolVersion);
    * ```
    *
-   * `sdk.version()` is the network's protocol version unless this SDK was pinned to another
-   * one; with a pinned SDK, rebuild at the version the network runs.
+   * `sdk.version()` is the version this SDK works at: the one it was pinned to, or the one
+   * it started at until a verified response shows the network runs a later one.
    *
    * A contract whose config the network does not register (`$formatVersion: "0"`, from
    * protocol version 12) is refused before it is signed, with an error of kind
