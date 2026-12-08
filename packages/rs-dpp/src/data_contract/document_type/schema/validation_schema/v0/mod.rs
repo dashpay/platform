@@ -501,6 +501,8 @@ fn number(value: &Value, keyword: &str) -> Result<Value, DataContractError> {
 }
 
 fn types(value: &Value, integer_type_names: bool) -> Result<JsonTypes, DataContractError> {
+    // Through protocol version 15 `integer_type_names` is false, and the name of an integer
+    // type is refused as the unknown type it was before the names existed
     let json_type = |name: &str| {
         JsonType::from_name(name)
             .filter(|json_type| integer_type_names || json_type.integer_range().is_none())

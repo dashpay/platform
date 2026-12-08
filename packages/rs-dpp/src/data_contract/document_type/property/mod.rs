@@ -4936,7 +4936,9 @@ impl DocumentPropertyType {
         let type_value = value_map.get_str(property_names::TYPE)?;
 
         // A name of an integer type is the type the property is stored as, whatever the
-        // contract's `sizedIntegerTypes` says
+        // contract's `sizedIntegerTypes` says. The option is set from the version table's
+        // `integer_type_names`, `None` through protocol version 15: there this branch is
+        // skipped and a name falls to the refusal of an unknown type below, as before
         if options.integer_type_names {
             if let Some(named) = Self::of_integer_type_name(type_value) {
                 return Ok(named);

@@ -128,7 +128,8 @@ impl DataContract {
     /// Refused with a [`DataContractNotWholeError`], the contract left as it was, where
     /// `platform_version` cannot hold something the contract declares (tokens, groups,
     /// keywords or a description before protocol version 9, `sizedIntegerTypes` before 9,
-    /// moderation before 14), or does not read it at all. What a contract declares is its
+    /// moderation before 14), or does not read it at all (a property that names the integer
+    /// type it is stored as, before protocol version 16). What a contract declares is its
     /// document schemas or definitions, its `$defs`, the values of its config and every other
     /// field; keywords are compared without case, as a reader holds them in lower case.
     ///

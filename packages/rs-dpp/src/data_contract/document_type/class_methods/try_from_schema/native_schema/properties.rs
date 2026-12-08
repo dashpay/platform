@@ -114,6 +114,8 @@ impl Checker<'_> {
     /// The integer type `map`, a property schema or the element schema of a typed array,
     /// names as its `type`, where a `type` may name one (`integer_type_names`).
     fn integer_type_named(&self, map: &JsonMap<String, JsonValue>) -> Option<ValueType> {
+        // `integer_type_names` is `None` through protocol version 15, so there no schema
+        // names a type and every rule that asks this one reads as it did before
         if !self.integer_type_names {
             return None;
         }
@@ -297,7 +299,8 @@ impl Checker<'_> {
             "array", "boolean", "integer", "null", "number", "object", "string",
         ];
         // From protocol version 16 a `type` may also name the integer type a value is stored
-        // as
+        // as. Through protocol version 15 (`integer_type_names` is `None`) the list is the
+        // seven types of before, and a name is refused as any other text is
         let mut types = SIMPLE_TYPES.to_vec();
         if self.integer_type_names {
             types.extend(ValueType::INTEGER_TYPES.map(ValueType::name));
@@ -519,6 +522,7 @@ impl Checker<'_> {
             self.at(key, |c| match key.as_str() {
                 "type" => {
                     let mut types = vec!["integer", "number", "string", "boolean", "array"];
+                    // Skipped through protocol version 15, where the list is the one of before
                     if c.integer_type_names {
                         types.extend(ValueType::INTEGER_TYPES.map(ValueType::name));
                     }

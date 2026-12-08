@@ -140,12 +140,16 @@ fn count_type(contract: &DataContract) -> DocumentPropertyType {
 }
 
 /// `contract`, built from schemas, as a client reads it back held as typed definitions at the
-/// latest protocol version.
+/// latest protocol version: each integer property names the type it is stored as, as the
+/// definitions a node holds from protocol version 16 do.
 fn held_as_definitions(contract: &DataContract) -> DataContract {
     let platform_version = PlatformVersion::latest();
+    let named = contract
+        .naming_integer_types(platform_version)
+        .expect("expected the integer types of the contract to be named");
     let contract = DataContract::try_from_platform_versioned(
         DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-            contract,
+            &named,
             platform_version,
         )
         .expect("expected the contract as definitions"),
@@ -622,11 +626,33 @@ fn should_write_a_contract_held_as_definitions_in_the_form_each_protocol_version
     assert_eq!(read(&bytes, latest), definitions_held);
 
     // Before, as the schemas its definitions write back to: another form, the same contract
-    let bytes = definitions_held
+    let texts_held = held_as_definitions(&default_contract_at(
+        json!({
+            "note": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "maxLength": 63, "position": 0 },
+                },
+                "additionalProperties": false,
+            },
+        }),
+        version(15),
+    ));
+    let bytes = texts_held
         .serialize_whole_to_bytes(version(15))
         .expect("expected the contract whole as schemas");
     assert_eq!(format_version(&bytes), 1);
     assert!(!read(&bytes, version(15)).is_held_as_definitions());
+
+    // A definition names the type an integer property is stored as (`u8`), which no schema
+    // before protocol version 16 reads: such a contract is not whole there, and is refused
+    let (protocol_version, part) =
+        part_not_whole(definitions_held.serialize_whole_to_bytes(version(15)));
+    assert_eq!(protocol_version, 15);
+    assert!(
+        matches!(&part, DataContractPartNotWhole::NotRead(error) if error.contains("u8")),
+        "{part:?}"
+    );
 }
 
 #[test]
