@@ -330,8 +330,8 @@ jobs:
       #     shielded gRPC message changes that regenerate into dapi-grpc);
       #   - anything that changes how the shielded suite is built or selected:
       #     any Cargo.toml/Cargo.lock (feature unification, dep bumps),
-      #     rust-toolchain.toml, the rust setup action, or the Rust test
-      #     workflows themselves.
+      #     rust-toolchain.toml, the Cargo configuration in .cargo/, the rust
+      #     setup action, or the Rust test workflows themselves.
       - name: Check for shielded-relevant changes
         id: filter-shielded
         if: ${{ github.event_name != 'workflow_dispatch' }}
@@ -368,7 +368,7 @@ jobs:
             exit 0
           fi
 
-          if echo "$CHANGED" | grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.github/runner-requirements(\.arm64)?\.json$|^\.github/scripts/runner-image\.py$|^\.github/actions/rust/|^\.github/workflows/tests\.yml$|^\.github/workflows/tests-rs-workspace\.yml$'; then
+          if echo "$CHANGED" | grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.cargo/|^\.github/runner-requirements(\.arm64)?\.json$|^\.github/scripts/runner-image\.py$|^\.github/actions/rust/|^\.github/workflows/tests\.yml$|^\.github/workflows/tests-rs-workspace\.yml$'; then
             echo "shielded-changed=true" >> "$GITHUB_OUTPUT"
             echo "Build configuration changed — shielded tests will run"
             exit 0

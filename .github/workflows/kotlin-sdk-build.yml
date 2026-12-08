@@ -9,6 +9,8 @@ on:
       - 'packages/swift-sdk/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'packages/rs-*/**'
       - 'packages/rs-unified-sdk-jni/**'
       - 'packages/rs-sdk-ffi/**'

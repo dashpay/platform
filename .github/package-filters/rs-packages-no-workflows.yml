@@ -90,6 +90,7 @@ dpp: &dpp
 
 wasm-dpp:
   - packages/wasm-dpp/src/**
+  - packages/wasm-dpp/build.rs
   - packages/wasm-dpp/Cargo.toml
   - *dpp
 
@@ -182,6 +183,8 @@ dash-sdk-cxx:
 
 rs-sdk-ffi: &sdk_ffi
   - packages/rs-sdk-ffi/**
+  # Fixtures its tests embed (include_str!).
+  - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/ContractModeration/**
   - *simple-signer
   - *dash_async
   - *sdk
@@ -202,6 +205,8 @@ platform-wallet-storage:
 
 platform-wallet-ffi: &platform_wallet_ffi
   - packages/rs-platform-wallet-ffi/**
+  # Fixtures its tests embed (include_str!).
+  - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/StateTransitions/**
   - *platform_wallet
   - *sdk_ffi
 
@@ -212,6 +217,13 @@ rs-unified-sdk-ffi:
 
 rs-unified-sdk-jni:
   - packages/rs-unified-sdk-jni/**
+  # The Kotlin declarations and fixtures its tests embed (include_str!,
+  # include_bytes!) to check the JNI exports against.
+  - packages/kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/*Native.kt
+  - packages/kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/moderation/ContractModerationModels.kt
+  - packages/kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/wallet/PlatformWalletManager.kt
+  - packages/kotlin-sdk/sdk/src/test/resources/document_erase_outcome_from_native.json
+  - packages/kotlin-sdk/sdk/src/test/resources/golden/**
   - *platform_wallet_ffi
   - *sdk_ffi
 
