@@ -83,8 +83,10 @@ pub enum DocumentTypeBuiltOtherwise {
         property: String,
     },
     /// What a property's value must refer to, where the type of the property is the same:
-    /// a `refersTo` a reader at the protocol version does not read from the declaration,
-    /// such as a reference to an identity before protocol version 14.
+    /// a `refersTo` only one of the two reads from the declaration, such as a reference to
+    /// an identity, which no protocol version before 14 reads. A reader of a later version
+    /// than the contract was built at holds a reference the contract does not, and one of
+    /// an earlier version holds none where the contract does.
     PropertyReference {
         /// The property, by its path in the document.
         property: String,
@@ -137,7 +139,7 @@ impl fmt::Display for DocumentTypeBuiltOtherwise {
             DocumentTypeBuiltOtherwise::PropertyReference { property } => write!(
                 f,
                 "it does not hold what property `{property}` must refer to as the contract \
-                 does, a `refersTo` it does not read from the declaration"
+                 does: the two do not read the `refersTo` of its declaration alike"
             ),
             DocumentTypeBuiltOtherwise::PropertyRules { property } => write!(
                 f,

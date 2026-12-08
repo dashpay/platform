@@ -12,7 +12,9 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use crate::data_contract::document_type::{DocumentProperty, DocumentPropertyType, DocumentType};
+use crate::data_contract::document_type::{
+    DocumentProperty, DocumentPropertyType, DocumentType, PropertyReference,
+};
 use crate::data_contract::errors::{
     DataContractNotWholeError, DataContractPartNotWhole, DocumentTypeBuiltOtherwise,
 };
@@ -559,6 +561,18 @@ fn first_declaration_not_read(
         })
 }
 
+/// What the values of a property of `property_type` must refer to, whatever their number: a
+/// list that may hold more or fewer references refers to the same thing.
+fn referred_to(property_type: &DocumentPropertyType) -> Option<PropertyReference<'_>> {
+    property_type.reference().map(|reference| match reference {
+        PropertyReference::Elements { target, .. } => PropertyReference::Elements {
+            target,
+            max_items: 0,
+        },
+        reference => reference,
+    })
+}
+
 /// How `read_back`, the document type a reader builds, differs from `held`, the one a
 /// contract holds, for two that are not equal: the first difference of the kinds a client can
 /// act on, in the order it meets them. This names a difference the comparison of the two
@@ -608,8 +622,8 @@ fn how_built_otherwise(
             };
         }
         // Two types of one name: they differ in what the value refers to, in a size, or in
-        // something neither names
-        if held.reference() != read.reference() {
+        // something neither names. How many elements may refer is a count, not a reference
+        if referred_to(held) != referred_to(read) {
             return DocumentTypeBuiltOtherwise::PropertyReference { property };
         }
         return match (held, read) {

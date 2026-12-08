@@ -1145,8 +1145,9 @@ fn should_name_the_bounds_of_a_property_a_reader_holds_as_the_same_type() {
     );
 }
 
-/// A reader that builds a property as the same type without what its value must refer to is
-/// named for the reference, not for a size: protocol version 13 reads no `refersTo`.
+/// A reader that holds a property as the same type with another reference is named for the
+/// reference, not for a size, whichever of the two holds it: protocol version 13 reads no
+/// `refersTo`, so a contract built at 14 loses it at 13, and one read at 13 gains it at 14.
 #[test]
 fn should_name_the_reference_of_a_property_a_reader_holds_as_the_same_type() {
     let schemas = json!({
@@ -1166,26 +1167,67 @@ fn should_name_the_reference_of_a_property_a_reader_holds_as_the_same_type() {
             "additionalProperties": false,
         },
     });
-    let contract = default_contract_at(schemas, version(14));
+    let config = |platform_version| {
+        DataContractConfig::default_for_version(platform_version)
+            .expect("expected the default config")
+    };
+    let built_at_14 = default_contract_at(schemas.clone(), version(14));
+    let read_at_13 = contract_built_at(config(version(13)), schemas, None, false, version(13));
 
-    let refusal = contract
-        .serialize_whole_to_bytes(version(13))
-        .expect_err("expected the contract refused at protocol version 13");
-    assert!(
-        refusal.to_string().contains(
-            "it does not hold what property `author` must refer to as the contract does, a \
-             `refersTo` it does not read from the declaration"
-        ),
-        "{refusal}"
-    );
+    for (contract, written_at) in [(built_at_14, 13), (read_at_13, 14)] {
+        let refusal = contract
+            .serialize_whole_to_bytes(version(written_at))
+            .expect_err("expected the contract refused at the other protocol version");
+        assert!(
+            refusal.to_string().contains(
+                "it does not hold what property `author` must refer to as the contract does: \
+                 the two do not read the `refersTo` of its declaration alike"
+            ),
+            "{refusal}"
+        );
+        assert_eq!(
+            part_not_whole::<()>(Err(refusal)),
+            (
+                written_at,
+                DataContractPartNotWhole::DocumentType {
+                    name: "note".to_string(),
+                    difference: DocumentTypeBuiltOtherwise::PropertyReference {
+                        property: "author".to_string(),
+                    },
+                }
+            )
+        );
+    }
+}
+
+/// A list of identifiers that differs only in how many it holds refers to the same thing:
+/// the difference is named as another rule, not as a reference.
+#[test]
+fn should_name_the_count_of_a_list_of_references_as_a_rule_not_a_reference() {
+    let authors = |max_items: u16| {
+        json!({
+            "type": "array",
+            "items": {
+                "type": "array",
+                "byteArray": true,
+                "minItems": 32,
+                "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "refersTo": { "type": "identity" },
+            },
+            "maxItems": max_items,
+        })
+    };
+    let contract = note_compiled_against_other_defs(authors(2), authors(3));
+
     assert_eq!(
-        part_not_whole::<()>(Err(refusal)),
+        part_not_whole(contract.serialize_whole_to_bytes(PlatformVersion::latest())),
         (
-            13,
+            PlatformVersion::latest().protocol_version,
             DataContractPartNotWhole::DocumentType {
                 name: "note".to_string(),
-                difference: DocumentTypeBuiltOtherwise::PropertyReference {
-                    property: "author".to_string(),
+                difference: DocumentTypeBuiltOtherwise::PropertyRules {
+                    property: "data".to_string(),
                 },
             }
         )
