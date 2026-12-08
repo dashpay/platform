@@ -53,11 +53,6 @@ pub(crate) struct LegacySchema {
 }
 
 impl LegacySchema {
-    /// The validating JSON this schema was compiled from.
-    pub(crate) fn root(&self) -> &JsonValue {
-        &self.root
-    }
-
     /// Compiles `root`, its patterns under `pattern_size_limit` (`None` for the `regex`
     /// crate's default), or refuses it as that compile did.
     pub(crate) fn compile(
