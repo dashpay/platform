@@ -2,7 +2,11 @@
 
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
-use dash_sdk::dpp::identity::KeyType;
+use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dash_sdk::dpp::identity::identity_public_key::identity_public_key_for_private_key;
+use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::ProtocolError;
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
@@ -164,6 +168,142 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
             format!("Failed to create result string: {}", e),
         )),
     }
+}
+
+/// One of an identity's keys as `dash_sdk_identity_public_key_id_for_private_key` takes it:
+/// what dpp's choice of the key a private key belongs to reads, and nothing more.
+#[repr(C)]
+pub struct DashSDKIdentityPublicKeyCandidate {
+    /// The key id.
+    pub id: u32,
+    /// The key type's byte, the dpp `KeyType` number.
+    pub key_type: u8,
+    /// The key data. May be null when `data_len` is 0.
+    pub data: *const u8,
+    /// The length of `data` in bytes.
+    pub data_len: usize,
+    /// The key's `disabled_at` (the time it was disabled, in milliseconds), 0 when it is enabled.
+    pub disabled_at: u64,
+}
+
+/// The identity key `candidate` describes. dpp's choice reads only a key's id, type, data and
+/// whether it is disabled, so the purpose and security level are fixed ones, as in a key built
+/// only to be compared (`dash_sdk_signer_can_sign`). A key type byte that names no key type, or
+/// null data of a non-zero length, is `InvalidParameter`.
+///
+/// # Safety
+/// `candidate.data` must be null or point to `candidate.data_len` readable bytes.
+unsafe fn identity_public_key_from_candidate(
+    candidate: &DashSDKIdentityPublicKeyCandidate,
+) -> Result<IdentityPublicKey, DashSDKError> {
+    let key_type = decode_key_type(candidate.key_type)?;
+    let data = if candidate.data_len == 0 {
+        Vec::new()
+    } else if candidate.data.is_null() {
+        return Err(DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            format!(
+                "Key {} has null data of length {}",
+                candidate.id, candidate.data_len
+            ),
+        ));
+    } else {
+        std::slice::from_raw_parts(candidate.data, candidate.data_len).to_vec()
+    };
+    Ok(IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id: candidate.id,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        contract_bounds: None,
+        key_type,
+        read_only: false,
+        data: BinaryData::new(data),
+        disabled_at: (candidate.disabled_at != 0).then_some(candidate.disabled_at),
+    }))
+}
+
+/// The id of the key among `keys` that the private key in `private_key_hex` belongs to.
+///
+/// dpp decides it (`identity_public_key_for_private_key`): of the keys dpp's ownership check
+/// (`KeyType::private_key_matches_public_key_data`, as in
+/// `dash_sdk_validate_private_key_for_public_key`) matches, an enabled key first, then the lowest
+/// key id. More than one key matches when an identity holds one point twice, such as an
+/// `ECDSA_SECP256K1` point stored uncompressed and since disabled beside its compressed, enabled
+/// replacement; then the enabled one is chosen. A key whose type takes no private key of this
+/// size matches nothing. This only builds dpp's keys from `keys` and writes dpp's answer.
+///
+/// # Parameters
+/// * `private_key_hex` - The private key in hex, a NUL-terminated string.
+/// * `keys` - The identity's keys. The caller finds the chosen key by the id written, so the ids
+///   are expected to be distinct, as an identity's are. May be null when `keys_count` is 0.
+/// * `keys_count` - The number of keys at `keys`.
+/// * `network` - The network the keys belong to.
+/// * `out_found` - Receives whether a key of `keys` holds the private key.
+/// * `out_key_id` - Receives that key's id, or 0 when none does.
+///
+/// # Returns
+/// No data on success, with `out_found` and `out_key_id` written; no key holding the private key
+/// is a success with `out_found` false. `InvalidParameter` for a null `private_key_hex`,
+/// `out_found` or `out_key_id`, a null `keys` with a non-zero `keys_count`, a key with null data
+/// of a non-zero length, a private key that is not hex, or a key type byte that names no key
+/// type; nothing is written then.
+///
+/// # Safety
+/// - `private_key_hex` must be null or a valid NUL-terminated C string.
+/// - `keys` must be null or point to `keys_count` readable `DashSDKIdentityPublicKeyCandidate`
+///   values, each of whose `data` is null or points to `data_len` readable bytes.
+/// - `out_found` and `out_key_id` must each be null or point to a writable value.
+/// - Every pointer must remain valid for the duration of the call; none is retained.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_public_key_id_for_private_key(
+    private_key_hex: *const c_char,
+    keys: *const DashSDKIdentityPublicKeyCandidate,
+    keys_count: usize,
+    network: FFINetwork,
+    out_found: *mut bool,
+    out_key_id: *mut u32,
+) -> DashSDKResult {
+    let invalid = |message: String| {
+        DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            message,
+        ))
+    };
+    if private_key_hex.is_null() || out_found.is_null() || out_key_id.is_null() {
+        return invalid("Private key, out_found or out_key_id is null".to_string());
+    }
+    if keys.is_null() && keys_count > 0 {
+        return invalid("Keys are null but keys_count is non-zero".to_string());
+    }
+
+    let private_key_str = match CStr::from_ptr(private_key_hex).to_str() {
+        Ok(s) => s,
+        Err(e) => return invalid(format!("Invalid private key string: {}", e)),
+    };
+    let private_key = match decode_private_key(private_key_str) {
+        Ok(private_key) => private_key,
+        Err(error) => return DashSDKResult::error(error),
+    };
+
+    let candidates = if keys_count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(keys, keys_count)
+    };
+    let mut identity_keys = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        match identity_public_key_from_candidate(candidate) {
+            Ok(key) => identity_keys.push(key),
+            Err(error) => return DashSDKResult::error(error),
+        }
+    }
+
+    let network: Network = network.into();
+    let key_id = identity_public_key_for_private_key(&identity_keys, &private_key, network)
+        .map(|key| key.id());
+    *out_found = key_id.is_some();
+    *out_key_id = key_id.unwrap_or(0);
+    DashSDKResult::success(std::ptr::null_mut())
 }
 
 /// Convert private key to WIF format
@@ -357,6 +497,7 @@ pub unsafe extern "C" fn dash_sdk_key_type_private_key_size(key_type: u8) -> usi
 mod tests {
     use super::*;
     use crate::{dash_sdk_error_free, dash_sdk_string_free};
+    use dash_sdk::dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
     use dash_sdk::dpp::dashcore::PrivateKey;
     use dash_sdk::dpp::util::ml_kem;
     use simple_signer::PrivateKeyTextError;
@@ -519,8 +660,6 @@ mod tests {
     /// is not. A secp256k1 scalar of zero is no key's private key.
     #[test]
     fn should_match_an_uncompressed_ecdsa_key_by_its_point() {
-        use dash_sdk::dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
-
         let point = |secret: &[u8; 32]| {
             EcdsaSecretKey::from_bytes(secret)
                 .expect("a valid scalar")
@@ -559,6 +698,285 @@ mod tests {
         assert_eq!(
             validate(&secret, &hash, KeyType::ECDSA_HASH160),
             Ok("true".to_string())
+        );
+    }
+
+    /// One of an identity's keys, owning the data its candidate points to.
+    #[derive(Clone)]
+    struct TestKey {
+        id: u32,
+        key_type: u8,
+        data: Vec<u8>,
+        disabled_at: u64,
+    }
+
+    impl TestKey {
+        fn new(id: u32, key_type: KeyType, data: Vec<u8>, disabled_at: u64) -> Self {
+            Self {
+                id,
+                key_type: key_type as u8,
+                data,
+                disabled_at,
+            }
+        }
+
+        /// The candidate pointing to `self.data`, null when it is empty, as Swift passes an
+        /// empty buffer.
+        fn candidate(&self) -> DashSDKIdentityPublicKeyCandidate {
+            DashSDKIdentityPublicKeyCandidate {
+                id: self.id,
+                key_type: self.key_type,
+                data: if self.data.is_empty() {
+                    std::ptr::null()
+                } else {
+                    self.data.as_ptr()
+                },
+                data_len: self.data.len(),
+                disabled_at: self.disabled_at,
+            }
+        }
+    }
+
+    /// A disabled key's time.
+    const DISABLED_AT: u64 = 1_700_000_000_000;
+
+    /// The point of the secp256k1 private key `secret`, compressed (33 bytes) and uncompressed
+    /// (65 bytes).
+    fn secp256k1_point(secret: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
+        let point = EcdsaSecretKey::from_bytes(secret)
+            .expect("a valid scalar")
+            .public_key();
+        (
+            point.to_compressed().to_vec(),
+            point.to_uncompressed().to_vec(),
+        )
+    }
+
+    /// Calls `dash_sdk_identity_public_key_id_for_private_key` on testnet: `Ok` when it
+    /// succeeded, with no data, or the error code and message; the error is freed.
+    unsafe fn call_key_id_for_private_key(
+        private_key_hex: *const c_char,
+        keys: *const DashSDKIdentityPublicKeyCandidate,
+        keys_count: usize,
+        out_found: *mut bool,
+        out_key_id: *mut u32,
+    ) -> Result<(), (DashSDKErrorCode, String)> {
+        let result = dash_sdk_identity_public_key_id_for_private_key(
+            private_key_hex,
+            keys,
+            keys_count,
+            FFINetwork::Testnet,
+            out_found,
+            out_key_id,
+        );
+        assert!(result.data.is_null());
+        if result.error.is_null() {
+            return Ok(());
+        }
+        let code = (*result.error).code;
+        let message = CStr::from_ptr((*result.error).message)
+            .to_string_lossy()
+            .into_owned();
+        dash_sdk_error_free(result.error);
+        Err((code, message))
+    }
+
+    /// The id of the key of `keys` the export chooses for the private key in `private_key_hex`,
+    /// `None` when it writes that no key holds it, or the error code and message. Nothing is
+    /// written on an error, and a key id of 0 when no key holds it.
+    fn key_id_for(
+        private_key_hex: &str,
+        keys: &[TestKey],
+    ) -> Result<Option<u32>, (DashSDKErrorCode, String)> {
+        let private_key_hex = CString::new(private_key_hex).expect("no NUL");
+        let candidates: Vec<_> = keys.iter().map(TestKey::candidate).collect();
+        let mut found = true;
+        let mut key_id = u32::MAX;
+        let result = unsafe {
+            call_key_id_for_private_key(
+                private_key_hex.as_ptr(),
+                if candidates.is_empty() {
+                    std::ptr::null()
+                } else {
+                    candidates.as_ptr()
+                },
+                candidates.len(),
+                &mut found,
+                &mut key_id,
+            )
+        };
+        match result {
+            Ok(()) => {
+                if !found {
+                    assert_eq!(key_id, 0, "no key id is written when no key holds it");
+                }
+                Ok(found.then_some(key_id))
+            }
+            Err(error) => {
+                assert!(
+                    found && key_id == u32::MAX,
+                    "nothing is written on an error"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// The reviewed case: an identity holds one point twice, as key 4 stored uncompressed and
+    /// since disabled, and as key 6, its compressed, enabled replacement. The private key is the
+    /// key that can still sign, key 6, in whichever order the keys are passed; key 4 only when it
+    /// is the one key holding it.
+    #[test]
+    fn should_choose_the_enabled_compressed_key_over_the_disabled_uncompressed_key_of_its_point() {
+        let secret = [2u8; 32];
+        let (compressed, uncompressed) = secp256k1_point(&secret);
+        let uncompressed_disabled =
+            TestKey::new(4, KeyType::ECDSA_SECP256K1, uncompressed, DISABLED_AT);
+        let compressed_enabled = TestKey::new(6, KeyType::ECDSA_SECP256K1, compressed, 0);
+        let private_key_hex = hex::encode(secret);
+
+        assert_eq!(
+            key_id_for(
+                &private_key_hex,
+                &[uncompressed_disabled.clone(), compressed_enabled.clone()]
+            ),
+            Ok(Some(6))
+        );
+        assert_eq!(
+            key_id_for(
+                &private_key_hex,
+                &[compressed_enabled, uncompressed_disabled.clone()]
+            ),
+            Ok(Some(6))
+        );
+        assert_eq!(
+            key_id_for(&private_key_hex, &[uncompressed_disabled]),
+            Ok(Some(4))
+        );
+    }
+
+    /// A key id is a `u32`: an enabled key whose id does not fit a byte is chosen over a disabled
+    /// key of a lower id, and its id comes back whole.
+    #[test]
+    fn should_write_a_key_id_above_255() {
+        let secret = [2u8; 32];
+        let (compressed, uncompressed) = secp256k1_point(&secret);
+        assert_eq!(
+            key_id_for(
+                &hex::encode(secret),
+                &[
+                    TestKey::new(4, KeyType::ECDSA_SECP256K1, uncompressed, DISABLED_AT),
+                    TestKey::new(300, KeyType::ECDSA_SECP256K1, compressed, 0),
+                ]
+            ),
+            Ok(Some(300))
+        );
+    }
+
+    /// No key holds the private key: keys of another point, a key whose type takes a 64 byte
+    /// private key (no match rather than an error), a key with no data, and no keys at all.
+    #[test]
+    fn should_find_no_key_when_no_key_holds_the_private_key() {
+        let secret = [2u8; 32];
+        let (other_compressed, other_uncompressed) = secp256k1_point(&[3u8; 32]);
+        let private_key_hex = hex::encode(secret);
+        let keys = [
+            TestKey::new(1, KeyType::ECDSA_SECP256K1, other_compressed, 0),
+            TestKey::new(2, KeyType::ECDSA_SECP256K1, other_uncompressed, 0),
+            TestKey::new(
+                3,
+                KeyType::ML_KEM_768,
+                encapsulation_key(KeyType::ML_KEM_768),
+                0,
+            ),
+            TestKey::new(5, KeyType::ECDSA_SECP256K1, Vec::new(), 0),
+        ];
+        assert_eq!(key_id_for(&private_key_hex, &keys), Ok(None));
+        assert_eq!(key_id_for(&private_key_hex, &[]), Ok(None));
+    }
+
+    #[test]
+    fn should_refuse_null_pointers_and_keys_it_cannot_build() {
+        let secret = [2u8; 32];
+        let (compressed, _) = secp256k1_point(&secret);
+        let private_key_hex = hex::encode(secret);
+        let key = TestKey::new(6, KeyType::ECDSA_SECP256K1, compressed, 0);
+        let invalid = |result: Result<Option<u32>, (DashSDKErrorCode, String)>| {
+            let (code, message) = result.expect_err("expected a refusal");
+            assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{message}");
+        };
+
+        invalid(key_id_for("not hex", std::slice::from_ref(&key)));
+        let unknown_type = TestKey {
+            key_type: 0xFF,
+            ..key.clone()
+        };
+        assert!(KeyType::try_from(0xFFu8).is_err());
+        invalid(key_id_for(&private_key_hex, &[unknown_type]));
+
+        let private_key_hex = CString::new(private_key_hex).expect("no NUL");
+        let candidate = key.candidate();
+        let mut found = true;
+        let mut key_id = u32::MAX;
+        unsafe {
+            invalid(
+                call_key_id_for_private_key(
+                    std::ptr::null(),
+                    &candidate,
+                    1,
+                    &mut found,
+                    &mut key_id,
+                )
+                .map(|()| None),
+            );
+            invalid(
+                call_key_id_for_private_key(
+                    private_key_hex.as_ptr(),
+                    &candidate,
+                    1,
+                    std::ptr::null_mut(),
+                    &mut key_id,
+                )
+                .map(|()| None),
+            );
+            invalid(
+                call_key_id_for_private_key(
+                    private_key_hex.as_ptr(),
+                    &candidate,
+                    1,
+                    &mut found,
+                    std::ptr::null_mut(),
+                )
+                .map(|()| None),
+            );
+            invalid(
+                call_key_id_for_private_key(
+                    private_key_hex.as_ptr(),
+                    std::ptr::null(),
+                    1,
+                    &mut found,
+                    &mut key_id,
+                )
+                .map(|()| None),
+            );
+            let null_data = DashSDKIdentityPublicKeyCandidate {
+                data: std::ptr::null(),
+                ..key.candidate()
+            };
+            invalid(
+                call_key_id_for_private_key(
+                    private_key_hex.as_ptr(),
+                    &null_data,
+                    1,
+                    &mut found,
+                    &mut key_id,
+                )
+                .map(|()| None),
+            );
+        }
+        assert!(
+            found && key_id == u32::MAX,
+            "nothing is written on an error"
         );
     }
 
