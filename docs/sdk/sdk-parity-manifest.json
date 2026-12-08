@@ -2914,6 +2914,62 @@
       ]
     },
     {
+      "id": "tokens.config_update_proposal_cosign",
+      "title": "See and co-sign a pending token configuration-update proposal",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_update_config_and_refresh"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "platform_wallet_token_pending_group_actions returns a configUpdate proposal with rs-dpp's description of the change and the change item tag and payload to send back; TokenGroupActionParams.configUpdate keeps them as received and ManagedPlatformWallet.tokenUpdateConfig(proposedChange:) sends them to platform_wallet_token_update_config_and_refresh with the proposal's action id. PendingGroupActionsView lists the proposal and CoSignProposalView shows it and co-signs it, storing the contract an applying signature produced. Partial because the app proposes only a max supply change as a group, and finds a proposal only under the group of a rule the token stores."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge already returns the pending group actions JSON, which now carries description, changeItemTag and changeItemPayloadJson in the params of a configUpdate proposal, and already passes any change item tag and payload to platform_wallet_token_update_config_and_refresh. GroupActionProposal does not read those fields and treats configUpdate as not co-signable. Port TokenConfigUpdateProposal and TokenProposedConfigChange from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/Tokens/TokenGroupActionQueries.swift and the configUpdate arms of SwiftExampleApp's PendingGroupActionsView and CoSignProposalView, reusing coSign.configUpdate.description as a testTag."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
+          "id": "should_encode_every_change_item_so_the_decoder_returns_it",
+          "command": "cargo test -p platform-wallet-ffi --lib update_config",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/group_queries.rs",
+          "id": "should_render_a_config_update_proposal_with_what_co_signing_it_takes",
+          "command": "cargo test -p platform-wallet-ffi --lib group_queries",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenGroupActionDecodingTests.swift",
+          "id": "testShouldKeepTheChangeOfAConfigUpdateProposalAsReceived",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenGroupActionDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-16",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "core.immature_balance_display",
       "title": "Immature Core balance prevents false empty-wallet state",
       "area": "example_app",
