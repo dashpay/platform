@@ -60,8 +60,11 @@ fn balance_of(index: u32) -> u64 {
 }
 
 /// A Drive whose address tree holds [`ADDRESSES_OF_EACH_KIND`] funded addresses of each kind,
-/// with a checkpoint of that state.
-fn drive_with_a_mixed_address_tree(platform_version: &PlatformVersion) -> Arc<Drive> {
+/// with a checkpoint of that state, and the directory the checkpoint lives in: the caller
+/// keeps it until the Drive is dropped.
+fn drive_with_a_mixed_address_tree(
+    platform_version: &PlatformVersion,
+) -> (Arc<Drive>, tempfile::TempDir) {
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     let operations = (0..ADDRESSES_OF_EACH_KIND)
         .flat_map(|index| [(p2pkh(index), index), (p2pqkh(index), index)])
@@ -94,9 +97,7 @@ fn drive_with_a_mixed_address_tree(platform_version: &PlatformVersion) -> Arc<Dr
         CHECKPOINT_HEIGHT,
         CheckpointInfo::new(1_000, Arc::new(checkpoint)),
     )])));
-    // The checkpoint lives as long as the test process; its directory is the test's to leave.
-    std::mem::forget(checkpoints);
-    Arc::new(drive)
+    (Arc::new(drive), checkpoints)
 }
 
 /// What a scan is asked for and what it has learned.
@@ -107,10 +108,6 @@ struct Scan {
     found: BTreeMap<Vec<u8>, Element>,
     absent: BTreeSet<Vec<u8>>,
     branch_queries: usize,
-}
-
-fn failed(error: drive::error::Error) -> Error {
-    Error::Generic(error.to_string())
 }
 
 struct AddressTreeFromDrive;
@@ -126,10 +123,8 @@ impl TrunkBranchSyncOps for AddressTreeFromDrive {
     ) -> Result<TrunkQueryResponse, Error> {
         let proof = context
             .drive
-            .prove_address_funds_trunk_query(context.platform_version)
-            .map_err(failed)?;
-        let (_, trunk) = Drive::verify_address_funds_trunk_query(&proof, context.platform_version)
-            .map_err(failed)?;
+            .prove_address_funds_trunk_query(context.platform_version)?;
+        let (_, trunk) = Drive::verify_address_funds_trunk_query(&proof, context.platform_version)?;
         Ok(TrunkQueryResponse {
             trunk,
             height: CHECKPOINT_HEIGHT,
@@ -167,22 +162,19 @@ impl TrunkBranchSyncOps for AddressTreeFromDrive {
         platform_version: &PlatformVersion,
     ) -> Result<GroveBranchQueryResult, Error> {
         let depth = u8::try_from(params.depth).expect("a depth within a byte");
-        let proof = drive
-            .prove_address_funds_branch_query(
-                params.key.clone(),
-                depth,
-                params.checkpoint_height,
-                platform_version,
-            )
-            .map_err(failed)?;
-        Drive::verify_address_funds_branch_query(
+        let proof = drive.prove_address_funds_branch_query(
+            params.key.clone(),
+            depth,
+            params.checkpoint_height,
+            platform_version,
+        )?;
+        Ok(Drive::verify_address_funds_branch_query(
             &proof,
             params.key,
             depth,
             params.expected_hash,
             platform_version,
-        )
-        .map_err(failed)
+        )?)
     }
 
     async fn process_branch_result(
@@ -242,7 +234,8 @@ fn balance(element: &Element) -> u64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn should_scan_a_tree_that_holds_addresses_of_both_lengths() {
     let platform_version = PlatformVersion::latest();
-    let drive = drive_with_a_mixed_address_tree(platform_version);
+    // Dropped last, after the scan that holds the Drive.
+    let (drive, _checkpoint_directory) = drive_with_a_mixed_address_tree(platform_version);
     let sdk = SdkBuilder::new_mock()
         .with_version(platform_version)
         .build()
