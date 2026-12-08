@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.CreditsNative
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
@@ -633,7 +634,13 @@ class IdentityCredits internal constructor(
             }
         } finally {
             if (outOutpoint.any { it != 0.toByte() }) {
-                onAssetLockBuilt(AssetLockBuiltOutPoint.fromRawBytes(outOutpoint))
+                // A lock was built, so its outpoint must reach the caller: a
+                // failure to read it (an OutOfMemoryError) carries Rust's
+                // handback class, never no class.
+                val built = readingPaidOutput("the built asset lock's outpoint") {
+                    AssetLockBuiltOutPoint.fromRawBytes(outOutpoint)
+                }
+                onAssetLockBuilt(built)
             }
         }
     }
@@ -671,7 +678,9 @@ class IdentityCredits internal constructor(
                 coreSignerHandle,
             )
         }
-        IdentityTopUpResult(paid.identityId, paid.newBalance)
+        readingPaidOutput("the identity top-up result") {
+            IdentityTopUpResult(paid.identityId, paid.newBalance)
+        }
     }
 
     /**

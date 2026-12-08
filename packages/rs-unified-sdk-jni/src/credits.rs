@@ -39,7 +39,8 @@
 
 use crate::destinations::{credit_destinations, decode_rows, parse_destination_credit_rows};
 use crate::support::{
-    guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError, PWFFI_CODE_OFFSET,
+    guard, read_jcstring, take_pwffi_error, throw_handback_failure, throw_sdk_exception,
+    JCStringError, HANDBACK_MESSAGE, PWFFI_CODE_OFFSET,
 };
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jobject};
@@ -682,9 +683,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_resumeT
             Ok(object) => object.into_raw(),
             Err(_) => {
                 // The top-up already happened; only the result could not be
-                // handed back. The balance refreshes through persistence.
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 99, "identity top-up result allocation failed");
+                // handed back. Thrown with Rust's handback class, through its
+                // preallocated fallback under heap pressure, so the host
+                // holds the payment rather than funding another. The balance
+                // refreshes through persistence.
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    HANDBACK_MESSAGE,
+                );
                 std::ptr::null_mut()
             }
         }
