@@ -12,8 +12,14 @@
   `Option<Option<Address<NetworkUnchecked>>>`, and `DMNPayout::address` is
   `Option<Address<NetworkUnchecked>>`, `None` for an entry printed without one.
   Code that needs the 20 bytes takes them from the address
-  (`address.payload_to_vec()`). What Platform stores and which keys it gives
-  masternode identities is unchanged. The masternode lists of drive-abci's
+  (`address.payload_to_vec()`). The JSON these types serialize to changes with
+  them: a present payout was an array of 20 bytes, which the client itself did
+  not read back, and is now the base58 address string Dash Core prints, which
+  it does. A caller that publishes or keeps `DMNState` or `DMNPayout` JSON for
+  consumers that expect the arrays serializes its own type holding the
+  extracted bytes. Dash Core's RPC output is unchanged. What Platform stores
+  and which keys it gives masternode identities is unchanged. The masternode
+  lists of drive-abci's
   platform state hold the 20 bytes of a payout address and of an operator
   payout address, not the address Core pays: read them with
   `platform_types::masternode::payout_address::payout_hash`.
