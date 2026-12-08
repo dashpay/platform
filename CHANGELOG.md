@@ -2,6 +2,36 @@
 
 ### Changed
 
+- **platform-wallet:** identity discovery (`IdentityWallet::discover`,
+  `discover_from_seed`, the startup scan) and `load_identity_by_index` /
+  `load_identity_by_index_from_seed` find an identity registered with a
+  post-quantum MASTER key, which every identity registered from protocol
+  version 16 has. An identity index is looked up by the MASTER key of each
+  type the SDK lists (`dash_sdk::platform::identity_keys::master_key_types`:
+  `ML_DSA_65`, the secp256k1 key of DIP-9's BIP32 path, `SLH_DSA_SHA2_128S`,
+  `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), five proved queries per index sent
+  together instead of one, and counts as empty only when every one of them
+  answered and none found an identity. A wallet made from an extended private
+  key has no seed and is still looked up by its secp256k1 key alone. Signatures
+  are unchanged. A new error from existing calls: `discover*` returns
+  `WalletNotFound` once its wallet was removed or re-created.
+- **platform-wallet:** `IdentityManager::add_identity` returns
+  `InvalidIdentityData`, with nothing changed, for an identity index of the
+  wallet that already holds another identity. It used to replace that identity
+  in the wallet while a lookup by its id then answered with the new one. A
+  wallet holds one identity at an index: a caller adding a different identity
+  chooses a free index. A registration Platform accepted at a held index is
+  logged and not added to the wallet.
+- **sdk, evo-sdk:** `find_identities_from_seed` (Evo SDK
+  `identities.findFromSeed`, wasm-sdk `findIdentitiesFromSeed`) looks each
+  identity index up by the same five MASTER key types, so it also returns an
+  identity a wallet registered before protocol version 16 with the secp256k1
+  key of DIP-9's BIP32 path, and no longer takes such an index for a free
+  one. `identitySignerFromSeed` holds no key for that identity. Identities
+  registered at one index with MASTER keys of different types are all
+  returned, under that index, and an identity that holds the looked-up key in
+  another role than AUTHENTICATION MASTER is not returned. Each index costs
+  five key pairs and five proved queries instead of one.
 - **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
   held a document type's schema and its documents to JSON Schema, are behind
   the new feature `legacy-schema-validation`. A node's features turn it on
