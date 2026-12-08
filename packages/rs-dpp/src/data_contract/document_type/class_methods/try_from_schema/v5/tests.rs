@@ -17,7 +17,7 @@ use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 use crate::tests::fixtures::document_permissions::{
     as_operand, base58, club, contract_json, dpns_like, find_by_identity, forge, forum, grants,
-    membership_type, tasks, versioned_role,
+    marketplace, membership_type, tasks, versioned_role,
 };
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::util::hash::hash_single;
@@ -167,6 +167,7 @@ fn should_register_every_worked_example() {
     for (name, contract) in [
         ("forum", forum()),
         ("grants", grants()),
+        ("marketplace", marketplace()),
         ("tasks", tasks()),
         ("club", club()),
         ("dpns", dpns_like()),
@@ -174,7 +175,47 @@ fn should_register_every_worked_example() {
         if let Err(error) = register(&contract) {
             panic!("the {name} example should register: {error}");
         }
+        accepted(&contract);
     }
+}
+
+/// The marketplace reads `$old.$revision` in a `propertyConstraints` rule beside permissions,
+/// and grants its owner a reprice whose `when` reads the stored version: both are what they
+/// read.
+#[test]
+fn should_register_the_marketplace_example() {
+    use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+    let contract = accepted(&marketplace());
+    let item = contract.document_type_for_name("item").expect("item");
+    let permissions = item.permissions().expect("the item has permissions");
+    assert!(permissions.rules["ownerReprices"]
+        .actions
+        .contains(&DocumentAction::UpdatePrice));
+    assert!(permissions.rules["ownerReprices"].when.is_some());
+    assert!(permissions.roles.contains_key("curator"));
+    assert!(item
+        .property_constraints()
+        .contains_key("changesHandsOnlyWhenCleared"));
+}
+
+/// The data keywords stay beside permissions: a permission type declaring `deleteConstraints`,
+/// `propertyConstraints` and a conditional `immutable` registers, each kept on the parsed type.
+#[test]
+fn should_keep_data_keywords_beside_permissions() {
+    use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+    let mut contract = grants();
+    let award = &mut contract["documentSchemas"]["award"];
+    award["deleteConstraints"] =
+        json!({ "onlyWithdrawn": { "equal": ["decision", { "const": "withdrawn" }] } });
+    award["propertyConstraints"] = json!({ "positive": { "greaterThan": ["amountCredits", 0] } });
+    let registered = accepted(&contract);
+    let award = registered
+        .document_type_for_name("award")
+        .expect("the award");
+    assert!(award.permissions().is_some());
+    assert!(award.delete_constraints().contains_key("onlyWithdrawn"));
+    assert!(award.property_constraints().contains_key("positive"));
+    assert!(!award.immutable_field_conditions().is_empty());
 }
 
 #[test]
