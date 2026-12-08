@@ -1546,13 +1546,14 @@ impl Merge for ContactChangeSet {
 /// from the HD seed. A drained address simply has balance 0 (nonce
 /// preserved so subsequent top-ups don't replay).
 ///
-/// Also carries the incremental-sync watermark (`sync_height` /
-/// `sync_timestamp`). Without it the provider would start fresh after
-/// every restart and force a full rescan instead of a delta catch-up.
-/// The live watermark is shared across the merged provider for a
-/// network and may therefore be repeated across wallet-scoped
-/// persistence callbacks; persisters should treat it as one checkpoint
-/// per network, not one checkpoint per wallet.
+/// Also carries the sync cursor (`sync_height`, `sync_timestamp`,
+/// `last_known_recent_block`). Without it the provider would start fresh
+/// after every restart and force a full rescan instead of a delta
+/// catch-up. The cursor is the wallet's own: every wallet has its own
+/// provider, and its passes move only its cursor. A persister keeps one
+/// cursor per wallet id, with that wallet's balance rows; one cursor
+/// shared by the wallets of a network would let one wallet's pass move
+/// another's past changes it has not fetched.
 /// One updated platform payment address inside a
 /// [`PlatformAddressChangeSet`]. Carries full routing context —
 /// wallet id + DIP-17 account index + derivation index + P2PKH — so
@@ -1587,14 +1588,24 @@ pub struct PlatformAddressChangeSet {
     /// an index of the account's BIP32 pool.
     #[cfg_attr(feature = "serde", serde(default))]
     pub p2pqkh_addresses: Vec<P2pqkhAddressEntry>,
-    /// Highest block height covered by the last sync, across all
-    /// accounts. `None` means "no change".
+    /// The height the next sync pass catches up from. `None` means "no
+    /// change": the changeset carries no cursor.
+    ///
+    /// This and the two fields below are the sync cursor, one fact in
+    /// three parts. A sync pass writes all three or none, each as the SDK
+    /// returned it, zeros included, and a store keeps what it is given: it
+    /// does not keep the larger of what it holds and what arrives. A
+    /// cursor that goes back only has the next pass fetch more than it
+    /// needs. A cursor a store kept ahead of the balance rows written
+    /// with it skips the changes in between.
     pub sync_height: Option<u64>,
-    /// Latest timestamp covered by the last sync, across all accounts.
-    /// `None` means "no change".
+    /// The block time of the pass's last tree scan or catch-up, in Unix
+    /// seconds, and `Some(0)` when the next pass has to scan the tree
+    /// again: the scan left an address unresolved. `None` means "no
+    /// change".
     pub sync_timestamp: Option<u64>,
-    /// Last block height with recent address changes (compaction marker).
-    /// `None` means "no change".
+    /// Last block height with recent address changes (compaction marker),
+    /// and `Some(0)` when the pass saw none. `None` means "no change".
     pub last_known_recent_block: Option<u64>,
 }
 
@@ -1608,20 +1619,18 @@ impl Merge for PlatformAddressChangeSet {
         // Append-only too: a later entry of an address is its later state,
         // and an entry without funds changes none.
         self.p2pqkh_addresses.extend(other.p2pqkh_addresses);
-        // Monotonic-max merge — a later sync can only advance the
-        // watermark, never roll it back. `None` means "no update in
-        // this changeset".
-        if let Some(h) = other.sync_height {
-            self.sync_height = Some(self.sync_height.map_or(h, |existing| existing.max(h)));
+        // The later cursor stands, part by part: `other` is the later
+        // changeset, and a part it carries replaces this one's, also when
+        // it is lower or zero. `None` means "no update in this
+        // changeset". See `sync_height` for why the larger is not kept.
+        if other.sync_height.is_some() {
+            self.sync_height = other.sync_height;
         }
-        if let Some(t) = other.sync_timestamp {
-            self.sync_timestamp = Some(self.sync_timestamp.map_or(t, |existing| existing.max(t)));
+        if other.sync_timestamp.is_some() {
+            self.sync_timestamp = other.sync_timestamp;
         }
-        if let Some(r) = other.last_known_recent_block {
-            self.last_known_recent_block = Some(
-                self.last_known_recent_block
-                    .map_or(r, |existing| existing.max(r)),
-            );
+        if other.last_known_recent_block.is_some() {
+            self.last_known_recent_block = other.last_known_recent_block;
         }
     }
 
@@ -3430,6 +3439,37 @@ mod tests {
         assert_eq!(a.addresses[0], entry(0, addr1, funds(100, 1)));
         assert_eq!(a.addresses[1], entry(0, addr1, funds(200, 2)));
         assert_eq!(a.addresses[2], entry(1, addr2, funds(50, 3)));
+    }
+
+    /// The sync cursor of the later changeset stands, part by part, also when a part is
+    /// lower than the earlier one or zero: a zero timestamp says a scan is owed, and a
+    /// store that merged it away would never write it. A part the later changeset does not
+    /// carry keeps the earlier one.
+    #[test]
+    fn should_let_the_later_sync_cursor_stand_part_by_part() {
+        let cursor = |height, timestamp, recent_block| PlatformAddressChangeSet {
+            sync_height: height,
+            sync_timestamp: timestamp,
+            last_known_recent_block: recent_block,
+            ..Default::default()
+        };
+        let parts = |changeset: &PlatformAddressChangeSet| {
+            (
+                changeset.sync_height,
+                changeset.sync_timestamp,
+                changeset.last_known_recent_block,
+            )
+        };
+
+        let mut merged = cursor(Some(1101), Some(1_700_000_100), Some(1100));
+        merged.merge(cursor(Some(1001), Some(0), Some(0)));
+        assert_eq!(parts(&merged), (Some(1001), Some(0), Some(0)));
+
+        merged.merge(cursor(None, Some(1_700_000_200), None));
+        assert_eq!(parts(&merged), (Some(1001), Some(1_700_000_200), Some(0)));
+
+        merged.merge(PlatformAddressChangeSet::default());
+        assert_eq!(parts(&merged), (Some(1001), Some(1_700_000_200), Some(0)));
     }
 
     #[test]
