@@ -1657,6 +1657,12 @@ fn should_freeze_roles_and_rules_wherever_a_config_carries_roles() {
         TEST_PLATFORM_V4,
         TEST_PLATFORM_V5.clone(),
     ];
+    // The generations implementing each freeze; a later generation joins a list only once it
+    // implements the freeze too, so a table selecting one no dispatcher knows fails here
+    const CONFIG_UPDATES: &[u16] = &[3];
+    const DOCUMENT_TYPE_UPDATES: &[u16] = &[4];
+    const SCHEMA_COMPATIBILITIES: &[u16] = &[3];
+    const CONTRACT_REFERENCE_VALIDATIONS: &[u16] = &[1];
     let mut carrying = 0;
     for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
         if platform_version.dpp.contract_versions.config.max_version < 3 {
@@ -1664,43 +1670,52 @@ fn should_freeze_roles_and_rules_wherever_a_config_carries_roles() {
         }
         carrying += 1;
         let protocol_version = platform_version.protocol_version;
-        assert!(
-            platform_version
-                .dpp
-                .validation
-                .data_contract
-                .validate_config_update
-                >= 3,
-            "protocol version {protocol_version}: config update freezing the roles"
-        );
-        assert!(
-            platform_version
-                .dpp
-                .validation
-                .document_type
-                .validate_update
-                >= 4,
-            "protocol version {protocol_version}: document type update comparing permissions"
-        );
-        assert!(
-            platform_version
-                .dpp
-                .contract_versions
-                .document_type_versions
-                .schema
-                .validate_schema_compatibility
-                >= 3,
-            "protocol version {protocol_version}: schema compatibility freezing permissions"
-        );
-        assert!(
-            platform_version
-                .drive_abci
-                .validation_and_processing
-                .state_transitions
-                .data_contract_reference_validation
-                >= 1,
-            "protocol version {protocol_version}: contract reference validation of role leaves"
-        );
+        let selected = [
+            (
+                "config update freezing the roles",
+                platform_version
+                    .dpp
+                    .validation
+                    .data_contract
+                    .validate_config_update,
+                CONFIG_UPDATES,
+            ),
+            (
+                "document type update comparing permissions",
+                platform_version
+                    .dpp
+                    .validation
+                    .document_type
+                    .validate_update,
+                DOCUMENT_TYPE_UPDATES,
+            ),
+            (
+                "schema compatibility freezing permissions",
+                platform_version
+                    .dpp
+                    .contract_versions
+                    .document_type_versions
+                    .schema
+                    .validate_schema_compatibility,
+                SCHEMA_COMPATIBILITIES,
+            ),
+            (
+                "contract reference validation of role leaves",
+                platform_version
+                    .drive_abci
+                    .validation_and_processing
+                    .state_transitions
+                    .data_contract_reference_validation,
+                CONTRACT_REFERENCE_VALIDATIONS,
+            ),
+        ];
+        for (what, generation, implementing) in selected {
+            assert!(
+                implementing.contains(&generation),
+                "protocol version {protocol_version}: {what}, generation {generation}, is not \
+                 one of {implementing:?}"
+            );
+        }
     }
     assert!(carrying > 0, "no table carries roles");
 }
@@ -1713,8 +1728,9 @@ fn should_freeze_roles_and_rules_wherever_a_config_carries_roles() {
 /// that selects the parse.
 #[test]
 fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
-    // The first document reference validation generation handed the actor
-    const HANDED_THE_ACTOR: u16 = 2;
+    // The document reference validation generations handed the actor: none yet. The one that
+    // is joins this list, which no other generation does
+    const HANDED_THE_ACTOR: &[u16] = &[];
     let reads_the_actor = |platform_version: &PlatformVersion| {
         platform_version
             .dpp
@@ -1725,13 +1741,13 @@ fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
             == Some(2)
     };
     let evaluates_the_actor = |platform_version: &PlatformVersion| {
-        platform_version
+        let generation = platform_version
             .drive_abci
             .validation_and_processing
             .state_transitions
             .batch_state_transition
-            .document_reference_validation
-            >= HANDED_THE_ACTOR
+            .document_reference_validation;
+        HANDED_THE_ACTOR.contains(&generation)
     };
     for platform_version in PLATFORM_VERSIONS.iter() {
         assert!(
