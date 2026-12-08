@@ -155,7 +155,7 @@ cargo run -p rs-scripts --bin protocol-16-features -- \
 
 Every address the script makes gets a number, the next after the last the credentials file holds, and the command that made it prints it: `fund-address` for each address it funds, and `spend-addresses` for the new address it pays. Two runs on one credentials file never take the same number.
 
-A classical (`P2pkh`) address the script makes is the hash of a secp256k1 key it writes to the credentials file like any other, under a number. Protocol version 16 refuses it as a receiver; where a network does take it (protocol version 15), the credits are spent with `spend-addresses --from <N>`.
+A classical (`P2pkh`) address the script makes is the hash of a secp256k1 key it writes to the credentials file like any other, under a number. Protocol version 16 refuses it as a receiver; where a network does take it (protocol version 15), the credits are spent with `spend-addresses --from <N>`: with `--to p2pkh` while the network still runs protocol version 15, which knows no `P2pqkh` receiver, and as it is once the network runs 16.
 
 A transfer is `ACCEPTED` when the proved state shows it: each new address holding what was sent to it, and each input at the nonce the transfer spent it at.
 

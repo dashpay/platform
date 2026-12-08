@@ -214,8 +214,9 @@ enum Scenario {
         #[arg(long = "witness", default_value = "carry")]
         witness: String,
 
-        /// Where the credits go. new: a new p2pqkh address. p2pkh: a classical address,
-        /// which protocol version 16 refuses as a receiver
+        /// Where the credits go. new: a new p2pqkh address, which a network knows from
+        /// protocol version 16. p2pkh: a classical address, which protocol version 16 refuses
+        /// as a receiver and an earlier version takes
         #[arg(long = "to", default_value = "new")]
         to: String,
 
