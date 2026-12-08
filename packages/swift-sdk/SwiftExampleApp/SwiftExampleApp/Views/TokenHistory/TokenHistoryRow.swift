@@ -21,7 +21,7 @@ struct TokenHistoryRow: View {
                     Text(field.value)
                         .font(field.monospaced ? .system(.caption, design: .monospaced) : .caption)
                         .multilineTextAlignment(.trailing)
-                        .lineLimit(field.monospaced ? 1 : 4)
+                        .lineLimit(field.monospaced ? 1 : nil)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                 }

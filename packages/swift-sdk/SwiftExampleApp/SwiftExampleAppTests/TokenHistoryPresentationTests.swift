@@ -137,7 +137,7 @@ final class TokenHistoryPresentationTests: XCTestCase {
         )
         XCTAssertEqual(
             value("Price", in: fields(.directPricing(priceSchedule: .singlePrice(1000), note: nil))),
-            "1000 credits per token"
+            "1000 credits per base unit"
         )
         let tiers = fields(
             .directPricing(
@@ -149,8 +149,8 @@ final class TokenHistoryPresentationTests: XCTestCase {
             ),
             decimals: 0
         )
-        XCTAssertEqual(value("Price from 1", in: tiers), "1000 credits per token")
-        XCTAssertEqual(value("Price from 10", in: tiers), "900 credits per token")
+        XCTAssertEqual(value("Price from 1", in: tiers), "1000 credits per base unit")
+        XCTAssertEqual(value("Price from 10", in: tiers), "900 credits per base unit")
         XCTAssertEqual(value("Note", in: tiers), "sale")
     }
 

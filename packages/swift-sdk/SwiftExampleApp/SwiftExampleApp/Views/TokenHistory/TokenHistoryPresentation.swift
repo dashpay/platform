@@ -283,13 +283,13 @@ enum TokenHistoryUI {
             case .none:
                 fields.append(TokenHistoryField(label: "Price", value: "Direct purchase off"))
             case .singlePrice(let price):
-                fields.append(TokenHistoryField(label: "Price", value: "\(price) credits per token"))
+                fields.append(TokenHistoryField(label: "Price", value: "\(price) credits per base unit"))
             case .setPrices(let tiers):
                 for tier in tiers {
                     let from = formatTokenAmount(tier.minimumAmount, decimals: decimals, locale: locale)
                     fields.append(TokenHistoryField(
                         label: "Price from \(from)",
-                        value: "\(tier.pricePerToken) credits per token"
+                        value: "\(tier.pricePerToken) credits per base unit"
                     ))
                 }
             }

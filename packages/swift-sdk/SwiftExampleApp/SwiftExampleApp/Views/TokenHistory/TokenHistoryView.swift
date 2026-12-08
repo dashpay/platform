@@ -33,6 +33,8 @@ struct TokenHistoryView: View {
     @State private var submittedIdentityText: String
     @State private var changeItemTypeText = ""
     @State private var submittedChangeItemTypeText = ""
+    /// Counts Load taps, so that Load reads again even with unchanged inputs.
+    @State private var submission = 0
 
     init(token: PersistentToken, identity: PersistentIdentity? = nil) {
         self.token = token
@@ -70,6 +72,7 @@ struct TokenHistoryView: View {
     private struct LoadKey: Equatable {
         let draft: TokenHistoryDraft
         let sdkGeneration: Int
+        let submission: Int
     }
 
     private var wallet: ManagedPlatformWallet? {
@@ -93,7 +96,13 @@ struct TokenHistoryView: View {
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
         .task { support = TokenHistoryKindSupport.load() }
-        .task(id: LoadKey(draft: draft, sdkGeneration: appState.sdkGeneration)) { await reload() }
+        .task(id: LoadKey(draft: draft, sdkGeneration: appState.sdkGeneration, submission: submission)) {
+            await reload()
+        }
+        // Another control restarts the read, so the read uses the text shown.
+        .onChange(of: pageSize) { submitTypedText() }
+        .onChange(of: role) { submitTypedText() }
+        .onChange(of: kind) { submitTypedText() }
         .refreshable { await reload() }
     }
 
@@ -245,6 +254,11 @@ struct TokenHistoryView: View {
     // MARK: Actions
 
     private func submit() {
+        submitTypedText()
+        submission += 1
+    }
+
+    private func submitTypedText() {
         submittedIdentityText = identityText
         submittedChangeItemTypeText = changeItemTypeText
     }
