@@ -168,23 +168,32 @@ impl ClaimContractFeesWithMetadata for Identity {
         // copy the provider holds.
         ensure_provider_resolves_contract(sdk, contract_id, true).await?;
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(self.id(), contract_id, true, settings)
-            .await?;
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = ContractFeeClaimTransition::try_from_identity_with_signer(
-            self,
-            &signing_key_id,
-            contract_id,
-            pot,
-            identity_contract_nonce,
-            user_fee_increase.unwrap_or_default(),
-            &signer,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let signer = &signer;
+        let state_transition = sdk
+            .sign_with_identity_contract_nonce(
+                self.id(),
+                contract_id,
+                settings,
+                |identity_contract_nonce| async move {
+                    let state_transition =
+                        ContractFeeClaimTransition::try_from_identity_with_signer(
+                            self,
+                            &signing_key_id,
+                            contract_id,
+                            pot,
+                            identity_contract_nonce,
+                            user_fee_increase.unwrap_or_default(),
+                            signer,
+                            sdk.version(),
+                            None,
+                        )
+                        .await?;
+                    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                    Ok(state_transition)
+                },
+            )
+            .await?;
 
         state_transition
             .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)

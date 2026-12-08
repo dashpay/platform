@@ -54,8 +54,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.di.LocalAppContainer
@@ -1134,25 +1132,3 @@ fun SendTransactionScreen(
  */
 internal fun sendPermittedAfter(failure: PaymentFailure?): Boolean = PaymentFailure.permitsFreshPayment(failure)
 
-/**
- * Whether a shielded operation's error means it may already be on chain, so
- * no retry is offered: the native wallet classed the payment as maybe sent
- * (a spend whose result is not proved, a state transition the SDK could not
- * confirm, any other verdict no proof backs) or as holding an asset lock.
- * Read from [DashSdkError.delivery], never from the error's type. The SDK's
- * own errors that carry no native class because no verdict was reached (a
- * timeout, a network error, rs-sdk-ffi's unconfirmed transition) are
- * unresolved, as on every payment screen
- * ([org.dashfoundation.example.util.PaymentRecovery.Unconfirmed]): they may
- * have gone through. A refusal keeps its own wording.
- * ← Swift `SendViewModel.mayHaveGoneThrough`, which reads only the wallet's
- * own errors.
- */
-internal fun shieldedOperationMayHaveGoneThrough(error: Throwable): Boolean =
-    when ((error as? DashSdkError)?.delivery) {
-        PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD -> true
-        PaymentDelivery.NOT_SENT -> false
-        null -> error is DashSdkError.StateTransitionResultUnconfirmed ||
-            error is DashSdkError.Timeout ||
-            error is DashSdkError.NetworkError
-    }

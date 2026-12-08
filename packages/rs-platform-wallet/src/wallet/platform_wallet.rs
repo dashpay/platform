@@ -57,6 +57,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 #[cfg(feature = "shielded")]
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, JournaledPrivatePayment,
@@ -71,7 +73,8 @@ use {
     },
     super::shielded::tips::PreparedTipAccount,
     super::shielded::token_pool_identity::{
-        token_direct_purchase_to_pool_from_identity, token_shield_from_identity, TokenPoolDepositor,
+        token_direct_purchase_to_pool_from_identity, token_mint_to_pool_from_identity,
+        token_shield_from_identity, TokenPoolDepositor,
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
@@ -1141,6 +1144,7 @@ impl PlatformWallet {
             wallet_id,
             Arc::clone(&asset_locks),
             wallet_persister.clone(),
+            Arc::clone(&generation),
         );
 
         Self {
@@ -2990,7 +2994,14 @@ impl PlatformWallet {
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
         let (keys, signing_key) = self
-            .token_pool_deposit_keys(shielded_account, identity_id, signer)
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::Shield,
+                signer,
+            )
             .await?;
         token_shield_from_identity(
             &self.sdk,
@@ -3063,7 +3074,14 @@ impl PlatformWallet {
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
         let (keys, signing_key) = self
-            .token_pool_deposit_keys(shielded_account, identity_id, signer)
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::DirectPurchaseToPool,
+                signer,
+            )
             .await?;
         token_direct_purchase_to_pool_from_identity(
             &self.sdk,
@@ -3084,15 +3102,104 @@ impl PlatformWallet {
         .await
     }
 
+    /// Mint `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` straight into the token's shielded pool
+    /// (`TokenTransition::MintToPool`): one note to `shielded_account`'s
+    /// default Orchard address. The tokens are new supply, so no balance of
+    /// the identity changes. `identity_id` must be an identity this wallet
+    /// manages; `signer` signs with its AUTHENTICATION key at CRITICAL level,
+    /// as its other token transitions do, and the identity pays the fee in
+    /// credits. No seed is needed: the note is addressed with the account's
+    /// viewing keys.
+    ///
+    /// The identity mints by itself. A token whose verified configuration
+    /// does not let it (a manual minting rule that names someone else or a
+    /// group, a fixed mint destination) is refused before anything is proved
+    /// with [`PlatformWalletError::TokenMintToPoolNotPermitted`]; no group
+    /// mint into a pool is proposed or co-signed here. `public_note` is
+    /// passed on as given. The token's maximum supply and a paused token are
+    /// Platform's to refuse, after the broadcast.
+    ///
+    /// Returns once the result proof shows the token's pool. That proof does
+    /// not show the mint executed, so the note appears once a shielded sync
+    /// finds it; the manager's
+    /// [`ShieldedTokenPurchaser::mint_to_pool_from_identity`](crate::manager::shielded_token_purchase::ShieldedTokenPurchaser::mint_to_pool_from_identity)
+    /// requests that sync. A mint whose outcome is unknown
+    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]), a refusal by
+    /// Platform after the broadcast included, is settled as a shield is
+    /// ([`Self::shielded_token_shield_from_identity`]): by the next deposit
+    /// of the same identity into the same pool, built on the same nonce or
+    /// refused with [`PlatformWalletError::ShieldedIdentityDebitPending`]
+    /// until a sync has looked for the first. Once a sync has found the
+    /// note, the next call is a new mint of `amount`.
+    ///
+    /// Refused as not sent, admitted and single-flight as
+    /// [`Self::shielded_token_shield_from_identity`] is.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_mint_to_pool_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        public_note: Option<String>,
+        signer: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let (_admission, _shield_guard) =
+            self.admit_single_flight_shielded_spend(coordinator).await?;
+        let (keys, signing_key) = self
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::MintToPool,
+                signer,
+            )
+            .await?;
+        token_mint_to_pool_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolDepositor {
+                wallet_id: self.wallet_id,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keys,
+            &signing_key,
+            amount,
+            public_note,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
     /// What a deposit `identity_id` signs into a token's shielded pool needs
     /// of this wallet: the viewing keys of `shielded_account`, which address
     /// the note, and the key the identity signs its token transitions with
-    /// through `signer`.
+    /// through `signer` for `action`.
+    ///
+    /// The key is chosen for the token being deposited, the one at
+    /// `token_contract_position` of `data_contract_id`: which keys may sign
+    /// depends on the token (a key bound to another contract may not).
     #[cfg(feature = "shielded")]
-    async fn token_pool_deposit_keys<S>(
+    pub(crate) async fn token_pool_deposit_keys<S>(
         &self,
         shielded_account: u32,
         identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        action: TokenTransitionActionType,
         signer: &S,
     ) -> Result<(AccountViewingKeys, IdentityPublicKey), PlatformWalletError>
     where
@@ -3120,6 +3227,7 @@ impl PlatformWallet {
                 *data_contract_id,
                 token_contract_position,
                 signer,
+                action,
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -4437,7 +4545,9 @@ impl PlatformWallet {
     ///
     /// Returns [`ApplyError::WalletNotFound`](crate::wallet::ApplyError::WalletNotFound)
     /// if the wallet has been removed from the manager between handle
-    /// acquisition and this call.
+    /// acquisition and this call, also when a wallet has been registered
+    /// again under the same id: that one is another wallet to this handle,
+    /// and nothing of the changeset is applied to it.
     ///
     /// Consumes the changeset by value — `apply_changeset` drains
     /// every map straight into the wallet maps with no clones.
@@ -4465,6 +4575,11 @@ impl PlatformWallet {
 
         {
             let mut wm = self.wallet_manager.write().await;
+            // A wallet registered again under the id is another wallet to
+            // this handle: its state is not this changeset's to write.
+            if !self.platform.is_registered(&wm) {
+                return Err(crate::wallet::ApplyError::WalletNotFound(self.wallet_id));
+            }
             let (wallet, info) = wm
                 .get_wallet_mut_and_info_mut(&self.wallet_id)
                 .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
@@ -4502,9 +4617,38 @@ impl PlatformWallet {
     ///
     /// Inherits [`load_persisted`](Self::load_persisted)'s inline read with no
     /// offload. A host that wants one must wrap this call itself.
+    ///
+    /// # Platform address state
+    ///
+    /// The platform address part is not merged: the stored state replaces
+    /// what the wallet holds. Each stored `P2pkh` balance is written as it
+    /// is stored and the sync cursor becomes the stored one, without
+    /// comparing heights. The store is read under the lock the state is
+    /// loaded under, so no balance sync can store a newer state between
+    /// the read and the load. A store that is itself older than the
+    /// wallet (a write that failed, or one not yet flushed) is loaded as
+    /// it is, and can move a balance or the cursor back until the next
+    /// sync.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::PlatformAddressStateBusy`] (boxed) when the
+    /// wallet's platform address state is in use, by a balance sync pass
+    /// for instance. This call does not wait for a pass, which can take as
+    /// long as its network requests do: nothing is loaded, and the caller
+    /// loads again later. `PlatformWalletError::is_retryable` is `true`
+    /// for it.
     pub async fn load_and_apply_persisted(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // The provider lock before the store is read, and without waiting:
+        // a balance sync pass holds it while it stores, and the store's
+        // read can wait for that write. Refused here, the reload has not
+        // entered the store at all.
+        let provider = self
+            .platform
+            .try_lock_for_reload()
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         let ClientStartState {
             mut platform_addresses,
             wallets: _,
@@ -4515,7 +4659,7 @@ impl PlatformWallet {
 
         if let Some(persisted) = platform_addresses.remove(&self.wallet_id) {
             self.platform
-                .initialize_from_persisted(persisted)
+                .take_persisted(provider, persisted)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         }

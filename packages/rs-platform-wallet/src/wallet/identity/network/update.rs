@@ -9,7 +9,7 @@ use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
 use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
+use dpp::identity::{IdentityPublicKey, Purpose};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
@@ -23,12 +23,12 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::signing_key::{reports_key_unavailable, signing_key_unavailable, SigningAttempts};
+use super::key_selection::WALLET_SIGNING_KEY_TYPES;
+use super::signing_key::{
+    master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
+};
 use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
-use dash_sdk::platform::transition::update_identity::{
-    update_signing_key as sdk_update_signing_key, UpdateSigningKey,
-};
 
 // Borrowed-signer adapter — see `dpns.rs` for the same pattern.
 pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
@@ -65,23 +65,6 @@ where
 // ---------------------------------------------------------------------------
 // Identity update (add/disable keys)
 // ---------------------------------------------------------------------------
-
-/// The MASTER key an identity update of `identity` is signed with: the SDK's rule
-/// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the wallet signs
-/// an update with the key any other client using that rule picks. When the identity has
-/// eligible keys the signer can sign with none of, that is the signer-unavailable error for the
-/// first of them, as for every other operation; the SDK already asked the signer about each, so
-/// it is not asked again.
-fn update_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    match sdk_update_signing_key(identity, signer) {
-        UpdateSigningKey::Signable(key) => Ok(Some(key)),
-        UpdateSigningKey::NotSignable(key) => Err(signing_key_unavailable(key)),
-        UpdateSigningKey::NoEligibleKey => Ok(None),
-    }
-}
 
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
@@ -179,12 +162,14 @@ impl IdentityWallet {
         // A missing master key is refused here, before a nonce is read.
         let signer = &SigningAttempts::new(signer);
         let select_master_key = || -> Result<IdentityPublicKey, PlatformWalletError> {
-            update_signing_key(&identity, signer)?
+            master_signing_key(&identity, signer)?
                 .cloned()
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No signable master key found on identity".to_string(),
-                    )
+                .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+                    identity_id: *identity_id,
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: MASTER_SIGNING_LEVELS.to_vec(),
+                    key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                    transition: "an identity update".to_string(),
                 })
         };
         let first_master_key = select_master_key()?;
@@ -581,7 +566,7 @@ mod update_identity_tests {
     use crate::PlatformWallet;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use dpp::identity::{KeyType, SecurityLevel};
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -759,12 +744,14 @@ mod update_identity_tests {
         assert!(stored.derivation_indices.is_some());
     }
 
-    /// The wallet derives no SLH_DSA_SHA2_128S key either, so one an update
-    /// added came from outside the wallet: it is stored without a derivation
-    /// breadcrumb, and again when a later update disables it. With a slot, a
-    /// host would derive that slot's ECDSA key, keep it under the
-    /// SLH_DSA_SHA2_128S key's name and report the key as one it can sign
-    /// with. An ECDSA key added in the same update keeps its slot.
+    /// An SLH_DSA_SHA2_128S key an update added may have come from outside the
+    /// wallet, and nothing here checks its bytes against the key the wallet
+    /// derives at the slot, so it is stored without a derivation breadcrumb,
+    /// and again when a later update disables it. A post-quantum key gets its
+    /// breadcrumb only where Rust derived it and compared it (discovery and
+    /// loading). With an unchecked slot, a host would report the key as one it
+    /// can sign with and select it over a key that can. An ECDSA key added in
+    /// the same update keeps its slot.
     #[tokio::test]
     async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb() {
         let identity_id = Identifier::default();
@@ -835,11 +822,11 @@ mod update_identity_tests {
         assert!(takes_a_derivation_breadcrumb(KeyType::ECDSA_SECP256K1));
     }
 
-    /// The wallet derives no ML_DSA_65_HASH256 key either, so one an update
-    /// added came from outside the wallet: it is stored without a derivation
-    /// breadcrumb, and again when a later update disables it. With a slot, a
-    /// host would derive that slot's ECDSA key and keep it under the hashed
-    /// key's name. An ECDSA key added in the same update keeps its slot.
+    /// An ML_DSA_65_HASH256 key an update added is not checked against the key
+    /// the wallet derives at the slot either, so it is stored without a
+    /// derivation breadcrumb, and again when a later update disables it.
+    /// Discovery and loading give it one once they have derived it and
+    /// compared it. An ECDSA key added in the same update keeps its slot.
     #[tokio::test]
     async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb() {
         let identity_id = Identifier::default();
@@ -981,7 +968,7 @@ mod update_identity_tests {
         let any_key = KeyFilter(|_: &IdentityPublicKey| true);
 
         let identity = identity_of(vec![disabled_ecdsa, master(5, KeyType::ML_DSA_65)]);
-        let chosen = update_signing_key(&identity, &any_key)
+        let chosen = master_signing_key(&identity, &any_key)
             .unwrap()
             .map(|key| key.id());
         assert_eq!(chosen, Some(5));
@@ -990,7 +977,7 @@ mod update_identity_tests {
             master(0, KeyType::ECDSA_SECP256K1),
             master(5, KeyType::SLH_DSA_SHA2_128S),
         ]);
-        let chosen = update_signing_key(&identity, &any_key)
+        let chosen = master_signing_key(&identity, &any_key)
             .unwrap()
             .map(|key| key.id());
         assert_eq!(chosen, Some(0));
@@ -1002,7 +989,7 @@ mod update_identity_tests {
             asked.fetch_add(1, Ordering::Relaxed);
             false
         });
-        let error = update_signing_key(&identity, &no_key).unwrap_err();
+        let error = master_signing_key(&identity, &no_key).unwrap_err();
         assert_eq!(asked.load(Ordering::Relaxed), 2);
         assert!(
             error
@@ -1012,10 +999,11 @@ mod update_identity_tests {
         );
     }
 
-    /// An added key takes its wallet slot's breadcrumb only when a host can re-derive it from
-    /// one, on the BIP32 identity path (`takes_a_derivation_breadcrumb`). A post-quantum key,
-    /// which the wallet derives in the hardened tree, takes none yet, nor does a key of a type
-    /// the wallet does not derive (a script hash key).
+    /// An added key takes its wallet slot's breadcrumb by its type alone only on the BIP32
+    /// identity path (`takes_a_derivation_breadcrumb`). A post-quantum key, which the wallet
+    /// derives in the hardened tree, takes one only where Rust derived and compared it
+    /// (discovery and loading), not here, and a key of a type the wallet does not derive (a
+    /// script hash key) takes none.
     #[tokio::test]
     async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_breadcrumb() {
         let identity_id = Identifier::default();

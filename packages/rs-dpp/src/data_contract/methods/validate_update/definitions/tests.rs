@@ -1288,6 +1288,9 @@ fn document_type_keyword_values() -> Vec<(&'static str, Vec<JsonValue>)> {
         ("maxProperties", vec![json!(50), json!(100)]),
         ("dependentRequired", vec![json!({ "<p0>": ["<p1>"] })]),
         ("$comment", vec![json!("a comment")]),
+        // No protocol version these changes are judged at builds a document type declaring
+        // `permissions`, so none is added
+        ("permissions", vec![]),
     ]
 }
 
@@ -2619,6 +2622,13 @@ fn rules_no_pair_needs() -> BTreeMap<String, &'static str> {
         "replace an entry",
     ] {
         rules.insert(format!("document type `entryPayload`: {case}"), PARSED);
+    }
+    for case in ["add", "remove", "replace"] {
+        rules.insert(
+            format!("document type `permissions`: {case}"),
+            "no protocol version these changes are judged at builds a document type declaring \
+             `permissions`",
+        );
     }
     rules.insert(
         "property `byteArray`: replace".to_string(),

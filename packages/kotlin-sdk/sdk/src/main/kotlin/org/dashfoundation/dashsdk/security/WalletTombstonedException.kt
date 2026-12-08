@@ -1,7 +1,8 @@
 package org.dashfoundation.dashsdk.security
 
 /**
- * Thrown by [WalletStorage.storePrivateKey] / [WalletStorage.storeIfAbsent]
+ * Thrown by [WalletStorage.storePrivateKey] / [WalletStorage.storeVerifiedPrivateKey] /
+ * [WalletStorage.checkStoredPrivateKey] / [WalletStorage.replacePrivateKey]
  * when [walletId] was tombstoned by a wallet deletion still in effect (see
  * [WalletStorage.PrivateKeyExclusion.tombstoneWallet]) — the write is
  * rejected rather than silently resurrecting a deleted wallet's owner-index

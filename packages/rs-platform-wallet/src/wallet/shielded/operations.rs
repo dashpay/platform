@@ -1971,6 +1971,19 @@ pub(super) async fn ensure_token_has_shielded_pool(
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
 ) -> Result<(), PlatformWalletError> {
+    fetch_shielded_pool_token_contract(sdk, data_contract_id, token_contract_position)
+        .await
+        .map(|_| ())
+}
+
+/// [`ensure_token_has_shielded_pool`], handing back the verified contract it read, which holds
+/// a token with a shielded pool at `token_contract_position`: for a caller that reads more of
+/// that token's configuration and should not fetch the contract twice.
+pub(super) async fn fetch_shielded_pool_token_contract(
+    sdk: &Arc<dash_sdk::Sdk>,
+    data_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+) -> Result<Arc<DataContract>, PlatformWalletError> {
     let token_id = Identifier::from(calculate_token_id(
         &data_contract_id.to_buffer(),
         token_contract_position,
@@ -1990,13 +2003,14 @@ pub(super) async fn ensure_token_has_shielded_pool(
                 "contract {data_contract_id} has no token at position {token_contract_position}"
             ))
         })?;
+    let contract = Arc::new(contract);
     if let Some(provider) = sdk.context_provider() {
-        provider.register_data_contract(Arc::new(contract));
+        provider.register_data_contract(Arc::clone(&contract));
     }
     if !has_shielded_pool {
         return Err(PlatformWalletError::TokenShieldedPoolDisabled { token_id });
     }
-    Ok(())
+    Ok(contract)
 }
 
 /// Whether a token pool transition signed at `platform_version` binds its token bundle to its
@@ -8386,8 +8400,8 @@ mod redrive_tests {
                 },
                 |_| {
                     broadcast.store(true, Ordering::SeqCst);
-                    let durable =
-                        FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    let durable = FileBackedShieldedStore::open_file_view(&path, 100)
+                        .expect("a second handle");
                     assert_eq!(
                         durable
                             .private_payment_journal(wallet_id)
@@ -9952,7 +9966,7 @@ mod redrive_tests {
             || {
                 // Nothing is dispatched before the record is on the file.
                 let durable =
-                    FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    FileBackedShieldedStore::open_file_view(&path, 100).expect("a second handle");
                 let saved = durable.pending_redrives(id).expect("the records");
                 assert_eq!(saved.len(), 1, "saved before the first dispatch");
                 assert_eq!(saved[0].st_bytes, signed);
@@ -10112,7 +10126,6 @@ mod redrive_tests {
             )
             .await;
             let failure = result.expect_err("the spend failed");
-            let store = Arc::clone(&spend.store);
             let settled = SpendPath::Shared
                 .settle(spend, wallet_id, id, failure)
                 .await;
@@ -11531,9 +11544,12 @@ mod redrive_tests {
         };
         assert!(failure.never_delivered);
         // The process exits before the failure settles: nothing runs, not even the
-        // reservation's drop, which would release the notes and their record.
+        // reservation's release of the notes and their record. Handed over, the
+        // guard drops without releasing them, and with it goes the last handle
+        // on the store, whose file the restart opens.
         drop(spend);
-        std::mem::forget(reservation);
+        reservation.hand_over();
+        drop(reservation);
         drop(store);
 
         let (mut restarted_sdk, restarted_handle) = pinned_v13_sdk();

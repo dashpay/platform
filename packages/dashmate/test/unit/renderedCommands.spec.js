@@ -5,6 +5,9 @@ import HomeDir from '../../src/config/HomeDir.js';
 import Config from '../../src/config/Config.js';
 import getBaseConfigFactory from '../../configs/defaults/getBaseConfigFactory.js';
 import analyseGatewayCertificateFactory from '../../src/doctor/analyse/analyseGatewayCertificateFactory.js';
+import analyseConfigFactory from '../../src/doctor/analyse/analyseConfigFactory.js';
+import { ERRORS as LETSENCRYPT_ERRORS } from '../../src/ssl/letsencrypt/validateLetsEncryptCertificateFactory.js';
+import { ERRORS as ZEROSSL_ERRORS } from '../../src/ssl/zerossl/validateZeroSslCertificateFactory.js';
 import Samples from '../../src/doctor/Samples.js';
 import gatewayCertificateTaskFactory from '../../src/listr/tasks/update/gatewayCertificateTaskFactory.js';
 import obtainLetsEncryptCertificateTaskFactory from '../../src/listr/tasks/ssl/letsencrypt/obtainLetsEncryptCertificateTaskFactory.js';
@@ -13,6 +16,7 @@ import renderCertificateGuidance from '../../src/ssl/renderCertificateGuidance.j
 import { CERTIFICATE_REASONS, CERTIFICATE_STATUS } from '../../src/ssl/checkGatewayCertificateFactory.js';
 import { issueCertificate } from '../../src/test/certificateFixtures.js';
 import getEnquirerMock from '../../src/test/mock/getEnquirerMock.js';
+import { NODE_STATE } from '../../src/ssl/readNodeState.js';
 
 // Deliberately not the default. A command missing its config still works
 // against the default node, so a test driven from the default config passes
@@ -78,10 +82,21 @@ const RESTART_ADVICE_ALLOWED = {
     + 'remedy; and the incomplete-chain case, where the operator edits the bundle by hand and '
     + 'nothing else signals the gateway afterwards',
   'src/ssl/renderCertificateGuidance.js':
-    'the interrupted switch, and only that state: the pair lego installed is already on disk and '
-    + 'is the sole reason on the verdict, so every other check passed on it - saving the provider '
-    + 'setting leaves a running gateway serving the older certificate, and the interactive repair '
-    + 'signals it for exactly this reason',
+    'the interrupted switch: the pair lego installed is already on disk and is the sole reason on '
+    + 'the verdict, so every other check passed on it - saving the provider setting leaves a '
+    + 'running gateway serving the older certificate, and the interactive repair signals it for '
+    + 'exactly this reason; and a gateway stopped while Core and other Platform services run, '
+    + 'started once a certificate is installed - `dashmate start` refuses while Core runs and the '
+    + 'install signals only a running gateway - by restarting the whole node when the helper '
+    + 'still runs an earlier dashmate, since restarting Platform alone would recreate the '
+    + 'profile-less helper ahead of Core',
+  'src/commands/update.js':
+    'a certificate was installed for a gateway stopped while Core and other Platform services '
+    + 'run - `dashmate start` refuses while Core runs, the install signals only a running gateway, '
+    + 'and the update restart refuses a node with a stopped service, so restarting Platform is the '
+    + 'only command that brings the gateway back; and when the helper still runs an earlier '
+    + 'dashmate, the whole node is restarted instead, because restarting Platform alone would '
+    + 'recreate the profile-less helper on this dashmate and leave Core on the earlier one',
   'src/commands/ssl/obtain.js':
     'the pair just obtained is on disk, and the running gateway cannot load it: the obtain wrote '
     + 'the bundle as a new file, or the gateway still serves another certificate after the '
@@ -149,9 +164,11 @@ function presentedCommandsIn(source) {
 
 /**
  * Restart advice rendered for a given configuration, which names the command
- * that restarts the gateway safely there
+ * that restarts the gateway safely there - directly, or as the command that
+ * starts a gateway stopped beside a running Core, which is that restart while
+ * other Platform services run
  */
-const RENDERED_RESTART_ADVICE = /\$\{renderGatewayRestartCommand\(/;
+const RENDERED_RESTART_ADVICE = /\$\{renderGatewayRestartCommand\(|(?<!function )renderGatewayStartCommand\(/;
 
 /**
  * @param {string} source
@@ -213,10 +230,10 @@ describe('every command dashmate tells an operator to run', () => {
 
         [
           renderCertificateGuidance({
-            config, verdict: verdict(), isNodeRunning: false, pull: null,
+            config, verdict: verdict(), nodeState: NODE_STATE.STOPPED, pull: null,
           }),
           renderCertificateGuidance({
-            config, verdict: verdict(), isNodeRunning: true, pull: { ok: true, failed: 0, total: 3 },
+            config, verdict: verdict(), nodeState: NODE_STATE.RUNNING, pull: { ok: true, failed: 0, total: 3 },
           }),
           renderCertificateGuidance({
             config,
@@ -226,9 +243,24 @@ describe('every command dashmate tells an operator to run', () => {
                 message: 'a switch was interrupted',
               }],
             }),
-            isNodeRunning: false,
+            nodeState: NODE_STATE.STOPPED,
             pull: null,
           }),
+          // A gateway down beside a running Core gets a command of its own,
+          // before the repair when the files load and after it when they do not.
+          ...[NODE_STATE.PLATFORM_STOPPED, NODE_STATE.GATEWAY_STOPPED].flatMap((nodeState) => [
+            renderCertificateGuidance({
+              config, verdict: verdict(), nodeState, pull: null,
+            }),
+            renderCertificateGuidance({
+              config,
+              verdict: verdict({
+                reasons: [{ code: CERTIFICATE_REASONS.KEY_MISMATCH, message: 'the key does not match' }],
+              }),
+              nodeState,
+              pull: null,
+            }),
+          ]),
         ].forEach((output, index) => expectEveryCommandNamesTheNode(`guidance ${provider}/${index}`, output));
       });
     });
@@ -258,6 +290,30 @@ describe('every command dashmate tells an operator to run', () => {
         `doctor problem ${index}`,
         problem.getSolution(),
       ));
+    });
+
+    it('names the node in every certificate repair the config analyser prints', () => {
+      [
+        ['zerossl', Object.values(ZEROSSL_ERRORS)],
+        ['letsencrypt', Object.values(LETSENCRYPT_ERRORS)],
+      ].forEach(([provider, errors]) => {
+        config.set('platform.enable', true);
+        config.set('platform.gateway.ssl.provider', provider);
+
+        errors.forEach((error) => {
+          const samples = new Samples();
+          samples.setDashmateConfig(config);
+          samples.setServiceInfo('gateway', 'ssl', {
+            error,
+            data: { certificate: { expires: '2026-01-01' }, error: { message: 'refused' } },
+          });
+
+          analyseConfigFactory()(samples).forEach((problem) => expectEveryCommandNamesTheNode(
+            `config analyser ${provider} ${error}`,
+            problem.getSolution(),
+          ));
+        });
+      });
     });
 
     it('names the node when the operator gives up on port 80', async function it() {
@@ -366,18 +422,21 @@ describe('every command dashmate tells an operator to run', () => {
       ['zerossl', 'letsencrypt', 'file', 'self-signed'].forEach((provider) => {
         config.set('platform.gateway.ssl.provider', provider);
 
-        [true, false].forEach((isNodeRunning) => {
+        // Not a gateway stopped beside other running Platform services: an
+        // obtain's signal cannot load the certificate there, so the command
+        // that starts the gateway is part of the repair, not a second restart.
+        [NODE_STATE.RUNNING, NODE_STATE.STOPPED, NODE_STATE.PLATFORM_STOPPED].forEach((nodeState) => {
           const text = renderCertificateGuidance({
-            config, verdict: verdict(), isNodeRunning, pull: null,
+            config, verdict: verdict(), nodeState, pull: null,
           });
 
-          if (expectNoRestartAlongsideObtain(`guidance ${provider}/${isNodeRunning}`, text)) {
+          if (expectNoRestartAlongsideObtain(`guidance ${provider}/${nodeState}`, text)) {
             covered += 1;
           }
         });
       });
 
-      expect(covered, 'no guidance variant prescribed an obtain').to.equal(8);
+      expect(covered, 'no guidance variant prescribed an obtain').to.equal(12);
     });
 
     it('never tells the operator to restart afterwards in a doctor prescription', () => {

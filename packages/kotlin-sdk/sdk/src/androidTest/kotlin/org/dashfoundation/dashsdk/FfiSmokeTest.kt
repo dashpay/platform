@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
@@ -14,8 +15,10 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsGiveUpNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
+import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
 import org.dashfoundation.dashsdk.ffi.IdentityNative
+import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
 import org.dashfoundation.dashsdk.ffi.IdentityWithdrawalsNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVotingKeyNative
@@ -35,6 +38,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -77,6 +81,46 @@ class FfiSmokeTest {
         assertTrue(DpnsGiveUpNative.clearsMainName("alice7.dash", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName("Keeper77", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName(null, "Alice7"))
+    }
+
+    @Test
+    fun handbackFailureCarriesTheWalletsClass() {
+        NativeLoader.ensureLoaded()
+        val failure = assertThrows(DashSDKException::class.java) {
+            HandbackNative.throwFailure("the output: unreadable")
+        }
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 5, failure.code)
+        assertEquals("the output: unreadable", failure.message)
+        assertEquals(PaymentDelivery.MAYBE_SENT, failure.paymentDelivery)
+        assertFalse(failure.retryable)
+    }
+
+    /**
+     * Loading maps Rust's prepared failures: the handback failure is Rust's
+     * (`ErrorSerialization`, MAYBE_SENT, not retryable), and each class falls
+     * back where `support::fallback_for` sends it.
+     */
+    @Test
+    fun loadingMapsRustsPreparedFallbacks() {
+        NativeLoader.ensureLoaded()
+        val handback = checkNotNull(DashSdkError.preparedHandbackFailure)
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, handback.native?.code)
+        assertEquals(PaymentDelivery.MAYBE_SENT, handback.delivery)
+        assertFalse(handback.isRetryable)
+        // One slot per `PlatformWalletFFIPaymentDelivery` class, at its
+        // discriminant (None 0 … Unknown 4).
+        assertEquals(5, DashSdkError.preparedFallbackSlots)
+        for ((delivery, expected) in listOf(0 to null, 1 to null, 2 to handback, 3 to handback)) {
+            val native = DashSDKException(1006, "failure", 0, 0, delivery, false)
+            assertSame("class $delivery", expected, DashSdkError.preparedFallback(native))
+        }
+        val unclassified = checkNotNull(
+            DashSdkError.preparedFallback(DashSDKException(1099, "failure", 0, 0, 4, false)),
+        )
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, unclassified.native?.code)
+        assertNull(unclassified.delivery)
+        assertFalse(unclassified.isRetryable)
+        assertNull(DashSdkError.preparedFallback(DashSDKException(3, "network")))
     }
 
     @Test
@@ -227,6 +271,38 @@ class FfiSmokeTest {
         // key type, the platform-address tag, and values outside a byte.
         for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
+        }
+    }
+
+    @Test
+    fun identityPrivateKeyMatchSymbolBindsAndReturnsRustsVerdict() {
+        NativeLoader.ensureLoaded()
+        // The secp256k1 private key 1, and its public key: the generator
+        // point, compressed.
+        val privateKeyOne = ByteArray(32).also { it[31] = 1 }
+        val generator = (
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val privateKeyTwo = ByteArray(32).also { it[31] = 2 }
+        // The raw code the bridge returns, asserted before it is decoded:
+        // IdentityPrivateKeyMatch.fromCode reads any unknown code as
+        // CANNOT_CHECK, so a decoded assertion alone would let a bridge that
+        // returns, say, 99 pass as CANNOT_CHECK. The codes are the bridge
+        // contract: 0 matches, 1 does not match, 2 cannot check.
+        fun match(keyType: Int, publicKey: ByteArray, privateKey: ByteArray, expectedCode: Int) {
+            val code = SignerNative.identityPrivateKeyMatch(keyType, publicKey, privateKey, 1)
+            assertEquals("raw verdict code for key type $keyType", expectedCode, code)
+            assertEquals(expectedCode, IdentityPrivateKeyMatch.fromCode(code).code)
+        }
+
+        match(0, generator, privateKeyOne, expectedCode = 0)
+        match(0, generator, privateKeyTwo, expectedCode = 1)
+        // A private key of the wrong size.
+        match(0, generator, privateKeyOne.copyOf(31), expectedCode = 1)
+        // BIP13_SCRIPT_HASH, a number that names no key type, and a value
+        // outside a byte: never a mismatch.
+        for (keyType in listOf(3, 200, 256, -1)) {
+            match(keyType, ByteArray(20) { 1 }, privateKeyOne, expectedCode = 2)
         }
     }
 

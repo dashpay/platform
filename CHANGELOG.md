@@ -2,6 +2,74 @@
 
 ### Changed
 
+- **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
+  held a document type's schema and its documents to JSON Schema, are behind
+  the new feature `legacy-schema-validation`. A node's features turn it on
+  (`abci`, and drive's `server`). A build with `validation` alone, as the SDKs
+  build dpp, gives no verdict at those versions: validating a document
+  (`validate_document`, `validate_document_properties`) and building a
+  contract under full validation (`full_validation: true`) each return
+  `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`. `DataContract::reopen_untrusted` refuses a contract of
+  JSON schemas at those versions in that build, as not supported.
+  `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
+  build it got.
+- **platform-wallet (breaking for a persister of your own):** the platform
+  address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
+  `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
+  that is `Some` replaces the stored one, also when it is lower or zero; a part
+  that is `None` leaves it. `Merge` and the SQLite store kept the larger of each
+  part before, and a sync pass left a zero part out; a pass now writes all
+  three, and `sync_timestamp: Some(0)` says that the next pass has to scan the
+  address tree again. A persister that keeps the larger value has to keep the
+  value it is given, in the order the changesets were written. A cursor such a
+  persister already holds ahead of its balance rows is not repaired by this:
+  open that wallet with the changed persister and run one `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
+  they are and a cursor that fits them.
+
+- **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
+  updated to `546138ac`, where the Core RPC client gives a masternode payout as
+  the address Dash Core printed instead of its 20 bytes
+  (dashpay/rust-dashcore#1580). In the re-exported `dashcore_rpc` types,
+  `DMNState::payout_address`, `DMNState::operator_payout_address` and
+  `DMNStateDiff::payout_address` are `Option<Address<NetworkUnchecked>>`,
+  `DMNStateDiff::operator_payout_address` is
+  `Option<Option<Address<NetworkUnchecked>>>`, and `DMNPayout::address` is
+  `Option<Address<NetworkUnchecked>>`, `None` for an entry printed without one.
+  Code that needs the 20 bytes takes them from the address
+  (`address.payload_to_vec()`). The JSON these types serialize to changes with
+  them: a present payout was an array of 20 bytes, which the client itself did
+  not read back, and is now the base58 address string Dash Core prints, which
+  it does. A caller that publishes or keeps `DMNState` or `DMNPayout` JSON for
+  consumers that expect the arrays serializes its own type holding the
+  extracted bytes. Dash Core's RPC output is unchanged. What Platform stores
+  and which keys it gives masternode identities is unchanged. The masternode
+  lists of drive-abci's
+  platform state hold the 20 bytes of a payout address and of an operator
+  payout address, not the address Core pays: read them with
+  `platform_types::masternode::payout_address::payout_hash`.
+
+- **platform-wallet (breaking):** reloading stored state into a running wallet
+  (`PlatformWallet::load_and_apply_persisted`, C ABI
+  `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
+  address balance sync that is running. It returns at once, having loaded
+  nothing, and the caller loads again later. In Rust the error is the new
+  variant `PlatformWalletError::PlatformAddressStateBusy` (boxed), for which
+  `is_retryable()` is `true`; a `match` on `PlatformWalletError` without a
+  wildcard arm needs an arm for it. Through the C ABI it is
+  `ErrorWalletOperation` (6) with payment class `NotSent` and
+  `PlatformWalletFFIResult.retryable` set, which Swift's
+  `loadAndApplyPersisted()` surfaces as `PlatformWalletError.isRetryable`:
+  read that flag to decide whether to load again, not the message. The
+  refusal has no result code of its own yet; one would tell this cause from
+  other failures, and is not needed to retry. Other errors of that C call that
+  are the wallet's own are now converted as the wallet's errors are everywhere
+  else, so the ones that have a result code carry it; the ones without one
+  (a stored account the wallet does not have, for instance) are still
+  `ErrorUnknown`.
 - **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
   (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
   identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
@@ -16,6 +84,76 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
+- **@dashevo/wasm-dpp2:** `DataContract.setConfig(config, platformVersion)`
+  rebuilds the contract's document types for the new config
+  (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
+  in what a document type does not declare), where it assigned the config
+  alone. A config that leaves `sizedIntegerTypes` out keeps the contract's
+  sizing, where it took the default (`true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. A contract read at protocol
+  version 1 to 8 and edited at 9 or later
+  becomes the contract a reader at that version builds. It throws, leaving the
+  contract unchanged, when the schemas cannot be built under the config, when
+  the contract is held in a form the version cannot rebuild (typed definitions
+  before protocol version 16), or when the version cannot hold the config
+  (`sizedIntegerTypes: true` before protocol version 9, where it was dropped,
+  and moderation before 14) or the contract's structure (a contract read at
+  protocol version 9 or later edited before 9). Read the contract at a version
+  that holds it first.
+- **@dashevo/wasm-dpp2:** `DataContract.setSchemas(schemas, definitions, …)`
+  keeps the definitions it compiles the schemas against: definitions given
+  replace the contract's, where they were used to compile and then dropped, and
+  without any the schemas are compiled against the contract's own, which it
+  keeps.
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.toBytes`, `toHex`,
+  `toBase64`, `toObject` and `toJSON` refuse a contract that is not whole at
+  the `platformVersion` they write at, where they lowered it to what that
+  version carries and said nothing. A contract is whole at a version when its
+  bytes written there read back there, as `fromBytes(bytes, false,
+  platformVersion)` reads them, as a copy of the contract, its document types
+  included. (Through protocol version 14 a contract built with full validation
+  checks documents with the schema as it was compiled then until it is copied;
+  the bytes are those of a copy.) Before protocol version 9 the format has no
+  tokens, groups,
+  keywords or description and the config no `sizedIntegerTypes`; moderation
+  needs protocol version 14; and an earlier version's parser builds another
+  document type from a keyword it does not read. The error has
+  `kind === WasmDppErrorKind.DataContractNotWhole` (`name`
+  `"DataContractNotWhole"`) and its message names the part. Write at a
+  version that carries the contract whole, or call the new
+  `DataContract.rebuildAt(platformVersion)` first: it makes the contract the
+  one a reader at that version builds (a config of the first generation is
+  raised to the lowest one the version registers, every value kept and integer
+  properties left as they are) and throws the same error, leaving the contract
+  as it was, where the version cannot hold something the contract declares.
+  Saved bytes do not record the version they were written at: read them at
+  that version, or call `rebuildAt` after reading them at a later one. The
+  check is of the bytes: an object from `toObject` or `toJSON` is not read
+  back, so save and reopen a contract through its bytes.
+- **wasm-sdk:** the browser contract store persists a fetched contract only
+  when this SDK's protocol version carries it whole; one it cannot is fetched
+  again on the next load instead of being seeded back reduced, and the row of
+  the revision it supersedes is removed. Each row records the protocol
+  version it was written at and is read only at that version; a row written
+  at another version, or by an earlier release, is skipped and the contract
+  is fetched again.
+- **dpp (Rust):** `ProtocolError` gains the variant
+  `DataContractNotWholeError`, which the new client functions
+  `DataContract::serialize_whole_to_bytes`, `ensure_whole_at`, `hash_whole`
+  and `rebuild_at` return. A `match` on `ProtocolError` without a wildcard
+  arm needs an arm for it. No node returns it.
+- **dpp (Rust), @dashevo/wasm-dpp2, wasm-sdk, @dashevo/wasm-dpp, dash
+  (breaking):** a contract create or update transition is refused before it is
+  signed when the contract's config is of a generation the network's protocol
+  version does not register: a config whose `$formatVersion` is `"0"` from
+  protocol version 12, which a node there refuses once the transition is sent.
+  `DataContractInSerializationFormat::try_from_data_contract_for_transition`,
+  which every transition builder goes through, returns
+  `DataContractNotWholeError`, and its message names the generation and the
+  way out: rebuild the contract at the network's version first
+  (`DataContract::rebuild_at`, `rebuildAt` in JavaScript), which raises the
+  config and keeps every value. The legacy `@dashevo/wasm-dpp` `DataContract`
+  gains `rebuildAt(protocolVersion)` for it.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 

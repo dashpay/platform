@@ -38,7 +38,8 @@ use crate::identity::KeyType;
 use crate::util::{ml_dsa_65, ml_dsa_65_ecdsa_p384, slh_dsa_sha2_128s};
 use crate::ProtocolError;
 use dashcore_crypto::platform_address::{
-    P2pqkhHash, PLATFORM_KEY_TYPE_ML_DSA_65, PLATFORM_KEY_TYPE_SLH_DSA_SHA2_128S,
+    P2pqkhHash, PLATFORM_KEY_TYPE_ML_DSA_65, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
+    PLATFORM_KEY_TYPE_SLH_DSA_SHA2_128S,
 };
 use platform_value::BinaryData;
 #[cfg(feature = "serde-conversion")]
@@ -51,8 +52,8 @@ pub const P2PQKH_HASH_SIZE: usize = 32;
 // the library that numbered the types otherwise fails to build instead of changing addresses.
 const _: () = assert!(KeyType::ML_DSA_65 as u8 == PLATFORM_KEY_TYPE_ML_DSA_65);
 const _: () = assert!(KeyType::SLH_DSA_SHA2_128S as u8 == PLATFORM_KEY_TYPE_SLH_DSA_SHA2_128S);
-// `ML_DSA_65_ECDSA_P384` has no number in the library at the revision Platform pins. Until it
-// does, the address of such a key is held by the vector the tests below pin.
+const _: () =
+    assert!(KeyType::ML_DSA_65_ECDSA_P384 as u8 == PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384);
 
 /// The form of a witness that spends from a `P2pqkh` address: how it hands in the public key.
 /// Each form signs under a context string of its own, so a signature made for one form

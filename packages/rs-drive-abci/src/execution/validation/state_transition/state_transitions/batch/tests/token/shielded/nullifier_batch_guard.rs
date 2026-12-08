@@ -2196,18 +2196,28 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
             .into_high_level_drive_operations(&BlockInfo::default().epoch, version)
             .unwrap();
         // This non-history fixture cannot erase documents and sums nothing. Its inactive
-        // lifecycle flag, the sum width of its type and index levels, and the protocol version
-        // its cached contract was parsed under are incidental Debug output; keep actions,
-        // charges and operations in the original pin.
+        // lifecycle flag, the sum width of its type and index levels, the absent permission
+        // rules of its types and the protocol version its cached contract was parsed under are
+        // incidental Debug output; keep actions, charges and operations in the original pin.
+        // Only an absent value is stripped, so a type with permission rules still moves it.
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
         )
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
+        .replace(", permissions: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
-        .replace(&parsed_under_debug_field(version), "");
+        .replace(&parsed_under_debug_field(version), "")
+        // A document type prints the name of its validator alone, whatever it has built. The
+        // pin was taken when it printed the validator it held, here one not yet built: that
+        // text is put back, so the pin holds every action, charge and operation as before.
+        .replace(
+            "json_schema_validator: StatelessJsonSchemaLazyValidator",
+            "json_schema_validator: StatelessJsonSchemaLazyValidator(JsonSchemaValidator { \
+             validator: RwLock { data: None, poisoned: false, .. } })",
+        );
         let result = process(&pool.platform, &transition);
         let root_after = pool
             .platform

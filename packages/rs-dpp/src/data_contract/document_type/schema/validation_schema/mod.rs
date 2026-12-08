@@ -98,6 +98,10 @@ pub use keyword::{
 /// document validator does.
 #[cfg(feature = "validation")]
 pub(crate) use validate::{equal_json, is_unique};
+/// The schema checks of protocol versions 1 to 14 read a format and compare numbers as the
+/// document validator does.
+#[cfg(feature = "legacy-schema-validation")]
+pub(crate) use validate::{format_admits, is_multiple_of, num_gt, num_lt, Num};
 pub use validate::{DocumentSchemaValidator, EnumViolationListing};
 
 /// A JSON Schema simple type.

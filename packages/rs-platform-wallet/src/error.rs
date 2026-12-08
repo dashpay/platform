@@ -8,6 +8,7 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
+use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, CoreBlockHeight};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -114,6 +115,23 @@ pub enum PlatformWalletError {
 
     #[error("Invalid identity data: {0}")]
     InvalidIdentityData(String),
+
+    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
+    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
+    /// its contract bounds.
+    /// It stays so until an identity update adds such a key. A key that qualifies but that the
+    /// signer cannot use is the signer-unavailable error instead.
+    #[error(
+        "identity {identity_id} has no usable key with purpose in {purposes:?} \
+         of type {key_types:?} at security level {security_levels:?} to sign {transition}"
+    )]
+    NoUsableSigningKey {
+        identity_id: Identifier,
+        purposes: Vec<Purpose>,
+        security_levels: Vec<SecurityLevel>,
+        key_types: Vec<KeyType>,
+        transition: String,
+    },
 
     /// A DashPay invitation link's voucher key is for the other network (a
     /// testnet link opened in a mainnet wallet, or the reverse). Definitive:
@@ -1405,6 +1423,21 @@ pub enum PlatformWalletError {
     )]
     ShieldedBalanceBusy,
 
+    /// A stored state could not be loaded into the running wallet now: its
+    /// platform address state was in use, by a balance sync pass for
+    /// instance, which holds it for as long as it talks to the network.
+    /// The load did not wait for it. Nothing was read into the wallet and
+    /// nothing changed: the caller loads again later.
+    ///
+    /// Returned by
+    /// [`PlatformWallet::load_and_apply_persisted`](crate::wallet::PlatformWallet::load_and_apply_persisted).
+    #[error(
+        "The stored platform address state could not be loaded now: the wallet's platform \
+         address state was in use, by a balance sync for instance; nothing was loaded. Load \
+         it again later"
+    )]
+    PlatformAddressStateBusy,
+
     /// A shielded tip was reviewed or sent for a username the caller expects
     /// to belong to `expected` (a saved contact's identity), and the name
     /// resolves to `resolved` instead: the name moved to another identity.
@@ -1514,7 +1547,14 @@ pub enum PlatformWalletError {
     /// callbacks; the host must keep its callback context alive and must
     /// not commit any wipe it was about to pair with this call.
     /// Also returned by SPV start, stop and storage clear while an SPV
-    /// teardown is still running: stop SPV again.
+    /// teardown is still running: stop SPV again. And by a platform address
+    /// sync-state reset that found a wallet being registered under an id it
+    /// was to reset, with no handle published to reset it through yet. In
+    /// that case, unlike the others, part of the work was done: the wallets
+    /// the reset could reach are reset in memory, and in their store where
+    /// the backend implements the reset, and that one is not. The host still
+    /// must not commit its paired wipe, and resets again once the
+    /// registration has finished.
     /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShutdownIncomplete`.
     #[error("Background sync did not quiesce: {0}")]
     ShutdownIncomplete(String),
@@ -1611,6 +1651,21 @@ pub enum PlatformWalletError {
     TokenConfigurationUnavailable {
         token_id: Identifier,
         reason: String,
+    },
+
+    /// The token's configuration does not let the identity mint into the
+    /// token's shielded pool by itself: its manual minting rule names someone
+    /// else or a group, or the token mints to a fixed destination only. Both
+    /// are read from the token's verified configuration with the protocol's
+    /// own rule, so the identity is not charged for a mint Platform would
+    /// refuse. Refused before anything was reserved or proved.
+    #[error(
+        "Identity {identity_id} cannot mint token {token_id} into its shielded pool: {reason}"
+    )]
+    TokenMintToPoolNotPermitted {
+        token_id: Identifier,
+        identity_id: Identifier,
+        reason: &'static str,
     },
 
     /// The account's spendable notes in the token's shielded pool do not
@@ -1801,8 +1856,11 @@ impl PlatformWalletError {
         })
     }
 
-    /// The consensus error Platform rejected the operation with, when this
-    /// error still carries the `dash_sdk::Error` that holds one.
+    /// The typed consensus error carried by this error or by the source of its
+    /// delivery wrapper ([`Self::PaymentAlreadyDispatched`],
+    /// [`Self::RefusedBeforeDispatch`]). It can come from the wallet's own
+    /// preflight or from a Platform response: [`Self::payment_delivery`] tells
+    /// whether the operation may have been sent.
     ///
     /// `None` for the variants that stringified their cause, and for the
     /// typed promotions (`AddressNonceMismatch`, `DocumentNotForSale`, …),
@@ -1814,6 +1872,8 @@ impl PlatformWalletError {
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
                 source.consensus_error()
             }
+            Self::PaymentAlreadyDispatched { source, .. }
+            | Self::RefusedBeforeDispatch { source } => source.consensus_error(),
             Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(source),
                 ..
@@ -1885,6 +1945,7 @@ impl PlatformWalletError {
             | Self::IdentityBalanceUnavailable(_)
             | Self::IdentityLookupFailed { .. }
             | Self::NoPrimaryIdentity
+            | Self::NoUsableSigningKey { .. }
             | Self::InvitationNetworkMismatch { .. }
             | Self::ContactRequestNotFound(_)
             | Self::IdentityIndexNotSet(_)
@@ -1965,7 +2026,8 @@ impl PlatformWalletError {
             Self::ContractNotFound { .. }
             | Self::DocumentNotFound { .. }
             | Self::BalanceHistoryInconsistentHeights { .. }
-            | Self::ShieldedBalanceBusy => NotSent,
+            | Self::ShieldedBalanceBusy
+            | Self::PlatformAddressStateBusy => NotSent,
             // Shielded refusals before anything is reserved, proved or sent:
             // a tip whose name moved to another identity, a spend that needs
             // more notes than one transition takes, an SDK built at another
@@ -1978,6 +2040,7 @@ impl PlatformWalletError {
             | Self::ShieldedProtocolVersionMismatch { .. }
             | Self::TokenShieldedPoolDisabled { .. }
             | Self::TokenConfigurationUnavailable { .. }
+            | Self::TokenMintToPoolNotPermitted { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
             | Self::ShieldedOperationInProgress => NotSent,
@@ -2239,6 +2302,7 @@ impl PlatformWalletError {
                 // first, a token configuration that could not be read.
                 Self::BalanceHistoryInconsistentHeights { .. }
                 | Self::ShieldedBalanceBusy
+                | Self::PlatformAddressStateBusy
                 | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
                 // Proven never to execute, so a new attempt cannot pay twice;
@@ -2280,6 +2344,7 @@ impl PlatformWalletError {
                 | Self::IdentityAlreadyExists(_)
                 | Self::IdentityNotFound(_)
                 | Self::NoPrimaryIdentity
+                | Self::NoUsableSigningKey { .. }
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
                 | Self::ContactRequestNotFound(_)
@@ -2311,6 +2376,7 @@ impl PlatformWalletError {
                 | Self::ShieldedTooManyNotes { .. }
                 | Self::ShieldedProtocolVersionMismatch { .. }
                 | Self::TokenShieldedPoolDisabled { .. }
+                | Self::TokenMintToPoolNotPermitted { .. }
                 | Self::TokenShieldedInsufficientBalance { .. }
                 | Self::TransactionBuild(_)
                 | Self::StaleReservation
@@ -2803,6 +2869,31 @@ mod token_operation_failed_tests {
                 StateError::TokenOncePerIdentityDistributionAlreadyClaimedError(_)
             )
         ));
+    }
+
+    #[test]
+    fn should_keep_the_consensus_error_through_a_delivery_wrapper() {
+        let rejected = || {
+            PlatformWalletError::token_operation_failed(
+                "claim",
+                broadcast_rejection(already_claimed()),
+            )
+        };
+        let after = PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: None,
+            source: Box::new(rejected()),
+        };
+        let before = PlatformWalletError::RefusedBeforeDispatch {
+            source: Box::new(rejected()),
+        };
+
+        for error in [after, before] {
+            assert_eq!(
+                error.consensus_error().map(|e| e.code()),
+                Some(40722),
+                "{error:?}"
+            );
+        }
     }
 
     /// The CheckTx shape, and the dapi-client's exhausted-retry envelope
@@ -3432,7 +3523,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 134;
+    const VARIANT_COUNT: usize = 137;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3574,7 +3665,10 @@ mod payment_delivery_tests {
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
             E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
-            E::AssetLockFeeAboveCeiling { .. } => 133,
+            E::NoUsableSigningKey { .. } => 133,
+            E::AssetLockFeeAboveCeiling { .. } => 134,
+            E::PlatformAddressStateBusy => 135,
+            E::TokenMintToPoolNotPermitted { .. } => 136,
         }
     }
 
@@ -3618,6 +3712,16 @@ mod payment_delivery_tests {
             ),
             (E::NoPrimaryIdentity, NotSent),
             (E::InvalidIdentityData(s()), MaybeSent),
+            (
+                E::NoUsableSigningKey {
+                    identity_id: id(),
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: vec![SecurityLevel::CRITICAL],
+                    key_types: vec![KeyType::ECDSA_SECP256K1],
+                    transition: s(),
+                },
+                NotSent,
+            ),
             (
                 E::InvitationNetworkMismatch {
                     invitation: Network::Testnet,
@@ -4081,6 +4185,7 @@ mod payment_delivery_tests {
             ),
             (E::ShieldedTipPending, NotSent),
             (E::ShieldedBalanceBusy, NotSent),
+            (E::PlatformAddressStateBusy, NotSent),
             (
                 E::ShieldedTipRecipientMismatch {
                     expected: id(),
@@ -4113,6 +4218,14 @@ mod payment_delivery_tests {
                 E::TokenConfigurationUnavailable {
                     token_id: id(),
                     reason: s(),
+                },
+                NotSent,
+            ),
+            (
+                E::TokenMintToPoolNotPermitted {
+                    token_id: id(),
+                    identity_id: id(),
+                    reason: "its manual minting rule does not authorize this identity alone",
                 },
                 NotSent,
             ),
@@ -4209,6 +4322,7 @@ mod payment_delivery_tests {
                 | PlatformWalletError::AssetLockNotChainLocked { .. }
                 | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
                 | PlatformWalletError::ShieldedBalanceBusy
+                | PlatformWalletError::PlatformAddressStateBusy
                 | PlatformWalletError::ShieldedOperationInProgress
                 | PlatformWalletError::TokenConfigurationUnavailable { .. }
                 | PlatformWalletError::ShieldedSpendNotExecuted { .. }
