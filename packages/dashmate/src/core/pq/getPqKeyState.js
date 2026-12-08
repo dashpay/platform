@@ -16,9 +16,10 @@ export const PQ_KEY_STATE = {
   DONE: 'done',
   // The chain names a key other than the stored one
   MISMATCH: 'mismatch',
-  // A key is stored without its identifier, so it cannot be compared with
-  // what the chain names until the identifier is derived from it again
-  UNIDENTIFIED: 'unidentified',
+  // A key is stored without a value derived from it: its identifier, so it
+  // cannot be compared with what the chain names, or the secret Core is
+  // started with, so Core cannot hold it. Both are derived from it again.
+  INCOMPLETE: 'incomplete',
   // What the chain names is not known, so nothing may be generated,
   // imported or replaced: it would be a guess
   UNKNOWN: 'unknown',
@@ -61,8 +62,13 @@ export const PQ_KEY_STATE = {
  *   stores that is registered or ready to be, and a restart, which gives Core
  *   the keys the config stores, cannot take away a key Core signs with
  * @property {boolean} handoverAllowed - the stored keys may be handed over to
- *   be registered: both are stored and identified, the chain is known, and
- *   Core holds both, unless the chain already names them both
+ *   be registered: both are stored and identified, the chain is known, the
+ *   lattice key's seed is stored to prove it, and Core holds both, unless the
+ *   chain already names them both. A BLS24-509 key stored without its seed
+ *   (`operatorBls24.canMakeProof` false) does not prevent it: no proof can be
+ *   made for that key, so the caller has the seed given, replaces the key
+ *   while it is registered nowhere, or hands over the lattice key alone and
+ *   warns that the masternode then has no BLS24-509 key
  * @property {boolean} operatorCanRegister - the operator, rather than the
  *   owner, can still register the keys: the chain is known to name neither,
  *   and the operator may set them only while it does
@@ -96,8 +102,8 @@ function getRoleState(stored, registeredIdentifier, isChainKnown) {
       : PQ_KEY_STATE.REGISTERED_NOT_HERE;
   }
 
-  if (stored.identifier === null) {
-    return PQ_KEY_STATE.UNIDENTIFIED;
+  if (stored.identifier === null || !stored.hasSecret) {
+    return PQ_KEY_STATE.INCOMPLETE;
   }
 
   if (registeredIdentifier === null) {
@@ -217,7 +223,7 @@ export default function getPqKeyState({
     return ![
       PQ_KEY_STATE.MISMATCH,
       PQ_KEY_STATE.UNKNOWN,
-      PQ_KEY_STATE.UNIDENTIFIED,
+      PQ_KEY_STATE.INCOMPLETE,
     ].includes(role.state);
   });
 
@@ -228,7 +234,9 @@ export default function getPqKeyState({
     operator,
     operatorBls24,
     restartRequired: canRestart && isStoredKeyNotHeld,
-    handoverAllowed: canBeHandedOver && (isRegistered || isHeld),
+    // The handover carries the proof of the lattice key, which only its seed
+    // makes
+    handoverAllowed: canBeHandedOver && (isRegistered || isHeld) && operator.canMakeProof,
     operatorCanRegister: isChainKnown
       && chain.operatorKeyId === null
       && chain.operatorBls24PublicKey === null,

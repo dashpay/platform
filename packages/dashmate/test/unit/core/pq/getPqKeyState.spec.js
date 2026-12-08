@@ -128,14 +128,33 @@ describe('getPqKeyState', () => {
 
       // An identifier is derived from the secret again before the two can be
       // compared with what the chain names
-      it('should be unidentified when a secret is stored without its identifier', () => {
+      it('should be incomplete when a secret is stored without its identifier', () => {
         const keyState = stateOf({
           [role]: { hasSecret: true, hasSeed: true, identifier: null },
           chain: chainNaming({ [role]: id }),
         });
 
-        expect(keyState[role].state).to.equal(PQ_KEY_STATE.UNIDENTIFIED);
+        expect(keyState[role].state).to.equal(PQ_KEY_STATE.INCOMPLETE);
         expect(keyState.handoverAllowed).to.be.false();
+      });
+
+      // Core is started with the secret, so a seed stored without it gives
+      // Core nothing to hold, however the chain names the key
+      it('should be incomplete when a seed is stored without the secret Core is started with', () => {
+        const seedOnly = { hasSecret: false, hasSeed: true, identifier: id };
+
+        expect(stateOf({ [role]: seedOnly })[role].state).to.equal(PQ_KEY_STATE.INCOMPLETE);
+
+        const registered = stateOf({
+          operator: role === 'operator' ? seedOnly : storedKey(KEY_ID),
+          operatorBls24: role === 'operatorBls24' ? seedOnly : storedKey(PUBLIC_KEY),
+          chain: chainNaming({ operator: KEY_ID, operatorBls24: PUBLIC_KEY }),
+          node: coreHolding(KEY_ID, KEY_ID),
+          operatorBls24Held: true,
+        });
+
+        expect(registered[role].state).to.equal(PQ_KEY_STATE.INCOMPLETE);
+        expect(registered.handoverAllowed).to.be.false();
       });
 
       it('should count an identifier stored without a secret as nothing stored', () => {
@@ -569,6 +588,34 @@ describe('getPqKeyState', () => {
 
       expect(keyState.operator.state).to.equal(PQ_KEY_STATE.REGISTERED_NOT_HERE);
       expect(keyState.handoverAllowed).to.be.false();
+    });
+
+    // The handover carries the proof of the lattice key, which only its seed
+    // can make
+    it('should not be allowed without the seed of the lattice key', () => {
+      const keyState = stateOf({
+        operator: { hasSecret: true, hasSeed: false, identifier: KEY_ID },
+        operatorBls24: storedKey(PUBLIC_KEY),
+        node: coreHolding(KEY_ID),
+        operatorBls24Held: true,
+      });
+
+      expect(keyState.operator.canMakeProof).to.be.false();
+      expect(keyState.handoverAllowed).to.be.false();
+    });
+
+    // The caller decides what to do about a BLS24-509 key with no seed:
+    // import the seed, replace the key, or hand over the lattice key alone
+    it('should be allowed with a BLS24-509 key stored without its seed', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: { hasSecret: true, hasSeed: false, identifier: PUBLIC_KEY },
+        node: coreHolding(KEY_ID),
+        operatorBls24Held: true,
+      });
+
+      expect(keyState.operatorBls24.canMakeProof).to.be.false();
+      expect(keyState.handoverAllowed).to.be.true();
     });
 
     it('should not be allowed while a key is still to be made', () => {
