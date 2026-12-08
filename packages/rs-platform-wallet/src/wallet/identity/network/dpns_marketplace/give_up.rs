@@ -491,11 +491,29 @@ impl IdentityWallet {
             give_up_error(error, name)
         };
         let (held, sent_error, checked) = (&held, &sent_error, &target);
+        // A fallback key signs a tombstone only while the name is still the registration the
+        // user was shown: another session may have deleted and registered it again during the
+        // refused attempt, and a tombstone consumes whichever domain the owner and name match
+        // (a delete names the checked document itself). The first attempt follows the check
+        // above.
+        let fallback = &std::sync::atomic::AtomicBool::new(false);
         let outcome = attempts
             .sign_with_a_usable_key_after(
                 first_signing_key,
                 select_signing_key,
                 |signing_key| async move {
+                    let is_fallback = fallback.swap(true, std::sync::atomic::Ordering::Relaxed);
+                    if is_fallback && method == DpnsNameGiveUpMethod::Tombstone {
+                        let now = self.dpns_give_up_target(owner_identity_id, name).await?;
+                        if now.choices.document_id != *expected_document_id {
+                            return Err(PlatformWalletError::InvalidParameter(format!(
+                                "DPNS name {name:?} was registered again since it was checked \
+                                 (document {} instead of {expected_document_id}): check it \
+                                 again before giving it up",
+                                now.choices.document_id
+                            )));
+                        }
+                    }
                     Ok(match method {
                         DpnsNameGiveUpMethod::Delete => {
                             let DocumentDeleteResult::Deleted(_) = self

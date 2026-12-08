@@ -43,9 +43,13 @@ pub(crate) trait SelectionFailure {
     /// Whether the selection could not judge the keys that are left, because something it
     /// had to read first failed: the wallet's refusal before dispatch
     /// ([`PlatformWalletError::RefusedBeforeDispatch`]), as a failed read of a token
-    /// contract's groups is reported. Every other failure after a key was passed over means
-    /// no key is left: the signer can sign with none of the eligible ones, or none is
-    /// eligible any more (the key passed over was disabled or expired meanwhile).
+    /// contract's groups is reported, or the wallet or the identity the selection reads again
+    /// for each key being gone ([`PlatformWalletError::WalletNotFound`],
+    /// [`PlatformWalletError::IdentityNotFound`],
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`]), removed while the host signed.
+    /// Every other failure after a key was passed over means no key is left: the signer can
+    /// sign with none of the eligible ones, or none is eligible any more (the key passed over
+    /// was disabled or expired meanwhile).
     fn could_not_find_out(&self) -> bool;
 }
 
@@ -57,7 +61,13 @@ impl SelectionFailure for dash_sdk::Error {
 
 impl SelectionFailure for PlatformWalletError {
     fn could_not_find_out(&self) -> bool {
-        matches!(self, PlatformWalletError::RefusedBeforeDispatch { .. })
+        matches!(
+            self,
+            PlatformWalletError::RefusedBeforeDispatch { .. }
+                | PlatformWalletError::WalletNotFound(_)
+                | PlatformWalletError::IdentityNotFound(_)
+                | PlatformWalletError::WalletRemovedBeforeSend(_)
+        )
     }
 }
 
@@ -729,6 +739,43 @@ pub(super) mod tests {
     /// A key that produced a signature in the operation is never passed over: what it signed
     /// may have been sent. A signer that signs with a key once and then reports it
     /// unavailable ends the operation with that error.
+    /// A selection that reads the identity again for the next key and finds it, or its
+    /// wallet, gone reports that: the operation ends with the removal, not with the signer's
+    /// report about the key passed over.
+    #[tokio::test]
+    async fn should_end_in_the_removal_when_the_next_selection_finds_the_identity_gone() {
+        let identity = two_authentication_keys();
+        let host = MismatchedStoredKeys::new(&[1]);
+        let signer = SigningAttempts::new(&host);
+        let selections = std::sync::atomic::AtomicUsize::new(0);
+        let result: Result<(), PlatformWalletError> = signer
+            .sign_with_a_usable_key(
+                || async {
+                    if selections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        Ok(key(&identity, 1).clone())
+                    } else {
+                        Err(PlatformWalletError::IdentityNotFound(identity.id()))
+                    }
+                },
+                |key| {
+                    let signer = &signer;
+                    async move {
+                        signer
+                            .sign(&key, b"data")
+                            .await
+                            .map(|_| ())
+                            .map_err(|error| PlatformWalletError::Sdk(error.into()))
+                    }
+                },
+            )
+            .await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::IdentityNotFound(_))),
+            "{result:?}"
+        );
+        assert_eq!(host.asked(), vec![1]);
+    }
+
     #[tokio::test]
     async fn should_not_pass_over_a_key_that_already_signed() {
         #[derive(Debug, Default)]
