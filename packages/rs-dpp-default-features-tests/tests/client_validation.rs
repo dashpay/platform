@@ -158,12 +158,32 @@ fn should_check_a_document_from_protocol_version_15() {
     }
 }
 
-/// Full validation is refused whatever the schema: a schema nothing checked is not handed
-/// back as checked. Without full validation the same schemas build, as a contract read from
-/// the network does.
+/// A schema whose `$ref` names no definition: the checks of protocol versions 1 to 14 that
+/// read a schema before it is held to JSON Schema refuse it.
+fn note_referring_to_no_definition() -> Value {
+    let mut note = note();
+    note.set_value(
+        "properties",
+        platform_value!({ "message": { "$ref": "#/$defs/missing", "position": 0 } }),
+    )
+    .expect("a schema is a map");
+    note
+}
+
+/// Full validation is refused whatever the schema, before any check of it runs: a schema
+/// nothing checked is not handed back as checked, and a schema the earlier checks of those
+/// versions would refuse is refused as not supported, not with their verdict. Without full
+/// validation the same schemas build, as a contract read from the network does, except the
+/// one whose `$ref` names nothing, which no build reads.
 #[test]
 fn should_refuse_full_validation_of_a_contract_through_protocol_version_14() {
     for protocol_version in 1..=LAST_JSON_SCHEMA_VERSION {
+        let checked = contract_at(note_referring_to_no_definition(), true, protocol_version);
+        assert!(
+            is_not_supported(&checked),
+            "protocol version {protocol_version}: {:?}",
+            checked.map(|contract| contract.id())
+        );
         for schema in [note(), note_with_a_bound_no_schema_check_admits()] {
             let checked = contract_at(schema.clone(), true, protocol_version);
             assert!(
