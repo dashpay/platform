@@ -131,6 +131,40 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
         XCTAssertEqual(txo.coreAddress?.address, "yOldXpubAddress0")
     }
 
+    /// The reset deletes at the commit every row the round did not write
+    /// again, so the new pool of a reset account that cannot be written (its
+    /// account read fails here, after the reset's own read was served) fails
+    /// the round instead of being skipped: skipped, the round would commit
+    /// the account with its pool gone. An account the round did not reset
+    /// keeps the tolerant skip.
+    func testAPoolThatCannotBeWrittenToAResetAccountFailsTheRound() throws {
+        let container = try DashModelContainer.createInMemory()
+        try seed(container)
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: container, network: .testnet,
+            modelFetcher: FetchFaultInjector(faulting: PersistentAccount.self, afterServing: 1))
+
+        handler.beginChangeset(walletId: walletId)
+        try handler.resetAccountAddressPools(walletId: walletId, keys: [key(friend: contact)])
+        XCTAssertTrue(
+            handler.persistAccountAddresses(
+                walletId: walletId, accountKey: key(friend: otherContact),
+                entries: [entry("yOtherContactAddress1", index: 1)]),
+            "an account the round did not reset keeps the tolerant skip")
+        XCTAssertFalse(
+            handler.persistAccountAddresses(
+                walletId: walletId, accountKey: key(friend: contact),
+                entries: [entry("yNewXpubAddress0", index: 0)]),
+            "the pool of a reset account that could not be written fails the round")
+        _ = handler.endChangeset(walletId: walletId, success: false)
+
+        XCTAssertEqual(
+            try storedAddresses(container),
+            ["yOldXpubAddress0", "yOldXpubAddress1", "yOtherContactAddress0"])
+        let txo = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentTxo>()).first)
+        XCTAssertEqual(txo.coreAddress?.address, "yOldXpubAddress0")
+    }
+
     /// An account Rust registers for the first time has no row to drop.
     func testResettingAnAccountWithNothingStoredIsNotAnError() throws {
         let container = try DashModelContainer.createInMemory()

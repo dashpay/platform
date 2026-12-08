@@ -260,6 +260,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// writes it; the rows still here when the round commits are deleted in
     /// that save. Emptied when the round ends, either way.
     private var roundResetCoreAddressRows: [String: PersistentCoreAddress] = [:]
+    /// The accounts those rows were under. A pool write of the open round
+    /// that cannot resolve one of them fails the round (see
+    /// `persistAccountAddresses`). Emptied with the rows.
+    private var roundResetAccountKeys: Set<AccountLookupKey> = []
     /// Number of persistence rounds committed by this handler, read and
     /// compared on `serialQueue`. The store reconcile classifies rows off
     /// this queue and applies the verdicts on it; a round committed in
@@ -3675,6 +3679,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 self.roundUtxoCreditTally = UtxoCreditVerdictTally()
                 self.roundIndex = nil
                 self.roundResetCoreAddressRows = [:]
+                self.roundResetAccountKeys = []
                 self.roundAdvancedFinalityBoundary = false
                 self.inChangeset = false
                 self.drainDeferredIdentityRowDeletes(walletId: walletId, committed: committed)
@@ -5935,6 +5940,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// account type the tolerant skip is kept: a transient miss during ordinary
     /// address sync (e.g. a same-round, not-yet-committed first registration) must
     /// NOT roll back and wedge the whole persistence round.
+    ///
+    /// Also returns `false` when the account is one whose rows the open round
+    /// reset (see `resetAccountAddressPools`) and it cannot be resolved here,
+    /// by a miss or by a read that failed. The reset deletes at the commit
+    /// every row of the account the round did not write again, so a skipped
+    /// write would commit the account with its pool gone.
     func persistAccountAddresses(
         walletId: Data,
         accountKey: AccountLookupKey,
@@ -5942,6 +5953,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     ) -> Bool {
         onQueue {
         guard let account = fetchAccount(walletId: walletId, key: accountKey) else {
+            if roundResetAccountKeys.contains(accountKey) {
+                return false
+            }
             return accountKey.typeTag != Self.identityInvitationTypeTag
         }
 
@@ -6058,6 +6072,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 }
                 for row in account.coreAddresses where !row.isDeleted {
                     roundResetCoreAddressRows[row.address] = row
+                    roundResetAccountKeys.insert(key)
                 }
             }
         }
@@ -6313,7 +6328,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// BIP32 (tag 1) Standard accounts at the same index — without
     /// disambiguating on `standardTag`, BIP32 addresses would be
     /// routed to the BIP44 row.
-    struct AccountLookupKey {
+    struct AccountLookupKey: Hashable {
         let typeTag: UInt32
         let index: UInt32
         let standardTag: UInt8
@@ -6346,7 +6361,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// Throwing core of `fetchAccount`: `nil` is a successful miss, a read
-    /// that fails throws.
+    /// that fails throws. Read through `modelFetcher` so a test can fault it.
     private func fetchAccountChecked(
         walletId: Data,
         key: AccountLookupKey
@@ -6360,7 +6375,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     && $0.accountIndex == index
             }
         )
-        return try backgroundContext.fetch(descriptor).first { acc in
+        return try modelFetcher.fetch(descriptor, in: backgroundContext).first { acc in
             acc.standardTag == key.standardTag
                 && acc.registrationIndex == key.registrationIndex
                 && acc.keyClass == key.keyClass
@@ -10876,8 +10891,9 @@ private func persistAccountAddressPoolsCallback(
 
         // Accumulate across ALL pools (do not early-return) so every pool is
         // persisted; then signal failure iff any pool's persist failed. Only an
-        // `IdentityInvitation` pool ever returns false (see persistAccountAddresses),
-        // so ordinary address-sync pools never wedge the round.
+        // `IdentityInvitation` pool, or the pool of an account the round reset,
+        // ever returns false (see persistAccountAddresses), so ordinary
+        // address-sync pools never wedge the round.
         if !handler.persistAccountAddresses(walletId: walletId, accountKey: key, entries: snapshots) {
             allOk = false
         }
