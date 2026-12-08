@@ -1,4 +1,6 @@
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+#[cfg(not(feature = "legacy-schema-validation"))]
+use crate::data_contract::document_type::schema::legacy_schema_check_not_built;
 use crate::prelude::DataContract;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
@@ -38,7 +40,14 @@ impl DataContractDocumentValidationMethodsV0 for DataContract {
             .methods
             .validate_document
         {
+            // Generations 0 and 1 hold a document to its type's schema as JSON Schema
+            #[cfg(not(feature = "legacy-schema-validation"))]
+            0 | 1 => Err(legacy_schema_check_not_built(
+                "the validation of a document",
+            )),
+            #[cfg(feature = "legacy-schema-validation")]
             0 => self.validate_document_v0(name, document, platform_version),
+            #[cfg(feature = "legacy-schema-validation")]
             1 => self.validate_document_v1(name, document, platform_version),
             2 => self.validate_document_v2(name, document, platform_version),
             3 => self.validate_document_v3(name, document, platform_version),
@@ -63,7 +72,13 @@ impl DataContractDocumentValidationMethodsV0 for DataContract {
             .methods
             .validate_document
         {
+            #[cfg(not(feature = "legacy-schema-validation"))]
+            0 | 1 => Err(legacy_schema_check_not_built(
+                "the validation of a document's properties",
+            )),
+            #[cfg(feature = "legacy-schema-validation")]
             0 => self.validate_document_properties_v0(name, properties, system, platform_version),
+            #[cfg(feature = "legacy-schema-validation")]
             1 => self.validate_document_properties_v1(name, properties, system, platform_version),
             // Generation 2 holds every document type to `max_field_value_size`, the number it
             // always read for itself, measured as it always measured.

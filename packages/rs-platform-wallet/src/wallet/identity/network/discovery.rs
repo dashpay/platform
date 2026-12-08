@@ -66,10 +66,11 @@ enum KeyHashSource<'a> {
 /// ECDSA_P384 key's in the P-384 tree. Whether a candidate is the key is
 /// dpp's decision (`IdentityPublicKey::validate_private_key_slice`), the rule
 /// the hosts' derive export checks with too, so a change to it reaches both.
+/// An `ECDSA_SECP256K1` key is matched by its point, so a key another tool
+/// registered uncompressed (65 bytes) at a point the wallet derives is the
+/// wallet's, as the signer and the resolver's binding accept it.
 /// A key that is NOT reproducible from this wallet's seed stays watch-only: a
-/// foreign key, a BLS key (the wallet derives none), or an uncompressed
-/// externally-registered ECDSA key (Platform's signature checks accept
-/// uncompressed keys, but the wallet only ever derives the compressed form).
+/// foreign key or a BLS key (the wallet derives none).
 /// So a non-reproducible key is never handed a (wrong) breadcrumb, the
 /// load-bearing guard that stops the client from materializing and signing
 /// with a key the identity does not authorize on-chain. A key of a type the
@@ -1225,11 +1226,7 @@ mod tests {
 
     /// An on-chain key typed `ECDSA_HASH160` (data = the 20-byte hash of
     /// the pubkey) is matched by its hash: the candidate is the data the
-    /// wallet derives for a key of that type. (Uncompressed 65-byte ECDSA
-    /// keys are deliberately NOT tested: the wallet only ever derives the
-    /// compressed pubkey form, so an uncompressed externally-registered key
-    /// is simply not wallet-derivable and stays watch-only by graceful
-    /// non-match — not because the protocol forbids such keys.)
+    /// wallet derives for a key of that type.
     #[test]
     fn breadcrumb_decisions_matches_hash160_key() {
         use dpp::util::hash::ripemd160_sha256;
@@ -1252,22 +1249,32 @@ mod tests {
         );
     }
 
-    /// The ownership decision made from the derived PUBLIC key data is the
-    /// one `validate_private_key_bytes` makes from the private key, for a
-    /// matching `ECDSA_SECP256K1` key, a matching `ECDSA_HASH160` key, a
-    /// matching post-quantum key and a foreign (non-reproducible) key. This
-    /// pins the equivalence that lets discovery verify ownership by comparing
-    /// key data.
+    /// Discovery's ownership decision (`breadcrumb_decisions`) is the one dpp
+    /// makes from the private key the wallet derives at the key's slot
+    /// (`validate_private_key_slice`), for a matching `ECDSA_SECP256K1` key
+    /// held compressed or uncompressed, a matching `ECDSA_HASH160` key, a
+    /// matching post-quantum key, and a foreign (non-reproducible) key in
+    /// either encoding. Where the key data is the derived key data byte for
+    /// byte (every type but an uncompressed key), that comparison agrees too.
     #[test]
-    fn pubkey_verify_matches_scalar_verify_for_every_key() {
+    fn breadcrumb_decision_matches_dpp_ownership_for_every_key() {
+        use dpp::dashcore::crypto::ecdsa::EcdsaPublicKey;
         use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
         use dpp::util::hash::ripemd160_sha256;
 
         let network = Network::Testnet;
         let identity_index = 0u32;
+        let wallet_id = [0xAB; 32];
+        let uncompressed = |compressed: Vec<u8>| {
+            EcdsaPublicKey::from_bytes(&compressed)
+                .expect("a compressed secp256k1 key")
+                .to_uncompressed()
+                .to_vec()
+        };
 
-        // (on-chain key, expected). The key at id 3 is the key of the unrelated
-        // slot (9, 9), standing in for a FOREIGN key the wallet can't own.
+        // (on-chain key, expected). The keys at ids 3 and 5 are the keys of the
+        // unrelated slot (9, 9), standing in for a FOREIGN key the wallet
+        // can't own.
         let cases: Vec<(IdentityPublicKey, bool)> = vec![
             (
                 auth_key(
@@ -1301,7 +1308,33 @@ mod tests {
                 ),
                 false,
             ),
+            (
+                auth_key(
+                    4,
+                    KeyType::ECDSA_SECP256K1,
+                    uncompressed(derived_key_data(KeyType::ECDSA_SECP256K1, 0, 4)),
+                ),
+                true,
+            ),
+            (
+                auth_key(
+                    5,
+                    KeyType::ECDSA_SECP256K1,
+                    uncompressed(derived_key_data(KeyType::ECDSA_SECP256K1, 9, 9)),
+                ),
+                false,
+            ),
         ];
+
+        let identity = identity_with_keys(cases.iter().map(|(key, _)| key.clone()).collect());
+        let decisions = breadcrumb_decisions(
+            &identity,
+            identity_index,
+            wallet_id,
+            network,
+            &seed_candidates(&identity, identity_index),
+        );
+        let by_id = by_id(&decisions);
 
         for (on_chain_key, expected) in &cases {
             let candidate = derive_identity_key_from_seed(
@@ -1313,24 +1346,31 @@ mod tests {
             )
             .expect("derive candidate");
 
-            let scalar_decision = on_chain_key
+            let dpp_decision = on_chain_key
                 .validate_private_key_slice(&candidate.private_key, network)
                 .unwrap_or(false);
-            let pubkey_decision =
-                candidate.public_key_data.as_slice() == on_chain_key.data().as_slice();
+            let discovery_decision = by_id[&on_chain_key.id()].breadcrumb.is_some();
 
             assert_eq!(
-                scalar_decision,
-                pubkey_decision,
-                "pubkey-verify diverged from scalar-verify for key {}",
+                discovery_decision,
+                dpp_decision,
+                "discovery diverged from dpp for key {}",
                 on_chain_key.id()
             );
             assert_eq!(
-                pubkey_decision,
+                dpp_decision,
                 *expected,
                 "unexpected ownership decision for key {}",
                 on_chain_key.id()
             );
+            if on_chain_key.data().len() == candidate.public_key_data.len() {
+                assert_eq!(
+                    candidate.public_key_data.as_slice() == on_chain_key.data().as_slice(),
+                    dpp_decision,
+                    "the key data comparison diverged for key {}",
+                    on_chain_key.id()
+                );
+            }
         }
     }
 
