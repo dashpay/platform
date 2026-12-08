@@ -2549,7 +2549,7 @@ where
 }
 
 /// The anchors `token_id`'s shielded pool records, read with a proof.
-async fn fetch_token_pool_anchor_set(
+pub(super) async fn fetch_token_pool_anchor_set(
     sdk: &Arc<dash_sdk::Sdk>,
     token_id: Identifier,
 ) -> Result<HashSet<[u8; 32]>, PlatformWalletError> {
@@ -7364,7 +7364,7 @@ fn payment_address_to_orchard(
 ///
 /// Format: `recipient(43) || value(8 LE) || rho(32) || rseed(32)`.
 /// Must be kept in sync with `serialize_note()` in sync.rs.
-fn deserialize_note(data: &[u8]) -> Option<grovedb_commitment_tree::Note> {
+pub(super) fn deserialize_note(data: &[u8]) -> Option<grovedb_commitment_tree::Note> {
     use grovedb_commitment_tree::{Note, NoteValue, RandomSeed, Rho};
 
     const SERIALIZED_NOTE_LEN: usize = 43 + 8 + 32 + 32;

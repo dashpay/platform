@@ -1547,6 +1547,17 @@ impl NetworkShieldedCoordinator {
                     }
                 }
             }
+            // A spend an identity paid for has no saved record: what keeps its
+            // notes held is its own row, until a sync settles it.
+            match store.with_token_pool_conn(|conn| {
+                super::token_pool_identity_spend::open_spend_markers(conn)
+            }) {
+                Ok(markers) => live.extend(markers),
+                Err(e) => {
+                    tracing::warn!(error = %e, "token note reservations kept: the identity-paid spends do not read");
+                    return;
+                }
+            }
             let orphaned = match store.with_token_pool_conn(|conn| {
                 super::token_pool::orphaned_reservations(conn, &owners, scanned, floor, &live)
             }) {
@@ -2367,6 +2378,13 @@ impl NetworkShieldedCoordinator {
             let token_pools =
                 super::token_pool::sync_token_pools(&*self.sdk, &self.store, &subwallets, cancel)
                     .await;
+            // Before the sweep: a spend an identity paid for that is over gives
+            // its record up here, and the sweep then releases its notes.
+            super::token_pool_identity_spend::settle_identity_signed_token_spends(
+                &self.sdk,
+                &self.store,
+            )
+            .await;
             self.release_orphaned_token_reservations(
                 &subwallets,
                 &token_pools.completed,
