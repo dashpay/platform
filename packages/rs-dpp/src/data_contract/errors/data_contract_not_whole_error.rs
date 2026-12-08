@@ -75,6 +75,13 @@ pub enum DocumentTypeBuiltOtherwise {
     /// The declaration itself: a reader holds another schema for the type than the contract
     /// does.
     Declaration,
+    /// The bounds a property's values are held to, where the type of the property is the
+    /// same: a size or a length a reader at the protocol version does not read from the
+    /// declaration, such as `maxBytes` before protocol version 14.
+    PropertyBounds {
+        /// The property, by its path in the document.
+        property: String,
+    },
     /// The properties the type has.
     Properties,
     /// The order of the type's properties, or of the members of one of its objects.
@@ -108,6 +115,11 @@ impl fmt::Display for DocumentTypeBuiltOtherwise {
             DocumentTypeBuiltOtherwise::Declaration => {
                 write!(f, "it does not hold the same schema")
             }
+            DocumentTypeBuiltOtherwise::PropertyBounds { property } => write!(
+                f,
+                "it holds property `{property}` to other bounds than the contract does, a size \
+                 or a length it does not read from the declaration"
+            ),
             DocumentTypeBuiltOtherwise::Properties => {
                 write!(f, "it does not have the same properties")
             }

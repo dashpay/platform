@@ -198,7 +198,9 @@ const CORPUS_CONTRACTS: usize = 55 + 694;
 /// fetched it there holds it, saves whole at that version and reads back as itself. From
 /// protocol version 16 the same holds for the contract held as typed definitions, as a node
 /// at that version serves it, and for one holding one document type as a schema beside the
-/// others as definitions, as a client that edited one type holds it.
+/// others as definitions, as a client that edited one type holds it. At every protocol
+/// version it also holds for the contract built under the rules of registration, where the
+/// contract passes them.
 ///
 /// The one exception is the refusal the whole write exists for. The corpus holds the bytes
 /// the networks serve today, and a reader at protocol versions 1 to 8 keeps the later config
@@ -224,6 +226,13 @@ fn should_save_every_corpus_contract_whole_at_each_protocol_version_that_reads_i
                 continue;
             };
             let mut forms = vec![("as read", contract.clone())];
+            // Read under the rules of registration, a type holds the schema registration
+            // compiled for its documents where the protocol version checks them against it
+            if let Ok(registered) =
+                DataContract::versioned_deserialize_trusted(bytes, true, platform_version)
+            {
+                forms.push(("as registration builds it", registered));
+            }
             if protocol_version == latest {
                 let definitions = held_as_definitions(&contract);
                 let mut mixed = definitions.clone();
@@ -281,8 +290,9 @@ fn should_save_every_corpus_contract_whole_at_each_protocol_version_that_reads_i
             }
         }
     }
-    // Every contract is whole at the latest protocol version, in each of the three forms
-    assert_eq!(saved_at_latest, CORPUS_CONTRACTS * 3);
+    // Every contract is whole at the latest protocol version in each of the three forms it is
+    // held in, and so is each one that registers there
+    assert!(saved_at_latest >= CORPUS_CONTRACTS * 3, "{saved_at_latest}");
 }
 
 /// A client one protocol version ahead of its network, or one behind, holds every contract of
@@ -908,6 +918,64 @@ fn note_compiled_against_other_defs(
     contract
 }
 
+/// Through protocol version 14 a document is held to its type's schema as registration
+/// compiled it, on the type registration built, and a copy of that type compiles its own from
+/// the `$defs` the contract holds. A type registered at protocol version 14 against a
+/// definition whose `pattern` differs from the stored one is equal to what a reader builds,
+/// has no stored validation schema to compare, and still checks documents otherwise than the
+/// reader will: it is refused. A contract registered against the `$defs` it holds is whole.
+#[test]
+fn should_refuse_a_schema_registration_compiled_against_other_defs_at_protocol_version_14() {
+    let version_14 = version(14);
+    let schemas = json!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "data": { "$ref": "#/$defs/shared", "position": 0 },
+            },
+            "additionalProperties": false,
+        },
+    });
+    let text = |pattern: &str| json!({ "type": "string", "maxLength": 8, "pattern": pattern });
+    let config =
+        DataContractConfig::default_for_version(version_14).expect("expected the default config");
+    let mut contract = contract_at(
+        config,
+        schemas.clone(),
+        Some(json!({ "shared": text("^[a-z]+$") })),
+        version_14,
+    );
+    contract
+        .serialize_whole_to_bytes(version_14)
+        .expect("expected the contract whole as registration built it");
+
+    contract
+        .set_document_schemas(
+            schema_map(schemas),
+            Some(schema_map(json!({ "shared": text("^[0-9]+$") }))),
+            true,
+            &mut vec![],
+            version_14,
+        )
+        .expect("expected the schemas to compile against the definitions given");
+
+    assert_eq!(
+        part_not_whole(contract.serialize_whole_to_bytes(version_14)),
+        (
+            14,
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::ValidationRules,
+            }
+        )
+    );
+    // A copy holds no schema of registration's: it checks documents as a reader does
+    contract
+        .clone()
+        .serialize_whole_to_bytes(version_14)
+        .expect("expected a copy of the contract whole");
+}
+
 /// Two things a document type holds that equality passes over, and a reader of the bytes
 /// builds from the `$defs` the contract holds: the order of an object's members, which a
 /// document is written in, and the rules a document is checked against. A type compiled
@@ -946,6 +1014,46 @@ fn should_refuse_document_types_equal_but_for_the_order_or_the_rules_documents_f
             DataContractPartNotWhole::DocumentType {
                 name: "note".to_string(),
                 difference: DocumentTypeBuiltOtherwise::ValidationRules,
+            }
+        )
+    );
+}
+
+/// A bound a reader does not read leaves the property the type it was, held to other bounds:
+/// `maxBytes` on a string is read from protocol version 14. The refusal names the bounds, not
+/// a change from `string` to `string`.
+#[test]
+fn should_name_the_bounds_of_a_property_a_reader_holds_as_the_same_type() {
+    let schemas = json!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 16, "maxBytes": 16, "position": 0 },
+            },
+            "additionalProperties": false,
+        },
+    });
+    let contract = default_contract_at(schemas, version(14));
+
+    let refusal = contract
+        .serialize_whole_to_bytes(version(13))
+        .expect_err("expected the contract refused at protocol version 13");
+    assert!(
+        refusal.to_string().contains(
+            "it holds property `label` to other bounds than the contract does, a size or a \
+             length it does not read from the declaration"
+        ),
+        "{refusal}"
+    );
+    assert_eq!(
+        part_not_whole::<()>(Err(refusal)),
+        (
+            13,
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::PropertyBounds {
+                    property: "label".to_string(),
+                },
             }
         )
     );

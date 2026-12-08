@@ -194,7 +194,12 @@ fn store_internal(
         return;
     }
     if !contracts.contains_key(&id) && contracts.len() >= MAX_ENTRIES {
-        return;
+        // Rows written at another protocol version are read by no load at this one: they
+        // make room before a contract is turned away
+        contracts.retain(|_, row| row.protocol_version == Some(platform_version.protocol_version));
+        if contracts.len() >= MAX_ENTRIES {
+            return;
+        }
     }
     contracts.insert(
         id,
@@ -399,6 +404,34 @@ mod tests {
         }
         write(&key, &contracts);
         assert!(load_all(slot, earlier).is_empty());
+    }
+
+    /// A store full of rows this SDK does not read, written at another protocol version or
+    /// by an earlier release, does not turn a new contract away: those rows make room.
+    #[test]
+    fn should_make_room_among_rows_of_another_protocol_version_when_full() {
+        let latest = PlatformVersion::latest();
+        let slot = Slot::trusted(Network::Testnet);
+        let key = storage_key(slot).expect("persisted testnet");
+        let rows_of_another_version: StoredContracts = (0..MAX_ENTRIES)
+            .map(|index| {
+                (
+                    format!("row{index}"),
+                    StoredContract {
+                        version: 1,
+                        bytes: BASE64.encode(b"of another version"),
+                        protocol_version: (index % 2 == 0).then_some(latest.protocol_version - 1),
+                    },
+                )
+            })
+            .collect();
+        write(&key, &rows_of_another_version);
+        assert!(load_all(slot, latest).is_empty());
+
+        store(slot, &contract(0x73, 1), latest);
+
+        assert_eq!(load_all(slot, latest).len(), 1);
+        assert_eq!(read(&key).len(), 1);
     }
 
     #[test]
