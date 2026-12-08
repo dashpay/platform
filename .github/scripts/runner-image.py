@@ -180,6 +180,12 @@ def select(manifest, kind, output, wait_seconds, arch=None, validation=False):
             require(fingerprint(expected) == fingerprint(manifest),
                     "Merge-tree requirements differ from PR head; rebase before building a candidate")
             base = pr["base"]["ref"]
+            # A rerun of a run started before a base change keeps its old event:
+            # the run the base change started replaces it, and waiting here for
+            # a candidate that neither event built would last two hours.
+            require(requested.get("base", {}).get("ref") == base,
+                    f"The pull request's base changed to {base} since this run started; "
+                    "the run started by that change replaces this one.")
             require(publishes_candidates_for(base),
                     f"Runner image candidates are built only for pull requests into "
                     f"{', '.join(CANDIDATE_BASES)}; this one targets {base}. Move the change to "

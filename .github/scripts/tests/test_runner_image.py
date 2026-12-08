@@ -244,10 +244,9 @@ class SelectorTests(unittest.TestCase):
         for base in ("feat/parent", "ci/a/b"):
             with self.subTest(base=base):
                 self.pr["base"]["ref"] = base
-                with patch.object(runner.time, "sleep") as sleep:
+                with patch.object(runner.time, "sleep", side_effect=AssertionError("must not wait")):
                     with self.assertRaisesRegex(ValueError, f"built only for pull requests into .*targets {base}"):
                         self.select(wait_seconds=600)
-                sleep.assert_not_called()
                 self.assertEqual(self.status_calls(), [])
                 self.assertFalse(self.output.exists())
 
@@ -256,13 +255,24 @@ class SelectorTests(unittest.TestCase):
         event = {"action": "edited", "pull_request": self.pr}
         self.responses[STATUS_PATH] = [dict(good, state="pending")]
         with patch.object(runner.time, "monotonic", return_value=0), \
-             patch.object(runner.time, "sleep") as sleep:
+             patch.object(runner.time, "sleep", side_effect=AssertionError("retargeted runs must not retry")):
             with self.assertRaisesRegex(ValueError, "a base change builds none"):
                 self.select(event, wait_seconds=600)
-        sleep.assert_not_called()
         # A candidate already published for this head is used as on a push.
         self.responses[STATUS_PATH] = [good]
         self.assertEqual(self.select(event, wait_seconds=600)["image_changed"], "true")
+
+    def test_should_stop_a_rerun_of_a_run_started_before_a_base_change(self):
+        # The rerun keeps its `opened` event on the old base; the live pull
+        # request is now on a supported base, and no candidate was built.
+        good = FIXTURE["statuses"][0]
+        event = {"action": "opened", "pull_request": dict(copy.deepcopy(self.pr), base={"ref": "feat/parent"})}
+        self.responses[STATUS_PATH] = [dict(good, state="pending")]
+        with patch.object(runner.time, "monotonic", return_value=0), \
+             patch.object(runner.time, "sleep", side_effect=AssertionError("must not wait")):
+            with self.assertRaisesRegex(ValueError, "base changed to v5.2-dev since this run started"):
+                self.select(event, wait_seconds=600)
+        self.assertEqual(self.status_calls(), [])
 
     def test_should_keep_candidate_bases_equal_to_the_publisher_branches(self):
         workflow = (ROOT / ".github/workflows/runner-image-candidate.yml").read_text()
