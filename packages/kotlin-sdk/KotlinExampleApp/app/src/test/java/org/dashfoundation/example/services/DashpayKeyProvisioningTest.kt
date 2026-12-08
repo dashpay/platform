@@ -41,6 +41,7 @@ class DashpayKeyProvisioningTest {
                 privateKey = ByteArray(32) { (keyId + 1).toByte() },
             )
         },
+        fundingMinimumCredits = 366_788_001L,
     )
 
     /** A stored private key: its storage name, a copy of its bytes, its owner. */
@@ -205,7 +206,7 @@ class DashpayKeyProvisioningTest {
         val deriver = RecordingDeriver()
         val failure = runCatching {
             DashpayKeyProvisioning.provision(
-                NewIdentityKeySet(identityIndex = 5, keys = emptyList()),
+                NewIdentityKeySet(identityIndex = 5, keys = emptyList(), fundingMinimumCredits = 0L),
                 true,
                 walletId,
                 persister,

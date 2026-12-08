@@ -78,10 +78,18 @@ class NewIdentityKey(
  *
  * Owns every key's private key: [close] zeroes them. Use it in a `use` block
  * and store the private keys inside it.
+ *
+ * @property fundingMinimumCredits the credits an asset lock funding an
+ *   identity create that registers exactly these keys must hold, by Rust's
+ *   estimate at the network's protocol version. It does not cover keys the
+ *   host adds after them (the DashPay pair):
+ *   [IdentityRegistration.newIdentityFundingMinimumCredits] gives the figure with
+ *   that pair.
  */
 class NewIdentityKeySet(
     val identityIndex: Int,
     keys: List<NewIdentityKey>,
+    val fundingMinimumCredits: Long,
 ) : AutoCloseable {
 
     /** The keys in the order Rust returned them, key id order. */
@@ -89,6 +97,9 @@ class NewIdentityKeySet(
 
     init {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
+        require(fundingMinimumCredits >= 0) {
+            "fundingMinimumCredits must be non-negative, got $fundingMinimumCredits"
+        }
     }
 
     /** The number of keys. */
@@ -103,23 +114,26 @@ class NewIdentityKeySet(
     }
 
     /** Names the keys without their private keys. */
-    override fun toString(): String = "NewIdentityKeySet(identityIndex=$identityIndex, keys=$keys)"
+    override fun toString(): String =
+        "NewIdentityKeySet(identityIndex=$identityIndex, keys=$keys, " +
+            "fundingMinimumCredits=$fundingMinimumCredits)"
 
     companion object {
         private const val WHAT = "new identity keys"
 
         /**
          * Decodes the blob `IdentityNative.newIdentityKeys` returns for the
-         * identity at [identityIndex] (all integers big-endian): `u32 count`,
-         * then per key `u32 keyId, u8 keyType, u8 purpose, u8 securityLevel`,
-         * a `u16` length and the public key, a `u16` length and the UTF-8
-         * derivation path, a `u16` length and the private key.
+         * identity at [identityIndex] (all integers big-endian):
+         * `u64 fundingMinimumCredits`, `u32 count`, then per key
+         * `u32 keyId, u8 keyType, u8 purpose, u8 securityLevel`, a `u16`
+         * length and the public key, a `u16` length and the UTF-8 derivation
+         * path, a `u16` length and the private key.
          *
-         * Strict: a truncated blob, a length past what is left, bytes left
-         * over, a key id past [Int.MAX_VALUE], a key type, purpose or security
-         * level byte that names no value of [KeyType], [KeyPurpose] or
-         * [SecurityLevel], and a path that is not UTF-8 throw
-         * [DashSdkError.SerializationError].
+         * Strict: a truncated blob, a funding minimum past [Long.MAX_VALUE], a
+         * length past what is left, bytes left over, a key id past
+         * [Int.MAX_VALUE], a key type, purpose or security level byte that
+         * names no value of [KeyType], [KeyPurpose] or [SecurityLevel], and a
+         * path that is not UTF-8 throw [DashSdkError.SerializationError].
          *
          * Wipes [blob] whatever happens, since it carries the private keys,
          * and on a failure zeroes every private key already copied out.
@@ -128,6 +142,7 @@ class NewIdentityKeySet(
             val decoded = ArrayList<NewIdentityKey>()
             try {
                 val reader = BlobReader(blob, WHAT)
+                val fundingMinimumCredits = reader.u64()
                 repeat(reader.count()) {
                     val keyId = reader.u32()
                     if (keyId > Int.MAX_VALUE) {
@@ -165,7 +180,7 @@ class NewIdentityKeySet(
                     }
                 }
                 reader.finish()
-                return NewIdentityKeySet(identityIndex, decoded)
+                return NewIdentityKeySet(identityIndex, decoded, fundingMinimumCredits)
             } catch (failure: Throwable) {
                 decoded.forEach { it.privateKey.fill(0) }
                 throw failure

@@ -568,6 +568,11 @@ sealed class DashSdkError(
          * staying distinct from the rs-sdk-ffi top-level
          * [DashSdkError.NotFound] that codes 7/8 map to.
          *
+         * Also the lifecycle refusal of a new identity's keys
+         * (`IdentityRegistration.newIdentityKeys`): the wallet was removed, or
+         * re-created under its id, while its keys were derived or stored, so
+         * no key is handed over and nothing is sent.
+         *
          * Dashpay's managed-identity local reads never see this type:
          * `translateManagedIdentityNotFoundToZero` intercepts the RAW
          * code (offset + 98) on the [org.dashfoundation.dashsdk.ffi.DashSDKException]
@@ -942,8 +947,12 @@ sealed class DashSdkError(
         /**
          * `ErrorSdkPinnedBelowProtocolVersion` (native code 75). The SDK is
          * pinned below the protocol version the request needs, so it did not
-         * send it, whatever the network runs. A network upgrade does not lift
-         * it; only raising or removing the SDK's protocol version pin does: a
+         * send it, whatever the network runs. Also the refusal of a new
+         * identity's keys (`IdentityRegistration.newIdentityKeys`,
+         * `newIdentityFundingMinimumCredits`, the asset-lock registration's funding
+         * check) when the network admits keys the SDK's pinned protocol
+         * version cannot build. A network upgrade does not lift it; only
+         * raising or removing the SDK's protocol version pin does: a
          * developer's setting.
          * ← Swift `PlatformWalletError.sdkPinnedBelowProtocolVersion`.
          */
@@ -1113,6 +1122,31 @@ sealed class DashSdkError(
          */
         class ShieldedIdentityCreateInputsConsumed(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
+
+        /**
+         * `ErrorIdentityFundingBelowMinimum` (native code 100). An
+         * asset-lock-funded identity registration
+         * (`IdentityRegistration.registerWithWalletFunding`) was asked to
+         * lock [fundingDuffs], less than [minimumDuffs], Rust's estimate of
+         * what the identity create registering its keys takes from the lock
+         * at the network's protocol version. Refused before any asset lock
+         * was built or funded; Rust classes it not sent and not retryable as
+         * it is: register again with at least [minimumDuffs], which
+         * `IdentityRegistration.newIdentityFundingMinimumCredits` gives ahead of
+         * time. Both figures come from the native message, the stable JSON
+         * `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}`; a message that does
+         * not decode maps to [Generic] with code 100.
+         * ← Swift `PlatformWalletError.identityFundingBelowMinimum`.
+         */
+        class IdentityFundingBelowMinimum(
+            val fundingDuffs: ULong,
+            val minimumDuffs: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The funding of $fundingDuffs duffs is below the $minimumDuffs duffs the new " +
+                "identity's keys need.",
+            cause,
+        )
 
         /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
@@ -1321,6 +1355,9 @@ sealed class DashSdkError(
             // Nothing was broadcast, and unlike ReservationWalletMismatch (36)
             // no other live generation holds the payment either — so it is not
             // retryable. See dashpay/platform#4185.
+            //
+            // The new identity keys export returns it too, as not sent, for a
+            // wallet removed or re-created while its keys were derived or stored.
             PLATFORM_WALLET_NOT_FOUND_CODE ->
                 PlatformWallet.NotFound(message, cause)
             16 -> PlatformWallet.ShieldedBroadcastFailed(message, cause) // ErrorShieldedBroadcastFailed
@@ -1450,6 +1487,17 @@ sealed class DashSdkError(
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             91 -> PlatformWallet.ShieldedIdentityCreateInputsConsumed(message, cause) // ErrorShieldedIdentityCreateInputsConsumed
+            // ErrorIdentityFundingBelowMinimum: numbered after the 98/99
+            // sentinels (ERROR_CODE_REGISTRY.md).
+            100 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.IdentityFundingBelowMinimum(
+                        fundingDuffs = detail.requiredULong("fundingDuffs"),
+                        minimumDuffs = detail.requiredULong("minimumDuffs"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

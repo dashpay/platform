@@ -30,6 +30,11 @@ import org.dashfoundation.dashsdk.ffi.SdkNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
+import org.dashfoundation.dashsdk.identity.IdentityPubkey
+import org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec
+import org.dashfoundation.dashsdk.identity.KeyPurpose
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
@@ -517,6 +522,63 @@ class FfiSmokeTest {
         } finally {
             MnemonicNative.destroyResolver(resolver)
         }
+    }
+
+    /**
+     * `IdentityNative.newIdentityFundingMinimum` binds with its descriptor
+     * `(JZ)J` and `IdentityNative.registerIdentityFromAddressesAuto` with
+     * `(JI[BJIJ)[B`, and their arguments arrive in order, without touching
+     * the network or signing anything: an unknown wallet handle is `NotFound`
+     * (98, shifted by the platform-wallet offset) for the minimum, with
+     * either value of the flag, before the network is asked; the
+     * registration refuses a negative identity index, a negative account
+     * index and an amount that is not positive in the JNI layer (code 1,
+     * each naming its argument), and, with every argument valid and the key
+     * rows decoded, a null signer at the export's pointer check (3, shifted)
+     * before any wallet handle is read.
+     */
+    @Test
+    fun newIdentityFundingSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        for (includeDashpayKeys in listOf(true, false)) {
+            assertEquals(
+                1000 + 98,
+                refusal { IdentityNative.newIdentityFundingMinimum(unknownWallet, includeDashpayKeys) }.code,
+            )
+        }
+
+        val keys = IdentityPubkeyCodec.encode(
+            listOf(
+                IdentityPubkey(
+                    keyId = 0,
+                    keyType = KeyType.ECDSA_SECP256K1,
+                    purpose = KeyPurpose.AUTHENTICATION,
+                    securityLevel = SecurityLevel.MASTER,
+                    pubkeyBytes = ByteArray(33) { 2 },
+                ),
+            ),
+        )
+        fun register(identityIndex: Int, accountIndex: Int, amountCredits: Long) = refusal {
+            IdentityNative.registerIdentityFromAddressesAuto(
+                unknownWallet,
+                identityIndex,
+                keys,
+                0L,
+                accountIndex,
+                amountCredits,
+            )
+        }
+        for ((refused, argument) in listOf(
+            register(identityIndex = -1, accountIndex = 0, amountCredits = 1L) to "identityIndex",
+            register(identityIndex = 0, accountIndex = -1, amountCredits = 1L) to "accountIndex",
+            register(identityIndex = 0, accountIndex = 0, amountCredits = 0L) to "amountCredits",
+        )) {
+            assertEquals(1, refused.code)
+            assertTrue("${refused.message}", refused.message.orEmpty().contains(argument))
+        }
+        assertEquals(1000 + 3, register(identityIndex = 0, accountIndex = 0, amountCredits = 1L).code)
     }
 
     /**

@@ -29,10 +29,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.credits.FundingInput
-import org.dashfoundation.dashsdk.identity.RegistrationKeys
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.dashfoundation.example.di.LocalAppContainer
@@ -59,9 +59,17 @@ import org.dashfoundation.example.util.formatDuffs
  *
  * Submit sequence (mirrors Swift): derive the new identity's keys (Rust
  * decides them from the network's protocol version) and persist them (the
- * `.preparingKeys` phase), check the funding that depends on the key count,
- * then `coordinator.startRegistration` with a body that calls the single
- * registration FFI entry point; no orchestration on the Kotlin side.
+ * `.preparingKeys` phase), then `coordinator.startRegistration` with a body
+ * that calls the single registration FFI entry point; no orchestration on
+ * the Kotlin side. The funding checks that depend on the keys are Rust's:
+ * the asset-lock registration refuses an amount below its keys' minimum
+ * before any lock is built, and the Platform-address registration picks its
+ * own inputs so the first keeps the fee.
+ *
+ * The Core amount is prefilled once Rust gave the minimum for the keys a new
+ * identity registers now (`IdentityRegistration.newIdentityFundingMinimumCredits`),
+ * as [coreFundingPrefillDuffs]; until then, and when the network could not
+ * be asked, the field holds nothing the app made up.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +91,58 @@ fun CreateIdentityScreen(navController: NavHostController) {
 
     var selectedWallet by remember(wallets) { mutableStateOf(wallets.firstOrNull()) }
     var fundingSource by remember { mutableStateOf(CreateIdentityFundingSource.CoreBalance) }
-    var amountText by remember { mutableStateOf("50000000") } // 0.5 DASH in duffs default
+    // Empty until the Core prefill (or the user) fills it: see coreFundingPrefillDuffs.
+    var amountText by remember { mutableStateOf("") }
+    // Whether the user typed an amount; the Core prefill then leaves it alone.
+    var amountEdited by remember { mutableStateOf(false) }
+    // Rust's minimum for a Core-funded registration; null with no wallet to ask about.
+    var coreFundingMinimum by remember { mutableStateOf<CoreFundingMinimum?>(null) }
+    val showsCoreFundingMinimum = fundingSource == CreateIdentityFundingSource.CoreBalance
+    val coreIncludesDashPayKeys = CreateIdentityFundingSource.CoreBalance.includesDashPayKeys
+
+    // Ask Rust for the credits a lock funding the keys a new identity
+    // registers now must hold, DashPay pair included when the Core path adds
+    // it. A network call, run by the SDK on IO; a failure is shown, never
+    // replaced by a figure of the app's own. Asked again when the wallet, the
+    // funding source or the DashPay pair changes, as iOS does.
+    LaunchedEffect(manager, selectedWallet, showsCoreFundingMinimum, coreIncludesDashPayKeys) {
+        if (!showsCoreFundingMinimum) return@LaunchedEffect
+        val mgr = manager
+        val wallet = selectedWallet
+        if (mgr == null || wallet == null) {
+            coreFundingMinimum = null
+            return@LaunchedEffect
+        }
+        coreFundingMinimum = CoreFundingMinimum.Loading
+        coreFundingMinimum = try {
+            CoreFundingMinimum.Known(
+                creditsToDuffsRoundingUp(
+                    mgr.identityRegistration.newIdentityFundingMinimumCredits(
+                        walletHandle = wallet.handle,
+                        includeDashPayKeys = coreIncludesDashPayKeys,
+                    ),
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CoreFundingMinimum.Failed(
+                (e as? DashSdkError)?.userMessage?.takeIf { it.isNotBlank() }
+                    ?: e.message
+                    ?: "The network could not be asked for the minimum.",
+            )
+        }
+    }
+
+    // Prefill the Core amount from Rust's minimum, unless the user typed one.
+    // While the minimum is unknown the field is left empty rather than
+    // holding a guess (or another source's amount in another unit).
+    LaunchedEffect(coreFundingMinimum, fundingSource) {
+        if (fundingSource != CreateIdentityFundingSource.CoreBalance || amountEdited) {
+            return@LaunchedEffect
+        }
+        amountText = coreFundingPrefillDuffs(coreFundingMinimum)?.toString().orEmpty()
+    }
 
     // Re-snap a shielded amount when the version-gated set changes (a
     // protocol-version refresh can land after the user picked, retiring
@@ -177,7 +236,13 @@ fun CreateIdentityScreen(navController: NavHostController) {
                     }
                 },
                 amountText = amountText,
-                onAmountChange = { amountText = it.filter(Char::isDigit) },
+                onAmountChange = {
+                    amountText = it.filter(Char::isDigit)
+                    amountEdited = true
+                },
+                onDenominationChange = { amountText = it.toString() },
+                coreFundingMinimum = coreFundingMinimum,
+                coreIncludesDashPayKeys = coreIncludesDashPayKeys,
                 recoveryLocks = recoveryLocks,
                 recoveryLoadError = recoveryLoadError,
                 selectedRecoveryLock = selectedRecoveryLock,
@@ -215,14 +280,7 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 ) ?: return@SubmitButton
                 val amount = submission.amount
                 if (!isCreateIdentityFundingAmountValid(submission.fundingSource, amount)) {
-                    error = if (submission.fundingSource == CreateIdentityFundingSource.CoreBalance) {
-                        "Core-funded registration requires at least " +
-                            "${knownMinimumCoreFundingDuffs(submission.includesDashPayKeys)} duffs, " +
-                            "plus ${identityKeyCreationDuffs(1)} duffs for each of the new " +
-                            "identity's own keys."
-                    } else {
-                        "Funding amount must be positive."
-                    }
+                    error = "Funding amount must be positive."
                     return@SubmitButton
                 }
                 val identityIndex = submission.identityIndex
@@ -283,41 +341,16 @@ fun CreateIdentityScreen(navController: NavHostController) {
                             )
                         }
                         val keys = keySet.rows
-                        // The funding checks that depend on how many keys the
-                        // registration carries run now that Rust decided them,
-                        // before any asset lock is built or input spent.
-                        if (submission.fundingSource == CreateIdentityFundingSource.CoreBalance) {
-                            val requiredAmount = amount
-                                ?: error("A funding amount is required")
-                            coreFundingShortfall(requiredAmount, keys.size)?.let { refusal ->
-                                error = refusal
-                                return@launch
-                            }
-                        }
-                        val platformInputs = if (
-                            submission.fundingSource == CreateIdentityFundingSource.PlatformAddress
-                        ) {
-                            val requiredAmount = amount
-                                ?: error("A funding amount is required")
-                            val inputs = packFundingInputs(
-                                candidates = wallet.addressesWithBalances(),
-                                target = requiredAmount,
-                                keyCount = keys.size,
-                            )
-                            if (inputs.isEmpty()) {
-                                error = "Not enough Platform-address balance to fund " +
-                                    "$requiredAmount credits and reserve the identity-create fee " +
-                                    "for its ${keys.size} keys. Nothing was sent."
-                                return@launch
-                            }
-                            inputs
-                        } else {
-                            null
-                        }
                         // Step 2: hand the single registration FFI entry point to
                         // the coordinator as the body — no orchestration here. The
                         // funding source picks which registration FFI runs (ID-01
-                        // Core asset lock vs ID-08 Platform addresses).
+                        // Core asset lock vs ID-08 Platform addresses). The checks
+                        // that depend on the keys are Rust's, made before any
+                        // asset lock is built or input signed: the Core path
+                        // refuses an amount below the keys' minimum
+                        // (IdentityFundingBelowMinimum, not sent, carrying the
+                        // minimum), and the Platform path picks inputs whose first
+                        // keeps the fee, or refuses as not sent.
                         when (submission.fundingSource) {
                             CreateIdentityFundingSource.CoreBalance -> {
                                 coordinator.startRegistration(
@@ -339,20 +372,21 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                 )
                             }
                             CreateIdentityFundingSource.PlatformAddress -> {
-                                val inputs = platformInputs
-                                    ?: error("Platform funding inputs were not prepared")
+                                val amountCredits = amount
+                                    ?: error("A funding amount is required")
                                 coordinator.startRegistration(
                                     walletId = wallet.walletId,
                                     identityIndex = identityIndex,
                                     fundingKind =
                                         IdentityRegistrationController.FundingKind.PlatformAddresses,
                                     body = {
-                                        mgr.identityRegistration.registerFromAddresses(
+                                        mgr.identityRegistration.registerFromAddressesAuto(
                                             walletHandle = wallet.handle,
                                             identityIndex = identityIndex,
                                             keys = keys,
                                             signerHandle = mgr.signerHandle,
-                                            inputs = inputs,
+                                            accountIndex = 0,
+                                            amountCredits = amountCredits,
                                         )
                                     },
                                 )
@@ -422,6 +456,8 @@ fun CreateIdentityScreen(navController: NavHostController) {
                         navController.navigate(
                             RegistrationProgress(wallet.walletId.toHexString(), identityIndex),
                         )
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Failed to prepare registration"
                     } finally {
@@ -438,7 +474,7 @@ fun CreateIdentityScreen(navController: NavHostController) {
 /**
  * The funding sources `CreateIdentityView` offers. [CoreBalance] (ID-01,
  * `platform_wallet_register_identity_with_funding_signer`) and
- * [PlatformAddress] (ID-08, `platform_wallet_register_identity_with_signer`)
+ * [PlatformAddress] (ID-08, `platform_wallet_register_identity_with_signer_auto`)
  * both execute; [AssetLockResume] reuses the selected Rust-tracked outpoint
  * through `platform_wallet_resume_identity_with_existing_asset_lock_signer`.
  *
@@ -511,106 +547,77 @@ internal fun createIdentitySubmissionSnapshot(
     )
 }
 
-/** Credits charged by the active fee schedule before the per-key surcharge. */
-private const val IDENTITY_CREATE_BASE_COST_CREDITS = 2_000_000L
-
-/** Credits charged for each public key in an identity-create transition. */
-private const val IDENTITY_KEY_CREATION_COST_CREDITS = 6_500_000L
-
-/** Credits charged for every Platform-address funding input. */
-private const val ADDRESS_FUNDING_INPUT_COST_CREDITS = 500_000L
-
-/** Core asset-lock floor required before identity-create processing starts. */
-private const val IDENTITY_ASSET_LOCK_BASE_DUFFS = 200_000L
-
-private const val CREDITS_PER_DUFF = 1_000L
-
 /**
- * Protocol minimum for a Core-funded identity create registering [keyCount]
- * keys. Mirrors `IdentityCreateTransition::calculate_min_required_fee_v1`
- * and the iOS `IdentityRegistrationFunding.minimumDuffs(forKeyCount:)`
- * parity reference (SwiftExampleApp/Services/IdentityRegistrationFunding.swift).
- * The per-key cost is the same for every key type.
+ * The Core amount this screen prefills before the minimum is known to be
+ * higher: 0.5 DASH, the default the screen has always offered. iOS prefills
+ * 250,000 duffs (`CreateIdentityView.defaultCoreFundingDuffs`).
  */
-internal fun minimumCoreFundingDuffsForKeyCount(keyCount: Int): Long {
-    require(keyCount >= 0) { "keyCount must be non-negative, got $keyCount" }
-    return IDENTITY_ASSET_LOCK_BASE_DUFFS +
-        (IDENTITY_CREATE_BASE_COST_CREDITS +
-            IDENTITY_KEY_CREATION_COST_CREDITS * keyCount) / CREDITS_PER_DUFF
+internal const val DEFAULT_CORE_FUNDING_DUFFS = 50_000_000L
+
+/** What Rust answered about a Core-funded registration's minimum. */
+internal sealed interface CoreFundingMinimum {
+    /** The network is being asked. */
+    data object Loading : CoreFundingMinimum
+
+    /** Rust's minimum, in duffs (its credits rounded up). */
+    data class Known(val duffs: Long) : CoreFundingMinimum
+
+    /** The network could not be asked; [message] says why. */
+    data class Failed(val message: String) : CoreFundingMinimum
 }
 
 /**
- * What [keyCount] keys add to the Core asset-lock minimum, in duffs (iOS
- * `IdentityRegistrationFunding.keyCreationDuffs(forKeyCount:)`).
+ * [credits] in whole duffs, rounded up: the amount a lock must hold to carry
+ * at least [credits], as Rust asks a host to convert its minimum (1 duff =
+ * 1,000 credits).
  */
-internal fun identityKeyCreationDuffs(keyCount: Int): Long =
-    minimumCoreFundingDuffsForKeyCount(keyCount) - minimumCoreFundingDuffsForKeyCount(0)
-
-/**
- * The part of the Core asset-lock minimum known before Create derives the
- * keys: the base costs and the keys this app adds after the new identity's
- * own ones (the DashPay pair when [includesDashPayKeys]). How many own keys
- * the identity registers is Rust's decision from the network's protocol
- * version, made when Create derives them, so this is a lower bound: the
- * submit gate uses it, and [coreFundingShortfall] checks the full minimum
- * once the keys are known, before any asset lock is built.
- */
-internal fun knownMinimumCoreFundingDuffs(includesDashPayKeys: Boolean): Long =
-    minimumCoreFundingDuffsForKeyCount(
-        if (includesDashPayKeys) RegistrationKeys.DASHPAY_KEY_COUNT else 0,
-    )
-
-/**
- * The Core funding minimum shown under the amount field: the known part
- * ([knownMinimumCoreFundingDuffs]) plus the per-key cost of each of the new
- * identity's own keys, whose number the network's protocol version decides
- * when Create is tapped. Mirrors the iOS `CreateIdentityView` footer.
- */
-internal fun coreFundingMinimumNote(includesDashPayKeys: Boolean): String {
-    val known = knownMinimumCoreFundingDuffs(includesDashPayKeys)
-    val perKey = identityKeyCreationDuffs(1)
-    return "Minimum: ${formatDuffs(known)} ($known duffs) plus ${formatDuffs(perKey)} " +
-        "($perKey duffs) for each of the new identity's own keys, which the network's " +
-        "protocol version decides when you tap Create. The amount is checked against " +
-        "the full minimum before any funds move."
+internal fun creditsToDuffsRoundingUp(credits: Long): Long {
+    require(credits >= 0) { "credits must be non-negative, got $credits" }
+    return credits / 1_000L + if (credits % 1_000L == 0L) 0L else 1L
 }
 
 /**
- * The refusal of a Core-funded registration of [amountDuffs] that carries
- * [keyCount] keys (the new identity's own keys plus any the app adds), or
- * null when the amount covers the full asset-lock minimum. Checked once the
- * keys are derived, before the asset lock is built.
+ * The Core amount to prefill, in duffs: the larger of
+ * [DEFAULT_CORE_FUNDING_DUFFS] and Rust's minimum, or null while the minimum
+ * is unknown (being asked, failed, no wallet), when nothing is prefilled.
  */
-internal fun coreFundingShortfall(amountDuffs: Long, keyCount: Int): String? {
-    val minimum = minimumCoreFundingDuffsForKeyCount(keyCount)
-    if (amountDuffs >= minimum) return null
-    return "The new identity registers $keyCount keys, so the asset lock must be at " +
-        "least ${formatDuffs(minimum)} ($minimum duffs). Raise the amount and tap " +
-        "Create Identity again. Nothing was sent."
+internal fun coreFundingPrefillDuffs(minimum: CoreFundingMinimum?): Long? =
+    (minimum as? CoreFundingMinimum.Known)?.let { maxOf(DEFAULT_CORE_FUNDING_DUFFS, it.duffs) }
+
+/**
+ * The note under the Core amount: Rust's single minimum for the keys a new
+ * identity registers at the network's protocol version, the DashPay pair
+ * included when [includesDashPayKeys]. Mirrors the iOS `CreateIdentityView`
+ * footer.
+ */
+internal fun coreFundingMinimumNote(minimumDuffs: Long, includesDashPayKeys: Boolean): String {
+    val keys = if (includesDashPayKeys) {
+        "the new identity's keys, DashPay keys included"
+    } else {
+        "the new identity's keys"
+    }
+    return "Minimum: ${formatDuffs(minimumDuffs)} ($minimumDuffs duffs) for $keys at the " +
+        "network's protocol version. A smaller amount is refused before any funds move."
 }
 
 /**
- * Protocol fee for an address-funded identity create without a refund output.
- * Mirrors `IdentityCreateFromAddressesTransition::calculate_min_required_fee`.
+ * The note under the Core amount when the network could not be asked for the
+ * minimum ([message] says why): no figure is offered in its place.
  */
-internal fun minimumPlatformAddressFundingFeeCredits(
-    keyCount: Int,
-    inputCount: Int,
-): Long {
-    require(keyCount > 0) { "keyCount must be positive, got $keyCount" }
-    require(inputCount > 0) { "inputCount must be positive, got $inputCount" }
-    return IDENTITY_CREATE_BASE_COST_CREDITS +
-        IDENTITY_KEY_CREATION_COST_CREDITS * keyCount +
-        ADDRESS_FUNDING_INPUT_COST_CREDITS * inputCount
-}
+internal fun coreFundingMinimumFailureNote(message: String): String =
+    "The minimum could not be read from the network (${message.trim().trimEnd('.')}). " +
+        "Enter an amount: one below the minimum is refused before any funds move."
 
-/** Single submit/UI gate for the active funding source's amount semantics. */
+/**
+ * Single submit/UI gate for the active funding source's amount semantics: a
+ * positive amount. Whether it covers the new identity's keys is Rust's
+ * check, made before any funds move.
+ */
 internal fun isCreateIdentityFundingAmountValid(
     source: CreateIdentityFundingSource,
     amount: Long?,
 ): Boolean = when (source) {
-    CreateIdentityFundingSource.CoreBalance ->
-        amount != null && amount >= knownMinimumCoreFundingDuffs(source.includesDashPayKeys)
+    CreateIdentityFundingSource.CoreBalance,
     CreateIdentityFundingSource.PlatformAddress,
     CreateIdentityFundingSource.ShieldedBalance,
     -> amount != null && amount > 0
@@ -667,7 +674,10 @@ private fun shieldedIdentityDenominations(protocolVersion: Int?): List<Pair<Long
 /**
  * Funding source + amount — the Swift `CreateIdentityView` funding/amount
  * sections, including an existing-lock picker sourced from Rust rather than
- * inferred from Room rows.
+ * inferred from Room rows. [onAmountChange] is the user typing an amount;
+ * [onDenominationChange] a shielded denomination picked, in credits. Under
+ * the Core amount it shows [coreFundingMinimum], Rust's answer, or why the
+ * network could not give it.
  */
 @Composable
 private fun FundingSection(
@@ -675,6 +685,9 @@ private fun FundingSection(
     onSourceChange: (CreateIdentityFundingSource) -> Unit,
     amountText: String,
     onAmountChange: (String) -> Unit,
+    onDenominationChange: (Long) -> Unit,
+    coreFundingMinimum: CoreFundingMinimum?,
+    coreIncludesDashPayKeys: Boolean,
     recoveryLocks: List<TrackedAssetLock>,
     recoveryLoadError: String?,
     selectedRecoveryLock: TrackedAssetLock?,
@@ -734,7 +747,7 @@ private fun FundingSection(
                 selected = selectedDenom,
                 optionLabel = { it.second },
                 testTag = "createIdentity.denominationPicker",
-                onSelected = { onAmountChange(it.first.toString()) },
+                onSelected = { onDenominationChange(it.first) },
             )
             Text(
                 "Spends one fixed-denomination note from the shielded pool. " +
@@ -757,97 +770,32 @@ private fun FundingSection(
                 modifier = Modifier.fillMaxWidth().testTag("createIdentity.amount"),
             )
             if (source == CreateIdentityFundingSource.CoreBalance) {
-                Text(
-                    coreFundingMinimumNote(source.includesDashPayKeys),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp).testTag("createIdentity.fundingMinimum"),
-                )
+                when (coreFundingMinimum) {
+                    null -> Unit
+                    CoreFundingMinimum.Loading -> Text(
+                        "Asking the network for the minimum…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp).testTag("createIdentity.fundingMinimum"),
+                    )
+                    is CoreFundingMinimum.Known -> Text(
+                        coreFundingMinimumNote(coreFundingMinimum.duffs, coreIncludesDashPayKeys),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp).testTag("createIdentity.fundingMinimum"),
+                    )
+                    is CoreFundingMinimum.Failed -> Text(
+                        coreFundingMinimumFailureNote(coreFundingMinimum.message),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp)
+                            .testTag("createIdentity.fundingMinimum.error"),
+                    )
+                }
             }
         }
     }
 }
-
-/**
- * Select the smallest feasible Platform-address input set that contributes
- * exactly [target] credits while leaving the full identity-create fee on the
- * address that Rust's default `DeductFromInput(0)` strategy will use.
- *
- * The native FFI collects inputs into a `BTreeMap<PlatformAddress, Credits>`,
- * so input 0 is the lowest `(addressType, unsigned hash bytes)` address, not
- * the first item in this list. Each attempted fee payer therefore selects only
- * lexicographically greater companion inputs. The payer keeps
- * [minimumPlatformAddressFundingFeeCredits] after its requested spend; all
- * selected inputs contribute at least one credit. [keyCount] is the number
- * of keys the registration carries, known once Rust decided the new
- * identity's own keys. Returns an empty list when the requested identity
- * balance plus fee cannot be funded.
- */
-internal fun packFundingInputs(
-    candidates: List<FundingInput>,
-    target: Long,
-    keyCount: Int,
-): List<FundingInput> {
-    if (target <= 0) return emptyList()
-
-    val byAddress = candidates.sortedWith(::comparePlatformAddresses)
-    for (inputCount in 1..byAddress.size) {
-        if (target < inputCount) break // every encoded input must spend >= 1 credit
-        val fee = minimumPlatformAddressFundingFeeCredits(keyCount, inputCount)
-
-        for (payerIndex in byAddress.indices) {
-            val payer = byAddress[payerIndex]
-            val payerCapacity = payer.credits - fee
-            if (payerCapacity < 1) continue
-
-            // Only greater addresses may accompany this payer, otherwise the
-            // BTreeMap would choose a different input 0 for fee deduction.
-            val companions = byAddress
-                .subList(payerIndex + 1, byAddress.size)
-                .sortedByDescending { it.credits }
-                .take(inputCount - 1)
-            if (companions.size != inputCount - 1) continue
-
-            var totalCapacity = payerCapacity
-            for (companion in companions) {
-                totalCapacity = saturatingAdd(totalCapacity, companion.credits)
-            }
-            if (totalCapacity < target) continue
-
-            val selected = listOf(payer) + companions
-            val spends = LongArray(inputCount) { 1L }
-            var remaining = target - inputCount
-
-            // Spend companions first so the BTreeMap-first payer retains as
-            // much of its fee-bearing balance as possible.
-            for (index in 1 until selected.size) {
-                val extra = minOf(selected[index].credits - 1, remaining)
-                spends[index] += extra
-                remaining -= extra
-            }
-            val payerExtra = minOf(payerCapacity - 1, remaining)
-            spends[0] += payerExtra
-            remaining -= payerExtra
-            check(remaining == 0L) { "feasible funding allocation left $remaining credits" }
-
-            return selected.mapIndexed { index, input -> input.copy(credits = spends[index]) }
-        }
-    }
-    return emptyList()
-}
-
-private fun comparePlatformAddresses(left: FundingInput, right: FundingInput): Int {
-    val typeOrder = left.addressType.compareTo(right.addressType)
-    if (typeOrder != 0) return typeOrder
-    for (index in left.hash.indices) {
-        val byteOrder = left.hash[index].toUByte().compareTo(right.hash[index].toUByte())
-        if (byteOrder != 0) return byteOrder
-    }
-    return 0
-}
-
-private fun saturatingAdd(left: Long, right: Long): Long =
-    if (Long.MAX_VALUE - left < right) Long.MAX_VALUE else left + right
 
 /** Identity-slot section — the Swift `CreateIdentityView` identity-index stepper. */
 @Composable

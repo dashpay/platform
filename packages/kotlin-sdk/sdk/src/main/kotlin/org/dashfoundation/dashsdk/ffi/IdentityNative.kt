@@ -115,12 +115,15 @@ internal object IdentityNative {
      * `platform_wallet_new_identity_keys`: Rust decides the keys at the
      * protocol version the network proves now (how many there are, and each
      * key's type, purpose, security level and derivation path), reading the
-     * wallet's seed through [resolverHandle]. Blocks on the network, so it is
-     * called off the main thread.
+     * wallet's seed through [resolverHandle], and estimates the credits an
+     * asset lock funding exactly these keys must hold. Blocks on the network,
+     * so it is called off the main thread.
      *
      * Returns a flat BLOB (all integers big-endian), decoded by
      * [org.dashfoundation.dashsdk.identity.NewIdentityKeySet.decode]:
-     * `u32 count`, then per key `u32 keyId, u8 keyType, u8 purpose,
+     * `u64 fundingMinimumCredits` (for these keys only, without the DashPay
+     * pair the host adds; [newIdentityFundingMinimum] gives the figure with
+     * it), `u32 count`, then per key `u32 keyId, u8 keyType, u8 purpose,
      * u8 securityLevel`, a `u16` length and the public key, a `u16` length and
      * the UTF-8 derivation path, a `u16` length and the private key. The blob
      * carries the private keys: the caller zeroes it. The Rust copies are
@@ -128,16 +131,42 @@ internal object IdentityNative {
      *
      * Throws [DashSDKException]: code 1 for a negative [identityIndex];
      * otherwise the platform-wallet code offset by 1000 (3 for a null
-     * resolver handle, 98 for a wallet handle Rust does not know, 6 for a
-     * resolver failure or a call inside a runtime, 81 for a network protocol
-     * version this build has no tables for, 99 when the network's version
-     * could not be proved).
+     * resolver handle, 98 for a wallet handle Rust does not know or a wallet
+     * removed or re-created while its keys were derived, 6 for a resolver
+     * failure or a call inside a runtime, 75 for keys the network admits that
+     * the SDK's pinned protocol version cannot build, 81 for a network
+     * protocol version this build has no tables for, 99 when the network's
+     * version could not be proved or the resolver gave another wallet's
+     * mnemonic). Each is marked as not sent.
      */
     external fun newIdentityKeys(
         walletHandle: Long,
         resolverHandle: Long,
         identityIndex: Int,
     ): ByteArray
+
+    /**
+     * The credits an asset lock funding a new identity of the wallet must
+     * hold, for a screen to show before any key is derived. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityFundingMinimum`;
+     * descriptor `(JZ)J`. Thin marshaler over
+     * `platform_wallet_new_identity_funding_minimum`: Rust estimates it at the
+     * protocol version the network proves now, for the keys a new identity
+     * registers there and, with [includeDashpayKeys], the DashPay pair the
+     * host registers after them. Needs no seed. Blocks on the network, so it
+     * is called off the main thread.
+     *
+     * Returns the credits (divide by 1,000, rounding up, for duffs). Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000: 98 for
+     * a wallet handle Rust does not know, 6 for a call inside a runtime, 75
+     * for keys the SDK's pinned protocol version cannot build, 81 for a
+     * network protocol version this build has no tables for, and the SDK's
+     * code when the network's version could not be proved.
+     */
+    external fun newIdentityFundingMinimum(
+        walletHandle: Long,
+        includeDashpayKeys: Boolean,
+    ): Long
 
     /**
      * Resolver-keyed derive of the identity key of [keyType] at
@@ -271,7 +300,12 @@ internal object IdentityNative {
      * @param signerHandle identity-key `SignerHandle`.
      * @param coreSignerHandle `MnemonicResolverHandle` for the asset-lock
      *   credit-spend signature.
-     * @return the 32-byte identity id.
+     * @return the 32-byte identity id. Throws [DashSDKException] with the
+     *   platform-wallet code offset by 1000 on a failure; 100
+     *   (`ErrorIdentityFundingBelowMinimum`, not sent) when [amountDuffs] is
+     *   below Rust's estimate for the keys in [pubkeysBlob], refused before
+     *   any asset lock is built, its message the JSON
+     *   `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}`.
      */
     external fun registerIdentityWithFunding(
         walletHandle: Long,
@@ -308,6 +342,44 @@ internal object IdentityNative {
         pubkeysBlob: ByteArray,
         signerHandle: Long,
         inputsBlob: ByteArray,
+    ): ByteArray
+
+    /**
+     * Register a new identity funded by the wallet's Platform-payment
+     * (DIP-17) address balances, with Rust choosing the input addresses: the
+     * ID-08 create path of [registerIdentityFromAddresses] without the
+     * host's inputs. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_registerIdentityFromAddressesAuto`;
+     * descriptor `(JI[BJIJ)[B`. Thin marshaler over
+     * `platform_wallet_register_identity_with_signer_auto`: Rust selects the
+     * inputs among the platform addresses of [accountIndex], reading their
+     * balances from Platform, so the new identity is created holding
+     * [amountCredits] and the first input (the one that pays the fee) keeps
+     * at least the fee Rust estimates for the identity's keys. No change
+     * output; nonces are fetched Rust-side.
+     *
+     * @param pubkeysBlob the rich key rows to register (same layout as
+     *   [registerIdentityWithFunding], encoded by
+     *   [org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec.encode]).
+     * @param signerHandle used for **both** the identity-key and the
+     *   platform-address signing roles (the native `VTableSigner`
+     *   dispatches by key-type byte).
+     * @return the 32-byte identity id. Throws [DashSDKException]: code 1 for
+     *   a negative [identityIndex] or [accountIndex] or an [amountCredits]
+     *   that is not positive; otherwise the platform-wallet code offset by
+     *   1000, a selection that cannot be made being refused as not sent
+     *   before anything is signed (14 `ErrorNoSelectableInputs` when no
+     *   address of the account can be an input, the wallet's own codes when
+     *   no selection covers the amount with the fee left on the first input
+     *   or it needs more inputs than one transition takes).
+     */
+    external fun registerIdentityFromAddressesAuto(
+        walletHandle: Long,
+        identityIndex: Int,
+        pubkeysBlob: ByteArray,
+        signerHandle: Long,
+        accountIndex: Int,
+        amountCredits: Long,
     ): ByteArray
 
     /**

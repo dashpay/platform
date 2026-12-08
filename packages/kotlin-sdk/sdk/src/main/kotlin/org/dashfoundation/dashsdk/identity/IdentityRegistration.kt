@@ -68,6 +68,23 @@ internal fun interface NewIdentityKeysNativeCall {
     fun call(walletHandle: Long, resolverHandle: Long, identityIndex: Int): ByteArray
 }
 
+/** The `IdentityNative.newIdentityFundingMinimum` call, a seam for the JVM tests. */
+internal fun interface NewIdentityFundingMinimumNativeCall {
+    fun call(walletHandle: Long, includeDashpayKeys: Boolean): Long
+}
+
+/** The `IdentityNative.registerIdentityFromAddressesAuto` call, a seam for the JVM tests. */
+internal fun interface RegisterFromAddressesAutoNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityIndex: Int,
+        pubkeysBlob: ByteArray,
+        signerHandle: Long,
+        accountIndex: Int,
+        amountCredits: Long,
+    ): ByteArray
+}
+
 /**
  * Thin wrapper over the identity JNI surface (`IdentityNative`) — port of
  * the identity-registration slice of `ManagedPlatformWallet.swift`.
@@ -98,6 +115,10 @@ class IdentityRegistration internal constructor(
     private val handbackFailure: (String, Throwable) -> DashSdkError = ::nativeHandbackFailure,
     private val newIdentityKeysNative: NewIdentityKeysNativeCall =
         NewIdentityKeysNativeCall(IdentityNative::newIdentityKeys),
+    private val newIdentityFundingMinimumNative: NewIdentityFundingMinimumNativeCall =
+        NewIdentityFundingMinimumNativeCall(IdentityNative::newIdentityFundingMinimum),
+    private val registerFromAddressesAutoNative: RegisterFromAddressesAutoNativeCall =
+        RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
 ) {
 
     /** One canonical network sync followed by one fresh cached snapshot. */
@@ -390,7 +411,9 @@ class IdentityRegistration internal constructor(
      * and each key's type, purpose, security level and derivation path; the
      * SDK's ML_DSA_65 keys where the network admits them, the classical
      * secp256k1 set before), reading the wallet's seed through
-     * [mnemonicResolverHandle]. Blocks on the network, on [Dispatchers.IO].
+     * [mnemonicResolverHandle], and estimates the credits a lock funding
+     * exactly these keys must hold ([NewIdentityKeySet.fundingMinimumCredits]).
+     * Blocks on the network, on [Dispatchers.IO].
      *
      * The returned set owns the private keys: the caller stores each one
      * (under [NewIdentityKey.publicKeyHex], where the signer finds it) and
@@ -402,10 +425,14 @@ class IdentityRegistration internal constructor(
      * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
      * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] for a
      * network version this build has no tables for,
+     * [DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion] for keys the
+     * network admits that the SDK's pinned protocol version cannot build,
      * [DashSdkError.PlatformWallet.NotFound] for a wallet handle Rust does not
-     * know, [DashSdkError.PlatformWallet.WalletOperation] for a resolver
-     * failure, [DashSdkError.PlatformWallet.Generic] when the network's version
-     * could not be proved (99) or the resolver handle is null (3), and
+     * know or a wallet removed or re-created while its keys were derived,
+     * [DashSdkError.PlatformWallet.WalletOperation] for a resolver failure,
+     * [DashSdkError.PlatformWallet.Generic] when the network's version could
+     * not be proved or the resolver gave another wallet's mnemonic (both 99)
+     * or the resolver handle is null (3), and
      * [DashSdkError.SerializationError] for a blob that does not decode.
      * Nothing is sent by this call.
      */
@@ -421,6 +448,44 @@ class IdentityRegistration internal constructor(
             newIdentityKeysNative.call(walletHandle, mnemonicResolverHandle, identityIndex)
         }
         NewIdentityKeySet.decode(identityIndex, blob)
+    }
+
+    /**
+     * The credits an asset lock funding a new identity of the wallet must
+     * hold, for a screen to show before any key is derived. One FFI call
+     * (`IdentityNative.newIdentityFundingMinimum`, over
+     * `platform_wallet_new_identity_funding_minimum`): Rust estimates it at
+     * the protocol version the network proves now, for the keys a new
+     * identity registers there and, with [includeDashPayKeys], for the
+     * DashPay pair the caller registers after them
+     * ([RegistrationKeys.buildRegistrationRows]). Needs no seed. Blocks on
+     * the network, on [Dispatchers.IO].
+     *
+     * Rust's figure, unchanged: in credits (divide by 1,000, rounding up, for
+     * duffs). Showing it decides nothing: the asset-lock registration
+     * ([registerWithWalletFunding]) checks the amount it is given against
+     * Rust's estimate for the keys it registers, and refuses a smaller one
+     * with [DashSdkError.PlatformWallet.IdentityFundingBelowMinimum] before
+     * any asset lock is built.
+     *
+     * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
+     * [DashSdkError.PlatformWallet.NotFound] for a wallet handle Rust does
+     * not know, [DashSdkError.PlatformWallet.WalletOperation] for a call
+     * inside a runtime,
+     * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] for a
+     * network version this build has no tables for,
+     * [DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion] for keys
+     * the SDK's pinned protocol version cannot build, and the SDK's error
+     * when the network's version could not be proved. Nothing is sent by
+     * this call.
+     */
+    suspend fun newIdentityFundingMinimumCredits(
+        walletHandle: Long,
+        includeDashPayKeys: Boolean,
+    ): Long = gate.op {
+        mapNativeErrors {
+            newIdentityFundingMinimumNative.call(walletHandle, includeDashPayKeys)
+        }
     }
 
     /**
@@ -463,6 +528,13 @@ class IdentityRegistration internal constructor(
      * [coreSignerHandle] signs the asset lock, and once Platform accepted the
      * identity Rust reads the seed through it once more to check the new keys
      * at their slots for their derivation breadcrumbs.
+     *
+     * Rust checks [amountDuffs] against its estimate for [keys] at the
+     * network's protocol version before any asset lock is built, and refuses
+     * a smaller amount with
+     * [DashSdkError.PlatformWallet.IdentityFundingBelowMinimum] (not sent,
+     * not retryable as it is), which carries the minimum.
+     * [newIdentityFundingMinimumCredits] gives the figure ahead of time.
      *
      * @return the 32-byte identity id.
      */
@@ -521,6 +593,53 @@ class IdentityRegistration internal constructor(
                 IdentityPubkeyCodec.encode(keys),
                 signerHandle,
                 FundingInput.encode(inputs),
+            )
+        }
+    }
+
+    /**
+     * [registerFromAddresses] with Rust choosing the input addresses. One
+     * FFI call (`IdentityNative.registerIdentityFromAddressesAuto`, over
+     * `platform_wallet_register_identity_with_signer_auto`): Rust picks the
+     * inputs among the platform addresses of [accountIndex], reading their
+     * balances from Platform, so the new identity is created holding
+     * [amountCredits] and the first input, the one that pays the fee, keeps
+     * at least the fee Rust estimates for [keys]. No change output; nonces
+     * are fetched Rust-side. ← Swift
+     * `ManagedPlatformWallet.registerIdentityFromAddresses(accountIndex:amountCredits:...)`.
+     *
+     * Keys must already be derived and persisted (see [newIdentityKeys]).
+     * [keys] are the rich registration rows (the new identity's own keys,
+     * then any rows [RegistrationKeys.buildRegistrationRows] adds). The same
+     * [signerHandle] drives both the identity-key and platform-address
+     * signing roles.
+     *
+     * A selection Rust cannot make (no address of the account can be an
+     * input, none covers [amountCredits] with the fee left on the first
+     * input, or it needs more inputs than one transition takes) is refused as
+     * not sent before anything is signed.
+     *
+     * @return the 32-byte identity id.
+     */
+    suspend fun registerFromAddressesAuto(
+        walletHandle: Long,
+        identityIndex: Int,
+        keys: List<IdentityPubkey>,
+        signerHandle: Long,
+        accountIndex: Int,
+        amountCredits: Long,
+    ): ByteArray = gate.op {
+        require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
+        require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
+        require(amountCredits > 0) { "amountCredits must be positive, got $amountCredits" }
+        mapNativeErrors {
+            registerFromAddressesAutoNative.call(
+                walletHandle,
+                identityIndex,
+                IdentityPubkeyCodec.encode(keys),
+                signerHandle,
+                accountIndex,
+                amountCredits,
             )
         }
     }

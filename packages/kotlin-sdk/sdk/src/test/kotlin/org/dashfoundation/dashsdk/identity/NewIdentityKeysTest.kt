@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -31,9 +32,15 @@ class NewIdentityKeysTest {
         val privateKey: ByteArray,
     )
 
-    private fun blob(rows: List<Row>, count: Int = rows.size, trailing: ByteArray = ByteArray(0)): ByteArray {
+    private fun blob(
+        rows: List<Row>,
+        count: Int = rows.size,
+        trailing: ByteArray = ByteArray(0),
+        fundingMinimumCredits: Long = POST_QUANTUM_MINIMUM_CREDITS,
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         DataOutputStream(out).apply {
+            writeLong(fundingMinimumCredits)
             writeInt(count)
             for (row in rows) {
                 writeInt(row.keyId.toInt())
@@ -78,6 +85,8 @@ class NewIdentityKeysTest {
         NewIdentityKeySet.decode(identityIndex = 7, blob = encoded).use { keys ->
             assertEquals(7, keys.identityIndex)
             assertEquals(4, keys.size)
+            // Rust's minimum for exactly these keys, unchanged.
+            assertEquals(POST_QUANTUM_MINIMUM_CREDITS, keys.fundingMinimumCredits)
             for ((index, key) in keys.keys.withIndex()) {
                 val row = rows[index]
                 assertEquals(index, key.keyId)
@@ -116,10 +125,30 @@ class NewIdentityKeysTest {
         val rows = listOf(0 to 0, 0 to 1, 0 to 2, 3 to 1).mapIndexed { keyId, (purpose, level) ->
             Row(keyId.toLong(), 0, purpose, level, ByteArray(33) { 2 }, "m/0'".encodeToByteArray(), ByteArray(32) { 9 })
         }
-        NewIdentityKeySet.decode(0, blob(rows)).use { keys ->
+        NewIdentityKeySet.decode(0, blob(rows, fundingMinimumCredits = CLASSICAL_MINIMUM_CREDITS)).use { keys ->
             assertEquals(List(4) { KeyType.ECDSA_SECP256K1 }, keys.keys.map { it.keyType })
             assertEquals(List(4) { 33 }, keys.keys.map { it.publicKey.size })
+            assertEquals(CLASSICAL_MINIMUM_CREDITS, keys.fundingMinimumCredits)
         }
+    }
+
+    @Test
+    fun `should refuse a funding minimum past Long MAX_VALUE and wipe the blob`() {
+        // u64::MAX as Rust writes it: all bits set, -1 as a signed Long.
+        assertRefused(blob(postQuantumRows(), fundingMinimumCredits = -1L))
+    }
+
+    @Test
+    fun `should refuse a blob cut inside the funding minimum`() {
+        assertRefused(blob(postQuantumRows()).copyOf(5))
+    }
+
+    @Test
+    fun `should refuse the blob without its funding minimum`() {
+        // The layout before the funding minimum led the blob: the count is
+        // read as the minimum's high half and the rows no longer line up.
+        val withMinimum = blob(postQuantumRows())
+        assertRefused(withMinimum.copyOfRange(8, withMinimum.size))
     }
 
     @Test
@@ -161,10 +190,11 @@ class NewIdentityKeysTest {
     fun `should refuse a length past the bytes left`() {
         val row = postQuantumRows().first()
         val encoded = blob(listOf(row)).also {
-            // The public key's u16 length, right after the 4-byte count, the
-            // 4-byte key id and the three role bytes: 0xFFFF.
-            it[11] = 0xFF.toByte()
-            it[12] = 0xFF.toByte()
+            // The public key's u16 length, right after the 8-byte funding
+            // minimum, the 4-byte count, the 4-byte key id and the three role
+            // bytes: 0xFFFF.
+            it[19] = 0xFF.toByte()
+            it[20] = 0xFF.toByte()
         }
         assertRefused(encoded)
     }
@@ -254,6 +284,115 @@ class NewIdentityKeysTest {
         assertTrue(encoded.all { it == 0.toByte() })
     }
 
+    @Test
+    fun `should forward the funding minimum call and return Rust's credits unchanged`() = runTest {
+        val forwarded = mutableListOf<Pair<Long, Boolean>>()
+        val registration = IdentityRegistration(
+            newIdentityFundingMinimumNative = NewIdentityFundingMinimumNativeCall { wallet, includeDashpayKeys ->
+                forwarded += wallet to includeDashpayKeys
+                if (includeDashpayKeys) WITH_DASHPAY_MINIMUM_CREDITS else POST_QUANTUM_MINIMUM_CREDITS
+            },
+        )
+
+        assertEquals(
+            WITH_DASHPAY_MINIMUM_CREDITS,
+            registration.newIdentityFundingMinimumCredits(walletHandle = 11, includeDashPayKeys = true),
+        )
+        assertEquals(
+            POST_QUANTUM_MINIMUM_CREDITS,
+            registration.newIdentityFundingMinimumCredits(walletHandle = 12, includeDashPayKeys = false),
+        )
+        assertEquals(listOf(11L to true, 12L to false), forwarded)
+    }
+
+    @Test
+    fun `should map the funding minimum's native error codes`() = runTest {
+        val expected = mapOf(
+            1098 to DashSdkError.PlatformWallet.NotFound::class.java,
+            1006 to DashSdkError.PlatformWallet.WalletOperation::class.java,
+            1075 to DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion::class.java,
+            1081 to DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported::class.java,
+        )
+        for ((code, type) in expected) {
+            val native = DashSDKException(code, "refused $code")
+            val registration = IdentityRegistration(
+                newIdentityFundingMinimumNative = NewIdentityFundingMinimumNativeCall { _, _ -> throw native },
+            )
+            val failure = runCatching { registration.newIdentityFundingMinimumCredits(1, true) }.exceptionOrNull()
+            assertTrue("code $code: $failure", type.isInstance(failure))
+            failure as DashSdkError
+            assertEquals(code, failure.native?.code)
+        }
+    }
+
+    @Test
+    fun `should hand Rust the account and the amount and let it pick the inputs`() = runTest {
+        var forwarded: List<Any>? = null
+        val identityId = ByteArray(32) { 4 }
+        val registration = IdentityRegistration(
+            registerFromAddressesAutoNative = RegisterFromAddressesAutoNativeCall {
+                    wallet, identityIndex, pubkeysBlob, signer, accountIndex, amountCredits ->
+                forwarded = listOf(wallet, identityIndex, pubkeysBlob.toList(), signer, accountIndex, amountCredits)
+                identityId
+            },
+        )
+        val rows = NewIdentityKeySet.decode(2, blob(postQuantumRows())).use { it.registrationRows() }
+
+        val registered = registration.registerFromAddressesAuto(
+            walletHandle = 11,
+            identityIndex = 2,
+            keys = rows,
+            signerHandle = 33,
+            accountIndex = 1,
+            amountCredits = 30_000_000L,
+        )
+
+        assertArrayEquals(identityId, registered)
+        assertEquals(
+            listOf(11L, 2, IdentityPubkeyCodec.encode(rows).toList(), 33L, 1, 30_000_000L),
+            forwarded,
+        )
+    }
+
+    @Test
+    fun `should refuse a negative index or a non-positive amount before the registration call`() = runTest {
+        var called = false
+        val registration = IdentityRegistration(
+            registerFromAddressesAutoNative = RegisterFromAddressesAutoNativeCall { _, _, _, _, _, _ ->
+                called = true
+                ByteArray(32)
+            },
+        )
+        val rows = NewIdentityKeySet.decode(0, blob(postQuantumRows())).use { it.registrationRows() }
+        for ((identityIndex, accountIndex, amountCredits) in listOf(
+            Triple(-1, 0, 1L),
+            Triple(0, -1, 1L),
+            Triple(0, 0, 0L),
+            Triple(0, 0, -5L),
+        )) {
+            val failure = runCatching {
+                registration.registerFromAddressesAuto(1, identityIndex, rows, 2, accountIndex, amountCredits)
+            }.exceptionOrNull()
+            assertTrue("$failure", failure is IllegalArgumentException)
+        }
+        assertFalse(called)
+    }
+
+    @Test
+    fun `should map a selection Rust refused before signing with its class`() = runTest {
+        // ErrorNoSelectableInputs (14), marked as not sent.
+        val native = DashSDKException(1014, "no selectable inputs", null, PaymentDelivery.NOT_SENT)
+        val registration = IdentityRegistration(
+            registerFromAddressesAutoNative = RegisterFromAddressesAutoNativeCall { _, _, _, _, _, _ -> throw native },
+        )
+        val rows = NewIdentityKeySet.decode(0, blob(postQuantumRows())).use { it.registrationRows() }
+        val failure = runCatching { registration.registerFromAddressesAuto(1, 0, rows, 2, 0, 1L) }.exceptionOrNull()
+        assertTrue("$failure", failure is DashSdkError.PlatformWallet.Generic)
+        failure as DashSdkError.PlatformWallet.Generic
+        assertEquals(14, failure.nativeCode)
+        assertEquals(PaymentDelivery.NOT_SENT, failure.delivery)
+    }
+
     private fun Row.copy(
         keyId: Long = this.keyId,
         keyType: Int = this.keyType,
@@ -261,6 +400,17 @@ class NewIdentityKeysTest {
         securityLevel: Int = this.securityLevel,
         path: ByteArray = this.path,
     ) = Row(keyId, keyType, purpose, securityLevel, publicKey.copyOf(), path, privateKey.copyOf())
+
+    private companion object {
+        /** Version 16's four ML_DSA_65 keys: 366,789 duffs once rounded up. */
+        const val POST_QUANTUM_MINIMUM_CREDITS = 366_788_500L
+
+        /** The same four keys and the DashPay pair: 434,954 duffs once rounded up. */
+        const val WITH_DASHPAY_MINIMUM_CREDITS = 434_953_100L
+
+        /** Version 15's classical four keys: 228,000 duffs. */
+        const val CLASSICAL_MINIMUM_CREDITS = 228_000_000L
+    }
 
     /** [encoded] is refused as malformed, and wiped. */
     private fun assertRefused(encoded: ByteArray) {
