@@ -265,21 +265,12 @@ impl StoredSchemaNode {
 impl StoredValidation {
     /// This with each name of an integer type its validation schema holds (`u8` to `i64`)
     /// read as `integer`, the type a schema of protocol version 15 and below declares in its
-    /// place, and with builder generation 1, which reads those names, read as generation 0,
-    /// which builds the same of a schema that holds none. A form to compare, not one to
-    /// store: it is what a document type whose properties name their integer types is
-    /// checked against, without the range of each named type, which is the range the type is
-    /// stored in.
+    /// place. A form to compare, not one to store: it is what a document type whose
+    /// properties name their integer types is checked against, without the range of each
+    /// named type, which is the range the type is stored in.
     pub(super) fn with_integer_type_names_as_integer(self) -> Result<Self, ProtocolError> {
-        let before_names = |generation: u16| if generation == 1 { 0 } else { generation };
-        let (generation, schema) = match self {
-            StoredValidation::Built { generation, schema } => (before_names(generation), schema),
-            StoredValidation::Refused { generation } => {
-                return Ok(StoredValidation::Refused {
-                    generation: before_names(generation),
-                })
-            }
-            other => return Ok(other),
+        let StoredValidation::Built { generation, schema } = self else {
+            return Ok(self);
         };
         let (mut stored, read) = bincode::borrow_decode_from_slice_untrusted::<
             StoredValidationSchema,

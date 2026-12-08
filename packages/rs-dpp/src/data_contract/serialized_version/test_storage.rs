@@ -124,15 +124,19 @@ mod tests {
     use crate::version::PlatformVersion;
     use serde_json::json;
 
-    /// Whether the native validator of the contract's `note` is built.
+    /// Whether the native validator of the contract's `note` is built, in either way
+    /// generation 0 reads a `type` that names an integer type.
     fn holds_a_built_validator(contract: &DataContract) -> bool {
-        contract
+        let validators = contract
             .document_types()
             .get("note")
             .expect("expected the document type")
-            .json_schema_validator_ref()
-            .native(0)
-            .is_some_and(|slot| slot.get().is_some())
+            .json_schema_validator_ref();
+        [false, true].into_iter().any(|integer_type_names| {
+            validators
+                .native(0, integer_type_names)
+                .is_some_and(|slot| slot.get().is_some())
+        })
     }
 
     /// A contract held as definitions builds each document type's validator from its

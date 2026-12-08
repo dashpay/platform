@@ -280,8 +280,7 @@ pub struct DocumentTypeSchemaVersions {
     /// (`document_type::schema::validation_schema`), which `validate_document` 2 checks
     /// documents against. `None` on versions whose document validation does not read one;
     /// 0 (protocol version 15) builds what the document validator of protocol version 14
-    /// compiles; 1 (protocol version 16) also reads a `type` that names the integer type a
-    /// value is stored as (`integer_type_names`), and holds a value to its range.
+    /// compiles.
     pub validation_schema: OptionalFeatureVersion,
     /// Parses the doctype-level `private` keyword (`{ "entrySize": n }`) onto the document
     /// type: a private document type, whose documents are fixed-size encrypted entries an

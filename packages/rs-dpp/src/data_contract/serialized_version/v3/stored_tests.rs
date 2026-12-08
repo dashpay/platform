@@ -965,6 +965,28 @@ fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_d
 {
     let platform_version = PlatformVersion::latest();
     let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+
+    // A contract a node of protocol version 15 holds, its schemas saying `"type": "integer"`,
+    // is stored from protocol version 16 in the bytes protocol version 15 stores it in. The
+    // contracts below name their integer types, which protocol version 15 does not read
+    let mut stored_as_at_15 = 0;
+    for system_contract in SystemDataContract::ALL {
+        let Ok(contract) = load_system_data_contract(system_contract, version_15) else {
+            continue;
+        };
+        assert_eq!(
+            contract
+                .serialize_to_storage_bytes(platform_version)
+                .unwrap_or_else(|error| panic!("{system_contract:?} is not stored: {error}")),
+            contract
+                .serialize_to_storage_bytes(version_15)
+                .unwrap_or_else(|error| panic!("{system_contract:?} is not stored at 15: {error}")),
+            "{system_contract:?} is not stored as protocol version 15 stores it"
+        );
+        stored_as_at_15 += 1;
+    }
+    assert!(stored_as_at_15 > 5, "{stored_as_at_15}");
+
     let mut held_as_schemas = 0;
     for (label, contract) in system_contracts() {
         let bytes = contract
@@ -981,16 +1003,9 @@ fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_d
         }
         held_as_schemas += 1;
 
-        // Held as schemas: stored with them, as protocol version 15 stores it
+        // Held as schemas: stored with them, in the format protocol version 15 stores
         let before = write_backs();
         assert_eq!(bytes[0], 2, "{label}");
-        assert_eq!(
-            bytes,
-            contract
-                .serialize_to_storage_bytes(version_15)
-                .unwrap_or_else(|error| panic!("{label} is not stored at 15: {error}")),
-            "{label} is not stored as protocol version 15 stores it"
-        );
         let read_back = loaded_from_storage(&bytes, platform_version)
             .unwrap_or_else(|error| panic!("{label} is not read back: {error}"));
         assert_eq!(read_back, contract, "{label}");

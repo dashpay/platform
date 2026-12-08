@@ -31,8 +31,9 @@ use std::sync::OnceLock;
 /// clone resets it, and the first document to find it empty builds it. Beside it, it holds
 /// the native validator of protocol version 15 and later, built on
 /// demand the same way, or the refusal of a document type's schema that has no validation schema, whose
-/// documents protocol version 15 refuses: one slot for each generation of the validation
-/// schema's builder (`validation_schema`). Registration fills the slot when it checks the
+/// documents protocol version 15 refuses: for each generation of the validation
+/// schema's builder (`validation_schema`), one slot for each way it reads a `type` that
+/// names an integer type (`integer_type_names`). Registration fills the slot when it checks the
 /// schema, so the same build serves document validation and the type's stored form.
 ///
 /// A document type read back from its stored, compiled form also holds what it was stored with
@@ -52,7 +53,7 @@ pub struct StatelessJsonSchemaLazyValidator {
     #[cfg(feature = "legacy-schema-validation")]
     legacy: LegacySchemaSlot,
     #[cfg(feature = "validation-schema")]
-    native: [NativeValidatorSlot; 2],
+    native: [[NativeValidatorSlot; 2]; 1],
     #[cfg(feature = "validation-schema")]
     loaded: Option<Arc<LoadedValidationSchema>>,
 }
@@ -102,7 +103,7 @@ impl StatelessJsonSchemaLazyValidator {
             #[cfg(feature = "legacy-schema-validation")]
             legacy: OnceLock::new(),
             #[cfg(feature = "validation-schema")]
-            native: [OnceLock::new(), OnceLock::new()],
+            native: [[OnceLock::new(), OnceLock::new()]],
             #[cfg(feature = "validation-schema")]
             loaded: None,
         }
@@ -115,7 +116,7 @@ impl StatelessJsonSchemaLazyValidator {
         Self {
             #[cfg(feature = "legacy-schema-validation")]
             legacy: OnceLock::new(),
-            native: [OnceLock::new(), OnceLock::new()],
+            native: [[OnceLock::new(), OnceLock::new()]],
             loaded: Some(Arc::new(loaded)),
         }
     }
@@ -127,12 +128,22 @@ impl StatelessJsonSchemaLazyValidator {
         self.loaded.as_deref()
     }
 
-    /// The slot of builder generation `generation`, `None` for a generation without one.
+    /// The slot of builder generation `generation`, `None` for a generation without one,
+    /// reading a `type` that names an integer type (`integer_type_names`) or refusing it.
     /// Each generation keeps what it builds apart, so a protocol version selecting another
-    /// generation never reads a validator the first built.
+    /// generation never reads a validator the first built. Generation 0 builds two ways:
+    /// protocol version 15 refuses a `type` that names an integer type, and protocol version
+    /// 16 reads it. Each way has its own slot, so what one protocol version built, or
+    /// refused, is never what the other reads, whichever asked first.
     #[cfg(feature = "validation-schema")]
-    pub(crate) fn native(&self, generation: FeatureVersion) -> Option<&NativeValidatorSlot> {
-        self.native.get(usize::from(generation))
+    pub(crate) fn native(
+        &self,
+        generation: FeatureVersion,
+        integer_type_names: bool,
+    ) -> Option<&NativeValidatorSlot> {
+        self.native
+            .get(usize::from(generation))
+            .map(|slots| &slots[usize::from(integer_type_names)])
     }
 
     /// Keeps `schema`, the type's schema as registration through protocol version 14 compiled

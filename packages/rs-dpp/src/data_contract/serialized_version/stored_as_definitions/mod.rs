@@ -363,18 +363,14 @@ fn rewritten(
         let Some(read_back_type) = read_back.document_types().get(name) else {
             return Err(ContractKeptAsStored::HoldsAnotherContract);
         };
-        // The type read back names its integer types, where the stored one wrote `integer`,
-        // and its validator is built by the generation that reads those names, where one
-        // stored compiled at protocol version 15 keeps the generation before: what the
-        // documents of each are checked against is compared with the names read as
-        // `integer`, by either generation
         let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
             loaded.contract_definitions(),
             platform_version,
         )
-        .and_then(DocumentTypeInSerializationFormat::with_integer_type_names_as_integer)
         .map_err(|error| another(Some(error)))?;
+        // The type read back names its integer types, where the stored one wrote `integer`:
+        // what its documents are checked against is compared with the names read as that
         let read_back_compiled = DocumentTypeInSerializationFormat::try_from_document_type(
             read_back_type.as_ref(),
             read_back.contract_definitions(),
