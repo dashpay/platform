@@ -230,8 +230,8 @@ A deletion takes a document down; some moderation only annotates one. A report i
   "documentsMutable": false,
   "moderatorAbilities": { "changeFields": ["status", "resolution"] },
   "properties": {
-    "reason": { "type": "integer", "minimum": 0, "maximum": 8, "position": 0 },
-    "status": { "type": "integer", "minimum": 1, "maximum": 3, "position": 1 },
+    "reason": { "type": "u8", "minimum": 0, "maximum": 8, "position": 0 },
+    "status": { "type": "u8", "minimum": 1, "maximum": 3, "position": 1 },
     "resolution": { "type": "string", "maxLength": 200, "position": 2 }
   },
   "required": ["reason"],

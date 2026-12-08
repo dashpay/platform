@@ -237,12 +237,16 @@ fn should_not_check_the_schema_form_size_at_protocol_version_15() {
 
 /// The document schemas and `$defs` of a contract whose `types` document types each hold one
 /// property, a `$ref` to one shared definition: an object of `objects` objects of `integers`
-/// integers each. The definition is written once and built into every document type.
+/// integers each. The definition is written once and built into every document type. An
+/// integer is declared as `integer_type`: `"i64"`, the type a schema of protocol version 16
+/// names, or `"integer"`, which an earlier one leaves to its bounds, and which is an `i64`
+/// with none.
 #[cfg(feature = "json-conversion")]
 fn expanding_schemas(
     types: usize,
     objects: usize,
     integers: usize,
+    integer_type: &str,
 ) -> (
     std::collections::BTreeMap<String, platform_value::Value>,
     std::collections::BTreeMap<String, platform_value::Value>,
@@ -261,7 +265,7 @@ fn expanding_schemas(
         "properties": members(objects, &|object| platform_value!({
             "type": "object",
             "properties": members(integers, &|integer| platform_value!({
-                "type": "integer",
+                "type": integer_type,
                 "position": integer as u64,
             })),
             "additionalProperties": false,
@@ -303,7 +307,7 @@ fn expanding_contract_carried_both_ways(
     };
 
     let latest = PlatformVersion::latest();
-    let (document_schemas, schema_defs) = expanding_schemas(types, objects, integers);
+    let (document_schemas, schema_defs) = expanding_schemas(types, objects, integers, "i64");
     let mut as_definitions =
         DataContractInSerializationFormat::try_from_data_contract_for_transition(
             &fixture_contract(),
@@ -329,6 +333,7 @@ fn expanding_contract_carried_both_ways(
         .collect();
 
     let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let (document_schemas, schema_defs) = expanding_schemas(types, objects, integers, "integer");
     let mut as_schemas = DataContractInSerializationFormat::try_from_data_contract_for_transition(
         &fixture_contract(),
         version_15,

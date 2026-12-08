@@ -39,8 +39,26 @@ use std::collections::BTreeMap;
 const CORPUS_CONTRACTS: usize = 55 + 694;
 const CORPUS_DOCUMENT_TYPES: usize = 106 + 1397;
 
-/// Every contract of the corpus, as Drive loads it at the latest protocol version.
+/// Every contract of the corpus, as Drive loads it at the latest protocol version, with each
+/// integer property naming the type it is stored as, which the corpus, registered before
+/// protocol version 16, left to its bounds: the schemas the first block of protocol version 16
+/// reads as definitions ([`DataContract::naming_integer_types`]).
 pub(super) fn corpus_contracts() -> Vec<(String, DataContract)> {
+    corpus_contracts_as_stored()
+        .into_iter()
+        .map(|(origin, contract)| {
+            let named = contract
+                .naming_integer_types(PlatformVersion::latest())
+                .unwrap_or_else(|error| panic!("{origin} names no integer types: {error}"));
+            (origin, named)
+        })
+        .collect()
+}
+
+/// Every contract of the corpus, as Drive loads it at the latest protocol version from the
+/// bytes it was stored in before protocol version 16: an integer property says `"type":
+/// "integer"`.
+pub(super) fn corpus_contracts_as_stored() -> Vec<(String, DataContract)> {
     let platform_version = PlatformVersion::latest();
     let lines = include_str!("../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
         .lines()
@@ -347,7 +365,7 @@ fn should_build_every_contract_from_its_definitions_alike_whatever_its_core_pars
         (
             Value::from(serde_json::json!({
                 "type": "object",
-                "properties": { "decoy": { "type": "integer", "position": 0 } },
+                "properties": { "decoy": { "type": "i64", "position": 0 } },
                 "required": ["decoy"],
                 "additionalProperties": false,
             })),
@@ -837,7 +855,7 @@ fn bound_key_reference(bound_to: &str) -> Value {
                     "keyRequirements": { "purpose": "authentication", "boundTo": bound_to }
                 }
             },
-            "recipientKeyId": { "type": "integer", "minimum": 0, "position": 1 }
+            "recipientKeyId": { "type": "u64", "minimum": 0, "position": 1 }
         },
         "additionalProperties": false
     })
@@ -1103,7 +1121,7 @@ fn encoded_definitions_size(format: &DataContractInSerializationFormat) -> u64 {
 
 /// An object of an integer nested `levels` objects deep: 2 values of JSON a level.
 fn nested_definition(levels: usize) -> Value {
-    let mut value = platform_value!({ "type": "integer", "position": 0 });
+    let mut value = platform_value!({ "type": "i64", "position": 0 });
     for _ in 0..levels {
         value = platform_value!({
             "type": "object",
@@ -1133,7 +1151,7 @@ fn should_refuse_definitions_of_a_contract_of_tokens_alone_as_with_a_document_ty
                         "w",
                         platform_value!({
                             "type": "array",
-                            "items": { "type": "integer" },
+                            "items": { "type": "i64" },
                             "contains": { "$ref": "#/$defs/missing" },
                             "maxItems": 5,
                         }),

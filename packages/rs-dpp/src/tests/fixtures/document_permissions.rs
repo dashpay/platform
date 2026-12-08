@@ -144,8 +144,8 @@ pub fn forum() -> Value {
                 "indices": [{ "name": "byStatus", "properties": [{ "status": "asc" }, { "$createdAt": "asc" }] }],
                 "properties": {
                     "postId": { "type": "identifier", "refersTo": { "type": "deletableDocument", "documentType": "posts" }, "position": 0 },
-                    "reason": { "type": "integer", "minimum": 0, "maximum": 8, "position": 1 },
-                    "status": { "type": "integer", "minimum": 1, "maximum": 3, "position": 2 },
+                    "reason": { "type": "u8", "minimum": 0, "maximum": 8, "position": 1 },
+                    "status": { "type": "u8", "minimum": 1, "maximum": 3, "position": 2 },
                     "resolution": { "type": "string", "maxLength": 200, "position": 3 }
                 },
                 "required": ["$createdAt", "postId", "reason"],
@@ -181,7 +181,7 @@ pub fn grants() -> Value {
                 ],
                 "properties": {
                     "projectTitle": { "type": "string", "maxLength": 160, "position": 0 },
-                    "amountCredits": { "type": "integer", "minimum": 1, "maximum": 1000000000, "position": 1 },
+                    "amountCredits": { "type": "u32", "minimum": 1, "maximum": 1000000000, "position": 1 },
                     "decision": { "type": "string", "enum": ["awarded", "withdrawn"], "position": 2 },
                     "publicReason": { "type": "string", "maxLength": 2000, "position": 3 }
                 },
@@ -357,7 +357,7 @@ pub fn club() -> Value {
                 "canBeDeleted": true,
                 "properties": {
                     "title": { "type": "string", "maxLength": 120, "position": 0 },
-                    "startsAt": { "type": "integer", "minimum": 0, "position": 1 }
+                    "startsAt": { "type": "u64", "minimum": 0, "position": 1 }
                 },
                 "required": ["title", "startsAt"],
                 "additionalProperties": false,

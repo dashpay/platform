@@ -297,6 +297,8 @@ mod stored_form {
 
     /// The bytes generation 1 stores for the club's `event` type, pinned when the generation
     /// was introduced: length and SHA-256. A reorder of a stored enum or field changes them.
+    /// Pinned again when the type's `startsAt` named its integer type (`u64`), which its
+    /// documents are checked against in place of `integer`: one byte of the same length.
     #[test]
     fn should_store_generation_1_as_pinned_and_read_it_back() {
         let contract = registered(club());
@@ -307,7 +309,7 @@ mod stored_form {
         assert_eq!(bytes.len(), 393);
         assert_eq!(
             hex::encode(hash_single(&bytes)),
-            "997e2cc4972e1bcbd89870ea4e2b7eefef2eb55ff7ff3ca149bd66d25a3c4fcc"
+            "cb953ff36e2d353ee9537a6951143e585e740634757618a93788d4aa03684cce"
         );
         // Read as state reads it: the untrusted decoder, nothing left over
         let decoded = DocumentTypeInSerializationFormat::deserialize_from_bytes_untrusted(&bytes)

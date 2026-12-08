@@ -1357,7 +1357,6 @@ fn parse_defined_properties(
             &transient_fields,
             property_key.clone(),
             typed,
-            ctx.data_contact_config,
             ctx.platform_version,
         )
         .map_err(consensus_or_protocol_data_contract_error)?;
@@ -1370,7 +1369,6 @@ fn parse_defined_properties(
             property_key,
             typed,
             &mut Vec::new(),
-            ctx.data_contact_config,
             ctx.platform_version,
         )
         .map_err(consensus_or_protocol_data_contract_error)?;

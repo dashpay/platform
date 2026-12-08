@@ -55,9 +55,14 @@ use crate::block::block_info::BlockInfo;
 use crate::consensus::codes::ErrorWithCode;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
-use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::{DocumentProperty, DocumentPropertyType};
+use crate::data_contract::serialized_version::StoredContractAsDefinitions;
+use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
+use indexmap::IndexMap;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use crate::data_contract::document_type::schema::allowed_top_level_properties::strip_unknown_properties_from_document_schema;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
@@ -958,6 +963,148 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
         report.divergences.is_empty(),
         "{} inputs diverged",
         report.divergences.len()
+    );
+}
+
+/// The integer properties of `properties`, by path, each with the type it is stored as: a
+/// property, a member of an object at any depth, and the elements of a typed array.
+fn integer_types(
+    properties: &IndexMap<String, DocumentProperty>,
+    prefix: &str,
+    found: &mut Vec<(String, DocumentPropertyType)>,
+) {
+    for (name, property) in properties {
+        let path = format!("{prefix}{name}");
+        match &property.property_type {
+            DocumentPropertyType::Object(members) => {
+                integer_types(members, &format!("{path}."), found)
+            }
+            DocumentPropertyType::TypedArray(array) => {
+                if array.item_type.integer_type_name().is_some() {
+                    found.push((format!("{path}[]"), (*array.item_type).clone()));
+                }
+            }
+            integer if integer.integer_type_name().is_some() => found.push((path, integer.clone())),
+            _ => {}
+        }
+    }
+}
+
+/// Every contract a network's history wrote says `"type": "integer"` and leaves the type to
+/// its bounds. The rewrite of stored contracts to typed definitions, which the first block of
+/// protocol version 16 runs, names each type: every contract write of the history, taken as
+/// a node holds it at that block, is rewritten or kept as stored for a reason that has
+/// nothing to do with its integers, and each integer property of a rewritten contract is
+/// stored as the type it was.
+#[test]
+#[ignore = "replays a network's history: set PLATFORM_HISTORY_CORPUS"]
+fn should_name_the_integer_types_of_every_historical_contract_as_it_stored_them() {
+    let directory = corpus().expect("expected PLATFORM_HISTORY_CORPUS");
+    let latest = PlatformVersion::latest();
+    let mut networks: Vec<PathBuf> = std::fs::read_dir(&directory)
+        .expect("expected the corpus directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("transactions.jsonl").exists())
+        .collect();
+    networks.sort();
+    assert!(!networks.is_empty(), "expected a network directory");
+
+    let mut moved: Vec<String> = Vec::new();
+    for path in networks {
+        let network = Network::load(&path);
+        let (mut written, mut rewritten, mut with_integers, mut integers) = (0, 0, 0, 0);
+        // Why a contract write is kept as stored, with how many are and how many of those
+        // declare an integer
+        let mut kept: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for transaction in &network.transactions {
+            if !transaction.is_contract_written() {
+                continue;
+            }
+            let Some(bytes) = transaction
+                .data
+                .as_ref()
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            else {
+                continue;
+            };
+            let Ok(state_transition) = StateTransition::deserialize_from_bytes_untrusted(&bytes)
+            else {
+                continue;
+            };
+            let mut format = match &state_transition {
+                StateTransition::DataContractCreate(create) => create.data_contract().clone(),
+                StateTransition::DataContractUpdate(update) => update.data_contract().clone(),
+                _ => continue,
+            };
+            // As the upgrade to protocol version 12 left a contract written before it
+            if network.protocol_version_at(transaction.height()) < SCHEMA_STRIP_PROTOCOL_VERSION {
+                strip_as_the_upgrade_to_12_did(&mut format);
+            }
+            written += 1;
+            let stored = bincode::encode_to_vec(&format, PLATFORM_BINCODE_CONFIG)
+                .expect("expected the contract to encode");
+            // The contract as a node reads it before the rewrite, where it reads one
+            let loaded =
+                DataContract::try_from_platform_versioned(format, false, &mut vec![], latest).ok();
+            let mut before = Vec::new();
+            for (name, document_type) in loaded.iter().flat_map(|loaded| loaded.document_types()) {
+                integer_types(document_type.properties(), &format!("{name}."), &mut before);
+            }
+            match DataContract::stored_bytes_as_definitions(&stored, latest)
+                .expect("expected the latest protocol version to store definitions")
+            {
+                StoredContractAsDefinitions::Rewritten(bytes) => {
+                    rewritten += 1;
+                    let read_back =
+                        DataContract::versioned_deserialize_trusted(&bytes, false, latest)
+                            .expect("expected the rewritten contract to load");
+                    let mut after = Vec::new();
+                    for (name, document_type) in read_back.document_types() {
+                        integer_types(document_type.properties(), &format!("{name}."), &mut after);
+                    }
+                    if before != after {
+                        moved.push(format!("{} {}", network.name, transaction.hash));
+                    }
+                    integers += before.len();
+                    if !before.is_empty() {
+                        with_integers += 1;
+                    }
+                }
+                StoredContractAsDefinitions::Kept(reason) => {
+                    let reason: String = reason.to_string().chars().take(90).collect();
+                    let entry = kept.entry(reason).or_default();
+                    entry.0 += 1;
+                    if !before.is_empty() {
+                        entry.1 += 1;
+                    }
+                }
+                StoredContractAsDefinitions::AlreadyDefinitions => {}
+            }
+        }
+        eprintln!(
+            "{}: {written} contract writes, {rewritten} rewritten ({with_integers} with              {integers} integer properties)",
+            network.name
+        );
+        for (reason, (count, declaring_integers)) in &kept {
+            eprintln!(
+                "{}: kept as stored: {count} ({declaring_integers} declaring an integer) x                  {reason}",
+                network.name
+            );
+        }
+        assert!(rewritten > 0 && integers > 0, "{}", network.name);
+        assert!(
+            !kept
+                .keys()
+                .any(|reason| reason.contains("names no type it is stored as")),
+            "{}: a contract was kept as stored for an integer type no name was found for",
+            network.name
+        );
+    }
+    assert!(
+        moved.is_empty(),
+        "{} contract writes store an integer property as another type once rewritten: {:?}",
+        moved.len(),
+        moved.iter().take(20).collect::<Vec<_>>()
     );
 }
 

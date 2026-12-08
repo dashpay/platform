@@ -85,7 +85,12 @@ fn registered_from_definitions(
     let value = platform_value::to_value(contract).map_err(|error| error.to_string())?;
     let format: DataContractInSerializationFormat =
         platform_value::from_value(value).map_err(|error| error.to_string())?;
+    // A transition carries definitions, which name the type each integer property is stored
+    // as: a schema written with `"type": "integer"` has its types named first, as a client
+    // names them
     let definitions = format
+        .naming_integer_types(&TEST_PLATFORM_V5)
+        .map_err(|error| error.to_string())?
         .try_as_definitions(&TEST_PLATFORM_V5)
         .map_err(|error| error.to_string())?;
     Ok(DataContract::try_from_platform_versioned(
@@ -119,6 +124,8 @@ fn as_definitions(contract: &DataContract) -> DataContractInSerializationFormat 
         .expect("the contract writes");
     DataContractInSerializationFormat::V3(
         format
+            .naming_integer_types(&TEST_PLATFORM_V5)
+            .expect("the integer types of the schemas are named")
             .try_as_definitions(&TEST_PLATFORM_V5)
             .expect("the schemas read as definitions"),
     )
@@ -1631,9 +1638,11 @@ fn should_read_a_stored_permission_contract_from_pinned_bytes() {
         .expect("the contract is stored");
     assert_eq!(
         (bytes.len(), hex::encode(hash_single(&bytes)).as_str()),
+        // The club's `startsAt` names the type it is stored as, `u64`, where it said
+        // `integer`: four bytes fewer
         (
-            2657,
-            "4f19cbf1393ec4be9ea6fdb1ad6f3629159bd329840f5d13b928b793ea59500f"
+            2653,
+            "6dd55f30f97bfd9f05bd925c3a85b6bf8d28e1d5430ce1e67e98e8598bfec2b3"
         ),
         "stored bytes changed"
     );
