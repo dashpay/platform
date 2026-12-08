@@ -1200,7 +1200,7 @@ mod sign_with_private_key_tests {
         );
 
         // Only a disabled key holds it: that one. A key held only uncompressed is found too.
-        assert_eq!(ids(&[uncompressed_disabled.clone()]), Some(4));
+        assert_eq!(ids(std::slice::from_ref(&uncompressed_disabled)), Some(4));
         assert_eq!(ids(&[uncompressed_enabled]), Some(4));
 
         // A hash key of the point holds it as well.
