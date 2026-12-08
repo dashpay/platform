@@ -622,3 +622,65 @@ fn should_parse_every_pattern_that_compiles() {
          neither"
     );
 }
+
+/// Protocol versions 15 and 16 build a document type's validator by two generations, each
+/// kept in its own slot of the type: generation 0 refuses a `type` that names an integer
+/// type, which generation 1 reads. What one protocol version built and kept is never what
+/// the other reads, whichever asked first.
+#[cfg(feature = "validation")]
+#[test]
+fn should_keep_the_validator_of_each_protocol_version_apart_whichever_is_built_first() {
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
+    use platform_value::{platform_value, Identifier};
+
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let contract = || {
+        let format = DataContractInSerializationFormatV1 {
+            id: Identifier::new([5; 32]),
+            config: DataContractConfig::default_for_version(latest).expect("expected a config"),
+            version: 1,
+            owner_id: Identifier::new([6; 32]),
+            schema_defs: None,
+            document_schemas: [(
+                "note".to_string(),
+                platform_value!({
+                    "type": "object",
+                    "properties": { "count": { "type": "u8", "position": 0 } },
+                    "additionalProperties": false,
+                }),
+            )]
+            .into_iter()
+            .collect(),
+            created_at: None,
+            updated_at: None,
+            created_at_block_height: None,
+            updated_at_block_height: None,
+            created_at_epoch: None,
+            updated_at_epoch: None,
+            groups: Default::default(),
+            tokens: Default::default(),
+            keywords: Default::default(),
+            description: None,
+        };
+        DataContract::try_from_platform_versioned(format.into(), false, &mut vec![], latest)
+            .expect("expected the contract to build from its schemas")
+    };
+    let at = |contract: &DataContract, platform_version| {
+        contract
+            .document_type_validation_schema("note", platform_version)
+            .map(|schema| schema.root.clone())
+            .map_err(|error| error.to_string())
+    };
+
+    let first_at_15 = contract();
+    let refused = at(&first_at_15, version_15).expect_err("expected the name refused at 15");
+    let built = at(&first_at_15, latest).expect("expected the name read at 16");
+
+    let first_at_16 = contract();
+    assert_eq!(at(&first_at_16, latest).as_ref(), Ok(&built));
+    assert_eq!(at(&first_at_16, version_15), Err(refused));
+    // And asked again, each protocol version gives what it gave
+    assert_eq!(at(&first_at_15, latest), Ok(built));
+}

@@ -1497,3 +1497,25 @@ fn should_answer_whether_the_definitions_of_a_contract_write_as_writing_them_doe
         }
     });
 }
+
+/// A bound written with a fraction or an exponent is the whole number it is only where a
+/// float holds that number exactly. Past two to the 53rd power a float holds only some whole
+/// numbers, so `9223372036854775807.0` is read as one more than was written: it is no whole
+/// number of any type, and the bound is written as the integer it is.
+#[test]
+fn should_read_a_bound_with_a_fraction_as_a_whole_number_only_where_a_float_holds_it_exactly() {
+    let number = |text: &str| -> serde_json::Number {
+        serde_json::from_str(text).expect("expected a number")
+    };
+    assert!(ValueType::U8.holds_whole_number(&number("5.0")));
+    assert!(ValueType::I64.holds_whole_number(&number("9007199254740992.0")));
+    assert!(ValueType::I64.holds_whole_number(&number("-9007199254740992.0")));
+    // Written as an integer, the largest value of each type is read exactly
+    assert!(ValueType::I64.holds_whole_number(&number("9223372036854775807")));
+    assert!(ValueType::U64.holds_whole_number(&number("18446744073709551615")));
+    // Written with a fraction, it is another number than the one written
+    assert!(!ValueType::I64.holds_whole_number(&number("9223372036854775807.0")));
+    assert!(!ValueType::U64.holds_whole_number(&number("18446744073709551615.0")));
+    assert!(!ValueType::I64.holds_whole_number(&number("9007199254740994.0")));
+    assert!(!ValueType::U8.holds_whole_number(&number("5.5")));
+}

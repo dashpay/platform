@@ -19,8 +19,11 @@
 //! decides the same.
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::property_names::{CONTAINS, REF};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{is_transient, DocumentPropertyType, DocumentType};
+use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
@@ -28,6 +31,7 @@ use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersi
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
+use platform_value::Value;
 use thiserror::Error;
 
 /// What the rewrite of stored contracts to typed definitions makes of one stored contract
@@ -131,6 +135,16 @@ pub enum ContractKeptAsStored {
         /// `max_compiled_contract_size`.
         max_size: u64,
     },
+
+    /// With its integer types named, the contract would refuse a document it accepts as it
+    /// is stored. A property that names its type holds a value to the range of the type,
+    /// which is what its stored form held it to already; a value that is never stored was
+    /// held to no range, and naming a type would give it one. That is a transient integer
+    /// property, whose value is dropped before the document is stored, and a `contains`
+    /// reading a definition of the contract through a `$ref`, which matches elements and
+    /// stores none.
+    #[error("with its integer types named the contract would refuse documents it accepts: {0}")]
+    NamedTypesRefuseAcceptedDocuments(String),
 }
 
 impl DataContract {
@@ -206,6 +220,86 @@ impl DataContract {
     }
 }
 
+/// What `named`, the contract `loaded` with its integer types named, holds to the range of
+/// an integer type though its value is never stored, so that `loaded` holds it to none: the
+/// first transient integer property, or the first `contains` that reads a definition of the
+/// contract the naming changed. `None` where there is neither, or nothing was named.
+fn value_never_stored_given_a_range(loaded: &DataContract, named: &DataContract) -> Option<String> {
+    let schemas = loaded.document_schemas();
+    let named_schemas = named.document_schemas();
+    let definitions_named = loaded.schema_defs() != named.schema_defs();
+    if !definitions_named && schemas == named_schemas {
+        return None;
+    }
+    for (name, document_type) in loaded.document_types() {
+        let transient_integer =
+            document_type
+                .flattened_properties()
+                .iter()
+                .find(|(path, property)| {
+                    is_stored_as_integers(&property.property_type)
+                        && is_transient(document_type.as_ref(), path)
+                });
+        if let Some((path, _)) = transient_integer {
+            return Some(format!(
+                "`{path}` of document type {name} is a transient integer property"
+            ));
+        }
+    }
+    if definitions_named {
+        let reading_a_definition = schemas
+            .iter()
+            .map(|(name, schema)| (format!("document type {name}"), *schema))
+            .chain(
+                loaded
+                    .schema_defs()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, definition)| (format!("the definition {name}"), definition)),
+            )
+            .find(|(_, schema)| contains_reads_a_reference(schema));
+        if let Some((holder, _)) = reading_a_definition {
+            return Some(format!(
+                "a `contains` of {holder} reads a definition of the contract through a `$ref`"
+            ));
+        }
+    }
+    None
+}
+
+/// Whether a property of `property_type` is stored as an integer a schema names, or as a
+/// typed array of them.
+fn is_stored_as_integers(property_type: &DocumentPropertyType) -> bool {
+    match property_type {
+        DocumentPropertyType::TypedArray(array) => array.item_type.integer_type_name().is_some(),
+        other => other.integer_type_name().is_some(),
+    }
+}
+
+/// Whether `schema` holds a `contains` with a `$ref` anywhere inside it. Walked without
+/// recursion: a stored schema was loaded, and is as deep as it was registered.
+fn contains_reads_a_reference(schema: &Value) -> bool {
+    let mut to_visit = vec![(schema, false)];
+    while let Some((value, inside_contains)) = to_visit.pop() {
+        match value {
+            Value::Map(entries) => {
+                for (key, member) in entries {
+                    let key = key.as_text();
+                    if inside_contains && key == Some(REF) {
+                        return true;
+                    }
+                    to_visit.push((member, inside_contains || key == Some(CONTAINS)));
+                }
+            }
+            Value::Array(items) => {
+                to_visit.extend(items.iter().map(|item| (item, inside_contains)));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The bytes `stored` is rewritten to, `None` for a contract stored as definitions already.
 fn rewritten(
     stored: &[u8],
@@ -230,6 +324,11 @@ fn rewritten(
     let named = loaded
         .naming_integer_types(platform_version)
         .map_err(|error| ContractKeptAsStored::NamesNoIntegerType(error.to_string()))?;
+    if let Some(narrowed) = value_never_stored_given_a_range(&loaded, &named) {
+        return Err(ContractKeptAsStored::NamedTypesRefuseAcceptedDocuments(
+            narrowed,
+        ));
+    }
     let definitions = DataContractInSerializationFormatV3::try_from_data_contract_for_storage(
         &named,
         platform_version,
@@ -264,14 +363,18 @@ fn rewritten(
         let Some(read_back_type) = read_back.document_types().get(name) else {
             return Err(ContractKeptAsStored::HoldsAnotherContract);
         };
+        // The type read back names its integer types, where the stored one wrote `integer`,
+        // and its validator is built by the generation that reads those names, where one
+        // stored compiled at protocol version 15 keeps the generation before: what the
+        // documents of each are checked against is compared with the names read as
+        // `integer`, by either generation
         let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
             loaded.contract_definitions(),
             platform_version,
         )
+        .and_then(DocumentTypeInSerializationFormat::with_integer_type_names_as_integer)
         .map_err(|error| another(Some(error)))?;
-        // The type read back names its integer types, where the stored one wrote `integer`:
-        // what its documents are checked against is compared with the names read as that
         let read_back_compiled = DocumentTypeInSerializationFormat::try_from_document_type(
             read_back_type.as_ref(),
             read_back.contract_definitions(),

@@ -329,6 +329,57 @@ fn should_name_the_definitions_of_a_contract() {
     assert_eq!(type_of_n(&named), "u16");
 }
 
+/// The parser reads the definition a `$ref` names in the property's place, by the
+/// definition's own keywords: it follows no `$ref` the definition holds in turn. The
+/// converter names the property and the definition the same way, so the type named is the
+/// one stored.
+#[test]
+fn should_name_a_definition_by_its_own_keywords_and_follow_a_reference_one_step() {
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let schema_defs: BTreeMap<String, Value> = [
+        (
+            "small".to_string(),
+            platform_value!({ "type": "integer", "minimum": 0, "maximum": 10, "$ref": "#/$defs/any" }),
+        ),
+        ("any".to_string(), platform_value!({ "type": "integer" })),
+    ]
+    .into_iter()
+    .collect();
+    let schema = schema_with(platform_value!({ "$ref": "#/$defs/small", "position": 1 }));
+    let build = |schema: &Value, schema_defs: &BTreeMap<String, Value>, version| {
+        let config = DataContractConfig::default_for_version(version).expect("expected a config");
+        DocumentType::try_from_schema(
+            Identifier::new([1; 32]),
+            1,
+            config.version(),
+            "note",
+            schema.clone(),
+            Some(schema_defs),
+            &BTreeMap::new(),
+            &config,
+            false,
+            &mut vec![],
+            version,
+        )
+        .expect("expected the document type to build")
+    };
+    let stored_before = build(&schema, &schema_defs, version_15).properties()["n"]
+        .property_type
+        .clone();
+    assert_eq!(stored_before, DocumentPropertyType::U8);
+
+    let named_defs = DocumentType::schema_defs_naming_integer_types(&schema_defs, true, latest)
+        .expect("expected the integer types to be named")
+        .expect("expected a type to be named");
+    assert_eq!(named_defs["small"].get_str("type").expect("a type"), "u8");
+    assert_eq!(named_defs["any"].get_str("type").expect("a type"), "i64");
+    assert_eq!(
+        build(&schema, &named_defs, latest).properties()["n"].property_type,
+        stored_before
+    );
+}
+
 #[test]
 fn should_refuse_bounds_no_type_is_read_from() {
     let schema = schema_with(platform_value!({ "type": "integer", "minimum": 1.5, "position": 1 }));

@@ -10,8 +10,11 @@
 //! built before: what a client does once to a contract of its own before it registers or
 //! updates it, and what a node does to the contracts it holds.
 
+use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::config::v1::DataContractConfigGettersV1;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::ProtocolError;
@@ -109,17 +112,65 @@ impl DataContract {
         }
         DataContract::try_from_platform_versioned(named, false, &mut vec![], platform_version)
     }
+
+    /// [`Self::naming_integer_types`] of a contract whose documents are stored already,
+    /// refused where the contract named would store a property as another type than this
+    /// contract's document types store it as. The types a contract's documents are stored
+    /// in are the ones its document types were compiled with, and a name read off its
+    /// schemas is held to them here: a contract compiled under another config than the one
+    /// it holds, or by a rule of an earlier parser the naming does not follow, is not given
+    /// names its documents were never stored under.
+    pub fn naming_stored_integer_types(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<DataContract, ProtocolError> {
+        let named = self.naming_integer_types(platform_version)?;
+        let document_types = self.document_types();
+        let named_document_types = named.document_types();
+        let stored_otherwise = document_types.iter().find_map(|(name, document_type)| {
+            let Some(named_document_type) = named_document_types.get(name) else {
+                return Some(format!("document type {name} is not built"));
+            };
+            let properties = document_type.flattened_properties();
+            let named_properties = named_document_type.flattened_properties();
+            if properties.len() != named_properties.len() {
+                return Some(format!("document type {name} holds other properties"));
+            }
+            properties.iter().find_map(|(path, property)| {
+                let named_type = named_properties
+                    .get(path)
+                    .map(|named_property| &named_property.property_type);
+                (named_type != Some(&property.property_type)).then(|| {
+                    format!(
+                        "`{path}` of document type {name} is stored as {}, and named as {}",
+                        property.property_type.name(),
+                        named_type.map_or("no property".to_string(), |named| named.name()),
+                    )
+                })
+            })
+        });
+        match stored_otherwise {
+            None => Ok(named),
+            Some(difference) => Err(ProtocolError::DataContractError(
+                DataContractError::InvalidContractStructure(format!(
+                    "naming the integer types of the contract would change a type its                      documents are stored as: {difference}"
+                )),
+            )),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::block::block_info::BlockInfo;
+    use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
     use crate::data_contract::config::v1::DataContractConfigSettersV1;
     use crate::data_contract::config::DataContractConfig;
     use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use crate::data_contract::document_type::DocumentPropertyType;
+    use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
     use crate::data_contracts::SystemDataContract;
     use crate::system_data_contracts::load_system_data_contract;
     use platform_value::{platform_value, Identifier, Value};
@@ -322,5 +373,94 @@ mod tests {
                 .expect("expected nothing to name"),
             contract
         );
+    }
+
+    /// The types a contract's documents are stored in are the ones its document types were
+    /// compiled with. A contract whose config changed after they were compiled reads other
+    /// types off its schemas: the names are refused for a contract with stored documents,
+    /// and given by the plain converter, which a new contract uses.
+    #[test]
+    fn should_refuse_names_the_documents_of_a_contract_were_not_stored_under() {
+        let latest = PlatformVersion::latest();
+        let sized = written_before(true, latest);
+        let named = sized
+            .naming_stored_integer_types(latest)
+            .expect("expected the types the contract stores to be named");
+        assert_eq!(type_of(&named, "count"), DocumentPropertyType::U8);
+
+        // Compiled without sized integers, then given a config that sizes them
+        let mut recompiled_never = written_before(false, latest);
+        assert_eq!(
+            type_of(&recompiled_never, "count"),
+            DocumentPropertyType::I64
+        );
+        let mut config = recompiled_never.config().clone();
+        config.set_sized_integer_types_enabled(true);
+        recompiled_never.set_config(config);
+
+        let error = recompiled_never
+            .naming_stored_integer_types(latest)
+            .expect_err("expected names the documents were not stored under to be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("is stored as i64, and named as u8"),
+            "{error}"
+        );
+        assert_eq!(
+            type_of(
+                &recompiled_never
+                    .naming_integer_types(latest)
+                    .expect("expected the plain converter to name what the schemas read as"),
+                "count"
+            ),
+            DocumentPropertyType::U8
+        );
+    }
+
+    /// An update is judged against the types the stored contract's documents are stored as.
+    /// Where the names read off its schemas are other types, the stored contract is judged
+    /// as it is stored, and an update that names any type for the property is a change of
+    /// its type, refused: no update makes a stored document read as another type.
+    #[test]
+    fn should_refuse_an_update_naming_a_type_the_documents_were_not_stored_under() {
+        let latest = PlatformVersion::latest();
+        let update_of = |stored: &DataContract| {
+            let mut named = stored
+                .naming_integer_types(latest)
+                .expect("expected the schemas to be named");
+            named.increment_version();
+            let carried = DataContract::try_from_platform_versioned(
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    &named, latest,
+                )
+                .expect("expected the update as definitions"),
+                false,
+                &mut vec![],
+                latest,
+            )
+            .expect("expected the update to build");
+            assert_eq!(type_of(&carried, "count"), DocumentPropertyType::U8);
+            stored
+                .validate_update(&carried, &BlockInfo::default(), latest)
+                .expect("expected a verdict")
+        };
+
+        // Stored as the `u8` its schemas read as: naming it changes nothing
+        let stored = written_before(true, latest);
+        let verdict = update_of(&stored);
+        assert!(verdict.is_valid(), "{:?}", verdict.errors);
+
+        // Stored as `i64`, under a config that now reads `u8` off the same schemas
+        let mut stored_otherwise = written_before(false, latest);
+        let mut config = stored_otherwise.config().clone();
+        config.set_sized_integer_types_enabled(true);
+        stored_otherwise.set_config(config);
+        assert_eq!(
+            type_of(&stored_otherwise, "count"),
+            DocumentPropertyType::I64
+        );
+        let verdict = update_of(&stored_otherwise);
+        assert!(!verdict.is_valid(), "expected the update to be refused");
     }
 }

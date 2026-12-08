@@ -67,10 +67,16 @@ impl DocumentSchemaValidator {
         generation: FeatureVersion,
     ) -> Result<Self, ProtocolError> {
         match generation {
-            0 => Ok(Self::with_patterns_v0(schema)?),
+            // Generation 1 builds what generation 0 builds, of a schema whose `type` may
+            // name an integer type: the validator of both is built and checks the same way,
+            // and keeps the generation that built its schema
+            0 | 1 => Ok(Self {
+                generation,
+                ..Self::with_patterns_v0(schema)?
+            }),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentSchemaValidator::with_patterns".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }
@@ -91,10 +97,10 @@ impl DocumentSchemaValidator {
     #[cfg(feature = "validation")]
     pub(crate) fn compile_patterns(&self) -> Result<(), ProtocolError> {
         match self.generation {
-            0 => Ok(self.compile_patterns_v0()?),
+            0 | 1 => Ok(self.compile_patterns_v0()?),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentSchemaValidator::compile_patterns".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }
@@ -130,10 +136,10 @@ impl DocumentSchemaValidator {
         enum_listing: Option<EnumViolationListing>,
     ) -> Result<Option<ConsensusError>, ProtocolError> {
         match self.generation {
-            0 => self.validate_v0(instance, max_value_depth, enum_listing),
+            0 | 1 => self.validate_v0(instance, max_value_depth, enum_listing),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentSchemaValidator::validate".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }

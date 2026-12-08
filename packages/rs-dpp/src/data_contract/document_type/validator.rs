@@ -52,7 +52,7 @@ pub struct StatelessJsonSchemaLazyValidator {
     #[cfg(feature = "legacy-schema-validation")]
     legacy: LegacySchemaSlot,
     #[cfg(feature = "validation-schema")]
-    native: [NativeValidatorSlot; 1],
+    native: [NativeValidatorSlot; 2],
     #[cfg(feature = "validation-schema")]
     loaded: Option<Arc<LoadedValidationSchema>>,
 }
@@ -102,7 +102,7 @@ impl StatelessJsonSchemaLazyValidator {
             #[cfg(feature = "legacy-schema-validation")]
             legacy: OnceLock::new(),
             #[cfg(feature = "validation-schema")]
-            native: [OnceLock::new()],
+            native: [OnceLock::new(), OnceLock::new()],
             #[cfg(feature = "validation-schema")]
             loaded: None,
         }
@@ -115,7 +115,7 @@ impl StatelessJsonSchemaLazyValidator {
         Self {
             #[cfg(feature = "legacy-schema-validation")]
             legacy: OnceLock::new(),
-            native: [OnceLock::new()],
+            native: [OnceLock::new(), OnceLock::new()],
             loaded: Some(Arc::new(loaded)),
         }
     }

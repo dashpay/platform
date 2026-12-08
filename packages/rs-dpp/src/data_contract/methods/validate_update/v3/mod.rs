@@ -80,9 +80,12 @@ impl DataContract {
             // built from definitions, names the type each integer property is stored as. The
             // update is judged against the stored contract with those types named, so that a
             // property naming the type it has is the property unchanged, and one naming
-            // another type is a change of type, refused as one always was. A stored contract
-            // whose integer types cannot be named is judged as it is stored
-            (None, Some(_)) => match self.naming_integer_types(platform_version) {
+            // another type is a change of type, refused as one always was. The names are
+            // held to the types the stored contract's documents are stored as
+            // (`naming_stored_integer_types`), so a name is never one a document was not
+            // stored under. A stored contract whose integer types cannot be named so is
+            // judged as it is stored, where a property that names any type is a change
+            (None, Some(_)) => match self.naming_stored_integer_types(platform_version) {
                 Ok(named) => {
                     named.validate_update_v2(new_data_contract, block_info, platform_version)
                 }
@@ -96,7 +99,7 @@ impl DataContract {
             // declares the same property. A contract whose integer types cannot be named is
             // judged as it is written
             (None, None) => {
-                let named = self.naming_integer_types(platform_version).ok();
+                let named = self.naming_stored_integer_types(platform_version).ok();
                 let new_named = new_data_contract
                     .naming_integer_types(platform_version)
                     .ok();

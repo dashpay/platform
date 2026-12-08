@@ -72,48 +72,20 @@ final class DocumentTypedArrayElementInputTests: XCTestCase {
             .failure(.notAllowed(value: "11", allowed: ["1", "5", "10"])))
     }
 
-    /// A named integer type (protocol version 16) bounds the element even
-    /// when the schema declares no `minimum` / `maximum`.
-    func testNamedIntegerTypeInputOutsideTheTypesRangeIsRefused() {
+    /// A named integer type (protocol version 16) is only the name to show:
+    /// the element checks the declared bounds alone, and DPP holds the value
+    /// to the type's range.
+    func testNamedIntegerTypeInputIsNotHeldToTheTypesRangeLocally() {
         let element = Element.integer(minimum: nil, maximum: nil, allowedValues: nil, integerType: .u8)
 
-        XCTAssertEqual(element.value(fromInput: "0"), .success(.integer(0)))
-        XCTAssertEqual(element.value(fromInput: "255"), .success(.integer(255)))
-        XCTAssertEqual(
-            element.value(fromInput: "256"),
-            .failure(.outOfRange(value: "256", minimum: "0", maximum: "255")))
-        XCTAssertEqual(
-            element.value(fromInput: "-1"),
-            .failure(.outOfRange(value: "-1", minimum: "0", maximum: "255")))
+        XCTAssertEqual(element.value(fromInput: "300"), .success(.integer(300)))
         XCTAssertEqual(element.value(fromInput: "1.5"), .failure(.notAnInteger("1.5")))
-    }
 
-    func testNamedIntegerTypeInputIsNarrowedByTheDeclaredBounds() {
-        let element = Element.integer(minimum: nil, maximum: 100, allowedValues: nil, integerType: .u8)
-
-        XCTAssertEqual(element.value(fromInput: "100"), .success(.integer(100)))
+        let bounded = Element.integer(minimum: 1, maximum: 10, allowedValues: nil, integerType: .u8)
+        XCTAssertEqual(bounded.value(fromInput: "10"), .success(.integer(10)))
         XCTAssertEqual(
-            element.value(fromInput: "101"),
-            .failure(.outOfRange(value: "101", minimum: "0", maximum: "100")))
-        XCTAssertEqual(
-            element.value(fromInput: "-1"),
-            .failure(.outOfRange(value: "-1", minimum: "0", maximum: "100")))
-
-        let signed = Element.integer(minimum: -10, maximum: nil, allowedValues: nil, integerType: .i8)
-        XCTAssertEqual(signed.value(fromInput: "-10"), .success(.integer(-10)))
-        XCTAssertEqual(signed.value(fromInput: "127"), .success(.integer(127)))
-        XCTAssertEqual(
-            signed.value(fromInput: "128"),
-            .failure(.outOfRange(value: "128", minimum: "-10", maximum: "127")))
-    }
-
-    func testU64InputTakesEveryNonNegativeIntAndNoNegative() {
-        let element = Element.integer(minimum: nil, maximum: nil, allowedValues: nil, integerType: .u64)
-
-        XCTAssertEqual(element.value(fromInput: String(Int.max)), .success(.integer(Int.max)))
-        XCTAssertEqual(
-            element.value(fromInput: "-1"),
-            .failure(.outOfRange(value: "-1", minimum: "0", maximum: "18446744073709551615")))
+            bounded.value(fromInput: "11"),
+            .failure(.outOfRange(value: "11", minimum: "1", maximum: "10")))
     }
 
     // MARK: - Number

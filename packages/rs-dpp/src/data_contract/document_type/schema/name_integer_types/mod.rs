@@ -95,7 +95,7 @@ impl DocumentType {
         let mut named = schema_defs.clone();
         let mut changed = false;
         for definition in named.values_mut() {
-            changed |= naming.name_property(definition)?;
+            changed |= naming.name_schema(definition, Read::AsADefinition)?;
         }
         Ok(changed.then_some(named))
     }
@@ -151,6 +151,17 @@ fn member<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
         .map(|(_, member)| member)
 }
 
+/// Where the schema parser reads a schema it gives a type to.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    /// As a property, a member of an object or the elements of a typed array: beside a
+    /// `$ref` the parser reads the definition the `$ref` names in its place.
+    AsAProperty,
+    /// As a definition of the contract, read in the place of the property whose `$ref`
+    /// names it: the parser reads its own keywords, and follows no `$ref` of its own.
+    AsADefinition,
+}
+
 /// How the integer types of one contract's schemas are named.
 struct Naming<'a> {
     /// The contract's `$defs`, which a `$ref` names.
@@ -168,19 +179,19 @@ impl Naming<'_> {
         };
         let mut changed = false;
         for (_, member) in members.iter_mut() {
-            changed |= self.name_property(member)?;
+            changed |= self.name_schema(member, Read::AsAProperty)?;
         }
         Ok(changed)
     }
 
-    /// Names the integer types of `property`, a property schema, and of the schemas it holds
-    /// that are stored: an object's members and a typed array's elements. Says whether any
-    /// was named. Recursive, one level per object or array of the schema, which the caller
-    /// has held to the depth a schema registers.
-    fn name_property(&self, property: &mut Value) -> Result<bool, ProtocolError> {
+    /// Names the integer types of `property`, a property schema read as `read`, and of the
+    /// schemas it holds that are stored: an object's members and a typed array's elements.
+    /// Says whether any was named. Recursive, one level per object or array of the schema,
+    /// which the caller has held to the depth a schema registers.
+    fn name_schema(&self, property: &mut Value, read: Read) -> Result<bool, ProtocolError> {
         let mut changed = false;
         if member(property, TYPE).and_then(Value::as_text) == Some(INTEGER) {
-            let name = self.integer_type_of(property)?.name();
+            let name = self.integer_type_of(property, read)?.name();
             if let Some(declared) = member_mut(property, TYPE) {
                 *declared = Value::Text(name.to_string());
                 changed = true;
@@ -190,45 +201,39 @@ impl Naming<'_> {
             changed |= self.name_members(members)?;
         }
         if let Some(items) = member_mut(property, ITEMS) {
-            changed |= self.name_property(items)?;
+            changed |= self.name_schema(items, Read::AsAProperty)?;
         }
         // A `contains` stores nothing: it is left as it is
         Ok(changed)
     }
 
-    /// The integer type `property`, a property schema of `"type": "integer"`, is stored as.
-    /// Beside a `$ref` that names a definition of the contract which is itself an integer,
-    /// that is the definition's type: the parser reads the definition in the property's
-    /// place.
-    fn integer_type_of(&self, property: &Value) -> Result<ValueType, ProtocolError> {
-        match self.referred_integer(property) {
-            Some(referred) => self.integer_type_of_its_own(referred),
-            None => self.integer_type_of_its_own(property),
-        }
+    /// The integer type `property`, a schema of `"type": "integer"` read as `read`, is stored
+    /// as. Read as a property beside a `$ref` that names a definition of the contract which
+    /// is itself an integer, that is the type the definition's own keywords give: the parser
+    /// reads the definition in the property's place, and follows no `$ref` the definition
+    /// holds in turn. A definition is named the same way, by its own keywords, so the
+    /// property that refers to it and the definition name one type.
+    fn integer_type_of(&self, property: &Value, read: Read) -> Result<ValueType, ProtocolError> {
+        let referred = match read {
+            Read::AsAProperty => self.referred_integer(property),
+            Read::AsADefinition => None,
+        };
+        self.integer_type_of_its_own(referred.unwrap_or(property))
     }
 
-    /// The definition of the contract the `$ref` of `property` leads to, through the `$ref`s
-    /// of the definitions on the way, where that definition is an integer. Each definition
-    /// is followed once, so a cycle of them ends the search with nothing found.
+    /// The definition of the contract the `$ref` of `property` names, where that definition
+    /// is an integer: one step, as the parser takes it.
     fn referred_integer<'v>(&'v self, property: &'v Value) -> Option<&'v Value> {
-        let schema_defs = self.schema_defs?;
-        let mut followed: Vec<&str> = Vec::new();
-        let mut current = property;
-        while let Some(reference) = member(current, REF).and_then(Value::as_text) {
-            let name = referred_definition_name(reference)?;
-            if followed.contains(&name) {
-                return None;
-            }
-            followed.push(name);
-            current = schema_defs.get(name)?;
-        }
-        (!followed.is_empty()
-            && member(current, TYPE)
-                .and_then(Value::as_text)
-                .is_some_and(|declared| {
-                    declared == INTEGER || ValueType::integer_type_named(declared).is_some()
-                }))
-        .then_some(current)
+        let reference = member(property, REF).and_then(Value::as_text)?;
+        let referred = self
+            .schema_defs?
+            .get(referred_definition_name(reference)?)?;
+        member(referred, TYPE)
+            .and_then(Value::as_text)
+            .is_some_and(|declared| {
+                declared == INTEGER || ValueType::integer_type_named(declared).is_some()
+            })
+            .then_some(referred)
     }
 
     /// The integer type the keywords of `property` itself give it, as the schema parser of

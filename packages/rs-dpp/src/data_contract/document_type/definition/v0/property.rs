@@ -246,7 +246,12 @@ impl ValueType {
 }
 
 /// `number` as the whole number it is, where it is one within the 64-bit integers a value
-/// holds: an integer, or a float with a fraction of zero. `None` for any other number.
+/// holds: an integer, or a number written with a fraction or an exponent (`5.0`, `1e3`)
+/// whose fraction is zero and which a float holds exactly. `None` for any other number.
+///
+/// A float holds every whole number up to two to the 53rd power exactly, and past it only
+/// some: `9223372036854775807.0` is read as two to the 63rd power, one more than was written.
+/// A bound that large is written as the integer it is, which is read exactly.
 pub(crate) fn whole_number(number: &serde_json::Number) -> Option<i128> {
     if let Some(unsigned) = number.as_u64() {
         return Some(i128::from(unsigned));
@@ -254,10 +259,10 @@ pub(crate) fn whole_number(number: &serde_json::Number) -> Option<i128> {
     if let Some(signed) = number.as_i64() {
         return Some(i128::from(signed));
     }
-    // Two to the 64th power: no integer type holds a number at or past it, either way
-    const PAST_EVERY_TYPE: f64 = 18_446_744_073_709_551_616.0;
+    // Two to the 53rd power: a float holds every whole number up to it exactly
+    const EXACT_IN_A_FLOAT: f64 = 9_007_199_254_740_992.0;
     let float = number.as_f64()?;
-    (float.fract() == 0.0 && float.abs() < PAST_EVERY_TYPE).then_some(float as i128)
+    (float.fract() == 0.0 && float.abs() <= EXACT_IN_A_FLOAT).then_some(float as i128)
 }
 
 names! {

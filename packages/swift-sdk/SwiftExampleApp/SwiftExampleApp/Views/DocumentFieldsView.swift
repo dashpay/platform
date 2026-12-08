@@ -217,12 +217,7 @@ struct DocumentFieldsView: View {
             placeholder += " (max \(max) chars)"
         }
 
-        if let integerType = DocumentIntegerType(schemaType: property.type) {
-            // A named integer type bounds the value even when the schema
-            // declares no `minimum` / `maximum`
-            let bounds = integerType.bounds(minimum: property.minValue, maximum: property.maxValue)
-            placeholder = "Enter \(integerType.name) between \(bounds.minimum) and \(bounds.maximum)"
-        } else if let min = property.minValue, let max = property.maxValue {
+        if let min = property.minValue, let max = property.maxValue {
             placeholder = "Enter value between \(min) and \(max)"
         } else if let min = property.minValue {
             placeholder = "Enter value ≥ \(min)"
@@ -608,13 +603,11 @@ extension DocumentFieldsView {
                 .accessibilityLabel("\(name)[\(index)]")
                 .accessibilityIdentifier(identifier)
 
-            case let .integer(minimum, _, _, integerType):
+            case let .integer(minimum, _, _, _):
                 TextField("Whole number", text: text)
                     // The number pad has no minus key: offer it only when
                     // the element cannot be negative
-                    .keyboardType(
-                        (minimum ?? integerType.map { Int($0.minimum) } ?? -1) >= 0
-                            ? .numberPad : .numbersAndPunctuation)
+                    .keyboardType((minimum ?? -1) >= 0 ? .numberPad : .numbersAndPunctuation)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .accessibilityIdentifier(identifier)
 
@@ -718,8 +711,8 @@ extension DocumentTypedArray.Element {
         var text: String
         switch self {
         case let .integer(minimum, maximum, _, integerType):
-            // A named type shows its name and the declared bounds; its own
-            // range is in the name
+            // A named type shows its name and only the declared bounds;
+            // DPP holds the value to the type's range
             text = (integerType?.name ?? "integer") + Self.bounds(
                 minimum.map { Value.integer($0).inputText },
                 maximum.map { Value.integer($0).inputText },

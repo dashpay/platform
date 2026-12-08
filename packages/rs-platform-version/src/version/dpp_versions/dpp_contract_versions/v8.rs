@@ -70,6 +70,11 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   inside it, and the document validator holds a value to its range. A contract a node
 ///   keeps as JSON schemas is still read with `"type": "integer"` and the type its bounds
 ///   give.
+/// - `schema.validation_schema`, `Some(1)` rather than `Some(0)`: the builder of a document
+///   type's validation schema reads a `type` that names an integer type, which generation 0
+///   refuses. A generation of its own keeps the validator each protocol version builds, and
+///   keeps on a document type, apart from the other's. A document type read back from a
+///   contract stored at protocol version 15 keeps the validator generation 0 built for it.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -93,6 +98,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         },
         schema: DocumentTypeSchemaVersions {
             integer_type_names: Some(0),
+            validation_schema: Some(1),
             ..CONTRACT_VERSIONS_V7.document_type_versions.schema
         },
         ..CONTRACT_VERSIONS_V7.document_type_versions

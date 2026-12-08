@@ -142,9 +142,9 @@ extension DocumentTypedArray {
     /// integer or number element's range. `allowedValues` is the items'
     /// `enum`, in declared order. Each is `nil` when the schema omits it.
     /// An integer element's `integerType` is the type its schema names
-    /// (protocol version 16), `nil` for one written `"type": "integer"`;
-    /// `minimum` / `maximum` stay as declared, and the type's range applies
-    /// on top of them.
+    /// (protocol version 16), `nil` for one written `"type": "integer"`. It
+    /// is the name to show; `minimum` / `maximum` stay as declared, and DPP,
+    /// not the SDK, holds a value to the type's range.
     public enum Element: Equatable, Sendable {
         case integer(
             minimum: Int?,
@@ -490,8 +490,9 @@ extension DocumentTypedArray.Element {
     /// Convert the text entered for one element into the value to send, or
     /// say why it is not one.
     ///
-    /// - Integer: a whole number within `minimum` / `maximum`, and within
-    ///   the range of the type the schema names (`0...255` for `u8`).
+    /// - Integer: a whole number within `minimum` / `maximum`. The range of
+    ///   the type the schema names (`u8` and so on) is not checked here;
+    ///   DPP holds the value to it.
     /// - Number: a finite decimal within `minimum` / `maximum`. A lone comma
     ///   reads as the decimal separator, which the decimal pad shows in some
     ///   locales.
@@ -523,20 +524,16 @@ extension DocumentTypedArray.Element {
             return Self.stringValue(
                 text, minLength: minLength, maxLength: maxLength, allowedValues: allowedValues)
 
-        case let .integer(minimum, maximum, allowedValues, integerType):
+        case let .integer(minimum, maximum, allowedValues, _):
             guard let value = Int(trimmed) else { return .failure(.notAnInteger(trimmed)) }
-            // A named type's range applies on top of the declared bounds,
-            // and the message names the narrower of each
-            let bounds = integerType?.bounds(minimum: minimum, maximum: maximum)
-            let outsideType = integerType.map { !$0.contains(value) } ?? false
             return Self.checked(
                 Value.integer(value),
                 isAllowed: allowedValues.map { $0.contains(value) },
                 allowed: allowedInputs,
-                isBelowMinimum: (minimum.map { value < $0 } ?? false) || (outsideType && value < 0),
-                isAboveMaximum: (maximum.map { value > $0 } ?? false) || (outsideType && value >= 0),
-                minimum: bounds?.minimum ?? minimum.map { Value.integer($0).inputText },
-                maximum: bounds?.maximum ?? maximum.map { Value.integer($0).inputText }
+                isBelowMinimum: minimum.map { value < $0 } ?? false,
+                isAboveMaximum: maximum.map { value > $0 } ?? false,
+                minimum: minimum.map { Value.integer($0).inputText },
+                maximum: maximum.map { Value.integer($0).inputText }
             )
 
         case let .number(minimum, maximum, allowedValues):

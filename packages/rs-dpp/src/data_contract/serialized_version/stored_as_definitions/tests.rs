@@ -739,3 +739,93 @@ fn should_rewrite_every_corpus_contract_naming_the_type_each_integer_is_stored_a
     assert_eq!((contracts, rewritten), (749, 749));
     assert_eq!((with_integers, integers), (523, 2377));
 }
+
+/// A transient value is dropped before its document is stored, so a transient `integer`
+/// property was never held to the range of the type its bounds give. Named, it would be:
+/// the contract is kept as stored, and its documents are checked as before. The same
+/// property, stored, is held to that range by its stored form already, and is named.
+#[test]
+fn should_keep_a_contract_whose_transient_integer_would_be_given_a_range() {
+    let stored = |transient: bool| {
+        let mut schema = platform_value!({
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 20, "position": 0 },
+                "nonce": { "type": "integer", "maximum": 10, "position": 1 },
+            },
+            "additionalProperties": false,
+        });
+        if transient {
+            schema
+                .set_value("transient", platform_value!(["nonce"]))
+                .expect("expected the schema to take the keyword");
+        }
+        stored_with_schemas([("note".to_string(), schema)].into_iter().collect(), None)
+    };
+
+    assert_matches!(
+        outcome_of(&stored(false)),
+        StoredContractAsDefinitions::Rewritten(_)
+    );
+    let kept = kept(&stored(true));
+    assert_matches!(
+        &kept,
+        ContractKeptAsStored::NamedTypesRefuseAcceptedDocuments(what) if what.contains("nonce"),
+        "{kept}"
+    );
+}
+
+/// A `contains` stores nothing: it matches elements. One that reads an integer definition of
+/// the contract through a `$ref` matched any whole number within the definition's bounds,
+/// a negative one under a `maximum` alone. Naming the definition would make it match only
+/// what the named type holds, so the contract is kept as stored. A `contains` that reads
+/// nothing the naming changes does not keep the contract from being rewritten.
+#[test]
+fn should_keep_a_contract_whose_contains_reads_a_definition_the_naming_changes() {
+    let stored = |contains: Value| {
+        let schema_defs: BTreeMap<String, Value> = [
+            (
+                "low".to_string(),
+                platform_value!({ "type": "integer", "maximum": 10 }),
+            ),
+            (
+                "word".to_string(),
+                platform_value!({ "type": "string", "maxLength": 5 }),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let schema = platform_value!({
+            "type": "object",
+            "properties": {
+                "count": { "$ref": "#/$defs/low", "position": 0 },
+                "levels": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "maxItems": 4,
+                    "contains": contains,
+                    "position": 1,
+                },
+            },
+            "additionalProperties": false,
+        });
+        stored_with_schemas(
+            [("note".to_string(), schema)].into_iter().collect(),
+            Some(schema_defs),
+        )
+    };
+
+    let kept = kept(&stored(platform_value!({ "$ref": "#/$defs/low" })));
+    assert_matches!(
+        &kept,
+        ContractKeptAsStored::NamedTypesRefuseAcceptedDocuments(what) if what.contains("contains"),
+        "{kept}"
+    );
+    // A `contains` that says what it matches itself reads nothing the naming changes
+    assert_matches!(
+        outcome_of(&stored(
+            platform_value!({ "type": "integer", "maximum": 10 })
+        )),
+        StoredContractAsDefinitions::Rewritten(_)
+    );
+}
