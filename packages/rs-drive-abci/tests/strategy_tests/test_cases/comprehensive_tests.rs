@@ -63,9 +63,30 @@ mod tests {
     /// Not covered here (nightly/push strategy tests still cover them):
     /// shielded operations (separate CI phase), contested-resource voting,
     /// protocol upgrades, failure injection, and masternode list mutations.
+    ///
+    /// The chain is built twice and must end on the same app hash both
+    /// times: every input comes from a fixed seed, so a difference means
+    /// that something in the simulation or in block execution is not
+    /// reproducible. The app hash is compared between the two runs and not
+    /// with a constant, because it is taken at the latest protocol version:
+    /// a constant would have to be re-pinned by every pull request that
+    /// changes what that version executes, and two such pull requests open
+    /// at once would conflict on it.
     #[stack_size(4 * 1024 * 1024)]
     #[test]
     async fn run_chain_comprehensive_mixed_operations_with_epoch_change_and_quorum_rotation() {
+        let first_run = comprehensive_chain_last_app_hash().await;
+        let second_run = comprehensive_chain_last_app_hash().await;
+        assert_eq!(
+            hex::encode(first_run),
+            hex::encode(second_run),
+            "two runs of the simulation must end on the same app hash"
+        );
+    }
+
+    /// Builds the chain of the comprehensive simulation, checks what it
+    /// holds, and returns the app hash after its last block.
+    async fn comprehensive_chain_last_app_hash() -> [u8; 32] {
         let platform_version = PlatformVersion::latest();
 
         // A single hard-coded start identity: contracts deploy at block 2,
@@ -460,5 +481,14 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" | ")
         );
+
+        outcome
+            .abci_app
+            .platform
+            .drive
+            .grove
+            .root_hash(None, &platform_version.drive.grove_version)
+            .unwrap()
+            .expect("expected the app hash")
     }
 }
