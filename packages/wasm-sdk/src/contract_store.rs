@@ -193,12 +193,26 @@ fn store_internal(
     {
         return;
     }
-    if !contracts.contains_key(&id) && contracts.len() >= MAX_ENTRIES {
-        // Rows written at another protocol version are read by no load at this one: they
-        // make room before a contract is turned away
-        contracts.retain(|_, row| row.protocol_version == Some(platform_version.protocol_version));
-        if contracts.len() >= MAX_ENTRIES {
-            return;
+    if !contracts.contains_key(&id) {
+        // A row no load at this protocol version reads makes room before a contract is
+        // turned away, one row for one contract: first a row that records no version,
+        // which no SDK reads, then a row of another version, which an SDK at that version
+        // still reads
+        let current = Some(platform_version.protocol_version);
+        while contracts.len() >= MAX_ENTRIES {
+            let unread = |recorded: bool| {
+                contracts
+                    .iter()
+                    .find(|(_, row)| {
+                        row.protocol_version != current
+                            && row.protocol_version.is_some() == recorded
+                    })
+                    .map(|(id, _)| id.clone())
+            };
+            let Some(making_room) = unread(false).or_else(|| unread(true)) else {
+                return;
+            };
+            contracts.remove(&making_room);
         }
     }
     contracts.insert(
@@ -407,7 +421,9 @@ mod tests {
     }
 
     /// A store full of rows this SDK does not read, written at another protocol version or
-    /// by an earlier release, does not turn a new contract away: those rows make room.
+    /// by an earlier release, does not turn a new contract away: one such row makes room for
+    /// one contract, a row that records no version before a row an SDK at another version
+    /// still reads.
     #[test]
     fn should_make_room_among_rows_of_another_protocol_version_when_full() {
         let latest = PlatformVersion::latest();
@@ -428,10 +444,46 @@ mod tests {
         write(&key, &rows_of_another_version);
         assert!(load_all(slot, latest).is_empty());
 
+        let rows_recording = |recorded: Option<u32>| {
+            read(&key)
+                .values()
+                .filter(|row| row.protocol_version == recorded)
+                .count()
+        };
+        let another_version = Some(latest.protocol_version - 1);
+        assert_eq!(rows_recording(None), MAX_ENTRIES / 2);
+        assert_eq!(rows_recording(another_version), MAX_ENTRIES / 2);
+
         store(slot, &contract(0x73, 1), latest);
 
         assert_eq!(load_all(slot, latest).len(), 1);
-        assert_eq!(read(&key).len(), 1);
+        assert_eq!(read(&key).len(), MAX_ENTRIES);
+        // One row made room, and it is one no SDK reads
+        assert_eq!(rows_recording(None), MAX_ENTRIES / 2 - 1);
+        assert_eq!(rows_recording(another_version), MAX_ENTRIES / 2);
+
+        // With no such row left, a row of the other version makes room
+        let mut contracts = read(&key);
+        contracts.retain(|_, row| row.protocol_version.is_some());
+        let made_up = MAX_ENTRIES - contracts.len();
+        contracts.extend((0..made_up).map(|index| {
+            (
+                format!("more{index}"),
+                StoredContract {
+                    version: 1,
+                    bytes: BASE64.encode(b"of another version"),
+                    protocol_version: another_version,
+                },
+            )
+        }));
+        write(&key, &contracts);
+        assert_eq!(rows_recording(another_version), MAX_ENTRIES - 1);
+
+        store(slot, &contract(0x74, 1), latest);
+
+        assert_eq!(load_all(slot, latest).len(), 2);
+        assert_eq!(read(&key).len(), MAX_ENTRIES);
+        assert_eq!(rows_recording(another_version), MAX_ENTRIES - 2);
     }
 
     #[test]

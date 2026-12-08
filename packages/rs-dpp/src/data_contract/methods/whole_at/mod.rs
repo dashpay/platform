@@ -9,15 +9,13 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
-#[cfg(feature = "validation")]
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use crate::data_contract::document_type::{DocumentProperty, DocumentPropertyType, DocumentType};
+use crate::data_contract::document_type::{
+    DocumentProperty, DocumentPropertyType, DocumentType, PropertyReference,
+};
 use crate::data_contract::errors::{
     DataContractNotWholeError, DataContractPartNotWhole, DocumentTypeBuiltOtherwise,
 };
-#[cfg(feature = "validation")]
-use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::DataContract;
@@ -28,8 +26,6 @@ use crate::serialization::{
 use crate::util::hash::hash_double_to_vec;
 use crate::ProtocolError;
 use indexmap::IndexMap;
-#[cfg(feature = "validation")]
-use platform_value::Value;
 use platform_version::version::PlatformVersion;
 
 #[cfg(test)]
@@ -41,7 +37,20 @@ impl DataContract {
     /// refused unless the contract is whole there: read back at `platform_version` without
     /// validation, as a client reads bytes nothing vouches for
     /// ([`PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted`]), they
-    /// are the contract held, its compiled document types included.
+    /// are a copy ([`Clone`]) of this contract. That is everything the contract declares,
+    /// every document type compiled from it, the order a type's documents are written in,
+    /// and the rules a copy checks documents against.
+    ///
+    /// One thing a contract may hold is no part of it, and is not compared. Through protocol
+    /// version 14 a document type built under full validation keeps the schema as
+    /// registration compiled it, for the documents checked on that very type, as a node of
+    /// those versions kept it until it read the contract back. A copy of the type does not
+    /// keep it and equality passes over it (`StatelessJsonSchemaLazyValidator`): a copy,
+    /// like a reader, compiles the schema again from what the contract holds. The two
+    /// compiles can decide a document otherwise, where a pattern is larger than one of their
+    /// size limits allows, or where the type was compiled against `$defs` the contract does
+    /// not hold. To check documents as a reader of the bytes will, check them on a copy of
+    /// the contract or after [`Self::rebuild_at`].
     ///
     /// A client saving a contract calls this. The plain write lowers a contract to what the
     /// protocol version carries and says nothing: before protocol version 9 the format has no
@@ -217,38 +226,25 @@ fn first_part_not_whole(
     read_back: DataContract,
     platform_version: &PlatformVersion,
 ) -> Option<DataContractPartNotWhole> {
-    // The contract as given holds what a copy of it does not: the schema registration
-    // through protocol version 14 compiled for the documents of each type
-    let as_given = held;
+    // A copy: it does not keep the schema registration through protocol version 14 compiled
+    // on each type, which is no part of the contract
     let held = with_comparable_config(held.clone());
     let read_back = with_comparable_config(read_back);
     if held == read_back {
-        return document_type_handling_documents_otherwise(
-            as_given,
-            &held,
-            &read_back,
-            platform_version,
-        );
+        return document_type_handling_documents_otherwise(&held, &read_back, platform_version);
     }
     let held = held.into_schema_holding();
     let read_back = read_back.into_schema_holding();
     if held == read_back {
-        return document_type_handling_documents_otherwise(
-            as_given,
-            &held,
-            &read_back,
-            platform_version,
-        );
+        return document_type_handling_documents_otherwise(&held, &read_back, platform_version);
     }
     Some(part_held_otherwise(&held, &read_back))
 }
 
 /// The first document type of `held` that `read_back`, an equal contract, would write or check
 /// documents otherwise than, or `None`: one whose properties are in another order, at any
-/// depth, or whose documents are checked against other rules. `as_given` is the contract
-/// `held` is a copy of.
+/// depth, or whose documents are checked against other rules.
 fn document_type_handling_documents_otherwise(
-    as_given: &DataContract,
     held: &DataContract,
     read_back: &DataContract,
     platform_version: &PlatformVersion,
@@ -269,11 +265,6 @@ fn document_type_handling_documents_otherwise(
                 } else if !checks_documents_alike(
                     (held, document_type),
                     (read_back, read_document_type),
-                    platform_version,
-                ) || !keeps_the_schema_a_reader_compiles(
-                    as_given,
-                    read_back,
-                    name,
                     platform_version,
                 ) {
                     DocumentTypeBuiltOtherwise::ValidationRules
@@ -332,74 +323,6 @@ fn checks_documents_alike(
         .ok()
     };
     compiled(contract, document_type) == compiled(read_contract, read_document_type)
-}
-
-/// Whether the document type `name` of `as_given` holds its documents, through protocol
-/// version 14, to what `read_back` holds them to.
-///
-/// Through protocol version 14 a document is held to its type's schema compiled with the
-/// contract's `$defs`. Registration leaves the schema it compiled on the type, for the
-/// documents checked on that very type; a copy of the type does not keep it, and compiles its
-/// own from the `$defs` the contract holds on its first document, as a reader of the
-/// contract's bytes does. So a type registered against other `$defs` than the ones the
-/// contract holds checks documents otherwise than every copy of itself, and than a reader.
-///
-/// A type has one of three outcomes there: a compiled schema, the refusal of a schema that
-/// does not compile, which every document then gets, or nothing compiled yet. `read_back` is
-/// brought to one of the first two by a document with no property, checked as any document
-/// is; what the check says of that document is not looked at. The two types are alike when
-/// `read_back` has the very outcome `as_given` has: the same schema, or the same refusal. A
-/// reader that compiles another schema is not, nor one that refuses a schema `as_given`
-/// compiled, nor one that fails before it compiles any.
-///
-/// A type of `as_given` with nothing compiled yet is alike: its first document compiles what
-/// a reader's does, from the same schema and `$defs`. So is every type at a protocol version
-/// that does not hold documents to this schema (15 and later).
-#[cfg(feature = "validation")]
-fn keeps_the_schema_a_reader_compiles(
-    as_given: &DataContract,
-    read_back: &DataContract,
-    name: &str,
-    platform_version: &PlatformVersion,
-) -> bool {
-    // Generations 0 and 1 of document validation hold a document to the compiled schema
-    if platform_version
-        .dpp
-        .contract_versions
-        .methods
-        .validate_document
-        > 1
-    {
-        return true;
-    }
-    let outcome = |contract: &DataContract| {
-        let outcome = contract
-            .document_types()
-            .get(name)?
-            .json_schema_validator_ref()
-            .legacy_schema_outcome()?;
-        Some(outcome.cloned().map_err(Clone::clone))
-    };
-    let Some(held_to) = outcome(as_given) else {
-        return true;
-    };
-    let _ = read_back.validate_document_properties(
-        name,
-        Value::Map(Vec::new()),
-        &DocumentSystemValues::default(),
-        platform_version,
-    );
-    outcome(read_back) == Some(held_to)
-}
-
-#[cfg(not(feature = "validation"))]
-fn keeps_the_schema_a_reader_compiles(
-    _as_given: &DataContract,
-    _read_back: &DataContract,
-    _name: &str,
-    _platform_version: &PlatformVersion,
-) -> bool {
-    true
 }
 
 #[cfg(not(feature = "validation"))]
@@ -559,6 +482,18 @@ fn first_declaration_not_read(
         })
 }
 
+/// What the values of a property of `property_type` must refer to, whatever their number: a
+/// list that may hold more or fewer references refers to the same thing.
+fn referred_to(property_type: &DocumentPropertyType) -> Option<PropertyReference<'_>> {
+    property_type.reference().map(|reference| match reference {
+        PropertyReference::Elements { target, .. } => PropertyReference::Elements {
+            target,
+            max_items: 0,
+        },
+        reference => reference,
+    })
+}
+
 /// How `read_back`, the document type a reader builds, differs from `held`, the one a
 /// contract holds, for two that are not equal: the first difference of the kinds a client can
 /// act on, in the order it meets them. This names a difference the comparison of the two
@@ -608,8 +543,8 @@ fn how_built_otherwise(
             };
         }
         // Two types of one name: they differ in what the value refers to, in a size, or in
-        // something neither names
-        if held.reference() != read.reference() {
+        // something neither names. How many elements may refer is a count, not a reference
+        if referred_to(held) != referred_to(read) {
             return DocumentTypeBuiltOtherwise::PropertyReference { property };
         }
         return match (held, read) {
