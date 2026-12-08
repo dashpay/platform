@@ -3,10 +3,24 @@
 //! to commit and the most memory the process holds meanwhile.
 //!
 //! The events rewrite the contracts in state to their typed definitions
-//! (`Drive::rewrite_contracts_as_definitions`), one read and at most one write for each
-//! contract. The measurement stores every contract create and update of a network's history,
-//! each at the protocol version of its block, as `scripts/fetch_platform_history.py` fetches
-//! it, and runs the events on that state.
+//! (`Drive::rewrite_contracts_as_definitions`), one stored contract read and at most one
+//! written for each contract. The measurement stores every contract create and update of a
+//! network's history, as `scripts/fetch_platform_history.py` fetches it, and runs the events
+//! on that state.
+//!
+//! It is an approximation of what a node stores, not a copy of it:
+//!
+//! * a contract of a block before protocol version 14 is stored as protocol version 14
+//!   stores it, where a node holds it as its own version did (format version 0 before
+//!   protocol version 9);
+//! * the contracts are built from the bytes their transitions carried, without what a block
+//!   stamps on them, and a contract a token configuration update stored again is not
+//!   stored again here;
+//! * the documents beneath the contracts are absent, which the rewrite does not read.
+//!
+//! The memory reported is the most bytes the process held through Rust's allocator above
+//! what it held before the block. RocksDB allocates outside it, the writes of the block's
+//! transaction among them, so it is not the memory of the process.
 //!
 //! It is ignored: it measures, and asserts nothing about time. Run it in a release build:
 //!
@@ -103,7 +117,8 @@ struct ActivationCost {
     events: Duration,
     /// The time the block's transaction took to commit.
     commit: Duration,
-    /// The most bytes the process held above what it held before the block.
+    /// The most bytes the process held through Rust's allocator above what it held before
+    /// the block. RocksDB's own allocations are not in it.
     peak_bytes_above_start: usize,
 }
 
@@ -265,7 +280,7 @@ fn report(what: &str, cost: &ActivationCost) {
     println!(
         "{what}: {} contracts, {} stored contracts ({} bytes before, {} after, {} left with \
          their schemas, {} earlier revisions not read); events {:.1} ms, commit {:.1} ms, \
-         total {:.1} ms; peak memory above start {:.1} MiB",
+         total {:.1} ms; peak Rust allocations above start {:.1} MiB",
         cost.contracts,
         cost.stored_contracts,
         cost.stored_bytes_before,
