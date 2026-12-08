@@ -1,0 +1,147 @@
+import Foundation
+import SwiftData
+import XCTest
+@testable import SwiftDashSDK
+
+/// An outbound DashPay account (`accountType == 13`) that Rust registers
+/// again keeps only the pool rows that round writes: rows are kept by
+/// address, so the previous xpub's addresses would otherwise stay under the
+/// account beside the new ones.
+@MainActor
+final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
+    private let walletId = Data(repeating: 0x0A, count: 32)
+    private let outboundTypeTag: UInt32 = 13
+    private let owner = Data(repeating: 0x01, count: 32)
+    private let contact = Data(repeating: 0x02, count: 32)
+    private let otherContact = Data(repeating: 0x03, count: 32)
+
+    private func key(friend: Data) -> PlatformWalletPersistenceHandler.AccountLookupKey {
+        .init(typeTag: outboundTypeTag, index: 0, standardTag: 0, registrationIndex: 0,
+              keyClass: 0, userIdentityId: owner, friendIdentityId: friend)
+    }
+
+    private func entry(
+        _ address: String, index: UInt32
+    ) -> PlatformWalletPersistenceHandler.CoreAddressEntrySnapshot {
+        .init(address: address, publicKey: Data(count: 33), keyType: 0, poolTypeTag: 0,
+              addressIndex: index, isUsed: false, derivationPath: "m/\(index)")
+    }
+
+    /// A wallet with the outbound account of `contact`, two pool rows of its
+    /// previous xpub and a TXO linked to the first, and the outbound account
+    /// of another contact with one row.
+    private func seed(_ container: ModelContainer) throws {
+        let context = ModelContext(container)
+        let wallet = PersistentWallet(walletId: walletId, network: .testnet)
+        context.insert(wallet)
+        for (friend, addresses) in [
+            (contact, ["yOldXpubAddress0", "yOldXpubAddress1"]),
+            (otherContact, ["yOtherContactAddress0"]),
+        ] {
+            let account = PersistentAccount(
+                wallet: wallet, accountType: outboundTypeTag, accountIndex: 0, accountTypeName: "Contact")
+            account.userIdentityId = owner
+            account.friendIdentityId = friend
+            context.insert(account)
+            for (index, address) in addresses.enumerated() {
+                let row = PersistentCoreAddress(
+                    address: address, poolTypeTag: 0, addressIndex: UInt32(index),
+                    derivationPath: "m/\(index)", isUsed: index == 0)
+                row.account = account
+                context.insert(row)
+            }
+        }
+        let tx = PersistentTransaction(txid: Data(repeating: 7, count: 32), transactionData: Data())
+        context.insert(tx)
+        context.insert(PersistentTxo(transaction: tx, vout: 0, amount: 1_000, address: "yOldXpubAddress0"))
+        try context.save()
+        let txo = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTxo>()).first)
+        txo.coreAddress = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentCoreAddress>(
+            predicate: #Predicate { $0.address == "yOldXpubAddress0" })).first)
+        try context.save()
+    }
+
+    private func storedAddresses(_ container: ModelContainer) throws -> [String] {
+        try ModelContext(container).fetch(FetchDescriptor<PersistentCoreAddress>())
+            .map(\.address).sorted()
+    }
+
+    func testResetDropsThePreviousXpubsRowsAndKeepsTheirTxos() throws {
+        let container = try DashModelContainer.createInMemory()
+        try seed(container)
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+
+        XCTAssertThrowsError(
+            try handler.resetAccountAddressPools(walletId: walletId, keys: [key(friend: contact)]),
+            "a reset outside a changeset could not roll back with its round")
+        XCTAssertEqual(try storedAddresses(container).count, 3)
+
+        handler.beginChangeset(walletId: walletId)
+        try handler.resetAccountAddressPools(walletId: walletId, keys: [key(friend: contact)])
+        XCTAssertTrue(handler.persistAccountAddresses(
+            walletId: walletId, accountKey: key(friend: contact),
+            entries: [entry("yNewXpubAddress0", index: 0)]))
+        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+
+        XCTAssertEqual(
+            try storedAddresses(container), ["yNewXpubAddress0", "yOtherContactAddress0"],
+            "only the reset account's rows are replaced")
+        let txos = try ModelContext(container).fetch(FetchDescriptor<PersistentTxo>())
+        XCTAssertEqual(txos.count, 1, "the reset keeps funds history")
+        XCTAssertNil(txos.first?.coreAddress)
+    }
+
+    /// A rebuild from the same xpub derives the same addresses: the row is
+    /// stored once, as the new pool carries it, and its TXO is linked again.
+    func testAnAddressTheNewPoolCarriesAgainIsStoredOnceWithItsTxoLinked() throws {
+        let container = try DashModelContainer.createInMemory()
+        try seed(container)
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+
+        handler.beginChangeset(walletId: walletId)
+        try handler.resetAccountAddressPools(walletId: walletId, keys: [key(friend: contact)])
+        XCTAssertTrue(handler.persistAccountAddresses(
+            walletId: walletId, accountKey: key(friend: contact),
+            entries: [entry("yOldXpubAddress0", index: 0)]))
+        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+
+        XCTAssertEqual(try storedAddresses(container), ["yOldXpubAddress0", "yOtherContactAddress0"])
+        let context = ModelContext(container)
+        let row = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentCoreAddress>(
+            predicate: #Predicate { $0.address == "yOldXpubAddress0" })).first)
+        XCTAssertFalse(row.isUsed, "the row holds what the new pool carries")
+        XCTAssertEqual(row.account?.friendIdentityId, contact)
+        let txo = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTxo>()).first)
+        XCTAssertEqual(txo.coreAddress?.address, "yOldXpubAddress0")
+    }
+
+    func testAResetRolledBackWithItsRoundDropsNothing() throws {
+        let container = try DashModelContainer.createInMemory()
+        try seed(container)
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+
+        handler.beginChangeset(walletId: walletId)
+        try handler.resetAccountAddressPools(walletId: walletId, keys: [key(friend: contact)])
+        _ = handler.endChangeset(walletId: walletId, success: false)
+
+        XCTAssertEqual(
+            try storedAddresses(container),
+            ["yOldXpubAddress0", "yOldXpubAddress1", "yOtherContactAddress0"])
+        let txo = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentTxo>()).first)
+        XCTAssertEqual(txo.coreAddress?.address, "yOldXpubAddress0")
+    }
+
+    /// An account Rust registers for the first time has no row to drop.
+    func testResettingAnAccountWithNothingStoredIsNotAnError() throws {
+        let container = try DashModelContainer.createInMemory()
+        try seed(container)
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+
+        handler.beginChangeset(walletId: walletId)
+        try handler.resetAccountAddressPools(
+            walletId: walletId, keys: [key(friend: Data(repeating: 0x09, count: 32))])
+        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+
+        XCTAssertEqual(try storedAddresses(container).count, 3)
+    }
+}

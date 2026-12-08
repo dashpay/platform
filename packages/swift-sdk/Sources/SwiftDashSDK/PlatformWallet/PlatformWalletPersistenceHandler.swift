@@ -254,6 +254,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         var coreAddressesByAddress: [String: PersistentCoreAddress] = [:]
     }
     private var roundIndex: ChangesetRoundIndex?
+    /// Address rows of the accounts the open round reset (see
+    /// `resetAccountAddressPools`), by address, that the round has not
+    /// written again. `persistAccountAddresses` takes a row out when it
+    /// writes it; the rows still here when the round commits are deleted in
+    /// that save. Emptied when the round ends, either way.
+    private var roundResetCoreAddressRows: [String: PersistentCoreAddress] = [:]
     /// Number of persistence rounds committed by this handler, read and
     /// compared on `serialQueue`. The store reconcile classifies rows off
     /// this queue and applies the verdicts on it; a round committed in
@@ -3495,6 +3501,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         extensionCallbacks.on_load_wallet_locked_outpoints_fn = loadWalletLockedOutpointsCallback
         extensionCallbacks.on_load_wallet_locked_outpoints_free_fn =
             loadWalletLockedOutpointsFreeCallback
+        // A rebuilt outbound DashPay account drops its stored pool rows in
+        // the round that registers it again.
+        extensionCallbacks.on_reset_account_address_pools_fn = resetAccountAddressPoolsCallback
         return extensionCallbacks
     }
 
@@ -3665,6 +3674,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 self.roundUtxoCreditVerdicts = [:]
                 self.roundUtxoCreditTally = UtxoCreditVerdictTally()
                 self.roundIndex = nil
+                self.roundResetCoreAddressRows = [:]
                 self.roundAdvancedFinalityBoundary = false
                 self.inChangeset = false
                 self.drainDeferredIdentityRowDeletes(walletId: walletId, committed: committed)
@@ -3708,6 +3718,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 if roundAdvancedFinalityBoundary {
                     collectFinalizedSweptTombstones(walletId: walletId)
                 }
+                deleteResetCoreAddressRows()
                 do {
                     try backgroundContext.save()
                     committed = true
@@ -5979,6 +5990,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 backgroundContext.insert(row)
                 roundIndex?.coreAddressesByAddress[address] = row
             }
+            // Written by this round, so a reset earlier in it keeps the row.
+            roundResetCoreAddressRows[address] = nil
             // Mutation path for both insert + update.
             row.publicKey = entry.publicKey
             row.keyType = entry.keyType
@@ -6015,6 +6028,55 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         saveBackgroundContextIfNeeded(operation: "account_addresses", walletId: walletId)
         return true
         }  // onQueue
+    }
+
+    /// Reset the stored Core address pool of each account `keys` names: when
+    /// the round commits, the account keeps only the `PersistentCoreAddress`
+    /// rows the round wrote after this call, and every other row it had is
+    /// deleted. Rust asks for it in the round that registers an outbound
+    /// DashPay account. Rows are kept by address, so an account rebuilt
+    /// under another xpub would otherwise keep the previous xpub's addresses
+    /// beside the new ones.
+    ///
+    /// The rows are deleted at the commit and not here, so a row the new
+    /// pool carries again (a rebuild from the same xpub) is written in
+    /// place and keeps its TXO links. Deleting it here and inserting it
+    /// again over the unique `address` would lose them.
+    ///
+    /// Throws to fail the round when the account cannot be read, and
+    /// outside a changeset, where the delete could not roll back with the
+    /// registration it belongs to. An account with no row has nothing
+    /// stored to drop.
+    func resetAccountAddressPools(walletId: Data, keys: [AccountLookupKey]) throws {
+        try onQueue {
+            guard inChangeset else {
+                throw PlatformWalletError.walletOperation("An account pool reset requires a changeset")
+            }
+            for key in keys {
+                guard let account = try fetchAccountChecked(walletId: walletId, key: key) else {
+                    continue
+                }
+                for row in account.coreAddresses where !row.isDeleted {
+                    roundResetCoreAddressRows[row.address] = row
+                }
+            }
+        }
+    }
+
+    /// Delete the rows `resetAccountAddressPools` parked that the round did
+    /// not write again, in the round's own save. Each row's TXOs are
+    /// unlinked first: `PersistentCoreAddress.txos` cascades on delete, and
+    /// the coins and payment outputs recorded at a dropped address stay in
+    /// the wallet's history. Must be called on `serialQueue`, before the
+    /// round's save.
+    private func deleteResetCoreAddressRows() {
+        for row in roundResetCoreAddressRows.values where !row.isDeleted {
+            for txo in row.txos {
+                txo.coreAddress = nil
+            }
+            backgroundContext.delete(row)
+        }
+        roundResetCoreAddressRows = [:]
     }
 
     /// Largest key slice per bulk `IN` fetch: below SQLite's historical
@@ -6280,6 +6342,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         walletId: Data,
         key: AccountLookupKey
     ) -> PersistentAccount? {
+        (try? fetchAccountChecked(walletId: walletId, key: key)) ?? nil
+    }
+
+    /// Throwing core of `fetchAccount`: `nil` is a successful miss, a read
+    /// that fails throws.
+    private func fetchAccountChecked(
+        walletId: Data,
+        key: AccountLookupKey
+    ) throws -> PersistentAccount? {
         let typeTag = key.typeTag
         let index = key.index
         let descriptor = FetchDescriptor<PersistentAccount>(
@@ -6289,8 +6360,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     && $0.accountIndex == index
             }
         )
-        let matches = (try? backgroundContext.fetch(descriptor)) ?? []
-        return matches.first { acc in
+        return try backgroundContext.fetch(descriptor).first { acc in
             acc.standardTag == key.standardTag
                 && acc.registrationIndex == key.registrationIndex
                 && acc.keyClass == key.keyClass
@@ -12978,6 +13048,32 @@ private func loadIdentityBalanceBlockTimeCallback(
             outBlockTime.pointee = stamp
             outFound.pointee = true
         }
+        return 0
+    } catch { return -1 }
+}
+
+/// C shim for `on_reset_account_address_pools_fn`. Each spec names an
+/// account only (no xpub); the keys are copied out before the handler runs.
+private func resetAccountAddressPoolsCallback(
+    context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
+    specs: UnsafePointer<AccountSpecFFI>?, count: UInt
+) -> Int32 {
+    guard let context, let walletId else { return -1 }
+    guard count == 0 || specs != nil else { return -1 }
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    let keys = UnsafeBufferPointer(start: specs, count: Int(count)).map { spec in
+        PlatformWalletPersistenceHandler.AccountLookupKey(
+            typeTag: UInt32(spec.type_tag),
+            index: spec.index,
+            standardTag: spec.standard_tag,
+            registrationIndex: spec.registration_index,
+            keyClass: spec.key_class,
+            userIdentityId: withUnsafeBytes(of: spec.user_identity_id) { Data($0) },
+            friendIdentityId: withUnsafeBytes(of: spec.friend_identity_id) { Data($0) }
+        )
+    }
+    do {
+        try handler.resetAccountAddressPools(walletId: Data(bytes: walletId, count: 32), keys: keys)
         return 0
     } catch { return -1 }
 }
