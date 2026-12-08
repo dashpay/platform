@@ -29,9 +29,10 @@ pub trait WithdrawFromIdentity {
     ///
     /// From protocol version 14 the Core fee is taken out of `amount`, so the minimum
     /// withdrawal depends on the rate: 28,360,000 credits at the default of 144 duffs/byte,
-    /// 1,190,000 at an explicit rate of 1. Earlier protocol versions require only the
-    /// table minimum, `min_withdrawal_amount`, whatever the rate (1,000,000 credits in
-    /// versions 12 and 13).
+    /// 1,190,000 at an explicit rate of 1. On protocol versions 4 through 13, the
+    /// minimum is the table's `min_withdrawal_amount` regardless of the fee rate
+    /// (1,000,000 credits in versions 12 and 13). Versions 1 through 3 do not support
+    /// identity withdrawals.
     ///
     /// This method does not check the minimum: the signer is asked to sign and the node
     /// refuses a smaller amount after the broadcast. The node decides. On a network known

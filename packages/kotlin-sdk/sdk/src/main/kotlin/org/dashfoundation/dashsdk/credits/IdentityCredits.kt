@@ -232,8 +232,9 @@ class IdentityCredits internal constructor(
      * (144 duffs/byte); this method takes no rate. From protocol version 14
      * the Core fee is taken out of [amount], so at that rate the minimum
      * withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
-     * Nothing here checks the minimum: a smaller amount is signed and
-     * broadcast, and the node refuses it. Port of Swift's
+     * Non-positive amounts are rejected locally. Nothing here checks the
+     * protocol minimum: an otherwise valid positive withdrawal below it is
+     * signed and broadcast, and the node refuses it. Port of Swift's
      * `ManagedPlatformWallet.withdrawCredits(identityId:amount:toAddress:signer:)`.
      */
     suspend fun withdraw(
