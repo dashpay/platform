@@ -184,6 +184,24 @@ impl DataContractConfig {
         Ok(())
     }
 
+    /// Whether `platform_version` cannot carry the config's `sizedIntegerTypes`
+    /// ([`Self::sized_integer_types_lost_at`]).
+    pub fn loses_sized_integer_types_at(&self, platform_version: &PlatformVersion) -> bool {
+        Self::sized_integer_types_lost_at(self.sized_integer_types(), platform_version)
+    }
+
+    /// Whether `platform_version` cannot carry `sizedIntegerTypes` set to
+    /// `sized_integer_types`: its config version 0 (`config.max_version` 0, protocol versions
+    /// 1 to 8) has no such field, so a config that sizes integer properties, lowered to it
+    /// ([`Self::config_valid_for_platform_version`]) or read at it ([`Self::from_value`]),
+    /// reads every integer property as a 64-bit integer instead.
+    pub fn sized_integer_types_lost_at(
+        sized_integer_types: bool,
+        platform_version: &PlatformVersion,
+    ) -> bool {
+        platform_version.dpp.contract_versions.config.max_version == 0 && sized_integer_types
+    }
+
     /// Adjusts the current `DataContractConfig` to be valid for the provided platform version.
     ///
     /// The config version follows the platform version, never the config's content: a config

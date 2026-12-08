@@ -32,6 +32,19 @@
   returned, under that index, and an identity that holds the looked-up key in
   another role than AUTHENTICATION MASTER is not returned. Each index costs
   five key pairs and five proved queries instead of one.
+- **platform-wallet (breaking for a persister of your own):** the platform
+  address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
+  `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
+  that is `Some` replaces the stored one, also when it is lower or zero; a part
+  that is `None` leaves it. `Merge` and the SQLite store kept the larger of each
+  part before, and a sync pass left a zero part out; a pass now writes all
+  three, and `sync_timestamp: Some(0)` says that the next pass has to scan the
+  address tree again. A persister that keeps the larger value has to keep the
+  value it is given, in the order the changesets were written. A cursor such a
+  persister already holds ahead of its balance rows is not repaired by this:
+  open that wallet with the changed persister and run one `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
+  they are and a cursor that fits them.
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
@@ -64,6 +77,27 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
+- **@dashevo/wasm-dpp2:** `DataContract.setConfig(config, platformVersion)`
+  rebuilds the contract's document types for the new config
+  (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
+  in what a document type does not declare), where it assigned the config
+  alone. A config that leaves `sizedIntegerTypes` out keeps the contract's
+  sizing, where it took the default (`true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. A contract read at protocol
+  version 1 to 8 and edited at 9 or later
+  becomes the contract a reader at that version builds. It throws, leaving the
+  contract unchanged, when the schemas cannot be built under the config, when
+  the contract is held in a form the version cannot rebuild (typed definitions
+  before protocol version 16), or when the version cannot hold the config
+  (`sizedIntegerTypes: true` before protocol version 9, where it was dropped,
+  and moderation before 14) or the contract's structure (a contract read at
+  protocol version 9 or later edited before 9). Read the contract at a version
+  that holds it first.
+- **@dashevo/wasm-dpp2:** `DataContract.setSchemas(schemas, definitions, …)`
+  keeps the definitions it compiles the schemas against: definitions given
+  replace the contract's, where they were used to compile and then dropped, and
+  without any the schemas are compiled against the contract's own, which it
+  keeps.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 
