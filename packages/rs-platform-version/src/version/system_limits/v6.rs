@@ -32,7 +32,8 @@ use crate::version::system_limits::SystemLimits;
 ///   counted as its stored size and at least 2,048 bytes
 ///   (`min_contract_bytes_counted_by_definitions_rewrite`, `None` before), so at most 32,768
 ///   contracts. It reads a contract whole, so the last one it reads may take the count past
-///   64 MiB, by less than the size of one stored contract. The contracts past that stay as they are stored. Testnet held 4,358
+///   64 MiB, by less than what that contract counts for: its stored size, or 2,048 bytes
+///   where it is smaller. The contracts past that stay as they are stored. Testnet held 4,358
 ///   contracts in 4.6 MB on 8 December 2026, about 10 MB as counted; mainnet 80 in 0.26 MB.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480

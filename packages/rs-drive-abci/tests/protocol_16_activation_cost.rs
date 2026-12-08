@@ -114,8 +114,10 @@ struct ActivationCost {
     /// The revisions before the latest of the contracts keeping their history, which the
     /// block does not read.
     earlier_revisions: usize,
-    /// The contracts a second walk rewrites: more than none where the block stopped at the
-    /// bytes it may read.
+    /// The contracts a second walk, free to read every contract, rewrites: more than none
+    /// where the block stopped at the bytes it may read. A contract past those bytes that
+    /// such a walk also keeps with its schemas is counted with the ones left with their
+    /// schemas, not here.
     left_past_the_budget: usize,
     /// The time of `perform_events_on_first_block_of_protocol_change`.
     events: Duration,
@@ -247,7 +249,8 @@ fn activate_16(platform: &Platform<MockCoreRPCLike>) -> ActivationCost {
     let (_, after) = stored_contracts(&platform.drive, version_16);
     // A second walk, outside what is measured and free to read every contract, finds each
     // one the block rewrote as its definitions, rewrites the ones the block left past the
-    // bytes it may read, and reports the ones a walk leaves with their schemas
+    // bytes it may read that read as definitions, and reports the ones a walk leaves with
+    // their schemas, on either side of those bytes
     let mut reading_every_contract = version_16.clone();
     reading_every_contract
         .system_limits
@@ -292,9 +295,9 @@ fn activate_16(platform: &Platform<MockCoreRPCLike>) -> ActivationCost {
 fn report(what: &str, cost: &ActivationCost) {
     println!(
         "{what}: {} contracts, {} stored contracts ({} bytes before, {} after, {} left with \
-         their schemas, {} earlier revisions not read, {} left past the bytes the block may \
-         read); events {:.1} ms, commit {:.1} ms, total {:.1} ms; peak Rust allocations above \
-         start {:.1} MiB",
+         their schemas, {} earlier revisions not read, {} more rewritten by a walk free to read \
+         every contract); events {:.1} ms, commit {:.1} ms, total {:.1} ms; peak Rust \
+         allocations above start {:.1} MiB",
         cost.contracts,
         cost.stored_contracts,
         cost.stored_bytes_before,
