@@ -58,7 +58,8 @@ export const PQ_KEY_STATE = {
  * @property {PqRoleState} operator - the ML-DSA-65 lattice key
  * @property {PqRoleState} operatorBls24 - the BLS24-509 key
  * @property {boolean} restartRequired - Core does not hold a key the config
- *   stores; a restart gives Core the keys the config stores
+ *   stores that is registered or ready to be, and a restart, which gives Core
+ *   the keys the config stores, cannot take away a key Core signs with
  * @property {boolean} handoverAllowed - the stored keys may be handed over to
  *   be registered: both are stored and identified, the chain is known, and
  *   Core holds both, unless the chain already names them both
@@ -197,10 +198,36 @@ export default function getPqKeyState({
   const isRegistered = roles.every(({ state }) => state === PQ_KEY_STATE.DONE);
   const isHeld = roles.every(({ held }) => held === true);
 
+  // A restart makes Core drop the keys it holds and load both the config
+  // stores. That is never advised while it could take away a key Core signs
+  // with: one the chain names that differs from the stored one, one the chain
+  // names that the config does not store but Core may hold from before, or
+  // any key while the chain or a stored identifier is not known. Nothing
+  // reports the BLS24-509 key Core holds, so Core may hold a registered one.
+  const mayHoldUnstoredRegisteredKey = new Map([
+    [operator, node === null || node.heldKeyId !== null],
+    [operatorBls24, true],
+  ]);
+
+  const canRestart = roles.every((role) => {
+    if (role.state === PQ_KEY_STATE.REGISTERED_NOT_HERE) {
+      return !mayHoldUnstoredRegisteredKey.get(role);
+    }
+
+    return ![
+      PQ_KEY_STATE.MISMATCH,
+      PQ_KEY_STATE.UNKNOWN,
+      PQ_KEY_STATE.UNIDENTIFIED,
+    ].includes(role.state);
+  });
+
+  const isStoredKeyNotHeld = roles.some(({ state, held }) => held === false
+    && [PQ_KEY_STATE.READY_TO_REGISTER, PQ_KEY_STATE.DONE].includes(state));
+
   return {
     operator,
     operatorBls24,
-    restartRequired: roles.some(({ held }) => held === false),
+    restartRequired: canRestart && isStoredKeyNotHeld,
     handoverAllowed: canBeHandedOver && (isRegistered || isHeld),
     operatorCanRegister: isChainKnown
       && chain.operatorKeyId === null

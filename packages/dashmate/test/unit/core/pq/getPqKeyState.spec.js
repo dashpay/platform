@@ -225,6 +225,124 @@ describe('getPqKeyState', () => {
     });
   });
 
+  // A restart makes Core load both keys the config stores and drop the ones
+  // it holds. A masternode whose registered key Core can no longer sign with
+  // is cut off by its peers, so a restart is advised only when it cannot take
+  // away a key Core signs with now.
+  describe('advising a restart', () => {
+    it('should not advise one while the chain names a key Core holds and the config stores another', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        chain: chainNaming({ operator: OTHER_KEY_ID }),
+        node: coreHolding(OTHER_KEY_ID, OTHER_KEY_ID),
+      });
+
+      expect(keyState.operator.state).to.equal(PQ_KEY_STATE.MISMATCH);
+      expect(keyState.operator.held).to.be.false();
+      expect(keyState.restartRequired).to.be.false();
+    });
+
+    it('should not advise one while what the chain names is not known', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: null,
+        node: coreHolding(OTHER_KEY_ID),
+        operatorBls24Held: false,
+      });
+
+      expect(keyState.restartRequired).to.be.false();
+    });
+
+    // Core reloads both keys at once, so a new BLS24-509 key would cost the
+    // lattice key the chain names
+    it('should not advise one for a new BLS24-509 key while the lattice key is a mismatch', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: chainNaming({ operator: OTHER_KEY_ID }),
+        node: coreHolding(OTHER_KEY_ID, OTHER_KEY_ID),
+        operatorBls24Held: false,
+      });
+
+      expect(keyState.operatorBls24.state).to.equal(PQ_KEY_STATE.READY_TO_REGISTER);
+      expect(keyState.restartRequired).to.be.false();
+    });
+
+    it('should not advise one while a stored key has no identifier', () => {
+      const keyState = stateOf({
+        operatorBls24: { hasSecret: true, hasSeed: true, identifier: null },
+        operatorBls24Held: false,
+      });
+
+      expect(keyState.operatorBls24.held).to.be.false();
+      expect(keyState.restartRequired).to.be.false();
+    });
+
+    // The config lost the key, but Core may still run with it
+    it('should not advise one while Core holds a registered lattice key the config does not store', () => {
+      const keyState = stateOf({
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: chainNaming({ operator: KEY_ID }),
+        node: coreHolding(KEY_ID, KEY_ID),
+        operatorBls24Held: false,
+      });
+
+      expect(keyState.operator.state).to.equal(PQ_KEY_STATE.REGISTERED_NOT_HERE);
+      expect(keyState.restartRequired).to.be.false();
+    });
+
+    it('should not advise one while it is not known what Core holds of a registered lattice key the config does not store', () => {
+      const keyState = stateOf({
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: chainNaming({ operator: KEY_ID }),
+        node: null,
+        operatorBls24Held: false,
+      });
+
+      expect(keyState.restartRequired).to.be.false();
+    });
+
+    // Nothing reports the BLS24-509 key Core holds, so it may hold the
+    // registered one
+    it('should not advise one while the config does not store the registered BLS24-509 key', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        chain: chainNaming({ operatorBls24: PUBLIC_KEY }),
+        node: coreHolding(null),
+      });
+
+      expect(keyState.operatorBls24.state).to.equal(PQ_KEY_STATE.REGISTERED_NOT_HERE);
+      expect(keyState.restartRequired).to.be.false();
+    });
+
+    it('should advise one for a stored key when Core holds no registered lattice key the config lacks', () => {
+      const keyState = stateOf({
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: chainNaming({ operator: KEY_ID }),
+        node: coreHolding(null, KEY_ID),
+        operatorBls24Held: false,
+      });
+
+      expect(keyState.restartRequired).to.be.true();
+    });
+
+    // The chain names the stored key and Core does not hold it: a restart is
+    // what lets the masternode sign with it
+    it('should advise one for a registered stored key Core does not hold', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: chainNaming({ operator: KEY_ID }),
+        node: coreHolding(null, KEY_ID),
+        operatorBls24Held: true,
+      });
+
+      expect(keyState.operator.state).to.equal(PQ_KEY_STATE.DONE);
+      expect(keyState.restartRequired).to.be.true();
+    });
+  });
+
   describe('combinations of the two keys', () => {
     // The operator may register its keys only while the masternode has
     // neither, so the key still missing has to come from the owner
