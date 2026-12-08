@@ -106,6 +106,8 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
+#[allow(deprecated)]
+pub use wallet::identity::pubkey_binds_expected_key_data;
 pub use wallet::identity::types::dashpay::profile::{
     valid_transparent_payment_address, validated_shielded_address,
 };

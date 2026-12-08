@@ -5,7 +5,8 @@ use crate::ed25519_dalek;
 use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use crate::identity::identity_public_key::{
-    ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key,
+    ecdsa_p384_private_key, ecdsa_secp256k1_point_matches_key_data,
+    ml_dsa_65_ecdsa_p384_private_key,
 };
 use crate::identity::KeyType;
 use crate::util::ecdsa_p384;
@@ -242,12 +243,7 @@ pub(in crate::identity::identity_public_key) fn ecdsa_secp256k1_key_matches(
     private_key: &[u8; 32],
 ) -> bool {
     EcdsaSecretKey::from_bytes(private_key).is_ok_and(|secret_key| {
-        let point = secret_key.public_key();
-        match key_data.len() {
-            33 => point.to_compressed().as_slice() == key_data,
-            65 => point.to_uncompressed().as_slice() == key_data,
-            _ => false,
-        }
+        ecdsa_secp256k1_point_matches_key_data(&secret_key.public_key().to_compressed(), key_data)
     })
 }
 

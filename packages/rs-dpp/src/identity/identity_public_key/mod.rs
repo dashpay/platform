@@ -20,6 +20,7 @@ use crate::state_transition::errors::{
 #[cfg(feature = "state-transition-signing")]
 use crate::util::slh_dsa_sha2_128s;
 use bincode::{Decode, DecodeUntrusted, Encode};
+use dashcore::crypto::ecdsa::EcdsaPublicKey;
 #[cfg(feature = "state-transition-signing")]
 use dashcore::Network;
 use derive_more::From;
@@ -231,6 +232,24 @@ pub(crate) fn ecdsa_hash160_private_key_matches(
         key_data,
         ecdsa_private_key_bytes(private_key)?,
     ))
+}
+
+/// Whether `key_data`, the data of an `ECDSA_SECP256K1` identity key, holds the secp256k1 point
+/// whose compressed encoding is `compressed_point`: 33 bytes equal to it, or 65 bytes equal to
+/// its uncompressed encoding. Key data of any other size, or a `compressed_point` that is no
+/// point, matches nothing. The point match every ownership check of such a key makes
+/// (`validate_private_key_bytes`, `check_private_key`, `StateTransition::sign`), for a caller
+/// that holds the public point rather than its private key.
+pub fn ecdsa_secp256k1_point_matches_key_data(
+    compressed_point: &[u8; 33],
+    key_data: &[u8],
+) -> bool {
+    match key_data.len() {
+        33 => compressed_point.as_slice() == key_data,
+        65 => EcdsaPublicKey::from_bytes(compressed_point)
+            .is_ok_and(|point| point.to_uncompressed().as_slice() == key_data),
+        _ => false,
+    }
 }
 
 impl IdentityPublicKey {

@@ -625,7 +625,7 @@ fn should_pick_the_keys_the_key_requirements_demand() {
     if let IdentityPublicKey::V0(v0) = &mut uncompressed {
         v0.data = BinaryData::new(writer_public_key.serialize_uncompressed().to_vec());
     }
-    let uncompressed_writer = identity(1, vec![uncompressed]);
+    let uncompressed_writer = identity(1, vec![uncompressed.clone()]);
     let keys = select_encryption_keys(
         join_request,
         ENCRYPTED_MESSAGE,
@@ -635,6 +635,32 @@ fn should_pick_the_keys_the_key_requirements_demand() {
     )
     .expect("the uncompressed key is the writer's");
     assert_eq!(keys.sender_key_id, 4);
+    // The point held twice, the uncompressed entry retired and disabled, the compressed one
+    // registered after it: the enabled replacement is the sender key.
+    if let IdentityPublicKey::V0(v0) = &mut uncompressed {
+        v0.disabled_at = Some(1);
+    }
+    let rotated_writer = identity(
+        1,
+        vec![
+            uncompressed,
+            key(
+                6,
+                Purpose::ENCRYPTION,
+                Some(JOIN_REQUEST_DOCUMENT_TYPE_NAME),
+                &writer_public_key,
+            ),
+        ],
+    );
+    let keys = select_encryption_keys(
+        join_request,
+        ENCRYPTED_MESSAGE,
+        &rotated_writer,
+        &writer_private_key,
+        &leader,
+    )
+    .expect("the enabled replacement is the writer's");
+    assert_eq!(keys.sender_key_id, 6);
     // A private key that is none of the writer's keys is refused
     let (stranger, _) = key_pair(0x77);
     assert!(matches!(
