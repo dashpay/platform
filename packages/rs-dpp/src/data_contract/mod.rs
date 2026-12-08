@@ -186,6 +186,11 @@ impl PlatformSerializableWithPlatformVersion for DataContract {
     /// ([`DataContractInSerializationFormat::try_from_data_contract_for_client`]): from
     /// protocol version 16 a contract held as typed definitions as them, and read back held
     /// as them.
+    ///
+    /// This is the write a node answers a query with, and it lowers a contract to what
+    /// `platform_version` carries without an error. A client saving a contract it holds calls
+    /// [`DataContract::serialize_whole_to_bytes`] instead, which gives these bytes or refuses
+    /// where they would read back as another contract.
     fn serialize_to_bytes_with_platform_version(
         &self,
         platform_version: &PlatformVersion,
@@ -859,6 +864,9 @@ impl DataContract {
     /// activation of protocol version 16 hashes otherwise than it did before. To tell whether
     /// two contracts are the same, compare their ids and versions, or what they declare
     /// ([`Self::declares_the_same_as`]).
+    ///
+    /// The bytes hashed are the plain write's, lowered to what `platform_version` carries. A
+    /// client hashing a contract it holds calls [`Self::hash_whole`].
     pub fn hash(&self, platform_version: &PlatformVersion) -> Result<Vec<u8>, ProtocolError> {
         Ok(hash_double_to_vec(
             self.serialize_to_bytes_with_platform_version(platform_version)?,
