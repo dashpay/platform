@@ -2,6 +2,25 @@
 
 ### Changed
 
+- **platform-wallet (breaking):** a new identity registers the keys the
+  wallet decides from the network's proved protocol version: the SDK's four
+  ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)
+  where the network admits them, the classical secp256k1 set before
+  (`new_identity_keys`, `new_identity_keys_now`; C ABI
+  `platform_wallet_derive_and_persist_new_identity_keys` and
+  `platform_wallet_new_identity_keys`). The two sets order their middle keys
+  differently (post-quantum: 1 HIGH, 2 CRITICAL; classical: 1 CRITICAL,
+  2 HIGH). `IdentityWallet::register_identity_with_funding` gains a
+  `key_seed: Option<IdentityKeySeedResolver>` parameter before `settings`:
+  with it, a registered key the wallet derives outside the secp256k1 family is
+  checked against the seed after Platform accepts and stored with its
+  derivation breadcrumb; pass `None` to keep the previous behaviour. The
+  shielded-pool identity create now refuses keys the network does not admit
+  before it proves anything. Swift's
+  `prePersistIdentityKeysForRegistration(identityIndex:)` drops `keyCount` and
+  `network` and is `async`; Kotlin's `RegistrationKeys` loses
+  `BASE_KEY_COUNT`, `keyCount` and the list-of-public-keys
+  `buildRegistrationRows`, replaced by `IdentityRegistration.newIdentityKeys`.
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
