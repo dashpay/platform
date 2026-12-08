@@ -589,7 +589,13 @@ impl DataContractWasm {
     }
 
     /// The contract's bytes at `platformVersion`, refused unless the contract is whole there:
-    /// read back at that version they are this contract, its document types included. Throws
+    /// read back at that version without full validation, as
+    /// `fromBytes(bytes, false, platformVersion)` reads them, they are a copy of this
+    /// contract, its document types included. Through protocol version 14 a contract built
+    /// with full validation checks documents with the schema as it was compiled then, for as
+    /// long as that very object is used; a copy of it, and the contract read back, compile
+    /// the schema again and can decide a document otherwise, where a pattern is larger than
+    /// one of their two size limits allows. That is no part of what is saved. Throws
     /// an error of kind `DataContractNotWhole`, naming the part, where the version cannot
     /// carry something the contract declares (tokens, groups, keywords, a description or
     /// `sizedIntegerTypes` before protocol version 9, moderation before 14) or builds other
