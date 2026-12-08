@@ -1507,7 +1507,8 @@ fn should_compile_each_shared_role_once_per_contract_build() {
     // A role no type names
     contract["config"]["roles"]["spare"] = versioned_role(find_by_identity("member"));
     let declared = 3;
-    let (registered, compiles) = compiles_during(|| accepted(&contract));
+    let (registered, compiles) =
+        compiles_during(|| register(&contract).expect("the contract registers"));
     assert_eq!(compiles, declared, "registered from schemas");
     let value = platform_value::to_value(&contract).expect("converts");
     let (read, compiles) =
@@ -1564,7 +1565,9 @@ fn should_refuse_too_many_roles_or_a_role_past_the_expression_limits_before_comp
         (too_deep, "deep, above the maximum of"),
         (too_wide, "operands, above the maximum of"),
     ] {
-        let ((), compiles) = compiles_during(|| refused(&contract, fragment));
+        let (refusal, compiles) = compiles_during(|| register(&contract));
+        let refusal = refusal.expect_err("expected the contract to be refused");
+        assert!(refusal.to_string().contains(fragment), "{refusal}");
         assert_eq!(compiles, 0, "{fragment}");
     }
 }

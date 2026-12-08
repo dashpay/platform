@@ -53,8 +53,42 @@ fn register(contract: &Value) -> Result<DataContract, ProtocolError> {
     register_on(contract, &TEST_PLATFORM_V5)
 }
 
+/// `contract` registered from its schemas, and from the definitions a transition carries from
+/// protocol version 16 on, with the same permissions.
 fn accepted(contract: &Value) -> DataContract {
-    register(contract).unwrap_or_else(|error| panic!("expected the contract to register: {error}"))
+    let registered = register(contract)
+        .unwrap_or_else(|error| panic!("expected the contract to register: {error}"));
+    let built = registered_from_definitions(contract)
+        .expect("a registered contract converts to definitions")
+        .unwrap_or_else(|error| {
+            panic!("expected the contract to register from its definitions: {error}")
+        });
+    for (name, document_type) in registered.document_types() {
+        let from_definitions = built
+            .document_type_for_name(name)
+            .unwrap_or_else(|_| panic!("{name} is built from its definition"));
+        assert_eq!(
+            from_definitions.permissions(),
+            document_type.as_ref().permissions(),
+            "{name}: the permissions built from the definition"
+        );
+    }
+    registered
+}
+
+/// `contract`, as written, converted to the definitions a transition carries from protocol
+/// version 16 on, and registered from them: `None` when its schemas do not convert to
+/// definitions, so that no transition carries it as such.
+fn registered_from_definitions(contract: &Value) -> Option<Result<DataContract, ProtocolError>> {
+    let value = platform_value::to_value(contract).ok()?;
+    let format: DataContractInSerializationFormat = platform_value::from_value(value).ok()?;
+    let definitions = format.try_as_definitions(&TEST_PLATFORM_V5).ok()?;
+    Some(DataContract::try_from_platform_versioned(
+        DataContractInSerializationFormat::V3(definitions),
+        true,
+        &mut vec![],
+        &TEST_PLATFORM_V5,
+    ))
 }
 
 /// `contract`, registered, written as the definitions a transition carries and built from them,
@@ -85,13 +119,44 @@ fn as_definitions(contract: &DataContract) -> DataContractInSerializationFormat 
     )
 }
 
+/// `contract` refused at registration from its schemas with a message holding `fragment`, and
+/// refused from the definitions a transition carries from protocol version 16 on: a refusal of a
+/// contract's structure (10231) as the same refusal. A contract whose schemas do not convert to
+/// definitions (an action no rule grammar holds) is carried by no transition as definitions, and
+/// is refused from its schemas only.
 fn refused(contract: &Value, fragment: &str) {
-    match register(contract) {
+    use crate::consensus::codes::ErrorWithCode;
+    let error = match register(contract) {
         Ok(_) => panic!("expected the contract to be refused with {fragment:?}"),
-        Err(error) => assert!(
-            error.to_string().contains(fragment),
-            "expected {fragment:?} in: {error}"
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains(fragment),
+        "expected {fragment:?} in: {error}"
+    );
+    let Some(from_definitions) = registered_from_definitions(contract) else {
+        return;
+    };
+    let definitions_error = match from_definitions {
+        Ok(_) => panic!(
+            "expected the contract refused from its schemas with {fragment:?} to be refused \
+             from its definitions"
         ),
+        Err(error) => error,
+    };
+    if let ProtocolError::ConsensusError(raw) = &error {
+        if raw.code() == 10231 {
+            match &definitions_error {
+                ProtocolError::ConsensusError(built) => {
+                    assert_eq!(built.code(), 10231, "{built}");
+                    assert!(
+                        built.to_string().contains(fragment),
+                        "expected {fragment:?} from the definitions in: {built}"
+                    );
+                }
+                error => panic!("expected a consensus refusal from the definitions: {error}"),
+            }
+        }
     }
 }
 
