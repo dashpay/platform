@@ -687,6 +687,16 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             return;
         }
         let key_source = KeySource::Public(committed.extended_public_key);
+        // A scan answers as of a checkpoint, which can lie before a proof
+        // the wallet already holds for the address. The account then keeps
+        // the balance of that proof, as the seed does when the pass ends
+        // (`sync_finished`): the checkpoint's would stay in the account
+        // when the pass fails, or its catch-up query does, before it
+        // reaches the later block.
+        let balance = match committed.found.get(&p2pkh) {
+            Some(held) if held.as_of_height > funds.as_of_height => held.balance,
+            _ => funds.balance,
+        };
 
         // Stage the balance update in the in-sync scratch map —
         // `sync_finished` flushes it to the committed `per_wallet`.
@@ -728,7 +738,7 @@ impl AddressProvider for PlatformPaymentAddressProvider {
                 return;
             };
 
-            account.set_address_credit_balance(p2pkh, funds.balance, Some(&key_source));
+            account.set_address_credit_balance(p2pkh, balance, Some(&key_source));
 
             account
                 .addresses

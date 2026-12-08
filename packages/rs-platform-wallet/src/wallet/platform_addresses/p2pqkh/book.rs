@@ -46,6 +46,11 @@ pub struct P2pqkhAddressRecord {
     /// What Platform is proven to hold for the address, as of the height in it. `None` until
     /// a proof says: the address was derived and no proof has spoken for it yet, so what
     /// it holds is not known.
+    ///
+    /// The height speaks for the balance. The nonce is the proven one of that height only
+    /// in a state a transition's proof or a refresh wrote: a sync pass that follows balance
+    /// changes moves the balance and the height on and keeps the nonce it started from.
+    /// Ask Platform for the nonce to spend with.
     pub funds: Option<AddressFunds>,
     /// Whether the address is known to have held credits at some time. It stays set when the
     /// address is emptied and when the proven states are forgotten, so an address that was
@@ -109,7 +114,8 @@ pub struct P2pqkhAddressEntry {
     /// The hash of the address.
     pub hash: P2pqkhAddressHash,
     /// The proven state to record. `None` records the address alone and leaves what is
-    /// recorded of its funds as it is.
+    /// recorded of its funds as it is. In a state a sync pass wrote, the nonce is not
+    /// proven as of the state's height: see [`P2pqkhAddressRecord::funds`].
     pub funds: Option<AddressFunds>,
     /// Whether the address is known to have held credits at some time. A store only ever
     /// sets this: an entry that says `false` leaves a stored `true` as it is.
@@ -682,9 +688,10 @@ impl P2pqkhAddressBook {
                 entries.push(self.entry(wallet_id, slot, hash, None));
             }
         }
-        if pass.complete && pass.began_at == self.brought_in {
-            self.current_up_to = Some(pass.cursor_height);
-        }
+        // Whatever an earlier pass said no longer holds either way: this pass may have given
+        // an address its first state, as of a checkpoint before that earlier cursor.
+        self.current_up_to =
+            (pass.complete && pass.began_at == self.brought_in).then_some(pass.cursor_height);
         entries
     }
 

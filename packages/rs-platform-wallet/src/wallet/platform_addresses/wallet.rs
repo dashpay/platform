@@ -593,8 +593,9 @@ impl PlatformAddressWallet {
     /// the spend.
     ///
     /// Every other early-return path (no provider, nothing resolved,
-    /// nothing changed) leaves memory untouched, so there is no
-    /// memory-vs-disk divergence and `persisted` is `true` there.
+    /// nothing changed) leaves memory untouched, so this proof adds no
+    /// memory-vs-disk divergence and `persisted` is `true` there. It
+    /// says nothing of an earlier write the store refused.
     pub(super) async fn reconcile_address_infos_with_persistence(
         &self,
         address_infos: &AddressInfos,

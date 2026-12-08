@@ -137,10 +137,14 @@ impl PlatformAddressWallet {
     /// pass of this session that ended well and resolved every address it
     /// was asked for makes them so. Otherwise the pass scans the tree,
     /// whatever the configuration says: the first pass after every start,
-    /// and the pass after an address was derived, a stored state was
-    /// loaded or replayed, a proof older than the cursor gave an address
-    /// its first state, the cursor was replaced, or a reset. A wallet
-    /// without `P2pqkh` addresses syncs as it did. A pass cannot derive further
+    /// and the pass after an address was derived, the wallet took a
+    /// stored or replayed state (one later than what it held), a proof
+    /// older than the cursor gave an address its first state, a pass
+    /// could not resolve an address, the cursor was replaced, or a reset.
+    /// Loading or replaying what the wallet already holds changes
+    /// nothing; a host that wants a scan whatever the wallet holds sets
+    /// `force_full_scan`. A wallet without `P2pqkh` addresses syncs as it
+    /// did. A pass cannot derive further
     /// `P2pqkh` addresses, which takes the seed: after a pass that found
     /// one used,
     /// [`p2pqkh_addresses_to_derive`](Self::p2pqkh_addresses_to_derive)
