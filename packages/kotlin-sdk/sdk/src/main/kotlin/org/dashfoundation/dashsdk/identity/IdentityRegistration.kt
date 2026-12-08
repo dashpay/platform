@@ -63,6 +63,11 @@ internal fun interface CachedContestedDpnsNativeCall {
     fun call(identityHandle: Long): ContestedDpnsNamesNativeResult
 }
 
+/** The `IdentityNative.newIdentityKeys` call, a seam for the JVM tests. */
+internal fun interface NewIdentityKeysNativeCall {
+    fun call(walletHandle: Long, resolverHandle: Long, identityIndex: Int): ByteArray
+}
+
 /**
  * Thin wrapper over the identity JNI surface (`IdentityNative`) — port of
  * the identity-registration slice of `ManagedPlatformWallet.swift`.
@@ -91,6 +96,8 @@ class IdentityRegistration internal constructor(
     private val cachedContestedDpnsNative: CachedContestedDpnsNativeCall =
         CachedContestedDpnsNativeCall(TokensNative::managedIdentityContestedDpnsNames),
     private val handbackFailure: (String, Throwable) -> DashSdkError = ::nativeHandbackFailure,
+    private val newIdentityKeysNative: NewIdentityKeysNativeCall =
+        NewIdentityKeysNativeCall(IdentityNative::newIdentityKeys),
 ) {
 
     /** One canonical network sync followed by one fresh cached snapshot. */
@@ -151,17 +158,14 @@ class IdentityRegistration internal constructor(
      * replacement funding transaction. Generic recovery cannot consume an
      * invitation voucher.
      *
-     * [keys] carries the rich registration rows (built via
-     * [RegistrationKeys.buildRegistrationRows]) and the HD slot that derived
-     * them. Resume carries the SAME key
-     * set the interrupted registration originally committed to on-chain — the
-     * base four auth/transfer keys, **without** the DashPay pair: an
-     * already-spent asset lock funds a fixed key count, so retroactively
-     * growing the transition it funds risks a resume that fails after the
-     * user's DASH is already irreversibly locked (matching iOS, which excludes
-     * DashPay provisioning from the resume path). A user who resumes and wants
-     * DashPay capability adds those keys afterward via the Add Identity Key
-     * flow.
+     * [keys] carries the rich registration rows and the HD slot that derived
+     * them: the new identity's own keys as [newIdentityKeys] returns them,
+     * **without** the DashPay pair. An already-spent asset lock funds the key
+     * count it was built for, so growing the transition it funds risks a
+     * resume that fails after the user's DASH is already irreversibly locked
+     * (matching iOS, which excludes DashPay provisioning from the resume
+     * path). A user who resumes and wants DashPay capability adds those keys
+     * afterward via the Add Identity Key flow.
      */
     suspend fun resumeWithExistingAssetLock(
         walletHandle: Long,
@@ -222,9 +226,9 @@ class IdentityRegistration internal constructor(
      * not a [TrackedAssetLock] — invitation locks are deliberately
      * excluded from the generic tracked-lock recovery model, and no
      * funding-type or registration-index gate applies: the identity slot
-     * is freely chosen (next unused). [keys] carries the **base 4-key**
-     * registration set (`includeDashPayKeys = false`) — a reclaim sends
-     * no contact request, matching iOS's `authKeyCount = 4`.
+     * is freely chosen (next unused). [keys] carries the new identity's own
+     * keys only, as [newIdentityKeys] returns them, without the DashPay pair:
+     * a reclaim sends no contact request, matching iOS.
      * `consumeInvitationVoucher = true` is the explicit authorization
      * Rust core requires; this is one of the two call sites that pass it.
      *
@@ -282,14 +286,13 @@ class IdentityRegistration internal constructor(
      * onboarding path. ← Swift `ManagedPlatformWallet.claimInvitation`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
      *
-     * [keys] carries the full fresh-registration set (the base four
-     * auth/transfer keys PLUS the DashPay ENCRYPTION/DECRYPTION pair,
-     * `RegistrationKeys.buildRegistrationRows(includeDashPayKeys = true)`)
-     * — unlike asset-lock resume, a claim funds a brand-new transition, so
-     * the invitee gets DashPay capability from the start. Each row's
-     * private key must already be persisted (see
-     * [previewRegistrationKeySet]). No core signer: the asset-lock's outer
-     * signature uses the link's raw voucher key.
+     * [keys] carries the full fresh-registration set (the new identity's own
+     * keys from [newIdentityKeys] PLUS the DashPay ENCRYPTION/DECRYPTION pair
+     * after them, [RegistrationKeys.buildRegistrationRows]). Unlike
+     * asset-lock resume, a claim funds a brand-new transition, so the invitee
+     * gets DashPay capability from the start. Each row's private key must
+     * already be persisted. No core signer: the asset-lock's outer signature
+     * uses the link's raw voucher key.
      *
      * The [uri] is a bearer credential (it embeds the one-time voucher
      * key) — this wrapper never logs it and callers must not either.
@@ -378,27 +381,59 @@ class IdentityRegistration internal constructor(
     }
 
     /**
-     * Derive the full identity-registration key SET for a single identity
-     * — keyId 0..[count] at the fixed [identityIndex]. This is the call
-     * the create-identity flow uses: it fixes the identity index and walks
-     * the key index, so a freshly created identity is provisioned with the
-     * whole canonical key set (keyId 0 MASTER/AUTH, 1 CRITICAL/AUTH, 2
-     * HIGH/AUTH, 3 TRANSFER/CRITICAL) rather than just the MASTER key.
+     * The keys a new identity at [identityIndex] registers, with their
+     * private keys: port of the key half of Swift's
+     * `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
+     * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
+     * One FFI call (`IdentityNative.newIdentityKeys`): Rust decides the keys
+     * from the protocol version the network proves now (how many there are,
+     * and each key's type, purpose, security level and derivation path; the
+     * SDK's ML_DSA_65 keys where the network admits them, the classical
+     * secp256k1 set before), reading the wallet's seed through
+     * [mnemonicResolverHandle]. Blocks on the network, on [Dispatchers.IO].
      *
-     * Without the full set, all Platform writes fail validation right
-     * after creation: document / DPNS / token / contract transitions need
-     * a HIGH-or-CRITICAL AUTHENTICATION key, and credit transfers /
-     * withdrawals need the TRANSFER key ("no transfer public key").
+     * The returned set owns the private keys: the caller stores each one
+     * (under [NewIdentityKey.publicKeyHex], where the signer finds it) and
+     * closes the set, which zeroes them. Its rows
+     * ([NewIdentityKeySet.registrationRows]) are registered as they come; a
+     * key the caller adds after them (the DashPay pair) takes the next key
+     * id, [RegistrationKeys.dashPayFirstKeyId].
      *
-     * Each row here carries only the derived keypair; the per-key DPP role is
-     * stamped Kotlin-side by [RegistrationKeys] when the rich registration rows
-     * are built. The caller persists each row's private key to the Keystore
-     * before registering.
+     * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
+     * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] for a
+     * network version this build has no tables for,
+     * [DashSdkError.PlatformWallet.NotFound] for a wallet handle Rust does not
+     * know, [DashSdkError.PlatformWallet.WalletOperation] for a resolver
+     * failure, [DashSdkError.PlatformWallet.Generic] when the network's version
+     * could not be proved (99) or the resolver handle is null (3), and
+     * [DashSdkError.SerializationError] for a blob that does not decode.
+     * Nothing is sent by this call.
+     */
+    suspend fun newIdentityKeys(
+        walletHandle: Long,
+        mnemonicResolverHandle: Long,
+        identityIndex: Int,
+    ): NewIdentityKeySet = gate.opWithCleanupOnCancellation(
+        cleanup = { keys -> keys.close() },
+    ) {
+        require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
+        val blob = mapNativeErrors {
+            newIdentityKeysNative.call(walletHandle, mnemonicResolverHandle, identityIndex)
+        }
+        NewIdentityKeySet.decode(identityIndex, blob)
+    }
+
+    /**
+     * Derive the ECDSA secp256k1 keypairs at key ids 0..[count] of the fixed
+     * [identityIndex] (path + public key + private scalar). Pure compute, no
+     * Platform RPCs. Not the keys a new identity registers: those come from
+     * [newIdentityKeys], which Rust decides for the network's protocol
+     * version. The caller zeroes each row's private key.
      *
-     * @param count number of keys to derive; < 0 uses the canonical
-     *   default set (4 keys). ([previewRegistrationKeys], by contrast,
-     *   walks the *identity* index at the MASTER slot for the discovery
-     *   preview.)
+     * @param count number of keys to derive; < 0 derives as many as the
+     *   wallet's classical key set holds. ([previewRegistrationKeys], by
+     *   contrast, walks the *identity* index at the MASTER slot for the
+     *   discovery preview.)
      */
     suspend fun previewRegistrationKeySet(
         walletHandle: Long,
@@ -422,9 +457,12 @@ class IdentityRegistration internal constructor(
     /**
      * Register a new identity funded from the wallet's Core balance. The
      * single entry point the registration coordinator's body calls. [keys] are
-     * the rich registration rows (built via
-     * [RegistrationKeys.buildRegistrationRows]); each row's private half must
-     * already be derived + persisted (see [previewRegistrationKeySet]).
+     * the rich registration rows (the new identity's own keys from
+     * [newIdentityKeys], then any rows [RegistrationKeys.buildRegistrationRows]
+     * adds); each row's private half must already be persisted.
+     * [coreSignerHandle] signs the asset lock, and once Platform accepted the
+     * identity Rust reads the seed through it once more to check the new keys
+     * at their slots for their derivation breadcrumbs.
      *
      * @return the 32-byte identity id.
      */
@@ -458,10 +496,10 @@ class IdentityRegistration internal constructor(
      * Platform-payment (DIP-17) address balances — the ID-08 path, distinct
      * from [registerWithWalletFunding] (ID-01) which builds a new Core asset
      * lock. Keys must already be derived + persisted (see
-     * [previewRegistrationKeySet]); [inputs] are the funding addresses (the
+     * [newIdentityKeys]); [inputs] are the funding addresses (the
      * greedily-packed balance-carrying Platform-payment addresses). [keys] are
-     * the rich registration rows (built via
-     * [RegistrationKeys.buildRegistrationRows]). The same [signerHandle] drives
+     * the rich registration rows (the new identity's own keys, then any rows
+     * [RegistrationKeys.buildRegistrationRows] adds). The same [signerHandle] drives
      * both the identity-key and platform-address signing roles. Nonces are
      * auto-fetched Rust-side.
      *

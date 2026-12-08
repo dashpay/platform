@@ -83,23 +83,18 @@ internal object IdentityNative {
     ): ByteArray
 
     /**
-     * Derive the full identity-registration key **set** for a single
-     * identity: keyId 0..[count] at the fixed [identityIndex]. Unlike
+     * Derive the ECDSA secp256k1 keypairs at key ids 0..[count] of the fixed
+     * [identityIndex] on the DIP-9 identity authentication path. Unlike
      * [previewRegistrationKeys] (which fixes the MASTER key slot and walks
      * the *identity* index for the discovery preview), this fixes the
-     * identity index and walks the *key* index — so it returns every
-     * keypair a freshly-created identity is built from.
+     * identity index and walks the *key* index.
      *
-     * [count] < 0 derives the canonical default set (4 keys: MASTER auth,
-     * CRITICAL auth, HIGH auth, TRANSFER/CRITICAL); the create-identity flow
-     * may request more (e.g. 6, appending the DashPay ENCRYPTION/DECRYPTION
-     * pair). Returns the same flat BLOB layout as [previewRegistrationKeys],
-     * decoded by
-     * [org.dashfoundation.dashsdk.identity.IdentityKeyPreview.decodeAll].
-     * The row carries only the derived ECDSA keypair — the per-key DPP role is
-     * stamped Kotlin-side by
-     * [org.dashfoundation.dashsdk.identity.RegistrationKeys] when the rich
-     * registration rows are built.
+     * Not the keys a new identity registers: those are Rust's decision for
+     * the network's protocol version, from [newIdentityKeys]. [count] < 0
+     * derives as many keys as the wallet's classical key set holds. Returns
+     * the same flat BLOB layout as [previewRegistrationKeys], decoded by
+     * [org.dashfoundation.dashsdk.identity.IdentityKeyPreview.decodeAll];
+     * each row carries only the derived ECDSA keypair, no role.
      *
      * @param resolverHandle `MnemonicResolverHandle`, needed for
      *   watch-only / external-signable wallets; ignored for resident-key
@@ -110,6 +105,38 @@ internal object IdentityNative {
         resolverHandle: Long,
         identityIndex: Int,
         count: Int,
+    ): ByteArray
+
+    /**
+     * The keys the identity at [identityIndex] of the wallet registers, with
+     * their private keys. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityKeys`;
+     * descriptor `(JJI)[B`. Thin marshaler over
+     * `platform_wallet_new_identity_keys`: Rust decides the keys at the
+     * protocol version the network proves now (how many there are, and each
+     * key's type, purpose, security level and derivation path), reading the
+     * wallet's seed through [resolverHandle]. Blocks on the network, so it is
+     * called off the main thread.
+     *
+     * Returns a flat BLOB (all integers big-endian), decoded by
+     * [org.dashfoundation.dashsdk.identity.NewIdentityKeySet.decode]:
+     * `u32 count`, then per key `u32 keyId, u8 keyType, u8 purpose,
+     * u8 securityLevel`, a `u16` length and the public key, a `u16` length and
+     * the UTF-8 derivation path, a `u16` length and the private key. The blob
+     * carries the private keys: the caller zeroes it. The Rust copies are
+     * wiped before this returns.
+     *
+     * Throws [DashSDKException]: code 1 for a negative [identityIndex];
+     * otherwise the platform-wallet code offset by 1000 (3 for a null
+     * resolver handle, 98 for a wallet handle Rust does not know, 6 for a
+     * resolver failure or a call inside a runtime, 81 for a network protocol
+     * version this build has no tables for, 99 when the network's version
+     * could not be proved).
+     */
+    external fun newIdentityKeys(
+        walletHandle: Long,
+        resolverHandle: Long,
+        identityIndex: Int,
     ): ByteArray
 
     /**
@@ -238,8 +265,9 @@ internal object IdentityNative {
      *
      * @param pubkeysBlob the rich key rows to register, encoded by
      *   [org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec.encode] — each
-     *   row carries its keyId, DPP role, and any contract bounds (built from
-     *   [org.dashfoundation.dashsdk.identity.RegistrationKeys]).
+     *   row carries its keyId, DPP role, and any contract bounds (the new
+     *   identity's own keys from [newIdentityKeys], then any rows
+     *   [org.dashfoundation.dashsdk.identity.RegistrationKeys] adds).
      * @param signerHandle identity-key `SignerHandle`.
      * @param coreSignerHandle `MnemonicResolverHandle` for the asset-lock
      *   credit-spend signature.

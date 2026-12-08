@@ -46,6 +46,7 @@ import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.wallet.toHexString
+import org.dashfoundation.example.util.formatDuffs
 
 /**
  * Create-identity flow — port of `CreateIdentityView.swift`, split into the
@@ -56,10 +57,11 @@ import org.dashfoundation.example.ui.wallet.toHexString
  * submits that exact outpoint; the walletless raw-proof path remains out of
  * scope.
  *
- * Submit sequence (mirrors Swift): preview + persist the identity keys (the
- * `.preparingKeys` phase), then `coordinator.startRegistration` with a body
- * that calls the single registration FFI entry point — no orchestration on
- * the Kotlin side.
+ * Submit sequence (mirrors Swift): derive the new identity's keys (Rust
+ * decides them from the network's protocol version) and persist them (the
+ * `.preparingKeys` phase), check the funding that depends on the key count,
+ * then `coordinator.startRegistration` with a body that calls the single
+ * registration FFI entry point; no orchestration on the Kotlin side.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -214,11 +216,10 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 val amount = submission.amount
                 if (!isCreateIdentityFundingAmountValid(submission.fundingSource, amount)) {
                     error = if (submission.fundingSource == CreateIdentityFundingSource.CoreBalance) {
-                        val minimum = minimumCoreFundingDuffsForKeyCount(
-                            RegistrationKeys.keyCount(submission.includesDashPayKeys),
-                        )
-                        "Core-funded registration with DashPay keys requires at least " +
-                            "$minimum duffs."
+                        "Core-funded registration requires at least " +
+                            "${knownMinimumCoreFundingDuffs(submission.includesDashPayKeys)} duffs, " +
+                            "plus ${identityKeyCreationDuffs(1)} duffs for each of the new " +
+                            "identity's own keys."
                     } else {
                         "Funding amount must be positive."
                     }
@@ -230,29 +231,11 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 isSubmitting = true
                 scope.launch {
                     try {
-                        // Freeze and validate funding-specific prerequisites
-                        // BEFORE deriving or persisting any registration key.
-                        // The UI remains interactive while this coroutine runs,
-                        // but every operation below uses only `submission`.
-                        val platformInputs = if (
-                            submission.fundingSource == CreateIdentityFundingSource.PlatformAddress
-                        ) {
-                            val requiredAmount = amount
-                                ?: error("A funding amount is required")
-                            val inputs = packFundingInputs(
-                                candidates = wallet.addressesWithBalances(),
-                                target = requiredAmount,
-                                keyCount = RegistrationKeys.keyCount(registerDashPayKeys),
-                            )
-                            if (inputs.isEmpty()) {
-                                error = "Not enough Platform-address balance to fund " +
-                                    "$requiredAmount credits and reserve the identity-create fee."
-                                return@launch
-                            }
-                            inputs
-                        } else {
-                            null
-                        }
+                        // Freeze and validate the funding prerequisites that do
+                        // not depend on the keys BEFORE deriving or persisting
+                        // any registration key. The UI remains interactive while
+                        // this coroutine runs, but every operation below uses
+                        // only `submission`.
                         val shieldedFallbackAddress = if (
                             submission.fundingSource == CreateIdentityFundingSource.ShieldedBalance
                         ) {
@@ -269,35 +252,68 @@ fun CreateIdentityScreen(navController: NavHostController) {
                             null
                         }
 
-                        // Step 1 (`.preparingKeys`): derive the full registration
-                        // key set in ONE pass, persist each private key to the
-                        // Keystore, and build the rich on-chain rows. Rust derives
-                        // keyId 0..N (base: MASTER auth, CRITICAL auth, HIGH auth,
-                        // TRANSFER/CRITICAL; plus the DashPay ENCRYPTION/DECRYPTION
-                        // pair on fresh funding), and the DPP role for each keyId
-                        // is stamped Kotlin-side by RegistrationKeys and shipped
-                        // over the wire. Fresh funding registers all 6 keys so the
-                        // new identity can send contact requests immediately;
-                        // asset-lock resume keeps the base 4 it originally
-                        // committed to on-chain (§ DashPay resume exclusion).
-                        val previews = mgr.identityRegistration.previewRegistrationKeySet(
+                        // Step 1 (`.preparingKeys`): one Rust call decides the
+                        // new identity's own keys from the network's protocol
+                        // version (how many, and each key's type, purpose and
+                        // security level) and returns them with their private
+                        // keys; each private key goes to the Keystore and each
+                        // row is registered unchanged. Fresh funding adds the
+                        // DashPay ENCRYPTION/DECRYPTION pair at the next two key
+                        // ids so the new identity can send contact requests
+                        // immediately; asset-lock resume registers the own keys
+                        // only (§ DashPay resume exclusion). Asking the network
+                        // for its version blocks, so this runs on IO inside the
+                        // SDK call.
+                        val keySet = mgr.identityRegistration.newIdentityKeys(
                             walletHandle = wallet.handle,
                             mnemonicResolverHandle = mgr.mnemonicResolverHandle,
                             identityIndex = identityIndex,
-                            count = RegistrationKeys.keyCount(registerDashPayKeys),
-                        )
-                        val keySet = DashpayKeyProvisioning.provision(
-                            previews = previews,
-                            includeDashPayKeys = registerDashPayKeys,
-                            walletId = wallet.walletId,
-                            // Prestored BEFORE the registration broadcasts: only
-                            // the owner index makes it reachable by wallet deletion
-                            // until the public_keys row commits.
-                            persister = { hex, priv, owner ->
-                                container.walletStorage.storePrivateKey(hex, priv, ownerWalletId = owner)
-                            },
-                        )
+                        ).use { ownKeys ->
+                            DashpayKeyProvisioning.provision(
+                                keys = ownKeys,
+                                includeDashPayKeys = registerDashPayKeys,
+                                walletId = wallet.walletId,
+                                // Prestored BEFORE the registration broadcasts: only
+                                // the owner index makes it reachable by wallet deletion
+                                // until the public_keys row commits.
+                                persister = { hex, priv, owner ->
+                                    container.walletStorage.storePrivateKey(hex, priv, ownerWalletId = owner)
+                                },
+                                dashPayKeyDeriver = DashpayKeyProvisioning.slotKeyDeriver(mgr, wallet.walletId),
+                            )
+                        }
                         val keys = keySet.rows
+                        // The funding checks that depend on how many keys the
+                        // registration carries run now that Rust decided them,
+                        // before any asset lock is built or input spent.
+                        if (submission.fundingSource == CreateIdentityFundingSource.CoreBalance) {
+                            val requiredAmount = amount
+                                ?: error("A funding amount is required")
+                            coreFundingShortfall(requiredAmount, keys.size)?.let { refusal ->
+                                error = refusal
+                                return@launch
+                            }
+                        }
+                        val platformInputs = if (
+                            submission.fundingSource == CreateIdentityFundingSource.PlatformAddress
+                        ) {
+                            val requiredAmount = amount
+                                ?: error("A funding amount is required")
+                            val inputs = packFundingInputs(
+                                candidates = wallet.addressesWithBalances(),
+                                target = requiredAmount,
+                                keyCount = keys.size,
+                            )
+                            if (inputs.isEmpty()) {
+                                error = "Not enough Platform-address balance to fund " +
+                                    "$requiredAmount credits and reserve the identity-create fee " +
+                                    "for its ${keys.size} keys. Nothing was sent."
+                                return@launch
+                            }
+                            inputs
+                        } else {
+                            null
+                        }
                         // Step 2: hand the single registration FFI entry point to
                         // the coordinator as the body — no orchestration here. The
                         // funding source picks which registration FFI runs (ID-01
@@ -441,12 +457,12 @@ enum class CreateIdentityFundingSource(
 
     /**
      * Whether this funding path provisions the DashPay ENCRYPTION/DECRYPTION
-     * pair alongside the base four keys. Every fresh-funding path does;
-     * [AssetLockResume] does NOT — a resumed asset lock funds the fixed key
-     * count it was originally built for, so growing the transition it funds
-     * risks a resume that fails after the DASH is already locked. Matches iOS,
-     * which excludes DashPay provisioning from the resume path. A resumed
-     * identity gets DashPay capability afterward via the Add Identity Key flow.
+     * pair after the new identity's own keys. Every fresh-funding path does;
+     * [AssetLockResume] does NOT: a resumed asset lock funds the key count
+     * it was built for, so growing the transition it funds risks a resume
+     * that fails after the DASH is already locked. Matches iOS, which
+     * excludes DashPay provisioning from the resume path. A resumed identity
+     * gets DashPay capability afterward via the Add Identity Key flow.
      */
     val includesDashPayKeys: Boolean
         get() = this != AssetLockResume
@@ -510,15 +526,67 @@ private const val IDENTITY_ASSET_LOCK_BASE_DUFFS = 200_000L
 private const val CREDITS_PER_DUFF = 1_000L
 
 /**
- * Protocol minimum for a Core-funded identity create with [keyCount] keys.
- * Mirrors `IdentityCreateTransition::calculate_min_required_fee_v1` and the
- * iOS `CreateIdentityView.minFundingDuffs(forKeyCount:)` parity reference.
+ * Protocol minimum for a Core-funded identity create registering [keyCount]
+ * keys. Mirrors `IdentityCreateTransition::calculate_min_required_fee_v1`
+ * and the iOS `IdentityRegistrationFunding.minimumDuffs(forKeyCount:)`
+ * parity reference (SwiftExampleApp/Services/IdentityRegistrationFunding.swift).
+ * The per-key cost is the same for every key type.
  */
 internal fun minimumCoreFundingDuffsForKeyCount(keyCount: Int): Long {
-    require(keyCount > 0) { "keyCount must be positive, got $keyCount" }
+    require(keyCount >= 0) { "keyCount must be non-negative, got $keyCount" }
     return IDENTITY_ASSET_LOCK_BASE_DUFFS +
         (IDENTITY_CREATE_BASE_COST_CREDITS +
             IDENTITY_KEY_CREATION_COST_CREDITS * keyCount) / CREDITS_PER_DUFF
+}
+
+/**
+ * What [keyCount] keys add to the Core asset-lock minimum, in duffs (iOS
+ * `IdentityRegistrationFunding.keyCreationDuffs(forKeyCount:)`).
+ */
+internal fun identityKeyCreationDuffs(keyCount: Int): Long =
+    minimumCoreFundingDuffsForKeyCount(keyCount) - minimumCoreFundingDuffsForKeyCount(0)
+
+/**
+ * The part of the Core asset-lock minimum known before Create derives the
+ * keys: the base costs and the keys this app adds after the new identity's
+ * own ones (the DashPay pair when [includesDashPayKeys]). How many own keys
+ * the identity registers is Rust's decision from the network's protocol
+ * version, made when Create derives them, so this is a lower bound: the
+ * submit gate uses it, and [coreFundingShortfall] checks the full minimum
+ * once the keys are known, before any asset lock is built.
+ */
+internal fun knownMinimumCoreFundingDuffs(includesDashPayKeys: Boolean): Long =
+    minimumCoreFundingDuffsForKeyCount(
+        if (includesDashPayKeys) RegistrationKeys.DASHPAY_KEY_COUNT else 0,
+    )
+
+/**
+ * The Core funding minimum shown under the amount field: the known part
+ * ([knownMinimumCoreFundingDuffs]) plus the per-key cost of each of the new
+ * identity's own keys, whose number the network's protocol version decides
+ * when Create is tapped. Mirrors the iOS `CreateIdentityView` footer.
+ */
+internal fun coreFundingMinimumNote(includesDashPayKeys: Boolean): String {
+    val known = knownMinimumCoreFundingDuffs(includesDashPayKeys)
+    val perKey = identityKeyCreationDuffs(1)
+    return "Minimum: ${formatDuffs(known)} ($known duffs) plus ${formatDuffs(perKey)} " +
+        "($perKey duffs) for each of the new identity's own keys, which the network's " +
+        "protocol version decides when you tap Create. The amount is checked against " +
+        "the full minimum before any funds move."
+}
+
+/**
+ * The refusal of a Core-funded registration of [amountDuffs] that carries
+ * [keyCount] keys (the new identity's own keys plus any the app adds), or
+ * null when the amount covers the full asset-lock minimum. Checked once the
+ * keys are derived, before the asset lock is built.
+ */
+internal fun coreFundingShortfall(amountDuffs: Long, keyCount: Int): String? {
+    val minimum = minimumCoreFundingDuffsForKeyCount(keyCount)
+    if (amountDuffs >= minimum) return null
+    return "The new identity registers $keyCount keys, so the asset lock must be at " +
+        "least ${formatDuffs(minimum)} ($minimum duffs). Raise the amount and tap " +
+        "Create Identity again. Nothing was sent."
 }
 
 /**
@@ -541,12 +609,8 @@ internal fun isCreateIdentityFundingAmountValid(
     source: CreateIdentityFundingSource,
     amount: Long?,
 ): Boolean = when (source) {
-    CreateIdentityFundingSource.CoreBalance -> {
-        val minimum = minimumCoreFundingDuffsForKeyCount(
-            RegistrationKeys.keyCount(source.includesDashPayKeys),
-        )
-        amount != null && amount >= minimum
-    }
+    CreateIdentityFundingSource.CoreBalance ->
+        amount != null && amount >= knownMinimumCoreFundingDuffs(source.includesDashPayKeys)
     CreateIdentityFundingSource.PlatformAddress,
     CreateIdentityFundingSource.ShieldedBalance,
     -> amount != null && amount > 0
@@ -692,6 +756,14 @@ private fun FundingSection(
                 ),
                 modifier = Modifier.fillMaxWidth().testTag("createIdentity.amount"),
             )
+            if (source == CreateIdentityFundingSource.CoreBalance) {
+                Text(
+                    coreFundingMinimumNote(source.includesDashPayKeys),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp).testTag("createIdentity.fundingMinimum"),
+                )
+            }
         }
     }
 }
@@ -706,13 +778,15 @@ private fun FundingSection(
  * the first item in this list. Each attempted fee payer therefore selects only
  * lexicographically greater companion inputs. The payer keeps
  * [minimumPlatformAddressFundingFeeCredits] after its requested spend; all
- * selected inputs contribute at least one credit. Returns an empty list when
- * the requested identity balance plus fee cannot be funded.
+ * selected inputs contribute at least one credit. [keyCount] is the number
+ * of keys the registration carries, known once Rust decided the new
+ * identity's own keys. Returns an empty list when the requested identity
+ * balance plus fee cannot be funded.
  */
 internal fun packFundingInputs(
     candidates: List<FundingInput>,
     target: Long,
-    keyCount: Int = RegistrationKeys.keyCount(includeDashPayKeys = true),
+    keyCount: Int,
 ): List<FundingInput> {
     if (target <= 0) return emptyList()
 

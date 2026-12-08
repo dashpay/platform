@@ -10,26 +10,61 @@ import org.junit.Test
 
 class CreateIdentityFundingPolicyTest {
 
+    /**
+     * The minimum follows `calculate_min_required_fee_v1`: 202,000 duffs of
+     * base costs plus 6,500 duffs per key, the same for every key type
+     * (the iOS `IdentityRegistrationKeyPlanTests` values).
+     */
     @Test
     fun `Core minimum scales with the number of registration keys`() {
+        assertEquals(202_000L, minimumCoreFundingDuffsForKeyCount(0))
         assertEquals(228_000L, minimumCoreFundingDuffsForKeyCount(4))
         assertEquals(241_000L, minimumCoreFundingDuffsForKeyCount(6))
+        assertEquals(247_500L, minimumCoreFundingDuffsForKeyCount(7))
+        assertEquals(6_500L, identityKeyCreationDuffs(1))
+        assertEquals(13_000L, identityKeyCreationDuffs(2))
+    }
+
+    /**
+     * Before Create derives the keys only the base costs and the DashPay pair
+     * are known: the submit gate opens at that lower bound, which is below the
+     * full minimum for any number of own keys, so it never lets through an
+     * amount short whatever the network's protocol version gives.
+     */
+    @Test
+    fun `the submit gate opens at the minimum known before the keys are derived`() {
+        assertEquals(215_000L, knownMinimumCoreFundingDuffs(includesDashPayKeys = true))
+        assertEquals(202_000L, knownMinimumCoreFundingDuffs(includesDashPayKeys = false))
+        assertFalse(isCreateIdentityFundingAmountValid(CreateIdentityFundingSource.CoreBalance, 214_999L))
+        assertTrue(isCreateIdentityFundingAmountValid(CreateIdentityFundingSource.CoreBalance, 215_000L))
+        assertFalse(isCreateIdentityFundingAmountValid(CreateIdentityFundingSource.CoreBalance, null))
+        for (ownKeys in 1..8) {
+            assertTrue(
+                knownMinimumCoreFundingDuffs(includesDashPayKeys = true) <
+                    minimumCoreFundingDuffsForKeyCount(ownKeys + 2),
+            )
+        }
     }
 
     @Test
-    fun `fresh six-key Core funding rejects amounts below the protocol floor`() {
-        assertFalse(
-            isCreateIdentityFundingAmountValid(
-                CreateIdentityFundingSource.CoreBalance,
-                240_999L,
-            ),
-        )
-        assertTrue(
-            isCreateIdentityFundingAmountValid(
-                CreateIdentityFundingSource.CoreBalance,
-                241_000L,
-            ),
-        )
+    fun `the full minimum is checked for the keys the registration carries`() {
+        // Four own keys + the DashPay pair: 241,000 duffs.
+        assertEquals(null, coreFundingShortfall(241_000L, keyCount = 6))
+        val refusal = coreFundingShortfall(240_999L, keyCount = 6).orEmpty()
+        assertTrue(refusal, refusal.contains("registers 6 keys"))
+        assertTrue(refusal, refusal.contains("241000 duffs"))
+        assertTrue(refusal, refusal.contains("Nothing was sent"))
+        // An amount the gate accepted can still be short once Rust gave the keys.
+        assertTrue(isCreateIdentityFundingAmountValid(CreateIdentityFundingSource.CoreBalance, 230_000L))
+        assertTrue(coreFundingShortfall(230_000L, keyCount = 6) != null)
+    }
+
+    @Test
+    fun `the minimum note names the known part and the per-key cost`() {
+        val note = coreFundingMinimumNote(includesDashPayKeys = true)
+        assertTrue(note, note.startsWith("Minimum: 0.00215 DASH (215000 duffs) plus 0.000065 DASH (6500 duffs)"))
+        assertTrue(note, note.contains("for each of the new identity's own keys"))
+        assertTrue(note, note.contains("network's protocol version decides when you tap Create"))
     }
 
     @Test
@@ -53,6 +88,7 @@ class CreateIdentityFundingPolicyTest {
                 ),
             ),
             target = 30_000_000L,
+            keyCount = 6,
         )
 
         // One six-key input needs 41.5M credits left after the requested

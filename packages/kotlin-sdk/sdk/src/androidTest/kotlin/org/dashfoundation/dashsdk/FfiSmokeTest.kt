@@ -22,6 +22,8 @@ import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
 import org.dashfoundation.dashsdk.ffi.IdentityWithdrawalsNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVotingKeyNative
+import org.dashfoundation.dashsdk.ffi.MnemonicNative
+import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.SdkNative
@@ -482,6 +484,39 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+    }
+
+    /**
+     * `IdentityNative.newIdentityKeys` binds with its descriptor `(JJI)[B` and
+     * its arguments arrive in order, without touching the network: a negative
+     * identity index is refused in the JNI layer (code 1), a null resolver
+     * handle by `platform_wallet_new_identity_keys` (3, shifted by the
+     * platform-wallet offset), and a wallet handle Rust does not know with a
+     * live resolver is `NotFound` (98, shifted), answered before the resolver
+     * or the network is asked.
+     */
+    @Test
+    fun newIdentityKeysSymbolBindsAndRejectsInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknownWallet = Long.MAX_VALUE
+        var asked = false
+        val resolver = MnemonicNative.createResolver(
+            object : NativeMnemonicBridge() {
+                override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_NOT_FOUND
+                }
+            },
+        )
+        try {
+            assertEquals(1, code { IdentityNative.newIdentityKeys(unknownWallet, resolver, -1) })
+            assertEquals(1000 + 3, code { IdentityNative.newIdentityKeys(unknownWallet, 0L, 0) })
+            assertEquals(1000 + 98, code { IdentityNative.newIdentityKeys(unknownWallet, resolver, 0) })
+            assertFalse("the resolver is not asked for an unknown wallet", asked)
+        } finally {
+            MnemonicNative.destroyResolver(resolver)
+        }
     }
 
     /**
