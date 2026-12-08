@@ -1063,9 +1063,12 @@ where
         )?;
 
         // Contracts stored as typed definitions (v16 note 6): from this version a contract
-        // registered or updated is stored as its definitions alone, and this rewrites every
-        // contract already in state to the same form, the latest revision of a contract
-        // keeping its history, so the work grows with the number of contracts and not with
+        // registered or updated is stored as its definitions alone, and this rewrites the
+        // contracts already in state to the same form: the system contracts first, then
+        // the others in the order of their ids until the bytes it has read reach the limit
+        // of `SystemLimits`. A contract after that point stays as it is stored and is read
+        // from its schemas as before. Of a contract keeping its history the latest revision
+        // alone is rewritten, so the work grows with the number of contracts and not with
         // the revisions they keep. Last, so the contract applied above is rewritten too.
         // A stored contract whose definitions would not give the contract its stored bytes
         // give is left as it is and read from its schemas as before, so nothing a stored
