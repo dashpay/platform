@@ -8,6 +8,7 @@ use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
+use crate::wallet::persister::NotDurable;
 
 use super::super::manager::AssetLockManager;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -400,20 +401,35 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             (previous, candidate, cs)
         };
 
-        let store_commits_inline = self.persister.store_commits_inline();
-        let persist_failure = match self.persister.store(PlatformWalletChangeSet {
+        // Durable only once no other flush of the wallet's records can have
+        // dropped the row (`WalletPersister::store_durably`). The row is
+        // rolled back in memory only when it is gone for good: a transient
+        // failure keeps it buffered, and a flush still unsettled may yet
+        // write it.
+        let persist_failure = match self.persister.store_durably(PlatformWalletChangeSet {
             asset_locks: Some(cs.clone()),
             ..Default::default()
         }) {
-            Err(error) => Some((error, true)),
-            Ok(()) => self.persister.flush().err().map(|error| {
-                let may_rollback = !store_commits_inline;
-                (error, may_rollback)
-            }),
+            Err(not_durable) => {
+                let may_rollback = match &not_durable {
+                    NotDurable::Store(error) | NotDurable::Flush(error) => !error.is_transient(),
+                    NotDurable::Lost => true,
+                    NotDurable::OtherFlushUnsettled => false,
+                };
+                Some((not_durable.to_string(), may_rollback))
+            }
+            // The store was the commit, so the flush only notifies the host:
+            // its failure is reported and takes nothing back.
+            Ok(()) if self.persister.store_commits_inline() => self
+                .persister
+                .flush()
+                .err()
+                .map(|error| (error.to_string(), false)),
+            Ok(()) => None,
         };
         if let Some((error, may_rollback)) = persist_failure {
-            if error.is_transient() || !may_rollback {
-                return Err(PlatformWalletError::Persistence(error.to_string()));
+            if !may_rollback {
+                return Err(PlatformWalletError::Persistence(error));
             }
             let mut wm = self.wallet_manager.write().await;
             if let Some(current) = wm
@@ -426,7 +442,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     *current = previous;
                 }
             }
-            return Err(PlatformWalletError::Persistence(error.to_string()));
+            return Err(PlatformWalletError::Persistence(error));
         }
 
         Ok(cs)

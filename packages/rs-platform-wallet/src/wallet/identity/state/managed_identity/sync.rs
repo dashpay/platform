@@ -3,7 +3,7 @@
 use super::ManagedIdentity;
 use crate::changeset::{IdentityKeysChangeSet, PersistenceError, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::persister::WalletPersister;
+use crate::wallet::persister::{NotDurable, WalletPersister};
 use crate::BlockTime;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::prelude::TimestampMillis;
@@ -74,14 +74,18 @@ impl ManagedIdentity {
             return Ok(());
         }
         let (balance, block_time) = self.balance_snapshot_for_persistence();
+        // Durable only once no other flush of the wallet's records can have
+        // dropped the snapshot (`WalletPersister::store_durably`). A store
+        // that failed keeps its own error; anything after it is reported as
+        // the flush failure was before, and the snapshot stays queued.
         persister
-            .store(self.snapshot_changeset().into())
-            .map_err(|e| persister.classify_store_failure(e))?;
-        if !persister.store_commits_inline() {
-            persister
-                .flush()
-                .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
-        }
+            .store_durably(self.snapshot_changeset().into())
+            .map_err(|not_durable| match not_durable {
+                NotDurable::Store(_) => persister.classify_not_durable(not_durable),
+                NotDurable::Flush(_) | NotDurable::Lost | NotDurable::OtherFlushUnsettled => {
+                    PlatformWalletError::Persistence(not_durable.to_string())
+                }
+            })?;
         self.identity.set_balance(balance);
         self.last_updated_balance_block_time = block_time;
         self.pending_balance_snapshot = None;
