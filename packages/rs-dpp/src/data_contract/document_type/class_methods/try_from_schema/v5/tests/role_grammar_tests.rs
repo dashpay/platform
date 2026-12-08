@@ -1370,12 +1370,11 @@ fn club_with_admin_ranks(ranks: usize) -> Value {
 /// holding `fragment`, from its schemas and from its definitions alike ([`refused`]).
 fn refused_as_structure(contract: &Value, fragment: &str) {
     use crate::consensus::codes::ErrorWithCode;
-    let refusal = register(contract).expect_err("expected the contract to be refused");
+    let refusal = refused(contract, fragment);
     let ProtocolError::ConsensusError(error) = &refusal else {
         panic!("expected a consensus error: {refusal:?}");
     };
     assert_eq!(error.code(), 10231, "{error:?}");
-    refused(contract, fragment);
 }
 
 /// A role's `where` lists at most 30 values in an `in`, as a reference's does.

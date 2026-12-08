@@ -128,8 +128,8 @@ fn as_definitions(contract: &DataContract) -> DataContractInSerializationFormat 
 /// refused from the definitions a transition carries from protocol version 16 on: a refusal of a
 /// contract's structure (10231) as the same refusal. The contract must convert to definitions;
 /// one the typed grammar cannot hold is refused from its schemas alone
-/// ([`refused_from_schemas_only`]).
-fn refused(contract: &Value, fragment: &str) {
+/// ([`refused_from_schemas_only`]). Returns the refusal from the schemas.
+fn refused(contract: &Value, fragment: &str) -> ProtocolError {
     use crate::consensus::codes::ErrorWithCode;
     let error = refused_from_schemas(contract, fragment);
     let from_definitions = registered_from_definitions(contract).unwrap_or_else(|error| {
@@ -156,6 +156,7 @@ fn refused(contract: &Value, fragment: &str) {
             }
         }
     }
+    error
 }
 
 /// `contract` refused at registration from its schemas with a message holding `fragment`.
