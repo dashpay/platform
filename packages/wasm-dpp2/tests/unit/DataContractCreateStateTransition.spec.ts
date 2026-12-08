@@ -155,9 +155,11 @@ describe('DataContractCreateTransition', () => {
 
       const dataContractTransition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(1));
 
-      const newDataContract = dataContractTransition.getDataContract();
+      // Read at the protocol version the contract was built at, and written there
+      const newDataContract = dataContractTransition.getDataContract(new PlatformVersion(1));
 
-      expect(dataContract.toBytes()).to.deep.equal(newDataContract.toBytes());
+      expect(dataContract.toBytes(new PlatformVersion(1)))
+        .to.deep.equal(newDataContract.toBytes(new PlatformVersion(1)));
     });
   });
 
@@ -176,8 +178,9 @@ describe('DataContractCreateTransition', () => {
       // the fixture holds
       dataContractTransition.setDataContract(newDataContract, new PlatformVersion(1));
 
-      expect(fromHexString(dataContractBytes))
-        .to.deep.equal(dataContractTransition.getDataContract().toBytes(new PlatformVersion(1)));
+      expect(fromHexString(dataContractBytes)).to.deep.equal(
+        dataContractTransition.getDataContract(new PlatformVersion(1)).toBytes(new PlatformVersion(1)),
+      );
     });
 
     it('should carry the set data contract as typed definitions at the latest version', () => {
