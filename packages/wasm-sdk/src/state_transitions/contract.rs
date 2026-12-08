@@ -55,7 +55,8 @@ export interface ContractPublishOptions {
    * Use `new DataContract(...)` or `DataContract.fromJSON(...)` to construct it.
    *
    * Rebuild a contract built at another protocol version than the one the network runs
-   * before publishing it: `dataContract.rebuildAt(sdk.version())`.
+   * before publishing it: `dataContract.rebuildAt(sdk.version())`, where `sdk.version()`
+   * is the network's version unless this SDK was pinned to another.
    */
   dataContract: DataContract;
 
@@ -98,13 +99,14 @@ impl WasmSdk {
     /// at the time of publishing. The returned contract contains the actual ID.
     ///
     /// The network builds the contract from what it is sent, by the rules of the protocol
-    /// version it runs (`sdk.version()`). A contract built at another protocol version may
-    /// hold document types the network builds otherwise, and then refuses proofs the network
-    /// gives, such as the sum of a summed property. Rebuilding it for the network first
-    /// avoids that: `dataContract.rebuildAt(sdk.version())`. A contract whose config the
-    /// network does not register (`$formatVersion: "0"`, from protocol version 12) is
-    /// refused before it is signed, with an error of kind `DataContractNotWhole` that names
-    /// `rebuildAt`.
+    /// version it runs. A contract built at another protocol version may
+    /// hold document types the network builds otherwise, and then refuses proofs the
+    /// network gives, such as the sum of a summed property. Rebuilding it for the network
+    /// first avoids that: `dataContract.rebuildAt(sdk.version())`. `sdk.version()` is the
+    /// network's protocol version unless this SDK was pinned to another one; with a pinned
+    /// SDK, rebuild at the version the network runs. A contract whose config the network
+    /// does not register (`$formatVersion: "0"`, from protocol version 12) is refused before
+    /// it is signed, with an error of kind `DataContractNotWhole` that names `rebuildAt`.
     ///
     /// @param options - Options including the data contract, public key, and signer
     /// @returns Promise that resolves to the published DataContract with the actual ID
@@ -163,9 +165,10 @@ export interface ContractUpdateOptions {
    * Use the existing contract and modify it, or create a new one with
    * `DataContract.fromJSON(...)`. Version must be incremented.
    *
-   * A contract fetched by this SDK is built at the network's protocol version. Rebuild one
-   * built at another version (read from saved bytes, for instance) before updating it:
-   * `dataContract.rebuildAt(sdk.version())`.
+   * A contract fetched by this SDK is built at the version the SDK reads at. Rebuild one
+   * built at another version than the network's (read from saved bytes, for instance)
+   * before updating it: `dataContract.rebuildAt(sdk.version())`, where `sdk.version()` is
+   * the network's version unless this SDK was pinned to another.
    */
   dataContract: DataContract;
 
@@ -204,13 +207,15 @@ impl WasmSdk {
     /// 2. Broadcasts and waits for confirmation
     ///
     /// The network builds the contract from what it is sent, by the rules of the protocol
-    /// version it runs (`sdk.version()`). A contract fetched by this SDK is built at that version. One built at another may
-    /// hold document types the network builds otherwise, and then refuses proofs the network
-    /// gives, such as the sum of a summed property. Rebuilding it for the network first
-    /// avoids that: `dataContract.rebuildAt(sdk.version())`. A contract whose config the
-    /// network does not register (`$formatVersion: "0"`, from protocol version 12) is
-    /// refused before it is signed, with an error of kind `DataContractNotWhole` that names
-    /// `rebuildAt`.
+    /// version it runs. A contract fetched by this SDK is built at the version the SDK
+    /// reads at. One built at another protocol version than the network's may
+    /// hold document types the network builds otherwise, and then refuses proofs the
+    /// network gives, such as the sum of a summed property. Rebuilding it for the network
+    /// first avoids that: `dataContract.rebuildAt(sdk.version())`. `sdk.version()` is the
+    /// network's protocol version unless this SDK was pinned to another one; with a pinned
+    /// SDK, rebuild at the version the network runs. A contract whose config the network
+    /// does not register (`$formatVersion: "0"`, from protocol version 12) is refused before
+    /// it is signed, with an error of kind `DataContractNotWhole` that names `rebuildAt`.
     ///
     /// @param options - Update options including the updated data contract, public key, and signer
     /// @returns Promise that resolves when the contract is updated

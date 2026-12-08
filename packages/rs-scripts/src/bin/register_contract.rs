@@ -12,6 +12,13 @@
 //! regenerates the contract id deterministically from
 //! `(owner_identity_id, identity_nonce)` and sets the owner id to
 //! the supplied identity, so any values in the fixture are dropped.
+//!
+//! The file is registered as written. A network from protocol version
+//! 12 does not register a config whose `$formatVersion` is `"0"`, and
+//! the transition is refused before it is signed: give the file's
+//! `config` a `$formatVersion` of `"1"` with `"sizedIntegerTypes":
+//! false`, which keeps every setting and every integer property as it
+//! is.
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;

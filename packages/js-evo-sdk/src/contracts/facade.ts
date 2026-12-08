@@ -100,13 +100,16 @@ export class ContractsFacade {
 
   /**
    * Publishes a new data contract. The network builds it by the rules of the protocol
-   * version it runs (`sdk.version()`). A contract built at another protocol version may
+   * version it runs. A contract built at another protocol version may
    * hold document types the network builds otherwise, and then refuses proofs the network
    * gives, such as the sum of a summed property. Rebuild it for the network first:
    *
    * ```ts
    * dataContract.rebuildAt(sdk.version());
    * ```
+   *
+   * `sdk.version()` is the network's protocol version unless this SDK was pinned to another
+   * one; with a pinned SDK, rebuild at the version the network runs.
    *
    * A contract whose config the network does not register (`$formatVersion: "0"`, from
    * protocol version 12) is refused before it is signed, with an error of kind
@@ -118,14 +121,18 @@ export class ContractsFacade {
   }
 
   /**
-   * Updates a data contract. A contract fetched by this SDK is built at the network's
-   * protocol version (`sdk.version()`). One built at another version, such as one read from
-   * saved bytes, may hold document types the network builds otherwise, and then refuses
-   * proofs the network gives, such as the sum of a summed property. Rebuild it first:
+   * Updates a data contract. A contract fetched by this SDK is built at the version the SDK
+   * reads at (`sdk.version()`). One built at another version than the network's, such as
+   * one read from saved bytes, may hold document types the network builds otherwise, and
+   * then refuses proofs the network gives, such as the sum of a summed property. Rebuild it
+   * first:
    *
    * ```ts
    * dataContract.rebuildAt(sdk.version());
    * ```
+   *
+   * `sdk.version()` is the network's protocol version unless this SDK was pinned to another
+   * one; with a pinned SDK, rebuild at the version the network runs.
    *
    * A contract whose config the network does not register (`$formatVersion: "0"`, from
    * protocol version 12) is refused before it is signed, with an error of kind
