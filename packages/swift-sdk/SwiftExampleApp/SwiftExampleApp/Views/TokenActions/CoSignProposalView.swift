@@ -31,6 +31,11 @@ struct CoSignProposalView: View {
     @State private var signers: [TokenGroupActionSigner] = []
     @State private var isLoadingSigners: Bool = false
     @State private var loadError: String?
+    /// Whether `signers` is what Platform last answered. False while the
+    /// list loads, after a failed lookup, and after a submission that did
+    /// not confirm, when the list on screen may miss this identity's own
+    /// signature.
+    @State private var signersLoaded: Bool = false
     @State private var isSubmitting: Bool = false
     @State private var submitMessage: AlertMessage?
     /// Generation counter so a late `MainActor.run` from a previous
@@ -144,6 +149,12 @@ struct CoSignProposalView: View {
                     Text(reason)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                }
+                if isConfigUpdate && !signersLoaded && !isLoadingSigners {
+                    Button("Reload signers") {
+                        Task { await reload() }
+                    }
+                    .disabled(isSubmitting)
                 }
             }
         }
@@ -281,6 +292,11 @@ struct CoSignProposalView: View {
         proposal.proposer == identity.identityId
     }
 
+    private var isConfigUpdate: Bool {
+        if case .configUpdate = proposal.params { return true }
+        return false
+    }
+
     private var canCoSign: Bool {
         guard managedWallet != nil else { return false }
         guard isUserMember else { return false }
@@ -291,8 +307,10 @@ struct CoSignProposalView: View {
         case .configUpdate(let configUpdate):
             // Rust returns no change to send back for an item it cannot
             // replay. The proposer signed by proposing, and is known
-            // before the signer list loads, or when it fails to.
-            return configUpdate.change != nil && !isUserProposer
+            // before the signer list loads, or when it fails to. Anyone
+            // else may already be on a list this screen does not have, and
+            // Platform charges for a second signature it refuses.
+            return configUpdate.change != nil && !isUserProposer && signersLoaded
         default:
             return true
         }
@@ -315,7 +333,11 @@ struct CoSignProposalView: View {
             if configUpdate.change == nil {
                 return "This configuration change can't be co-signed from this app."
             }
-            return isUserProposer ? "You signed this proposal by proposing it." : nil
+            if isUserProposer { return "You signed this proposal by proposing it." }
+            if isLoadingSigners { return "Checking who signed this proposal." }
+            return signersLoaded
+                ? nil
+                : "The signer list could not be loaded, so it is unknown whether you already signed."
         default:
             return nil
         }
@@ -329,6 +351,7 @@ struct CoSignProposalView: View {
               let position = groupPosition
         else { return }
         isLoadingSigners = true
+        signersLoaded = false
         loadError = nil
         defer { isLoadingSigners = false }
 
@@ -339,6 +362,7 @@ struct CoSignProposalView: View {
                 status: .pending,
                 actionId: proposal.actionId
             )
+            signersLoaded = true
         } catch {
             loadError = error.localizedDescription
         }
@@ -398,6 +422,12 @@ struct CoSignProposalView: View {
                         title: "Co-sign failed",
                         message: error.localizedDescription
                     )
+                    // Platform may have recorded the signature although the
+                    // call failed here.
+                    self.signersLoaded = false
+                }
+                if isConfigUpdate {
+                    await reload()
                 }
             }
         }
