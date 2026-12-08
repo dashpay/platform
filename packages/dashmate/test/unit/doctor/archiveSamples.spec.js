@@ -3,8 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
+import lodash from 'lodash';
 import { list } from 'tar';
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
+import Config from '../../../src/config/Config.js';
 import obfuscateConfig from '../../../src/config/obfuscateConfig.js';
 import archiveSamples from '../../../src/doctor/archiveSamples.js';
 import Samples from '../../../src/doctor/Samples.js';
@@ -124,6 +126,73 @@ describe('archiveSamples', () => {
       expect(archived).to.contain('auth failed for ');
       expect(archived).to.contain('{"msg":"core auth failed","pass":"');
       expect(archived).to.contain('masternodeblsprivkey=');
+    });
+
+    // A hex string names the same key in either letter case, and Core, other
+    // tools and an operator's paste can print it either way.
+    it('should scrub a hex secret that a log prints in upper case', async () => {
+      samples.setServiceInfo('core', 'stdOut', `operator key ${operatorKey.toUpperCase()} rejected\n`);
+
+      const archived = await archiveAndRead();
+
+      expect(archived).to.not.contain(operatorKey.toUpperCase());
+      expect(archived).to.contain('operator key ');
+      expect(archived).to.contain(' rejected');
+    });
+
+    it('should scrub a hex secret stored in upper case that a log prints in lower case', async () => {
+      const upperCaseKey = 'C3D4E5F6'.repeat(8);
+      config.set('core.masternode.operator.privateKey', upperCaseKey);
+
+      samples.setServiceInfo('core', 'stdOut', `operator key ${upperCaseKey.toLowerCase()} rejected\n`);
+
+      const archived = await archiveAndRead();
+
+      expect(archived).to.not.contain(upperCaseKey.toLowerCase());
+      expect(archived).to.contain('operator key ');
+    });
+
+    // The operator's post-quantum keys are kept as seeds, the BLS24-509 one
+    // also as its secret key; Core logs their public identifiers at start.
+    it('should scrub the operator\'s seeds and secret keys in either case and keep their identifiers', async function it() {
+      const pqKeys = {
+        pq: { seed: 'a1b2c3d4'.repeat(8), keyId: '1d'.repeat(32) },
+        bls24: {
+          seed: 'e5f60718'.repeat(8),
+          privateKey: 'c0ffee42'.repeat(13),
+          publicKey: '9e'.repeat(256),
+        },
+      };
+
+      // Secrets are found by field name wherever they are, so the schema is
+      // not asked about these fields
+      const options = lodash.cloneDeep(config.getOptions());
+      lodash.merge(options.core.masternode.operator, pqKeys);
+      config = new Config(config.getName(), options, true);
+
+      const secrets = [pqKeys.pq.seed, pqKeys.bls24.seed, pqKeys.bls24.privateKey];
+
+      samples.setServiceInfo('core', 'stdOut', [
+        `lattice operator key id: ${pqKeys.pq.keyId}`,
+        `blsPubKeyOperator bls24: ${pqKeys.bls24.publicKey}`,
+        ...secrets.map((secret) => `echo ${secret} / ${secret.toUpperCase()}`),
+        '',
+      ].join('\n'));
+      samples.setServiceInfo('core', 'masternodeStatus', {
+        state: 'READY',
+        pqOperatorKey: { configuredKeyId: pqKeys.pq.keyId, status: `seed ${pqKeys.pq.seed.toUpperCase()}` },
+      });
+
+      const archived = await archiveAndRead();
+
+      for (const secret of secrets) {
+        expect(archived).to.not.contain(secret);
+        expect(archived).to.not.contain(secret.toUpperCase());
+      }
+
+      expect(archived).to.contain(`lattice operator key id: ${pqKeys.pq.keyId}`);
+      expect(archived).to.contain(`blsPubKeyOperator bls24: ${pqKeys.bls24.publicKey}`);
+      expect(archived).to.contain(`"configuredKeyId": "${pqKeys.pq.keyId}"`);
     });
 
     it('should scrub credentials from config URLs and build arguments out of logs', async () => {

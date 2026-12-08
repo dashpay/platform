@@ -22,6 +22,8 @@ const PERCENT_ESCAPE = /%[0-9A-Fa-f]{2}/g;
  */
 const NESTED_PERCENT_ESCAPE = /%(?:25)*[0-9A-Fa-f]{2}/g;
 
+const HEX = /^[0-9A-Fa-f]+$/;
+
 /**
  * @param {string} text
  * @param {string[]} needles
@@ -105,6 +107,11 @@ export default function createSecretScrubber(config, extraValues = []) {
   const needles = [...new Set(
     [...getConfigSecretValues(config), ...extraValues]
       .filter((value) => value.length >= MIN_SCRUBBED_SECRET_LENGTH)
+      // A key in hex is the same key in either letter case, and Core and
+      // other tools print hex in either
+      .flatMap((value) => (HEX.test(value)
+        ? [value, value.toLowerCase(), value.toUpperCase()]
+        : [value]))
       // Samples have the operator's name masked out as they are collected, so
       // a secret that contains the name is found there in that form
       .flatMap((value) => [value, maskOperatorIdentity(value, identity)])

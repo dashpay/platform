@@ -1,5 +1,7 @@
 import os from 'os';
+import lodash from 'lodash';
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
+import Config from '../../../src/config/Config.js';
 import { getOperatorIdentity } from '../../../src/util/maskOperatorIdentity.js';
 import generateRandomString from '../../../src/util/generateRandomString.js';
 import configJsonSchema from '../../../src/config/configJsonSchema.js';
@@ -64,6 +66,47 @@ describe('obfuscateConfig', () => {
     Object.entries(secrets).forEach(([path, value]) => {
       expect(obfuscated.get(path)).to.equal('*'.repeat(value.length));
     });
+  });
+
+  // The operator's post-quantum keys are kept as seeds, the BLS24-509 one also
+  // as its secret key. Their identifiers are public: a report keeps them so
+  // they can be compared with the keys Core holds and the chain names.
+  it('should hide every seed and secret key of the operator and keep their identifiers', function it() {
+    const pqKeys = {
+      pq: { seed: 'a1b2c3d4'.repeat(8), keyId: '1d'.repeat(32) },
+      bls24: {
+        seed: 'e5f60718'.repeat(8),
+        privateKey: 'c0ffee42'.repeat(13),
+        publicKey: '9e'.repeat(256),
+      },
+    };
+
+    // Secret fields are found by name wherever they are. The copy is a Config,
+    // which checks its fields against the schema; that check is not what is
+    // tested here.
+    this.sinon.stub(Config.ajv, 'validate').returns(true);
+
+    const options = lodash.cloneDeep(getBaseConfigFactory()().getOptions());
+    lodash.merge(options.core.masternode.operator, pqKeys);
+    const config = new Config('base', options);
+
+    const obfuscated = obfuscateConfig(config);
+
+    const operator = 'core.masternode.operator';
+    expect(obfuscated.get(`${operator}.pq.seed`)).to.equal('*'.repeat(64));
+    expect(obfuscated.get(`${operator}.bls24.seed`)).to.equal('*'.repeat(64));
+    expect(obfuscated.get(`${operator}.bls24.privateKey`)).to.equal('*'.repeat(104));
+    expect(obfuscated.get(`${operator}.pq.keyId`)).to.equal(pqKeys.pq.keyId);
+    expect(obfuscated.get(`${operator}.bls24.publicKey`)).to.equal(pqKeys.bls24.publicKey);
+
+    const secretValues = getConfigSecretValues(config);
+    expect(secretValues).to.include.members([
+      pqKeys.pq.seed,
+      pqKeys.bls24.seed,
+      pqKeys.bls24.privateKey,
+    ]);
+    expect(secretValues).to.not.include.members([pqKeys.pq.keyId]);
+    expect(secretValues).to.not.include.members([pqKeys.bls24.publicKey]);
   });
 
   // A URL can carry its own credentials, whatever the field holding it is
