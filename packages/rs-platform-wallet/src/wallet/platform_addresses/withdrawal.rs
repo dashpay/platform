@@ -525,6 +525,24 @@ fn min_withdrawal_amount_for(
     }
 }
 
+/// The most one withdrawal may reserve at `core_fee_per_byte`, as the structure validation
+/// reads it (`max_withdrawal_amount_with_core_fee` in dpp): `max_withdrawal_amount` (500 DASH)
+/// up to protocol version 15, and `max_withdrawal_amount` (4000 DASH) plus the Core fee from
+/// 16, where the limit applies to the output.
+///
+/// A rate below `MIN_CORE_FEE_PER_BYTE` is treated as that minimum, as in
+/// [`min_withdrawal_amount_for`].
+fn max_withdrawal_amount_for(
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, PlatformWalletError> {
+    max_withdrawal_amount_with_core_fee(
+        core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE),
+        platform_version,
+    )
+    .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+}
+
 fn reserve_withdrawal_fee_on_largest_input(
     mut selected: BTreeMap<PlatformAddress, Credits>,
     core_fee_per_byte: u32,
@@ -594,19 +612,13 @@ fn reserve_withdrawal_fee_on_largest_input(
     // with `WithdrawalBelowMinAmountError` (the range error carries both bounds)
     // — see `validate_structure` in
     // `address_credit_withdrawal_transition/v0/state_transition_validation.rs`.
-    // That maximum is `max_withdrawal_amount` (500 DASH) up to protocol version
-    // 15 and `max_withdrawal_amount` (4000 DASH) plus the Core fee from 16,
-    // where the limit applies to the output; read it through the same helper
-    // the validator reads.
+    // `max_withdrawal_amount_for` reads that maximum through the helper the
+    // validator reads.
     // The auto path withdraws the full withdrawable balance, so an account whose
     // aggregate-minus-fee exceeds the maximum would otherwise preflight as
     // withdrawable, sign, then fail structure validation. Fold the max into the
     // same range check as the min below.
-    let max_withdrawal_amount = max_withdrawal_amount_with_core_fee(
-        core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE),
-        platform_version,
-    )
-    .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))?;
+    let max_withdrawal_amount = max_withdrawal_amount_for(core_fee_per_byte, platform_version)?;
 
     let withdraw_total = accumulated.saturating_sub(estimated_fee);
     if accumulated <= estimated_fee || withdraw_total < min_withdrawal_amount {
@@ -637,7 +649,7 @@ fn reserve_withdrawal_fee_on_largest_input(
             &largest_first(selected.clone(), platform_version),
             platform_version,
         ),
-        platform_version,
+        max_withdrawal_amount,
     );
 
     let fee_source_amount = fee_source_balance.saturating_sub(estimated_fee);
@@ -758,17 +770,19 @@ fn reachable_input_counts(
 /// The most an account can withdraw in one transition. An address holding
 /// less than one input adds to the fee can lower it, so this is the best
 /// count of [`reachable_input_counts`], not always the last one, and never
-/// more than `max_withdrawal_amount`.
+/// more than `max_withdrawal_amount`, the most one withdrawal may reserve
+/// ([`max_withdrawal_amount_for`]): the bound the structure validation holds
+/// the amount to, so the ceiling is an amount the chain accepts and no lower.
 fn withdrawal_ceiling(
     reachable: &[(usize, Credits, Credits)],
-    platform_version: &PlatformVersion,
+    max_withdrawal_amount: Credits,
 ) -> Credits {
     reachable
         .iter()
         .map(|(_, covered, fee)| covered.saturating_sub(*fee))
         .max()
         .unwrap_or(0)
-        .min(platform_version.system_limits.max_withdrawal_amount)
+        .min(max_withdrawal_amount)
 }
 
 fn plan_withdrawal_of_amount(
@@ -802,7 +816,10 @@ fn plan_withdrawal_of_amount(
             fee_source_balance, fee, min_input_amount
         )));
     }
-    let max_withdrawable = withdrawal_ceiling(&reachable, platform_version);
+    let max_withdrawable = withdrawal_ceiling(
+        &reachable,
+        max_withdrawal_amount_for(core_fee_per_byte, platform_version)?,
+    );
 
     if max_withdrawable < min_withdrawable {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -2201,11 +2218,20 @@ mod amount_plan_tests {
         );
     }
 
+    /// The ceiling is the most one withdrawal may reserve, which from protocol
+    /// version 16 is the largest output plus the Core fee: the amount that
+    /// pays out exactly the largest withdrawal has to be plannable.
     #[test]
     fn should_cap_the_ceiling_at_the_largest_withdrawal_the_protocol_allows() {
-        let protocol_max = PlatformVersion::latest()
-            .system_limits
-            .max_withdrawal_amount;
+        let protocol_max = max_withdrawal_amount_for(CORE_FEE_PER_BYTE, PlatformVersion::latest())
+            .expect("expected the maximum");
+        assert!(
+            protocol_max
+                > PlatformVersion::latest()
+                    .system_limits
+                    .max_withdrawal_amount,
+            "from protocol version 16 the Core fee comes on top of the largest output"
+        );
         let balances = balances([(1, protocol_max + 10 * DASH)]);
 
         let plan = plan(&balances, protocol_max).expect("the protocol maximum is allowed");
@@ -2223,5 +2249,39 @@ mod amount_plan_tests {
             err,
             PlatformWalletError::WithdrawalAmountOutOfRange { max: hi, .. } if hi == protocol_max
         ));
+    }
+
+    /// Withdrawing everything and withdrawing an amount report one ceiling
+    /// where the account holds more than one withdrawal may reserve, and up
+    /// to protocol version 15 that ceiling is `max_withdrawal_amount` itself.
+    #[test]
+    fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
+        let latest = PlatformVersion::latest();
+        let v15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        assert_eq!(
+            max_withdrawal_amount_for(CORE_FEE_PER_BYTE, v15).expect("expected the maximum"),
+            v15.system_limits.max_withdrawal_amount
+        );
+
+        let protocol_max =
+            max_withdrawal_amount_for(CORE_FEE_PER_BYTE, latest).expect("expected the maximum");
+        // One address that nets the protocol maximum exactly.
+        let fee = AddressCreditWithdrawalTransition::estimate_min_fee(1, false, latest);
+        let mut exactly_the_maximum = BTreeMap::new();
+        exactly_the_maximum.insert(addr(1), protocol_max + fee);
+
+        let everything = reserve_withdrawal_fee_on_largest_input(
+            exactly_the_maximum.clone(),
+            CORE_FEE_PER_BYTE,
+            latest,
+        )
+        .expect("a net at the maximum is withdrawable");
+        let amount =
+            plan_withdrawal_of_amount(exactly_the_maximum, protocol_max, CORE_FEE_PER_BYTE, latest)
+                .expect("the maximum is withdrawable as an amount");
+
+        assert_eq!(everything.net_withdrawable, protocol_max);
+        assert_eq!(everything.max_withdrawable, protocol_max);
+        assert_eq!(amount.max_withdrawable, protocol_max);
     }
 }
