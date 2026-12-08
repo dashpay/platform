@@ -26,19 +26,20 @@ use crate::version::system_limits::SystemLimits;
 /// * Post-quantum platform addresses: a `P2pqsh` address is the hash of a set of at most 16
 ///   keys (`max_p2pqsh_keys`, `None` before). A witness that spends from one lists every key
 ///   of its set, and one listing more is refused as a witness that does not verify.
-/// * The rewrite of stored contracts: the first block of this version reads at most 64 MiB of
-///   the contracts it rewrites to their typed definitions
-///   (`max_contract_bytes_read_by_definitions_rewrite`, `None` before), each contract counted
-///   as its stored size and at least 2,048 bytes
+/// * The rewrite of stored contracts: the first block of this version stops reading the
+///   contracts it rewrites to their typed definitions once the ones it has read count for
+///   64 MiB (`max_contract_bytes_read_by_definitions_rewrite`, `None` before), each contract
+///   counted as its stored size and at least 2,048 bytes
 ///   (`min_contract_bytes_counted_by_definitions_rewrite`, `None` before), so at most 32,768
-///   contracts. The contracts past that stay as they are stored. Testnet held 4,358
+///   contracts. It reads a contract whole, so the last one it reads may take the count past
+///   64 MiB, by less than the size of one stored contract. The contracts past that stay as they are stored. Testnet held 4,358
 ///   contracts in 4.6 MB on 8 December 2026, about 10 MB as counted; mainnet 80 in 0.26 MB.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
     max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
-    max_contract_bytes_read_by_definitions_rewrite: Some(64 * 1024 * 1024), // changed: the first block of this version reads at most 64 MiB of stored contracts to rewrite them
+    max_contract_bytes_read_by_definitions_rewrite: Some(64 * 1024 * 1024), // changed: the first block of this version stops reading contracts to rewrite once the ones read count for 64 MiB
     min_contract_bytes_counted_by_definitions_rewrite: Some(2048), // changed: each stored contract it reads counts for at least 2,048 of them
     ..SYSTEM_LIMITS_V5
 };

@@ -245,16 +245,20 @@ fn activate_16(platform: &Platform<MockCoreRPCLike>) -> ActivationCost {
     let peak_bytes_above_start = PEAK.load(Ordering::Relaxed).saturating_sub(held_before);
 
     let (_, after) = stored_contracts(&platform.drive, version_16);
-    // A second walk, outside what is measured, finds every rewritten contract as its
-    // definitions and reports the ones the block left with their schemas
+    // A second walk, outside what is measured and free to read every contract, finds each
+    // one the block rewrote as its definitions, rewrites the ones the block left past the
+    // bytes it may read, and reports the ones a walk leaves with their schemas
+    let mut reading_every_contract = version_16.clone();
+    reading_every_contract
+        .system_limits
+        .max_contract_bytes_read_by_definitions_rewrite = Some(u64::MAX);
     let transaction = platform.drive.grove.start_transaction();
     let kept = platform
         .drive
-        .rewrite_contracts_as_definitions(&transaction, version_16)
+        .rewrite_contracts_as_definitions(&transaction, &reading_every_contract)
         .expect("expected the second walk to pass over every stored contract");
     drop(transaction);
-    // Where the block stopped at the bytes it may read, a second walk reads further, since
-    // the contracts the block rewrote take fewer bytes now, and rewrites more
+    assert!(!kept.stopped_at_the_budget);
     let left_past_the_budget = kept.rewritten;
     // What is stored with its schemas after the block: the contracts the walk kept, and the
     // revisions before the latest of a contract keeping its history, which it does not read

@@ -11,6 +11,31 @@ use grovedb::reference_path::ReferencePathType;
 use grovedb::{Element, ElementFlags, Transaction};
 use grovedb_path::SubtreePath;
 
+/// How many contract ids the walk reads at a time: it stops within a read once the contracts
+/// it has read count for the bytes it may read, so a read is no larger than it has to be.
+const CONTRACT_IDS_PER_READ: u16 = 1024;
+
+/// The system contracts of protocol version 16, which the walk reads before any other
+/// contract. The list is the one of the version the walk runs at, written out: a system
+/// contract a later version adds is not one this walk gives precedence to, so a node that
+/// runs the first block of protocol version 16 again, on later software, reads the contracts
+/// in the order every node read them in.
+const SYSTEM_CONTRACTS_REWRITTEN_FIRST: [SystemDataContract; 13] = [
+    SystemDataContract::Withdrawals,
+    SystemDataContract::MasternodeRewards,
+    SystemDataContract::FeatureFlags,
+    SystemDataContract::DPNS,
+    SystemDataContract::Dashpay,
+    SystemDataContract::WalletUtils,
+    SystemDataContract::TokenHistory,
+    SystemDataContract::KeywordSearch,
+    SystemDataContract::DocumentHistory,
+    SystemDataContract::AppConnect,
+    SystemDataContract::ModerationCharters,
+    SystemDataContract::DecisionProposals,
+    SystemDataContract::TokenMarket,
+];
+
 /// The key, under the history of a contract keeping it, of the reference to its latest
 /// revision.
 const CONTRACT_LATEST_REVISION_KEY: [u8; 1] = [0];
@@ -123,7 +148,7 @@ impl Drive {
 
         // The system contracts first, whatever their ids: they are rewritten on every chain,
         // as a chain born at this version stores them
-        let system_contract_ids: Vec<[u8; 32]> = SystemDataContract::ALL
+        let system_contract_ids: Vec<[u8; 32]> = SYSTEM_CONTRACTS_REWRITTEN_FIRST
             .iter()
             .map(|system_contract| system_contract.id().to_buffer())
             .collect();
@@ -155,8 +180,12 @@ impl Drive {
         // every node stops at the same contract
         let mut start_at = None;
         'walk: loop {
-            let page =
-                self.fetch_contract_ids(start_at, u16::MAX, Some(transaction), platform_version)?;
+            let page = self.fetch_contract_ids(
+                start_at,
+                CONTRACT_IDS_PER_READ,
+                Some(transaction),
+                platform_version,
+            )?;
             for contract_id in &page {
                 if system_contract_ids.contains(contract_id) {
                     continue;
@@ -175,7 +204,7 @@ impl Drive {
                 bytes_counted = bytes_counted.saturating_add(bytes_read.max(counted_at_least));
             }
             match page.last() {
-                Some(last_id) if page.len() == u16::MAX as usize => {
+                Some(last_id) if page.len() == usize::from(CONTRACT_IDS_PER_READ) => {
                     start_at = Some((*last_id, false));
                 }
                 _ => break,
@@ -1138,6 +1167,93 @@ mod tests {
                 roots.push(root_hash(&drive));
             }
             assert_eq!(roots[0], roots[1], "budget {budget}");
+        }
+    }
+
+    /// A contract keeping its history counts for the bytes of its latest revision, the one
+    /// the walk reads, however many revisions it holds: the contract after it is read where
+    /// a byte of the budget is left once that revision is counted, and not read where none
+    /// is.
+    #[test]
+    fn should_count_a_contract_keeping_its_history_for_its_latest_revision_alone() {
+        let latest = PlatformVersion::latest();
+        let (with_history, after_it) = ([1u8; 32], [2u8; 32]);
+        let state = || {
+            let drive = setup_drive_with_initial_state_structure(None);
+            let mut contract =
+                get_data_contract_fixture(Some(Identifier::from([9; 32])), 0, COMPILED_VERSION)
+                    .data_contract_owned();
+            contract.set_id(Identifier::from(with_history));
+            contract.config_mut().set_keeps_history(true);
+            for revision in 1..=5u32 {
+                contract.set_version(revision);
+                drive
+                    .apply_contract(
+                        &contract,
+                        BlockInfo {
+                            time_ms: u64::from(revision) * 1_000,
+                            ..Default::default()
+                        },
+                        true,
+                        None,
+                        None,
+                        version(COMPILED_VERSION),
+                    )
+                    .expect("expected to apply the revision");
+            }
+            apply_fixtures_under(&drive, &[after_it]);
+            drive
+        };
+        let counted = {
+            let drive = state();
+            let revisions = stored_items(&drive, Identifier::from(with_history));
+            assert_eq!(revisions.len(), 5);
+            let latest_revision = revisions.last().expect("expected a revision").1.len() as u64;
+            latest_revision.max(u64::from(
+                latest
+                    .system_limits
+                    .min_contract_bytes_counted_by_definitions_rewrite
+                    .expect("expected the least a contract counts for"),
+            ))
+        };
+
+        for (budget, read) in [(counted, 1), (counted + 1, 2)] {
+            let drive = state();
+            let outcome = rewrite_at(&drive, &version_with_budget(budget));
+            assert_eq!(outcome.contracts, read, "budget {budget}");
+            assert_eq!(outcome.rewritten, read, "budget {budget}");
+            assert_eq!(outcome.stopped_at_the_budget, read == 1);
+            assert_eq!(
+                stored_items(&drive, Identifier::from(with_history))
+                    .iter()
+                    .map(|(_, bytes, _)| bytes[0])
+                    .collect::<Vec<_>>(),
+                [2, 2, 2, 2, 3]
+            );
+            assert_eq!(format_of(&drive, after_it), if read == 2 { 3 } else { 2 });
+        }
+    }
+
+    /// The contracts read first are the system contracts of protocol version 16, written
+    /// out where the walk is: the list is the one the first block of that version ran with,
+    /// and does not follow the system contracts a later version adds.
+    #[test]
+    fn should_read_first_the_system_contracts_of_protocol_version_16() {
+        use dpp::data_contracts::SystemDataContract;
+
+        let version_16 = version(16);
+        let registered: Vec<SystemDataContract> = SystemDataContract::ALL
+            .into_iter()
+            .filter(|system_contract| {
+                dpp::system_data_contracts::load_system_data_contract(*system_contract, version_16)
+                    .is_ok()
+            })
+            .collect();
+        for system_contract in &registered {
+            assert!(
+                super::SYSTEM_CONTRACTS_REWRITTEN_FIRST.contains(system_contract),
+                "{system_contract:?}"
+            );
         }
     }
 
