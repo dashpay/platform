@@ -88,8 +88,12 @@
 //! read from `CORE_RPC_PASSWORD` (falling back to `--core-rpc-password`)
 //! so it never appears in the process arguments.
 
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+// The credentials file is shared with the other binaries, and this one uses a part of it.
+#[allow(dead_code)]
+#[path = "../creds.rs"]
+mod creds;
+
+use creds::{append_creds, read_creds_value};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -107,7 +111,7 @@ use dpp::dashcore::{
     Address, Network, OutPoint, PrivateKey, ScriptBuf, Transaction, TxIn, TxOut, Txid,
 };
 use dpp::dashcore_rpc::{Auth, Client, RpcApi};
-use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -247,41 +251,6 @@ fn parse_dapi_addresses(arg: &str) -> Result<Vec<DapiAddress>, String> {
         );
     }
     Ok(addresses)
-}
-
-/// Append `KEY=value` lines to the mode-600 credentials file. Creates
-/// the file if absent; never truncates.
-fn append_creds(path: &str, lines: &[(String, String)]) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| format!("failed to open creds file {path}: {e}"))?;
-    // `.mode(0o600)` only applies to a freshly created inode. If the file
-    // already existed with looser permissions, tighten it to 0600 BEFORE
-    // writing any secret, so a pre-existing world-readable file cannot
-    // silently keep exposing the keys we are about to append.
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("failed to enforce mode 600 on {path}: {e}"))?;
-    for (k, v) in lines {
-        writeln!(f, "{k}={v}").map_err(|e| format!("failed to write creds file: {e}"))?;
-    }
-    Ok(())
-}
-
-/// Read the last value for `key` from a `KEY=value` credentials file.
-/// Last-wins, matching how the file is sourced by a shell.
-fn read_creds_value(path: &str, key: &str) -> Result<Option<String>, String> {
-    let contents = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read creds file {path}: {e}"))?;
-    let prefix = format!("{key}=");
-    Ok(contents
-        .lines()
-        .filter_map(|l| l.strip_prefix(&prefix))
-        .next_back()
-        .map(str::to_string))
 }
 
 /// Minimum asset-lock funding, in duffs, that an identity-create with
@@ -488,16 +457,19 @@ async fn run() -> Result<(), String> {
     let network_platform_version = network_platform_version(&sdk)
         .await
         .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
+    // From protocol version 16 a new identity cannot be registered with classical keys: the
+    // keys generated above are replaced, one for one, by ML_DSA_65 keys where the network
+    // refuses them.
+    let (identity, key_material) =
+        with_keys_the_network_accepts(identity, key_material, &mut rng, network_platform_version)
+            .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
     keys_network_accepts(&identity, network_platform_version)
         .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
 
     // Encode the identity key material for the credentials file.
     let mut identity_creds: Vec<(String, String)> = Vec::new();
     for (pk, secret) in &key_material {
-        let wif = PrivateKey::from_byte_array(secret, network)
-            .map(|k| k.to_wif())
-            .map_err(|e| format!("failed to encode identity key {} as WIF: {e}", pk.id()))?;
-        identity_creds.push((format!("IDENTITY_KEY_{}_WIF", pk.id()), wif));
+        identity_creds.push(identity_key_credential(pk, secret, network)?);
     }
     if let Some((critical_key, critical_secret)) = find_critical_auth_key(&identity, &key_material)
     {
@@ -852,10 +824,74 @@ fn keys_network_accepts(
         None => Ok(()),
         Some(error) => Err(format!(
             "the network runs protocol version {}, which would refuse this identity's keys \
-             ({error}); this tool generates secp256k1 keys only, so it cannot register an \
-             identity there yet",
+             ({error})",
             platform_version.protocol_version
         )),
+    }
+}
+
+/// The keys of an identity, each with its 32 byte private key.
+type IdentityKeys = Vec<(IdentityPublicKey, [u8; 32])>;
+
+/// Replaces each key of `identity` that `platform_version` lets no transition add, a
+/// classical key from protocol version 16, with an ML_DSA_65 key of the same id, purpose and
+/// security level, whose private key is its 32 byte seed. A secp256k1 key for ENCRYPTION or
+/// DECRYPTION is kept: a signing key cannot serve those purposes, and the version admits it.
+/// Before protocol version 16 the keys are given back as they are.
+fn with_keys_the_network_accepts(
+    mut identity: Identity,
+    key_material: IdentityKeys,
+    rng: &mut StdRng,
+    platform_version: &PlatformVersion,
+) -> Result<(Identity, IdentityKeys), String> {
+    if !IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
+        return Ok((identity, key_material));
+    }
+    let mut accepted = Vec::with_capacity(key_material.len());
+    for (key, secret) in key_material {
+        if matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION) {
+            accepted.push((key, secret));
+            continue;
+        }
+        let replacement = IdentityPublicKey::random_key_with_known_attributes(
+            key.id(),
+            rng,
+            key.purpose(),
+            key.security_level(),
+            KeyType::ML_DSA_65,
+            key.contract_bounds().cloned(),
+            platform_version,
+        )
+        .map_err(|e| format!("failed to generate an ML_DSA_65 key: {e}"))?;
+        accepted.push(replacement);
+    }
+    identity.set_public_keys(
+        accepted
+            .iter()
+            .map(|(key, _)| (key.id(), key.clone()))
+            .collect(),
+    );
+    Ok((identity, accepted))
+}
+
+/// The credentials file line of an identity key: `IDENTITY_KEY_<id>_WIF` for a secp256k1
+/// key, as before, and `IDENTITY_KEY_<id>_SEED_HEX` for a key of another type, whose 32
+/// bytes are no secp256k1 private key (the seed of an ML_DSA_65 key).
+fn identity_key_credential(
+    key: &IdentityPublicKey,
+    secret: &[u8; 32],
+    network: Network,
+) -> Result<(String, String), String> {
+    if key.key_type() == KeyType::ECDSA_SECP256K1 {
+        let wif = PrivateKey::from_byte_array(secret, network)
+            .map(|k| k.to_wif())
+            .map_err(|e| format!("failed to encode identity key {} as WIF: {e}", key.id()))?;
+        Ok((format!("IDENTITY_KEY_{}_WIF", key.id()), wif))
+    } else {
+        Ok((
+            format!("IDENTITY_KEY_{}_SEED_HEX", key.id()),
+            hex::encode(secret),
+        ))
     }
 }
 
@@ -971,6 +1007,88 @@ fn find_critical_auth_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_replace_classical_keys_with_keys_protocol_version_16_accepts() {
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        let mut rng = StdRng::seed_from_u64(16);
+        let (identity, key_material): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
+            Identity::random_identity_with_main_keys_with_private_key(3, &mut rng, version_15)
+                .expect("expected an identity");
+        // The keys as generated are refused at 16 and accepted at 15
+        assert!(keys_network_accepts(&identity, version_15).is_ok());
+        assert!(keys_network_accepts(&identity, version_16).is_err());
+
+        // At 15 nothing changes
+        let (unchanged, unchanged_material) = with_keys_the_network_accepts(
+            identity.clone(),
+            key_material.clone(),
+            &mut rng,
+            version_15,
+        )
+        .expect("expected the keys back");
+        assert_eq!(unchanged, identity);
+        assert_eq!(unchanged_material, key_material);
+
+        // At 16 each key is an ML_DSA_65 key of the same id, purpose and security level,
+        // the network accepts the identity, and the identity holds the keys the private
+        // keys are of
+        let (replaced, replaced_material) =
+            with_keys_the_network_accepts(identity.clone(), key_material, &mut rng, version_16)
+                .expect("expected replaced keys");
+        assert!(keys_network_accepts(&replaced, version_16).is_ok());
+        assert_eq!(replaced.public_keys().len(), identity.public_keys().len());
+        for (id, before) in identity.public_keys() {
+            let after = &replaced.public_keys()[id];
+            assert_eq!(after.key_type(), KeyType::ML_DSA_65);
+            assert_eq!(after.purpose(), before.purpose());
+            assert_eq!(after.security_level(), before.security_level());
+        }
+        for (key, secret) in &replaced_material {
+            assert_eq!(&replaced.public_keys()[&key.id()], key);
+            let public_key = KeyType::ML_DSA_65
+                .public_key_data_from_private_key_slice(secret, Network::Regtest)
+                .expect("expected the public key of the seed");
+            assert_eq!(key.data().as_slice(), public_key.as_slice());
+        }
+    }
+
+    #[test]
+    fn should_write_a_wif_for_a_secp256k1_key_and_a_seed_for_any_other() {
+        let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        let mut rng = StdRng::seed_from_u64(17);
+        for (key_type, suffix) in [
+            (KeyType::ECDSA_SECP256K1, "WIF"),
+            (KeyType::ML_DSA_65, "SEED_HEX"),
+        ] {
+            let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
+                7,
+                &mut rng,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                key_type,
+                None,
+                version_16,
+            )
+            .expect("expected a key");
+            let (name, value) =
+                identity_key_credential(&key, &secret, Network::Regtest).expect("expected a line");
+            assert_eq!(name, format!("IDENTITY_KEY_7_{suffix}"));
+            if key_type == KeyType::ECDSA_SECP256K1 {
+                assert_eq!(
+                    PrivateKey::from_wif(&value)
+                        .expect("expected a WIF")
+                        .inner
+                        .to_bytes()
+                        .as_slice(),
+                    secret.as_slice()
+                );
+            } else {
+                assert_eq!(value, hex::encode(secret));
+            }
+        }
+    }
 
     #[test]
     fn parse_network_accepts_known_and_rejects_unknown() {
