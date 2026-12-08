@@ -59,7 +59,7 @@ fn accepted(contract: &Value) -> DataContract {
     let registered = register(contract)
         .unwrap_or_else(|error| panic!("expected the contract to register: {error}"));
     let built = registered_from_definitions(contract)
-        .expect("a registered contract converts to definitions")
+        .unwrap_or_else(|error| panic!("a registered contract converts to definitions: {error}"))
         .unwrap_or_else(|error| {
             panic!("expected the contract to register from its definitions: {error}")
         });
@@ -77,13 +77,18 @@ fn accepted(contract: &Value) -> DataContract {
 }
 
 /// `contract`, as written, converted to the definitions a transition carries from protocol
-/// version 16 on, and registered from them: `None` when its schemas do not convert to
-/// definitions, so that no transition carries it as such.
-fn registered_from_definitions(contract: &Value) -> Option<Result<DataContract, ProtocolError>> {
-    let value = platform_value::to_value(contract).ok()?;
-    let format: DataContractInSerializationFormat = platform_value::from_value(value).ok()?;
-    let definitions = format.try_as_definitions(&TEST_PLATFORM_V5).ok()?;
-    Some(DataContract::try_from_platform_versioned(
+/// version 16 on, and registered from them. The outer `Err` says why it does not convert: no
+/// transition carries it as definitions then.
+fn registered_from_definitions(
+    contract: &Value,
+) -> Result<Result<DataContract, ProtocolError>, String> {
+    let value = platform_value::to_value(contract).map_err(|error| error.to_string())?;
+    let format: DataContractInSerializationFormat =
+        platform_value::from_value(value).map_err(|error| error.to_string())?;
+    let definitions = format
+        .try_as_definitions(&TEST_PLATFORM_V5)
+        .map_err(|error| error.to_string())?;
+    Ok(DataContract::try_from_platform_versioned(
         DataContractInSerializationFormat::V3(definitions),
         true,
         &mut vec![],
@@ -121,22 +126,15 @@ fn as_definitions(contract: &DataContract) -> DataContractInSerializationFormat 
 
 /// `contract` refused at registration from its schemas with a message holding `fragment`, and
 /// refused from the definitions a transition carries from protocol version 16 on: a refusal of a
-/// contract's structure (10231) as the same refusal. A contract whose schemas do not convert to
-/// definitions (an action no rule grammar holds) is carried by no transition as definitions, and
-/// is refused from its schemas only.
+/// contract's structure (10231) as the same refusal. The contract must convert to definitions;
+/// one the typed grammar cannot hold is refused from its schemas alone
+/// ([`refused_from_schemas_only`]).
 fn refused(contract: &Value, fragment: &str) {
     use crate::consensus::codes::ErrorWithCode;
-    let error = match register(contract) {
-        Ok(_) => panic!("expected the contract to be refused with {fragment:?}"),
-        Err(error) => error,
-    };
-    assert!(
-        error.to_string().contains(fragment),
-        "expected {fragment:?} in: {error}"
-    );
-    let Some(from_definitions) = registered_from_definitions(contract) else {
-        return;
-    };
+    let error = refused_from_schemas(contract, fragment);
+    let from_definitions = registered_from_definitions(contract).unwrap_or_else(|error| {
+        panic!("expected the contract refused with {fragment:?} to convert to definitions: {error}")
+    });
     let definitions_error = match from_definitions {
         Ok(_) => panic!(
             "expected the contract refused from its schemas with {fragment:?} to be refused \
@@ -158,6 +156,29 @@ fn refused(contract: &Value, fragment: &str) {
             }
         }
     }
+}
+
+/// `contract` refused at registration from its schemas with a message holding `fragment`.
+fn refused_from_schemas(contract: &Value, fragment: &str) -> ProtocolError {
+    let error = match register(contract) {
+        Ok(_) => panic!("expected the contract to be refused with {fragment:?}"),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains(fragment),
+        "expected {fragment:?} in: {error}"
+    );
+    error
+}
+
+/// `contract`, which the typed grammar cannot hold, refused from its schemas with `fragment`:
+/// it does not convert to definitions, so no transition carries it as such.
+fn refused_from_schemas_only(contract: &Value, fragment: &str) {
+    refused_from_schemas(contract, fragment);
+    assert!(
+        registered_from_definitions(contract).is_err(),
+        "expected the contract refused with {fragment:?} not to convert to definitions"
+    );
 }
 
 // ---- the worked examples --------------------------------------------------------------------
@@ -327,7 +348,8 @@ fn should_refuse_a_subject_that_is_no_subject() {
 
 #[test]
 fn should_spell_actions_as_token_cost_keys_do() {
-    refused(
+    // An action name the typed rule grammar does not hold: no definition carries it
+    refused_from_schemas_only(
         &award_with_rule(json!({ "roles": "$owner", "actions": ["updatePrice"] })),
         "which is no action",
     );
