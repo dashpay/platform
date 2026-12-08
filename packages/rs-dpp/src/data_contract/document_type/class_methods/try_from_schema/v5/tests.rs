@@ -1450,6 +1450,113 @@ fn should_read_a_stored_permission_contract_from_pinned_bytes() {
     assert_eq!(read_back, contract);
 }
 
+/// Wherever a config may carry roles (config version 3), the generations that freeze the roles
+/// and the rules naming them are selected beside it: config update 3 refusing a changed role or
+/// a lowered config, document type update 4 comparing the parsed permissions, schema
+/// compatibility 3 freezing `permissions`, and contract reference validation 1 checking the
+/// leaves of the roles. A table enabling the config without one of them fails here.
+#[test]
+fn should_freeze_roles_and_rules_wherever_a_config_carries_roles() {
+    use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
+    use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
+    use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
+    let mocks = [
+        TEST_PLATFORM_V2,
+        TEST_PLATFORM_V3,
+        TEST_PLATFORM_V4,
+        TEST_PLATFORM_V5.clone(),
+    ];
+    let mut carrying = 0;
+    for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
+        if platform_version.dpp.contract_versions.config.max_version < 3 {
+            continue;
+        }
+        carrying += 1;
+        let protocol_version = platform_version.protocol_version;
+        assert!(
+            platform_version
+                .dpp
+                .validation
+                .data_contract
+                .validate_config_update
+                >= 3,
+            "protocol version {protocol_version}: config update freezing the roles"
+        );
+        assert!(
+            platform_version
+                .dpp
+                .validation
+                .document_type
+                .validate_update
+                >= 4,
+            "protocol version {protocol_version}: document type update comparing permissions"
+        );
+        assert!(
+            platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .validate_schema_compatibility
+                >= 3,
+            "protocol version {protocol_version}: schema compatibility freezing permissions"
+        );
+        assert!(
+            platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .data_contract_reference_validation
+                >= 1,
+            "protocol version {protocol_version}: contract reference validation of role leaves"
+        );
+    }
+    assert!(carrying > 0, "no table carries roles");
+}
+
+/// A protocol version whose reference parse reads `$actorId` (`apply_property_reference` 2)
+/// must select a document reference validation that is handed the actor, or every write through
+/// such a reference is an internal error. No generation handed the actor exists yet, so no
+/// protocol version may select the parse: the mock, which selects it to exercise registration,
+/// is the one known exception. The generation that evaluates the actor comes with the version
+/// that selects the parse.
+#[test]
+fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
+    // The first document reference validation generation handed the actor
+    const HANDED_THE_ACTOR: u16 = 2;
+    let reads_the_actor = |platform_version: &PlatformVersion| {
+        platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .apply_property_reference
+            == Some(2)
+    };
+    let evaluates_the_actor = |platform_version: &PlatformVersion| {
+        platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .document_reference_validation
+            >= HANDED_THE_ACTOR
+    };
+    for platform_version in PLATFORM_VERSIONS.iter() {
+        assert!(
+            !reads_the_actor(platform_version) || evaluates_the_actor(platform_version),
+            "protocol version {}: the reference parse reads the actor, but the document \
+             reference validation is not handed it",
+            platform_version.protocol_version
+        );
+    }
+    assert!(
+        reads_the_actor(&TEST_PLATFORM_V5) && !evaluates_the_actor(&TEST_PLATFORM_V5),
+        "the mock is the known exception: once a generation handed the actor exists, the mock \
+         selects it and this exception goes"
+    );
+}
+
 /// The parser generation storing permissions and the compiled form holding them come together:
 /// a version admitting the key parses it and stores it.
 #[test]
