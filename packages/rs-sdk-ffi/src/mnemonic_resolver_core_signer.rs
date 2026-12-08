@@ -56,9 +56,6 @@
 //! Combined, no private key bytes survive past the trait-method
 //! boundary.
 
-use std::ffi::c_void;
-use std::os::raw::c_char;
-
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
 use dash_sdk::dpp::identity::{Identity, KeyID};
@@ -87,7 +84,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::mnemonic_resolver::{
-    mnemonic_resolver_result, MnemonicResolverHandle, MNEMONIC_RESOLVER_BUFFER_CAPACITY,
+    resolve_mnemonic_and_passphrase, MnemonicResolveError, MnemonicResolverHandle,
 };
 use crate::signer_simple::parse_mnemonic_any_language;
 
@@ -161,6 +158,14 @@ pub enum MnemonicResolverSignerError {
     /// (failed checksum or word-list lookup).
     #[error("invalid mnemonic phrase: {0}")]
     InvalidMnemonic(String),
+
+    /// The resolver's passphrase callback did not hand over the wallet's
+    /// BIP-39 passphrase: it failed, or returned a length or bytes its
+    /// contract forbids. Nothing was derived, because deriving without the
+    /// passphrase yields the keys of another wallet. Carries the resolve
+    /// error.
+    #[error("{0}")]
+    Passphrase(MnemonicResolveError),
 
     /// BIP-32 derivation failed — either the master key was
     /// non-conformant or the path produced an invalid child key. The
@@ -244,6 +249,22 @@ pub struct MnemonicResolverCoreSigner {
 // auto-traits derive from the `usize + [u8; 32] + Network` field
 // shape.
 
+impl From<MnemonicResolveError> for MnemonicResolverSignerError {
+    fn from(error: MnemonicResolveError) -> Self {
+        match error {
+            MnemonicResolveError::MnemonicNotFound => Self::NotFound,
+            MnemonicResolveError::MnemonicBufferTooSmall => Self::BufferTooSmall,
+            MnemonicResolveError::MnemonicResolverFailed(code) => Self::ResolverFailed(code),
+            MnemonicResolveError::InvalidMnemonicLength(len) => Self::InvalidMnemonicLength(len),
+            MnemonicResolveError::InvalidMnemonicUtf8 => Self::InvalidUtf8,
+            MnemonicResolveError::PassphraseBufferTooSmall
+            | MnemonicResolveError::PassphraseResolverFailed(_)
+            | MnemonicResolveError::InvalidPassphraseLength(_)
+            | MnemonicResolveError::InvalidPassphraseUtf8 => Self::Passphrase(error),
+        }
+    }
+}
+
 impl MnemonicResolverCoreSigner {
     /// Construct a new `MnemonicResolverCoreSigner`.
     ///
@@ -269,15 +290,16 @@ impl MnemonicResolverCoreSigner {
         }
     }
 
-    /// Resolve the mnemonic from the Swift-side callback, build the BIP-32
-    /// master `ExtendedPrivKey`, and hand it *by reference* to `use_master`,
+    /// Resolve the mnemonic and the wallet's BIP-39 passphrase from the
+    /// Swift-side callbacks, build the BIP-32 master `ExtendedPrivKey` of
+    /// their seed, and hand it *by reference* to `use_master`,
     /// returning whatever `use_master` produces. An operation that needs keys
     /// at several paths derives them all from this one resolve.
     ///
     /// This is the single entry-point for all private-key material in this
-    /// signer. It handles the full stack: resolver FFI call → result-code
-    /// mapping → UTF-8 + word-list validation → BIP-39 seed → master
-    /// `ExtendedPrivKey`.
+    /// signer. It handles the full stack: resolver FFI calls
+    /// ([`resolve_mnemonic_and_passphrase`]) → word-list validation → BIP-39
+    /// seed → master `ExtendedPrivKey`.
     ///
     /// # Zeroization contract
     ///
@@ -304,60 +326,29 @@ impl MnemonicResolverCoreSigner {
             return Err(MnemonicResolverSignerError::NullHandle);
         }
 
-        // ---- Resolve mnemonic into a Zeroizing buffer -----------------------
-        let mut mnemonic_buf: Zeroizing<[u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]> =
-            Zeroizing::new([0u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]);
-        let mut mnemonic_len: usize = 0;
-
-        // SAFETY: We re-cast from `usize` to `*mut MnemonicResolverHandle`
+        // SAFETY: We re-cast from `usize` to `*const MnemonicResolverHandle`
         // here. The caller of `new()` guaranteed the original pointer
         // outlives this signer (see the unsafety contract on
         // `Self::new`). `MnemonicResolverHandle`'s vtable + ctx are
         // thread-stable per the same module's `unsafe impl Send +
         // Sync` justification.
-        let resolver = unsafe { &*(self.resolver_addr as *const MnemonicResolverHandle) };
-        let vtable = unsafe { &*resolver.vtable };
-        let rc = unsafe {
-            (vtable.resolve)(
-                resolver.ctx as *const c_void,
-                self.wallet_id.as_ptr(),
-                mnemonic_buf.as_mut_ptr() as *mut c_char,
-                MNEMONIC_RESOLVER_BUFFER_CAPACITY,
-                &mut mnemonic_len,
+        let master = unsafe {
+            resolve_mnemonic_and_passphrase(
+                self.resolver_addr as *const MnemonicResolverHandle,
+                &self.wallet_id,
+                |mnemonic, passphrase| {
+                    let mnemonic = parse_mnemonic_any_language(mnemonic)
+                        .map_err(|e| MnemonicResolverSignerError::InvalidMnemonic(e.to_string()))?;
+                    // The wallet's BIP-39 seed: its mnemonic and its
+                    // passphrase, `""` when it has none.
+                    let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed(passphrase);
+                    drop(mnemonic);
+                    ExtendedPrivKey::new_master(self.network, seed.as_ref()).map_err(|e| {
+                        MnemonicResolverSignerError::DerivationFailed(format!("master: {e}"))
+                    })
+                },
             )
-        };
-        match rc {
-            x if x == mnemonic_resolver_result::SUCCESS => {}
-            x if x == mnemonic_resolver_result::NOT_FOUND => {
-                return Err(MnemonicResolverSignerError::NotFound);
-            }
-            x if x == mnemonic_resolver_result::BUFFER_TOO_SMALL => {
-                return Err(MnemonicResolverSignerError::BufferTooSmall);
-            }
-            other => {
-                return Err(MnemonicResolverSignerError::ResolverFailed(other));
-            }
-        }
-        if mnemonic_len == 0 || mnemonic_len > MNEMONIC_RESOLVER_BUFFER_CAPACITY {
-            return Err(MnemonicResolverSignerError::InvalidMnemonicLength(
-                mnemonic_len,
-            ));
-        }
-
-        // Parse mnemonic. UTF-8 validation runs on the prefix only —
-        // we never construct an owned `String` (the resulting buffer
-        // is dropped via Zeroizing).
-        let mnemonic_str = std::str::from_utf8(&mnemonic_buf[..mnemonic_len])
-            .map_err(|_| MnemonicResolverSignerError::InvalidUtf8)?;
-        let mnemonic = parse_mnemonic_any_language(mnemonic_str)
-            .map_err(|e| MnemonicResolverSignerError::InvalidMnemonic(e.to_string()))?;
-
-        // ---- Derive seed and BIP-32 key at `path` ---------------------------
-        let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed("");
-        drop(mnemonic);
-
-        let master = ExtendedPrivKey::new_master(self.network, seed.as_ref())
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(format!("master: {e}")))?;
+        }??;
 
         use_master(&master)
     }
@@ -879,8 +870,11 @@ impl ExtendedPubKeySigner for MnemonicResolverCoreSigner {
 mod tests {
     use super::*;
     use crate::mnemonic_resolver::{
-        dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy,
+        dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_create_with_passphrase,
+        dash_sdk_mnemonic_resolver_destroy, mnemonic_resolver_result,
     };
+    use std::ffi::c_void;
+    use std::os::raw::c_char;
     use std::str::FromStr;
 
     /// English BIP-39 test vector (all-zero entropy).
@@ -924,6 +918,125 @@ mod tests {
 
     fn test_path() -> DerivationPath {
         DerivationPath::from_str("m/9'/1'/5'/0'/0'/0'/0'").expect("valid path")
+    }
+
+    unsafe extern "C" fn trezor_passphrase(
+        _ctx: *const c_void,
+        _wallet_id_bytes: *const u8,
+        out_buf: *mut c_char,
+        out_capacity: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        let passphrase = b"TREZOR";
+        assert!(passphrase.len() < out_capacity);
+        std::ptr::copy_nonoverlapping(passphrase.as_ptr(), out_buf.cast::<u8>(), passphrase.len());
+        *out_len = passphrase.len();
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    unsafe extern "C" fn unreadable_passphrase(
+        _ctx: *const c_void,
+        _wallet_id_bytes: *const u8,
+        _out_buf: *mut c_char,
+        _out_capacity: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        mnemonic_resolver_result::OTHER
+    }
+
+    fn make_passphrase_resolver(
+        passphrase: crate::mnemonic_resolver::MnemonicPassphraseResolveCallback,
+    ) -> *mut MnemonicResolverHandle {
+        unsafe {
+            dash_sdk_mnemonic_resolver_create_with_passphrase(
+                std::ptr::null_mut(),
+                english_resolve,
+                passphrase,
+                noop_destroy,
+            )
+        }
+    }
+
+    /// The scalar at [`test_path`] of the wallet of [`ENGLISH_PHRASE`] and
+    /// `passphrase`, derived without the signer.
+    fn expected_scalar(passphrase: &str) -> [u8; 32] {
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("valid phrase")
+            .to_seed(passphrase);
+        *ExtendedPrivKey::new_master(Network::Testnet, seed.as_ref())
+            .expect("master")
+            .derive_priv(&test_path())
+            .expect("derived")
+            .private_key
+            .to_bytes()
+    }
+
+    #[tokio::test]
+    async fn should_sign_with_the_key_of_the_resolved_passphrase() {
+        let resolver = make_passphrase_resolver(trezor_passphrase);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+
+        let scalar = expected_scalar("TREZOR");
+        assert_ne!(scalar, expected_scalar(""));
+        assert_eq!(*signer.derive_priv(&test_path()).expect("derived"), scalar);
+
+        let with_passphrase =
+            secp256k1::SecretKey::from_secret_bytes(scalar).expect("valid scalar");
+        let sighash = [0x5au8; 32];
+        let (sig, pk) = signer
+            .sign_ecdsa(&test_path(), sighash)
+            .await
+            .expect("signing succeeds");
+        assert_eq!(pk.to_compressed(), with_passphrase.public_key().serialize());
+        pk.verify(&sighash, sig)
+            .expect("signed by the passphrase wallet's key");
+        assert_eq!(
+            signer
+                .public_key(&test_path())
+                .await
+                .expect("public key")
+                .to_compressed(),
+            with_passphrase.public_key().serialize()
+        );
+
+        // A handle without a passphrase callback is the wallet without one.
+        let plain = make_resolver(english_resolve);
+        let plain_signer =
+            unsafe { MnemonicResolverCoreSigner::new(plain, [0u8; 32], Network::Testnet) };
+        assert_eq!(
+            *plain_signer.derive_priv(&test_path()).expect("derived"),
+            expected_scalar("")
+        );
+
+        unsafe {
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+            dash_sdk_mnemonic_resolver_destroy(plain);
+        }
+    }
+
+    #[tokio::test]
+    async fn should_not_sign_when_the_passphrase_cannot_be_read() {
+        let resolver = make_passphrase_resolver(unreadable_passphrase);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+
+        let unreadable =
+            MnemonicResolveError::PassphraseResolverFailed(mnemonic_resolver_result::OTHER);
+        assert!(matches!(
+            signer.sign_ecdsa(&test_path(), [1u8; 32]).await,
+            Err(MnemonicResolverSignerError::Passphrase(error)) if error == unreadable
+        ));
+        assert!(matches!(
+            signer.public_key(&test_path()).await,
+            Err(MnemonicResolverSignerError::Passphrase(error)) if error == unreadable
+        ));
+        assert!(matches!(
+            signer.derive_priv(&test_path()),
+            Err(MnemonicResolverSignerError::Passphrase(error)) if error == unreadable
+        ));
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 
     #[tokio::test]

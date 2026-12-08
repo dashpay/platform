@@ -721,6 +721,7 @@ mod resolve_classification_tests {
         let mut vtable = MnemonicResolverVTable {
             resolve,
             destroy: destroy_noop,
+            resolve_passphrase: None,
         };
         let mut handle = MnemonicResolverHandle {
             ctx: std::ptr::null_mut(),
