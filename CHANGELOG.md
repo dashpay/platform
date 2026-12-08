@@ -17,9 +17,10 @@
   bounds gave before. To convert a contract written before, call the new
   `DataContract::naming_integer_types` (or
   `DataContractInSerializationFormat::naming_integer_types`, or
-  `DocumentType::schema_naming_integer_types` for one document schema): each
-  integer property names the type it was stored as, so its documents are
-  stored as before. Contracts already registered need nothing: the first block
+  `DocumentType::schema_naming_integer_types` for one document schema; in
+  JavaScript, `DataContract.namingIntegerTypes(platformVersion)` of
+  `wasm-dpp2`): each integer property names the type it was stored as, so its
+  documents are stored as before. Contracts already registered need nothing: the first block
   of protocol version 16 names their types, and an update of one names the
   type each existing integer property has. A schema read back from a contract
   of protocol version 16 shows the names, so a client that switches on

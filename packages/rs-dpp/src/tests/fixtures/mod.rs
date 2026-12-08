@@ -1,3 +1,9 @@
+use crate::data_contract::created_data_contract::CreatedDataContract;
+#[cfg(feature = "json-conversion")]
+use crate::tests::json_document::written_for_protocol_version;
+#[cfg(feature = "json-conversion")]
+use crate::version::PlatformVersion;
+
 pub use get_dashpay_contract_fixture::*;
 pub use get_dashpay_contract_with_generalized_encryption_key_fixture::*;
 pub use get_dashpay_document_fixture::*;
@@ -51,19 +57,16 @@ mod identity_topup_transition_fixture;
 /// `created`, a fixture's contract built from schemas that say `"type": "integer"`, as every
 /// protocol version below 16 reads them, as a client of `protocol_version` writes it to
 /// register it: from protocol version 16 each integer property names the type it is stored
-/// as ([`crate::tests::json_document::written_for_protocol_version`]).
+/// as ([`written_for_protocol_version`]).
 #[cfg(feature = "json-conversion")]
 pub(crate) fn created_for_protocol_version(
-    mut created: crate::data_contract::created_data_contract::CreatedDataContract,
+    mut created: CreatedDataContract,
     protocol_version: u32,
-) -> crate::data_contract::created_data_contract::CreatedDataContract {
-    let platform_version = crate::version::PlatformVersion::get(protocol_version)
-        .expect("expected the protocol version");
-    let named = crate::tests::json_document::written_for_protocol_version(
-        created.data_contract().clone(),
-        platform_version,
-    )
-    .expect("expected the fixture to name its integer types");
+) -> CreatedDataContract {
+    let platform_version =
+        PlatformVersion::get(protocol_version).expect("expected the protocol version");
+    let named = written_for_protocol_version(created.data_contract().clone(), platform_version)
+        .expect("expected the fixture to name its integer types");
     *created.data_contract_mut() = named;
     created
 }
@@ -72,8 +75,8 @@ pub(crate) fn created_for_protocol_version(
 /// is returned as it is.
 #[cfg(not(feature = "json-conversion"))]
 pub(crate) fn created_for_protocol_version(
-    created: crate::data_contract::created_data_contract::CreatedDataContract,
+    created: CreatedDataContract,
     _protocol_version: u32,
-) -> crate::data_contract::created_data_contract::CreatedDataContract {
+) -> CreatedDataContract {
     created
 }

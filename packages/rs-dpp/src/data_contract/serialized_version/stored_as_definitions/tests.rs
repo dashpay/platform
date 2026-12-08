@@ -6,7 +6,7 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::array::ArrayItemConstraints;
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
-use crate::data_contract::document_type::DocumentPropertyType;
+use crate::data_contract::document_type::{DocumentProperty, DocumentPropertyType};
 use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -16,7 +16,9 @@ use crate::tests::fixtures::get_data_contract_fixture;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use assert_matches::assert_matches;
+use indexmap::IndexMap;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
+use platform_value::string_encoding::{decode, Encoding};
 use platform_value::{platform_value, Identifier, Value};
 use std::collections::BTreeMap;
 
@@ -582,14 +584,16 @@ fn should_rewrite_a_contract_whose_typed_array_constraints_are_written_as_signed
         Some(vec![Value::U64(1), Value::U64(5), Value::U64(10)])
     );
 
-    // The two are one contract, whichever is asked, once the stored one names the types its
-    // integer properties are stored as, which its schemas left to their bounds
+    // The two are one contract, whichever is asked: the stored one, which leaves the types
+    // of its integer properties to their bounds, is compared with those types named, as the
+    // definitions name them
+    assert!(read_back.declares_the_same_as(&loaded, latest));
+    assert!(loaded.declares_the_same_as(&read_back, latest));
     let named = loaded
         .naming_integer_types(latest)
         .expect("expected the stored contract to name its integer types");
     assert!(read_back.declares_the_same_as(&named, latest));
     assert!(named.declares_the_same_as(&read_back, latest));
-    assert!(!read_back.declares_the_same_as(&loaded, latest));
 
     // And a document is admitted by both or refused by both
     let judged = |contract: &DataContract, properties: Value| {
@@ -642,7 +646,7 @@ fn should_rewrite_a_contract_whose_typed_array_constraints_are_written_as_signed
 /// The integer properties of `properties`, by path, each with the type it is stored as: a
 /// property, a member of an object at any depth, and the elements of a typed array.
 fn integer_types(
-    properties: &indexmap::IndexMap<String, crate::data_contract::document_type::DocumentProperty>,
+    properties: &IndexMap<String, DocumentProperty>,
     prefix: &str,
     found: &mut Vec<(String, DocumentPropertyType)>,
 ) {
@@ -670,8 +674,6 @@ fn integer_types(
 /// stored as before, which the definition now names.
 #[test]
 fn should_rewrite_every_corpus_contract_naming_the_type_each_integer_is_stored_as() {
-    use platform_value::string_encoding::{decode, Encoding};
-
     let latest = PlatformVersion::latest();
     let lines = include_str!("../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
         .lines()

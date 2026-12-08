@@ -257,7 +257,7 @@ pub(crate) fn whole_number(number: &serde_json::Number) -> Option<i128> {
     // Two to the 64th power: no integer type holds a number at or past it, either way
     const PAST_EVERY_TYPE: f64 = 18_446_744_073_709_551_616.0;
     let float = number.as_f64()?;
-    (float.fract() == 0.0 && float.abs() < PAST_EVERY_TYPE).then(|| float as i128)
+    (float.fract() == 0.0 && float.abs() < PAST_EVERY_TYPE).then_some(float as i128)
 }
 
 names! {

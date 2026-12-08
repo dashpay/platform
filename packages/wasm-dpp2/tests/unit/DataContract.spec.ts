@@ -55,6 +55,76 @@ describe('DataContract', () => {
     });
   });
 
+  describe('namingIntegerTypes()', () => {
+    // The `type` each property of the withdrawal type declares, by name
+    function types(dataContract: InstanceType<typeof wasm.DataContract>): Record<string, unknown> {
+      const { properties } = (dataContract.toJSON() as {
+        documentSchemas: { withdrawal: { properties: Record<string, { type: unknown }> } },
+      }).documentSchemas.withdrawal;
+      return Object.fromEntries(Object.entries(properties).map(([name, property]) => [name, property.type]));
+    }
+
+    it('should name the type each integer property is stored as', () => {
+      const latest = PlatformVersion.latest();
+      // Built with the default config, which sizes an integer by its bounds
+      const dataContract = new wasm.DataContract({
+        ownerId: object.ownerId,
+        identityNonce: BigInt(2),
+        schemas: object.documentSchemas,
+        definitions: null,
+        fullValidation: false,
+      });
+      expect(types(dataContract).coreFeePerByte).to.equal('integer');
+
+      const named = dataContract.namingIntegerTypes(latest);
+
+      expect(types(named)).to.deep.equal({
+        transactionIndex: 'u64',
+        transactionSignHeight: 'u64',
+        amount: 'u64',
+        coreFeePerByte: 'u32',
+        pooling: 'u8',
+        outputScript: 'array',
+        status: 'u8',
+      });
+      expect(named.id.toBase58()).to.equal(dataContract.id.toBase58());
+      // Naming again changes nothing
+      expect(types(named.namingIntegerTypes(latest))).to.deep.equal(types(named));
+    });
+
+    it('should name every integer i64 in a contract that does not size them', () => {
+      // Read at protocol version 1, whose config has no `sizedIntegerTypes`
+      const dataContract = wasm.DataContract.fromJSON(json, false, new PlatformVersion(1));
+
+      const named = dataContract.namingIntegerTypes(PlatformVersion.latest());
+
+      expect(types(named).coreFeePerByte).to.equal('i64');
+      expect(types(named).pooling).to.equal('i64');
+    });
+
+    it('should let a contract written before be carried by a transition of the latest version', () => {
+      const latest = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, false, latest);
+
+      expect(() => new wasm.DataContractCreateTransition(dataContract, BigInt(1), latest))
+        .to.throw(/names no type a value is stored as/);
+
+      const transition = new wasm.DataContractCreateTransition(
+        dataContract.namingIntegerTypes(latest),
+        BigInt(1),
+        latest,
+      );
+      expect(transition.toJSON().dataContract.$formatVersion).to.equal('3');
+    });
+
+    it('should refuse to name integer types below protocol version 16', () => {
+      const version15 = new PlatformVersion(15);
+      const dataContract = wasm.DataContract.fromJSON(json, false, version15);
+
+      expect(() => dataContract.namingIntegerTypes(version15)).to.throw();
+    });
+  });
+
   describe('fromBytes()', () => {
     it('should allow to convert DataContract to bytes and from bytes', () => {
       const [dataContractBytes] = dataContractsBytes;

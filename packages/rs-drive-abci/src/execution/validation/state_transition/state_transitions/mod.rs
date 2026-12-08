@@ -140,7 +140,9 @@ pub(in crate::execution) mod tests {
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::tests::json_document::json_document_to_contract_with_ids;
+    use dpp::tests::json_document::{
+        json_document_to_contract_with_ids, written_for_protocol_version,
+    };
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
     use platform_version::version::PlatformVersion;
@@ -1029,6 +1031,10 @@ pub(in crate::execution) mod tests {
         let contract_id = DataContract::generate_data_contract_id_v0(identity_cow.id(), nonce);
 
         data_contract.set_id(contract_id);
+        // The contract's bytes were written before a property named its integer type: a
+        // contract registered from protocol version 16 names each
+        let data_contract = written_for_protocol_version(data_contract, platform_version)
+            .expect("expected the contract to name its integer types");
 
         // Create and sign the data contract create transition
         let state_transition = DataContractCreateTransition::new_from_data_contract(

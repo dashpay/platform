@@ -110,3 +110,217 @@ impl DataContract {
         DataContract::try_from_platform_versioned(named, false, &mut vec![], platform_version)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::config::v1::DataContractConfigSettersV1;
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+    use crate::data_contract::document_type::DocumentPropertyType;
+    use crate::data_contracts::SystemDataContract;
+    use crate::system_data_contracts::load_system_data_contract;
+    use platform_value::{platform_value, Identifier, Value};
+
+    /// A contract written before protocol version 16: a `tally` type whose integers are
+    /// declared as `integer`, one of them through the contract's `$defs`.
+    fn written_before(
+        sized_integer_types: bool,
+        platform_version: &PlatformVersion,
+    ) -> DataContract {
+        let mut config = DataContractConfig::default_for_version(platform_version)
+            .expect("expected a default config");
+        config.set_sized_integer_types_enabled(sized_integer_types);
+        let value = platform_value!({
+            "$formatVersion": "1",
+            "id": Identifier::new([3; 32]),
+            "ownerId": Identifier::new([4; 32]),
+            "version": 1,
+            "config": platform_value::to_value(&config).expect("expected the config to write"),
+            "schemaDefs": {
+                "score": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            },
+            "documentSchemas": {
+                "tally": {
+                    "type": "object",
+                    "properties": {
+                        "count": { "type": "integer", "minimum": 0, "maximum": 9, "position": 0 },
+                        "score": { "$ref": "#/$defs/score", "position": 1 },
+                        "label": { "type": "string", "maxLength": 20, "position": 2 }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        });
+        DataContract::from_value(value, false, platform_version).expect("expected the contract")
+    }
+
+    fn type_of(contract: &DataContract, property: &str) -> DocumentPropertyType {
+        contract
+            .document_type_for_name("tally")
+            .expect("expected the tally type")
+            .properties()[property]
+            .property_type
+            .clone()
+    }
+
+    fn written_type(contract: &DataContract, path: &str) -> String {
+        contract
+            .to_value(PlatformVersion::latest())
+            .expect("expected the contract to write its value")
+            .get_value_at_path(path)
+            .expect("expected a type")
+            .to_text()
+            .expect("expected text")
+    }
+
+    #[test]
+    fn should_name_the_type_each_integer_property_is_stored_as() {
+        let latest = PlatformVersion::latest();
+        for (sized, count, score) in [
+            (true, DocumentPropertyType::U8, DocumentPropertyType::U16),
+            (false, DocumentPropertyType::I64, DocumentPropertyType::I64),
+        ] {
+            let before = written_before(sized, latest);
+            assert_eq!(type_of(&before, "count"), count);
+            assert_eq!(type_of(&before, "score"), score);
+
+            let named = before
+                .naming_integer_types(latest)
+                .expect("expected the integer types to be named");
+            // Each property is stored as it was
+            assert_eq!(type_of(&named, "count"), count);
+            assert_eq!(type_of(&named, "score"), score);
+            // And says so
+            assert_eq!(
+                written_type(&named, "documentSchemas.tally.properties.count.type"),
+                count.name()
+            );
+            assert_eq!(written_type(&named, "schemaDefs.score.type"), score.name());
+            // Nothing else of the contract changes
+            assert_eq!(named.id(), before.id());
+            assert_eq!(named.config(), before.config());
+            assert_eq!(
+                written_type(&named, "documentSchemas.tally.properties.label.type"),
+                "string"
+            );
+
+            // Naming again changes nothing, and the contract reads as typed definitions
+            assert_eq!(
+                named
+                    .naming_integer_types(latest)
+                    .expect("expected nothing to name"),
+                named
+            );
+            let definitions =
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    &named, latest,
+                )
+                .expect("expected the named contract to read as definitions");
+            let held =
+                DataContract::try_from_platform_versioned(definitions, true, &mut vec![], latest)
+                    .expect("expected the definitions to register");
+            assert!(held.is_held_as_definitions());
+            assert_eq!(type_of(&held, "count"), count);
+            assert_eq!(type_of(&held, "score"), score);
+            // A contract held as definitions names its types already
+            assert_eq!(
+                held.naming_integer_types(latest)
+                    .expect("expected nothing to name"),
+                held
+            );
+            // And the contract written before is the same contract as the one it holds now
+            assert!(held.declares_the_same_as(&before, latest));
+            assert!(before.declares_the_same_as(&held, latest));
+
+            // The contract written before does not read as definitions as it is
+            let refusal =
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    &before, latest,
+                )
+                .expect_err("expected a contract that names no integer type to be refused")
+                .to_string();
+            assert!(
+                refusal.contains("names no type a value is stored as"),
+                "{refusal}"
+            );
+        }
+    }
+
+    /// A name is no type before protocol version 16: there is nothing to name a contract's
+    /// integers with there.
+    #[test]
+    fn should_refuse_to_name_integer_types_before_protocol_version_16() {
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        written_before(true, version_15)
+            .naming_integer_types(version_15)
+            .expect_err("expected protocol version 15 to read no name");
+    }
+
+    /// The system contracts, whose sources say `integer` for every protocol version, are held
+    /// from protocol version 16 with their types named: each integer property is the type
+    /// it is at protocol version 15.
+    #[test]
+    fn should_hold_every_system_contract_with_the_integer_types_it_had() {
+        let latest = PlatformVersion::latest();
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let mut integers = 0;
+        for system_contract in SystemDataContract::ALL {
+            // The contracts both versions have
+            let (Ok(before), Ok(now)) = (
+                load_system_data_contract(system_contract, version_15),
+                load_system_data_contract(system_contract, latest),
+            ) else {
+                continue;
+            };
+            assert!(now.is_held_as_definitions(), "{system_contract:?}");
+            for (name, document_type) in before.document_types() {
+                let Some(now_type) = now.document_types().get(name) else {
+                    continue;
+                };
+                for (property, declared) in document_type.flattened_properties() {
+                    if declared.property_type.integer_type_name().is_none() {
+                        continue;
+                    }
+                    let Some(now_declared) = now_type.flattened_properties().get(property) else {
+                        continue;
+                    };
+                    assert_eq!(
+                        now_declared.property_type, declared.property_type,
+                        "{system_contract:?} {name}.{property}"
+                    );
+                    integers += 1;
+                }
+            }
+        }
+        assert!(integers > 20, "{integers}");
+    }
+
+    /// What a `Value` holds is untouched where there is nothing to name.
+    #[test]
+    fn should_return_a_contract_without_integers_as_it_is() {
+        let latest = PlatformVersion::latest();
+        let value: Value = platform_value!({
+            "$formatVersion": "1",
+            "id": Identifier::new([3; 32]),
+            "ownerId": Identifier::new([4; 32]),
+            "version": 1,
+            "documentSchemas": {
+                "note": {
+                    "type": "object",
+                    "properties": { "text": { "type": "string", "maxLength": 20, "position": 0 } },
+                    "additionalProperties": false
+                }
+            }
+        });
+        let contract = DataContract::from_value(value, false, latest).expect("expected a contract");
+        assert_eq!(
+            contract
+                .naming_integer_types(latest)
+                .expect("expected nothing to name"),
+            contract
+        );
+    }
+}
