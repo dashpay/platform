@@ -116,6 +116,16 @@ drive-abci:
   - *drive
   - *simple-signer
   - *strategy-tests
+  # The rest of what drive-abci builds from, dev-dependencies included: its
+  # chain simulations (tests.yml's `chain-simulations`) verify proofs through
+  # them. Their own entries come later in this file, so no aliases.
+  - packages/dapi-grpc/**
+  - packages/rs-dash-platform-macros/**
+  - packages/rs-dash-async/**
+  - packages/rs-context-provider/**
+  - packages/dash-platform-queries/**
+  - packages/rs-drive-proof-verifier/**
+  - packages/rs-dapi-client/**
 
 dash-async: &dash_async
   - packages/rs-dash-async/**
