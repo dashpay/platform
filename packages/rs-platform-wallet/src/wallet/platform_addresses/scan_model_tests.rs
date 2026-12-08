@@ -511,21 +511,24 @@ async fn follows_changes(wallet: &PlatformWallet) -> bool {
     wallet.platform().p2pqkh_book().is_current_up_to(height)
 }
 
-/// Checks the address book against the chain whenever it says that its states are current
-/// up to a cursor, whatever cursor the wallet holds at the moment: each state the book
-/// holds is then what the chain held at its height, and the chain has no change of the
-/// address from there to the block before that cursor. A cursor can come back (a reload, a
-/// replay, the host), so what the book says has to be true all the time, not only while
-/// the wallet's cursor is the one it names. Returns whether there was something to check,
-/// and whether an address holds credits.
+/// Checks the address book against the chain, two ways.
+///
+/// Whenever the book says that its states are current up to a cursor, whatever cursor the
+/// wallet holds at the moment: each state the book holds is then what the chain held at its
+/// height, and the chain has no change of the address from there to the block before that
+/// cursor. A cursor can come back (a reload, a replay, the host), so what the book says has
+/// to be true all the time, not only while the wallet's cursor is the one it names.
+///
+/// And whenever the wallet's next pass may follow changes only: the same of the cursor the
+/// wallet holds, which is the one that pass starts at.
+///
+/// Returns whether there was something to check, and whether an address holds credits.
 async fn assert_current(
     chain: &Chain,
     wallet: &PlatformWallet,
     context: impl Fn() -> String,
 ) -> (bool, bool) {
-    let Some(said_current_up_to) = wallet.platform().p2pqkh_book().current_up_to() else {
-        return (false, false);
-    };
+    let said_current_up_to = wallet.platform().p2pqkh_book().current_up_to();
     let held = held_by(wallet).await;
     let states: Vec<_> = held
         .rows
@@ -533,14 +536,25 @@ async fn assert_current(
         .filter_map(|(hash, row)| Some((hash, row.funds?)))
         .collect();
     let credits_held = states.iter().any(|(_, funds)| funds.balance > 0);
-    if let Err(gap) = chain.covers(said_current_up_to, states) {
-        panic!(
-            "the address book says its states are current up to {said_current_up_to}, and \
-             they are not: {gap}\n{}",
-            context()
-        );
+    if let Some(said) = said_current_up_to {
+        if let Err(gap) = chain.covers(said, states.iter().copied()) {
+            panic!(
+                "the address book says its states are current up to {said}, and they are \
+                 not: {gap}\n{}",
+                context()
+            );
+        }
     }
-    (true, credits_held)
+    if follows_changes(wallet).await {
+        if let Err(gap) = chain.covers(held.cursor.0, states) {
+            panic!(
+                "the wallet would follow changes from a cursor its states are not current up \
+                 to: {gap}\n{}",
+                context()
+            );
+        }
+    }
+    (said_current_up_to.is_some(), credits_held)
 }
 
 /// Whether the wallet holds no `P2pqkh` row the store did not take.
