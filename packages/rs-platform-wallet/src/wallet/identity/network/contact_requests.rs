@@ -1138,14 +1138,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// `identity_id`'s identity as the wallet holds it now. A send that tries the next
     /// signing key when the signer reports one unavailable reads it again for each key it
     /// chooses, so a key disabled or added while the host was signing is judged as it stands.
-    /// The wallet manager lock is released before the signer is asked.
+    /// Only this handle's wallet generation supplies it: a wallet removed, or removed and
+    /// created again, while the host signed supplies no key, and the send ends as refused
+    /// before anything was sent ([`PlatformWalletError::WalletRemovedBeforeSend`]), as its
+    /// other generation checks report it. The wallet manager lock is released before the
+    /// signer is asked.
     pub(super) async fn sender_identity_now(
         &self,
         identity_id: &Identifier,
     ) -> Result<Identity, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
+        self.current_wallet_info(&wm)
+            .map_err(|_| PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id)))?
             .identity_manager
             .managed_identity(identity_id)
             .map(|managed| managed.identity.clone())
