@@ -1,7 +1,7 @@
 use crate::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
 use crate::fee::Credits;
 use crate::identity::IdentityPublicKey;
-use crate::prelude::AddressNonce;
+use crate::prelude::{AddressNonce, UserFeeIncrease};
 use crate::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use crate::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use crate::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
@@ -48,24 +48,30 @@ impl StateTransitionEstimatedFeeValidation for IdentityCreateFromAddressesTransi
 impl IdentityCreateFromAddressesTransition {
     /// An estimate, for funding, of the most credits Drive takes from the inputs of an
     /// identity create registering `public_keys`, spending `input_count` addresses and, when
-    /// `has_output`, crediting an output address, at `platform_version`: the larger of the
-    /// version's processing floor for such a transition
-    /// ([`StateTransitionEstimatedFeeValidation::calculate_min_required_fee`]) and its storage
-    /// and processing fee by the model of the identity create fee estimate (the bytes the
-    /// create stores, priced by the version's storage schedule, with a margin; an output is
-    /// taken as one to an address that holds nothing yet, each input as costing its floor
-    /// cost to process).
+    /// `has_output`, crediting an output address, submitted with `user_fee_increase`, at
+    /// `platform_version`: the larger of the version's processing floor for such a transition
+    /// ([`StateTransitionEstimatedFeeValidation::calculate_min_required_fee`], which no fee
+    /// increase raises) and its storage and processing fee by the model of the identity create
+    /// fee estimate (the bytes the create stores, priced by the version's storage schedule, the
+    /// processing raised by `user_fee_increase` percent as Drive raises it, with a margin; an
+    /// output is taken as one to an address that holds nothing yet, each input as costing its
+    /// floor cost to process and as storing no public key).
     ///
     /// With the fee strategy `[DeductFromInput(0)]` the fee comes out of the first input's
     /// remaining balance, so a client picks a first input that keeps at least this much.
     ///
+    /// An input whose witness asks Platform to store its public key (a `P2pqkh` witness with
+    /// `store_public_key` set) costs the storage of that key on top, which this does not
+    /// count: a client funding such a spend leaves the first input more.
+    ///
     /// Not consensus: Drive meters the fee from the operations it runs, and nothing validates
     /// against this number. It errs high, by about 12 percent for the key sets a wallet
-    /// registers.
+    /// registers at no fee increase.
     pub fn estimated_fee_for_keys<'a>(
         public_keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
         input_count: usize,
         has_output: bool,
+        user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, ProtocolError> {
         let public_keys: Vec<&IdentityPublicKey> = public_keys.into_iter().collect();
@@ -99,6 +105,7 @@ impl IdentityCreateFromAddressesTransition {
                 0
             },
             input_processing,
+            user_fee_increase,
             platform_version,
         )?;
         Ok(floor.max(fee))

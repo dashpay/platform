@@ -1027,17 +1027,23 @@ pub enum PlatformWalletFFIResultCode {
     ErrorUnknown = 99,
 
     /// Maps `PlatformWalletError::IdentityFundingBelowMinimum`: an
-    /// asset-lock-funded identity registration
-    /// (`platform_wallet_register_identity_with_funding_signer`) was asked to
-    /// lock less than its keys need, by the wallet's estimate of what the
-    /// identity create takes from the lock at the network's protocol version.
-    /// Refused before a lock was built or funded, so nothing was sent; not
-    /// retryable as it is. The host shows the minimum and registers again with
-    /// at least that much; `platform_wallet_new_identity_funding_minimum` and
-    /// `NewIdentityKeysFFI::funding_minimum_credits` give it ahead of time.
+    /// asset-lock-funded identity registration would lock less than its keys
+    /// need, by the wallet's estimate of what the identity create, submitted
+    /// with its user fee increase, takes from the lock at the network's
+    /// protocol version. From
+    /// `platform_wallet_register_identity_with_funding_signer`, refused before a
+    /// lock was built or funded: not sent, not retryable as it is, and the host
+    /// registers again with at least the minimum, which
+    /// `platform_wallet_new_identity_funding_minimum` and
+    /// `NewIdentityKeysFFI::funding_minimum_credits` give ahead of time (at no
+    /// fee increase). From
+    /// `platform_wallet_resume_identity_with_existing_asset_lock_signer`, for a
+    /// lock still `Built` whose resume would send it for the first time:
+    /// refused before it was sent, the lock named as held. A lock already sent
+    /// is never refused for its amount.
     ///
     /// Message: a STABLE JSON detail object,
-    /// `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}` (the amount asked for, the
+    /// `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}` (the lock's amount, the
     /// minimum, both in duffs).
     ///
     /// Numbered 100, after the 98 and 99 sentinels, because 27 to 97 are

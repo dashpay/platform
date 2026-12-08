@@ -73,8 +73,11 @@ pub use new_identity_keys::{
     NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 mod register_from_addresses;
-pub(crate) use register_from_addresses::identity_funding_fee_for_inputs;
 pub use register_from_addresses::IdentityFundingInputs;
+pub(crate) use register_from_addresses::{
+    identity_create_size_for_inputs, identity_funding_fee_for_inputs, stored_input_key_refusal,
+    NoStoredKeyAddressSigner,
+};
 mod registration;
 mod state_transition_summary;
 mod top_up;

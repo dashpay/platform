@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.identity
 
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 import org.dashfoundation.dashsdk.wallet.opWithCleanupOnCancellation
 
 import kotlinx.coroutines.Dispatchers
@@ -187,6 +188,12 @@ class IdentityRegistration internal constructor(
      * (matching iOS, which excludes DashPay provisioning from the resume
      * path). A user who resumes and wants DashPay capability adds those keys
      * afterward via the Add Identity Key flow.
+     *
+     * A lock still built and never sent that holds less than [keys] need at
+     * the network's protocol version (a lock built before an upgrade brought
+     * larger keys) is refused before it is sent, with
+     * [DashSdkError.PlatformWallet.IdentityFundingBelowMinimum], the lock
+     * named as held. A lock already sent is never refused for its amount.
      */
     suspend fun resumeWithExistingAssetLock(
         walletHandle: Long,
@@ -616,8 +623,15 @@ class IdentityRegistration internal constructor(
      *
      * A selection Rust cannot make (no address of the account can be an
      * input, none covers [amountCredits] with the fee left on the first
-     * input, or it needs more inputs than one transition takes) is refused as
-     * not sent before anything is signed.
+     * input, it needs more inputs than one transition takes, or no choice of
+     * addresses makes a registration within the size a transition may have)
+     * is refused as not sent before anything is signed.
+     *
+     * The registration moves credits, so a caller cancelled after the native
+     * call completed still receives the identity id instead of a
+     * cancellation ([opReturningCompletedResult]): it must not register
+     * again with fresh inputs. The caller handles the id before it suspends
+     * again.
      *
      * @return the 32-byte identity id.
      */
@@ -628,7 +642,7 @@ class IdentityRegistration internal constructor(
         signerHandle: Long,
         accountIndex: Int,
         amountCredits: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
         require(amountCredits > 0) { "amountCredits must be positive, got $amountCredits" }

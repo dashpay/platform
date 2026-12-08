@@ -504,26 +504,40 @@ impl PlatformAddressWallet {
 
     /// Inputs among the platform addresses of `account_index` that fund an address-funded
     /// identity create giving the new identity `amount` credits, under `[DeductFromInput(0)]`:
-    /// they consume exactly `amount`, and the first of them (the lowest address) keeps at least
+    /// they consume exactly `amount`, the first of them (the lowest address) keeps at least
     /// `fee_for_inputs(n)` of its balance for a selection of `n` inputs, the fee Drive takes from
-    /// it. `excluded` holds addresses that may not be inputs (the create's output).
+    /// it, and the signed create is within the size a state transition may have, by
+    /// `create_size(inputs, p2pqkh_key_types)` (each input with its full witness, the key type
+    /// of each `P2pqkh` input given). `excluded` holds addresses that may not be inputs (the
+    /// create's output).
     ///
     /// The candidates and their balances are those a transfer's automatic selection reads
     /// ([`Self::auto_select_inputs`]): the account's addresses `address_signer` can sign for,
     /// with their balances read from Platform. The selection is
-    /// [`select_identity_funding_inputs`]'s.
+    /// [`select_identity_funding_inputs_within_limits`]'s.
     pub(crate) async fn auto_select_identity_funding_inputs<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
         amount: Credits,
         excluded: &BTreeMap<PlatformAddress, Credits>,
         fee_for_inputs: impl Fn(usize) -> Credits,
+        create_size: impl Fn(
+            &BTreeMap<PlatformAddress, Credits>,
+            &BTreeMap<PlatformAddress, KeyType>,
+        ) -> Result<usize, PlatformWalletError>,
         address_signer: &S,
     ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
-        let (candidates, _, platform_version) = self
+        let (candidates, p2pqkh_key_types, platform_version) = self
             .auto_select_candidates(account_index, excluded, address_signer, None)
             .await?;
-        select_identity_funding_inputs(candidates, amount, fee_for_inputs, platform_version)
+        select_identity_funding_inputs_within_limits(
+            candidates,
+            amount,
+            fee_for_inputs,
+            |selected| create_size(selected, &p2pqkh_key_types),
+            &p2pqkh_key_types,
+            platform_version,
+        )
     }
 
     /// The candidates of automatic selection, largest balance first, each an address of
@@ -840,15 +854,10 @@ fn p2pqkh_candidates_since(
 /// SLH-DSA one half as large again as an ML-DSA-65 one. A selection that fits is returned as
 /// the selector made it.
 ///
-/// When it is too large, every selection that could fit is looked at, and the one with the
-/// fewest inputs is returned (the smallest of them, when several have as few). They are few
-/// enough to look at all of them: inputs of one kind (a `P2pkh` address, or a `P2pqkh` address
-/// of one key type) take the same room, so of each kind only the largest balances are worth
-/// taking, and a selection is described by how many of each kind it takes. (Under
-/// `[DeductFromInput(0)]` that holds for the inputs after the first, which pays the fee, so
-/// each candidate is tried as the first.) Only when none of them covers the transfer and fits
-/// is the transfer refused, with the refusal of the first selection, the one the wallet
-/// would have preferred.
+/// When it is too large, the selection that fits with the fewest inputs is returned
+/// ([`smallest_selection_that_fits`]). Only when none of them covers the transfer and fits is
+/// the transfer refused, with the refusal of the first selection, the one the wallet would have
+/// preferred.
 fn select_auto_inputs_within_limits(
     candidates: Vec<(PlatformAddress, Credits)>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -906,17 +915,59 @@ fn select_auto_inputs_within_limits(
         None => return Ok(preferred),
         Some(refusal) => refusal,
     };
+    let first_input_pays_the_fee = matches!(
+        fee_strategy,
+        [AddressFundsFeeStrategyStep::DeductFromInput(0)]
+    );
+    smallest_selection_that_fits(
+        &candidates,
+        total_output,
+        first_input_pays_the_fee,
+        p2pqkh_key_types,
+        select,
+        size_of,
+        platform_version,
+    )?
+    .ok_or(too_large)
+}
 
-    // Under `[DeductFromInput(0)]` the fee comes out of the first input, the one with the
-    // lowest address, which has to keep enough for it. A larger balance is then not always
-    // the better one to take: it can be the address that sorts first and cannot pay. So
-    // each candidate in turn is taken as the first input, with only the addresses after it
-    // beside it; among those, the larger balance is again always the better one.
-    let first_inputs: Vec<Option<(PlatformAddress, Credits)>> = match fee_strategy {
-        [AddressFundsFeeStrategyStep::DeductFromInput(0)] => {
-            candidates.iter().copied().map(Some).collect()
-        }
-        _ => vec![None],
+/// The selection, among those `select` makes from subsets of `candidates` (address and
+/// balance, largest balance first), with the fewest inputs (the smallest of them, when several
+/// have as few) whose signed size `size_of` gives is within the version's limit for a state
+/// transition (`validate_state_transition_size`, `max_state_transition_size`). `None` when no
+/// subset that covers `total_output` gives a selection that fits.
+///
+/// For a caller whose preferred selection, the largest balances first, is too large: the fewest
+/// inputs are not always the fewest bytes, as a `P2pqkh` input is some fifty times the size of a
+/// `P2pkh` one, and an SLH-DSA one half as large again as an ML-DSA-65 one.
+///
+/// Every selection that could fit is looked at. They are few enough: inputs of one kind (a
+/// `P2pkh` address, or a `P2pqkh` address of one key type, `p2pqkh_key_types`) take the same
+/// room, so of each kind only the largest balances are worth taking, and a selection is
+/// described by how many of each kind it takes. When `first_input_pays_the_fee` (the fee
+/// strategy `[DeductFromInput(0)]`, under which the fee comes out of the first input, the one
+/// with the lowest address, which has to keep enough for it), that holds for the inputs after
+/// the first, so each candidate is tried as the first, with only the addresses after it beside
+/// it.
+fn smallest_selection_that_fits(
+    candidates: &[(PlatformAddress, Credits)],
+    total_output: Credits,
+    first_input_pays_the_fee: bool,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    select: impl Fn(
+        AutoSelectCandidates,
+    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>,
+    size_of: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
+    platform_version: &PlatformVersion,
+) -> Result<Option<BTreeMap<PlatformAddress, Credits>>, PlatformWalletError> {
+    // Under `[DeductFromInput(0)]` a larger balance is not always the better one to take: it
+    // can be the address that sorts first and cannot pay. So each candidate in turn is taken as
+    // the first input, with only the addresses after it beside it; among those, the larger
+    // balance is again always the better one.
+    let first_inputs: Vec<Option<(PlatformAddress, Credits)>> = if first_input_pays_the_fee {
+        candidates.iter().copied().map(Some).collect()
+    } else {
+        vec![None]
     };
     let max_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     let mut looked_at: BTreeSet<Vec<PlatformAddress>> = BTreeSet::new();
@@ -928,7 +979,7 @@ fn select_auto_inputs_within_limits(
                 .filter(|(address, _)| *address > first_address)
                 .copied()
                 .collect(),
-            None => candidates.clone(),
+            None => candidates.to_vec(),
         };
         let kinds = candidates_by_witness_kind(beside, p2pqkh_key_types);
         let kind_sizes: Vec<usize> = kinds.iter().map(Vec::len).collect();
@@ -956,7 +1007,7 @@ fn select_auto_inputs_within_limits(
                 continue;
             }
             let size = size_of(&selected)?;
-            if transfer_size_refusal(&selected, size, platform_version).is_some() {
+            if validate_state_transition_size(size as u64, platform_version).is_err() {
                 continue;
             }
             let fewer_or_smaller = best
@@ -967,7 +1018,7 @@ fn select_auto_inputs_within_limits(
             }
         }
     }
-    best.map(|(_, _, selected)| selected).ok_or(too_large)
+    Ok(best.map(|(_, _, selected)| selected))
 }
 
 /// Candidates of automatic selection: each an address and its balance.
@@ -1463,6 +1514,68 @@ pub(crate) fn select_identity_funding_inputs(
         }
     }
     best.ok_or(refusal)
+}
+
+/// [`select_identity_funding_inputs`], held to the size a state transition may have at
+/// `platform_version` (`max_state_transition_size`) as well: `create_size` gives the size of the
+/// signed identity create spending a selection (the identity's keys and their proofs of
+/// possession, each input with its full witness, the output). The selection
+/// [`select_identity_funding_inputs`] makes is returned when it fits. When it is too large, the
+/// selection that fits with the fewest inputs is ([`smallest_selection_that_fits`], each
+/// candidate tried as the paying input, the inputs grouped by the kind of their witness by
+/// `p2pqkh_key_types`): a `P2pkh` input can take the place of a post-quantum one whose witness
+/// is some fifty times larger. When none fits, it is refused as
+/// [`PlatformWalletError::AddressOperation`], before anything is signed.
+pub(crate) fn select_identity_funding_inputs_within_limits(
+    candidates: AutoSelectCandidates,
+    amount: Credits,
+    fee_for_inputs: impl Fn(usize) -> Credits,
+    create_size: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    let preferred = select_identity_funding_inputs(
+        candidates.clone(),
+        amount,
+        &fee_for_inputs,
+        platform_version,
+    )?;
+    let size = create_size(&preferred)?;
+    let Err(too_large) = validate_state_transition_size(size as u64, platform_version) else {
+        return Ok(preferred);
+    };
+    let post_quantum = preferred.keys().filter(|a| a.is_p2pqkh()).count();
+    let refusal = PlatformWalletError::AddressOperation(format!(
+        "The addresses needed to fund this identity make a registration of {} bytes, above \
+         the limit of {}: {post_quantum} of its {} inputs are post-quantum addresses, whose \
+         witnesses are several kilobytes each, beside the identity's keys and their proofs of \
+         possession, and no other choice of addresses covers the amount and fits. Consolidate \
+         funds onto fewer addresses, or fund the identity with a smaller amount.",
+        too_large.actual_size_bytes(),
+        too_large.max_size_bytes(),
+        preferred.len(),
+    ));
+    let select = |candidates: AutoSelectCandidates| {
+        select_inputs_paying_the_fee_from_the_first_input(
+            candidates,
+            amount,
+            &fee_for_inputs,
+            platform_version,
+        )
+        .and_then(|selected| {
+            enforce_max_address_inputs(&selected, platform_version).map(|()| selected)
+        })
+    };
+    smallest_selection_that_fits(
+        &candidates,
+        amount,
+        true,
+        p2pqkh_key_types,
+        select,
+        create_size,
+        platform_version,
+    )?
+    .ok_or(refusal)
 }
 
 /// `[ReduceOutput(0)]` selector. Output 0 absorbs the fee at chain time, so
@@ -2881,12 +2994,172 @@ mod auto_select_tests {
 #[cfg(test)]
 mod identity_funding_selection_tests {
     use super::*;
+    use crate::wallet::identity::network::{
+        identity_create_size_for_inputs, identity_funding_fee_for_inputs, new_identity_keys,
+    };
+    use dpp::identity::IdentityPublicKey;
     use dpp::version::LATEST_PLATFORM_VERSION;
+    use key_wallet::Network;
 
     const DASH: Credits = 100_000_000_000;
 
     fn p2pkh(byte: u8) -> PlatformAddress {
         PlatformAddress::P2pkh([byte; 20])
+    }
+
+    fn p2pqkh(byte: u8) -> PlatformAddress {
+        PlatformAddress::P2pqkh([byte; 32])
+    }
+
+    /// The four `ML_DSA_65` keys a new identity registers at the latest protocol version.
+    fn new_identitys_keys() -> Vec<IdentityPublicKey> {
+        new_identity_keys(
+            &[0x5A; 64],
+            Network::Testnet,
+            0,
+            LATEST_PLATFORM_VERSION.protocol_version,
+        )
+        .expect("keys")
+        .keys
+        .into_iter()
+        .map(|key| key.key)
+        .collect()
+    }
+
+    /// Nine ML-DSA-65 addresses of 1,000,000,000 credits and a P2PKH one of 990,000,000, for an
+    /// identity of 8,500,000,000 credits registering the four `ML_DSA_65` keys of a new
+    /// identity: the nine largest balances cover it, but the keys with their proofs of
+    /// possession and nine ML-DSA-65 witnesses make a registration above 65,535 bytes. Eight of
+    /// them and the P2PKH address cover it too and fit, the P2PKH address keeping the fee, so
+    /// that selection is taken, before anything is signed.
+    #[test]
+    fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_not_fit() {
+        let latest = LATEST_PLATFORM_VERSION;
+        let keys = new_identitys_keys();
+        let fee_for_inputs =
+            identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version)
+                .expect("the fees");
+        let create_size = identity_create_size_for_inputs(&keys, None, 0);
+        let ml_dsa: Vec<PlatformAddress> = (1..=9).map(p2pqkh).collect();
+        let key_types: BTreeMap<PlatformAddress, KeyType> = ml_dsa
+            .iter()
+            .map(|address| (*address, KeyType::ML_DSA_65))
+            .collect();
+        let mut candidates: AutoSelectCandidates = ml_dsa
+            .iter()
+            .map(|address| (*address, 1_000_000_000))
+            .collect();
+        candidates.push((p2pkh(1), 990_000_000));
+        let amount = 8_500_000_000;
+        let limit = latest.system_limits.max_state_transition_size as usize;
+
+        let preferred =
+            select_identity_funding_inputs(candidates.clone(), amount, &fee_for_inputs, latest)
+                .expect("the nine largest balances cover it");
+        assert_eq!(preferred.len(), 9);
+        assert!(preferred.keys().all(PlatformAddress::is_p2pqkh));
+        let too_large = create_size(&preferred, &key_types).expect("a size");
+        assert!(too_large > limit, "{too_large}");
+
+        let selected = select_identity_funding_inputs_within_limits(
+            candidates.clone(),
+            amount,
+            &fee_for_inputs,
+            |selected| create_size(selected, &key_types),
+            &key_types,
+            latest,
+        )
+        .expect("a selection that fits");
+        assert!(selected.contains_key(&p2pkh(1)), "{selected:?}");
+        let size = create_size(&selected, &key_types).expect("a size");
+        assert!(size <= limit, "{size}");
+        assert_first_input_pays(
+            &selected,
+            &candidates,
+            amount,
+            fee_for_inputs(selected.len()),
+        );
+    }
+
+    /// When no choice of the addresses covers the amount and fits, the registration is refused
+    /// before anything is signed, naming its size and the limit.
+    #[test]
+    fn should_refuse_before_signing_when_no_selection_fits() {
+        let latest = LATEST_PLATFORM_VERSION;
+        let keys = new_identitys_keys();
+        let fee_for_inputs =
+            identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version)
+                .expect("the fees");
+        let create_size = identity_create_size_for_inputs(&keys, None, 0);
+        let ml_dsa: Vec<PlatformAddress> = (1..=10).map(p2pqkh).collect();
+        let key_types: BTreeMap<PlatformAddress, KeyType> = ml_dsa
+            .iter()
+            .map(|address| (*address, KeyType::ML_DSA_65))
+            .collect();
+        let candidates: AutoSelectCandidates = ml_dsa
+            .iter()
+            .map(|address| (*address, 1_000_000_000))
+            .collect();
+
+        let error = select_identity_funding_inputs_within_limits(
+            candidates,
+            9_500_000_000,
+            &fee_for_inputs,
+            |selected| create_size(selected, &key_types),
+            &key_types,
+            latest,
+        )
+        .expect_err("ten ML-DSA-65 inputs are needed, and they do not fit");
+        assert!(
+            matches!(&error, PlatformWalletError::AddressOperation(message)
+                if message.contains("registration of") && message.contains("65535")),
+            "{error:?}"
+        );
+    }
+
+    /// The fee the first input keeps is the one at the fee increase the create is submitted
+    /// with, which Drive applies to the processing before it checks the input can pay: an
+    /// address that keeps the default fee is refused at 2,000 percent, and one that keeps the
+    /// raised fee is taken.
+    #[test]
+    fn should_keep_the_fee_the_increase_raises_on_the_first_input() {
+        let latest = LATEST_PLATFORM_VERSION;
+        let keys = new_identitys_keys();
+        let fee_at = |user_fee_increase| {
+            identity_funding_fee_for_inputs(
+                &keys,
+                false,
+                user_fee_increase,
+                latest.protocol_version,
+            )
+            .expect("the fees")
+        };
+        let default_fee = fee_at(0)(1);
+        let raised_fee = fee_at(2_000)(1);
+        assert!(raised_fee > default_fee);
+        let amount = DASH;
+
+        let keeps_the_default = vec![(p2pkh(1), amount + default_fee)];
+        assert!(select_identity_funding_inputs(
+            keeps_the_default.clone(),
+            amount,
+            fee_at(0),
+            latest
+        )
+        .is_ok());
+        let error =
+            select_identity_funding_inputs(keeps_the_default, amount, fee_at(2_000), latest)
+                .expect_err("short of the raised fee");
+        assert!(
+            matches!(error, PlatformWalletError::AddressOperation(_)),
+            "{error:?}"
+        );
+
+        let keeps_the_raised = vec![(p2pkh(1), amount + raised_fee)];
+        let selected =
+            select_identity_funding_inputs(keeps_the_raised.clone(), amount, fee_at(2_000), latest)
+                .expect("keeps the raised fee");
+        assert_first_input_pays(&selected, &keeps_the_raised, amount, raised_fee);
     }
 
     /// Asserts `selected` consumes `amount` and that its first input keeps `fee` of its
@@ -3008,15 +3281,23 @@ mod p2pqkh_auto_select_tests {
         cold_mock_sdk_on_network_at, platform_address_wallet_in, test_platform_wallet_manager_with,
         P2pqkhStoringTestPersister,
     };
+    use crate::wallet::identity::network::{identity_create_size_for_inputs, new_identity_keys};
     use crate::wallet::platform_addresses::p2pqkh::signer::P2pqkhSeedSigner;
     use crate::wallet::platform_addresses::{
         P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
     };
     use dash_sdk::platform::address_sync::AddressFunds;
     use dash_sdk::SdkBuilder;
+    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::v0::IdentityV0;
+    use dpp::identity::Identity;
     use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
+    use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
+    use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
     use dpp::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
     use key_wallet::{Mnemonic, Network};
+    use simple_signer::signer::SimpleSigner;
     use std::sync::Arc;
 
     /// One Dash, in credits.
@@ -3080,6 +3361,77 @@ mod p2pqkh_auto_select_tests {
             [(p2pqkh(0xEE), total)].into(),
             vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
         )
+    }
+
+    /// The size of an address-funded identity create worked out before signing is the size of
+    /// the create its signers then make, with the four `ML_DSA_65` keys of a new identity and
+    /// their proofs of possession, three ML-DSA-65 inputs, an output and a fee increase: never
+    /// below it, and above it only by the bytes a small nonce saves.
+    #[tokio::test]
+    async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_make() {
+        let book = book(3);
+        let address_signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
+        let key_types: BTreeMap<_, _> = p2pqkh_addresses_of_account(&book, 0).into_iter().collect();
+        let inputs: BTreeMap<PlatformAddress, Credits> =
+            key_types.keys().map(|address| (*address, DASH)).collect();
+        let platform_version = PlatformVersion::latest();
+        let keys = new_identity_keys(
+            &seed(),
+            Network::Testnet,
+            0,
+            platform_version.protocol_version,
+        )
+        .expect("keys")
+        .keys;
+        let mut identity_signer = SimpleSigner::default();
+        for key in &keys {
+            identity_signer.add_identity_public_key(
+                key.key.clone(),
+                <[u8; 32]>::try_from(key.private_key.as_slice()).expect("a 32 byte seed"),
+            );
+        }
+        let identity = Identity::V0(IdentityV0 {
+            id: Default::default(),
+            public_keys: keys
+                .iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            balance: 0,
+            revision: 0,
+        });
+        let output = Some((p2pqkh(0xEE), DASH / 10));
+
+        let estimated =
+            identity_create_size_for_inputs(identity.public_keys().values(), output, 7)(
+                &inputs, &key_types,
+            )
+            .expect("a size");
+        let signed = IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
+            &identity,
+            inputs
+                .iter()
+                .map(|(address, credits)| (*address, (1, *credits)))
+                .collect(),
+            output,
+            vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            &identity_signer,
+            &address_signer,
+            7,
+            platform_version,
+        )
+        .await
+        .expect("signs")
+        .serialize_to_bytes()
+        .expect("serializes")
+        .len();
+
+        assert!(estimated >= signed, "{estimated} < {signed}");
+        assert!(
+            estimated <= signed + 4 * inputs.len(),
+            "{estimated} > {signed} + 12"
+        );
+        // Four keys and their proofs of possession, three witnesses: each some 5,261 bytes.
+        assert!(signed > 7 * 5_261 && signed < 7 * 5_400, "{signed}");
     }
 
     /// The size worked out before signing is the size of the transition the signer then

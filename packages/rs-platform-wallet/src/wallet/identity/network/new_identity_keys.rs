@@ -21,9 +21,10 @@ use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::version::PlatformVersion;
-use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
+use key_wallet::bip32::{ChildIndex, DerivationPath, ExtendedPrivKey};
 use key_wallet::Network;
 use zeroize::Zeroizing;
 
@@ -158,14 +159,24 @@ fn ecdsa_new_identity_key(
 /// documents. The TRANSFER key signs credit transfers and withdrawals.
 ///
 /// A new identity registers the first [`CLASSICAL_NEW_IDENTITY_KEY_COUNT`] of them where the
-/// network does not admit the SDK's set yet ([`new_identity_keys`]). An index of 2^31 or more is
-/// refused.
+/// network does not admit the SDK's set yet ([`new_identity_keys`]). An identity index of 2^31
+/// or more is refused, and so is a `key_count` whose last key would be at a key index of 2^31
+/// or more: that one is refused before any key is derived, so a count up to `u32::MAX` derives
+/// and holds nothing. A `key_count` of zero gives no keys.
 pub fn classical_new_identity_keys(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
     key_count: u32,
 ) -> Result<Vec<NewIdentityKey>, PlatformWalletError> {
+    if let Some(last_key_index) = key_count.checked_sub(1) {
+        ChildIndex::new(last_key_index).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Invalid key index: {key_count} keys reach key index {last_key_index}, and a \
+                 hardened key index is below 2^31: {e}"
+            ))
+        })?;
+    }
     let master = master_key_from_seed(network, seed)?;
     (0..key_count)
         .map(|key_id| {
@@ -268,19 +279,25 @@ pub fn new_identity_keys(
 }
 
 /// The estimate of the credits an asset lock funding an identity create with `keys` must hold at
-/// `network_version` (`IdentityCreateTransition::estimated_funding_for_keys`), refused as made
-/// before anything was dispatched when it cannot be worked out.
+/// `network_version` (`IdentityCreateTransition::estimated_funding_for_keys`), at default
+/// pricing (no user fee increase), refused as made before anything was dispatched when it cannot
+/// be worked out. The figure a screen shows; a registration checks its amount against the fee
+/// increase it submits with ([`identity_funding_minimum`]).
 pub(crate) fn funding_minimum_for(
     keys: &[NewIdentityKey],
     network_version: u32,
 ) -> Result<Credits, PlatformWalletError> {
-    identity_funding_minimum(keys.iter().map(|key| &key.key), network_version)
+    identity_funding_minimum(keys.iter().map(|key| &key.key), network_version, 0)
 }
 
-/// [`funding_minimum_for`] over the keys alone.
+/// The estimate of the credits an asset lock funding an identity create with `keys`, submitted
+/// with `user_fee_increase`, must hold at `network_version`
+/// (`IdentityCreateTransition::estimated_funding_for_keys`), refused as made before anything was
+/// dispatched when it cannot be worked out.
 pub(crate) fn identity_funding_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
+    user_fee_increase: UserFeeIncrease,
 ) -> Result<Credits, PlatformWalletError> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
@@ -289,12 +306,13 @@ pub(crate) fn identity_funding_minimum<'a>(
         }
         .before_dispatch()
     })?;
-    IdentityCreateTransition::estimated_funding_for_keys(keys, platform_version).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "could not estimate the credits the identity's keys need: {e}"
-        ))
-        .before_dispatch()
-    })
+    IdentityCreateTransition::estimated_funding_for_keys(keys, user_fee_increase, platform_version)
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "could not estimate the credits the identity's keys need: {e}"
+            ))
+            .before_dispatch()
+        })
 }
 
 /// [`new_identity_keys`] at the protocol version the network runs as of this call
@@ -391,7 +409,7 @@ fn funding_minimum_with_dashpay_keys(
         .map_err(|e| e.before_dispatch())?;
         public_keys.push(key.key);
     }
-    identity_funding_minimum(&public_keys, keys.network_version)
+    identity_funding_minimum(&public_keys, keys.network_version, 0)
 }
 
 /// The protocol version the network runs as of this call (`Sdk::network_protocol_version_now`),
@@ -755,6 +773,30 @@ mod tests {
         );
     }
 
+    /// A count whose last key would be at a key index of 2^31 or more is refused before any key
+    /// is derived (without the check, these counts would derive two billion keys before the
+    /// derivation refused the last), while the last hardened index stays valid and a small
+    /// count derives its keys.
+    #[test]
+    fn should_refuse_a_key_count_past_the_hardened_range_before_deriving_any_key() {
+        for key_count in [u32::MAX, (1 << 31) + 1] {
+            let error = classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, key_count)
+                .expect_err("past the hardened range");
+            assert!(
+                matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+                    if message.contains("Invalid key index")),
+                "{error:?}"
+            );
+        }
+        assert!(ChildIndex::new((1 << 31) - 1).is_ok());
+        assert_eq!(
+            classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, 3)
+                .expect("keys")
+                .len(),
+            3
+        );
+    }
+
     /// A version this build has no tables for is refused, before anything was dispatched.
     #[test]
     fn should_refuse_a_network_version_this_build_does_not_know() {
@@ -945,6 +987,7 @@ mod tests {
                 keys.funding_minimum_credits,
                 IdentityCreateTransition::estimated_funding_for_keys(
                     &public_keys,
+                    0,
                     platform_version
                 )
                 .expect("an estimate")
@@ -953,6 +996,7 @@ mod tests {
                 keys.funding_minimum_credits
                     >= IdentityCreateTransition::estimated_fee_for_keys(
                         &public_keys,
+                        0,
                         platform_version
                     )
                     .expect("an estimate")
@@ -1001,8 +1045,12 @@ mod tests {
                 new_identity_funding_minimum(NETWORK, true, version).expect("a minimum");
             assert_eq!(
                 with_dashpay,
-                IdentityCreateTransition::estimated_funding_for_keys(&with_pair, platform_version)
-                    .expect("an estimate")
+                IdentityCreateTransition::estimated_funding_for_keys(
+                    &with_pair,
+                    0,
+                    platform_version
+                )
+                .expect("an estimate")
             );
             assert!(with_dashpay > keys.funding_minimum_credits);
         }

@@ -67,7 +67,7 @@ use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
 use dpp::identity::SecurityLevel;
-use dpp::prelude::Identifier;
+use dpp::prelude::{Identifier, UserFeeIncrease};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use dash_sdk::platform::transition::put_identity::PutIdentity;
@@ -104,10 +104,14 @@ impl IdentityWallet {
     ///    that role on id=0 by convention); check the keys at the
     ///    network's proved protocol version and at the SDK's; and, for a
     ///    new lock, refuse an amount below the wallet's estimate of what an
-    ///    identity create with these keys takes from it at the network's
-    ///    version ([`PlatformWalletError::IdentityFundingBelowMinimum`],
-    ///    before anything is built). A resumed lock is not refused for its
-    ///    amount.
+    ///    identity create with these keys, submitted with the user fee
+    ///    increase of `settings`, takes from it at the network's version
+    ///    ([`PlatformWalletError::IdentityFundingBelowMinimum`], before
+    ///    anything is built). A resumed lock still `Built`, which the resume
+    ///    would send for the first time unless its record already proves it
+    ///    final, is refused the same way for its recorded amount, before it
+    ///    is sent, and stays held. Any other resumed lock is already out,
+    ///    and is not refused for its amount.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Submit via
@@ -126,7 +130,9 @@ impl IdentityWallet {
     ///    `(identity_index, key_id)` is the registered key; `key_seed` is
     ///    asked for once, after Platform accepted, and only when such a key is
     ///    registered. Without it such a key signs from the copy the host
-    ///    stored until a load or a discovery scan derives and checks it.
+    ///    stored, and takes its breadcrumb only once discovery or loading
+    ///    finds post-quantum identities (#6689): both find an identity by its
+    ///    secp256k1 master key's hash today, so neither finds this one.
     /// 5. Remove the tracked asset lock (if any) — the credit output
     ///    has been consumed, so the entry is no longer needed.
     ///
@@ -200,9 +206,17 @@ impl IdentityWallet {
         //   lock as held: it stays tracked for a resume.
         // - A resumed lock already broadcast is checked below, inside the funded-lock phase,
         //   where a refusal leaves the lock held as well.
-        // A new lock must also hold what the keys need at that version
-        // (`refuse_funding_below_the_keys_minimum`); a resumed lock is already out, and its
-        // amount is what it is.
+        // A lock about to be sent must also hold what the keys need at that version, with the
+        // fee increase the create is submitted with, which Drive applies to the processing
+        // before it checks that the lock can pay:
+        // - a new one is checked before it is built (`refuse_funding_below_the_keys_minimum`);
+        // - a resumed `Built` one is checked for its recorded amount when the resume would send
+        //   it, that is unless its record already proves it final, and a refusal leaves it held
+        //   (`refuse_a_lock_below_the_keys_minimum`).
+        // A lock already broadcast, or proved final, is out, and its amount is what it is.
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or(0);
         match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
                 let only_built = matches!(
@@ -210,9 +224,26 @@ impl IdentityWallet {
                     Some((_, _, AssetLockStatus::Built, _))
                 );
                 if only_built {
-                    if let Err(error) =
-                        refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await
-                    {
+                    let checked = async {
+                        let network_version =
+                            refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values())
+                                .await?;
+                        if let Some(amount_duffs) = self
+                            .asset_locks
+                            .built_lock_amount_a_resume_would_send(out_point)
+                            .await
+                        {
+                            refuse_a_lock_below_the_keys_minimum(
+                                amount_duffs,
+                                keys_map.values(),
+                                network_version,
+                                user_fee_increase,
+                            )?;
+                        }
+                        Ok::<(), PlatformWalletError>(())
+                    }
+                    .await;
+                    if let Err(error) = checked {
                         return Err(self
                             .asset_locks
                             .funded_lock_error(error, Some(*out_point))
@@ -227,6 +258,7 @@ impl IdentityWallet {
                     funding,
                     keys_map.values(),
                     network_version,
+                    user_fee_increase,
                 )?;
             }
         }
@@ -425,21 +457,35 @@ impl IdentityWallet {
     }
 }
 
-/// `funding` for a new lock funding an identity create that registers `keys`, at the network's
-/// protocol version `network_version`: refused, as
+/// The duffs a lock funding an identity create that registers `keys`, submitted with
+/// `user_fee_increase`, must hold at the network's protocol version `network_version`: the
+/// estimate of what the create needs (`IdentityCreateTransition::estimated_funding_for_keys`),
+/// rounded up to whole duffs.
+fn keys_minimum_duffs<'a>(
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    network_version: u32,
+    user_fee_increase: UserFeeIncrease,
+) -> Result<u64, PlatformWalletError> {
+    Ok(
+        identity_funding_minimum(keys, network_version, user_fee_increase)?
+            .div_ceil(CREDITS_PER_DUFF),
+    )
+}
+
+/// `funding` for a new lock funding an identity create that registers `keys`, submitted with
+/// `user_fee_increase`, at the network's protocol version `network_version`: refused, as
 /// [`PlatformWalletError::IdentityFundingBelowMinimum`] marked as made before anything was
 /// dispatched, when it asks for a lock of a fixed amount below the estimate of what the create
-/// needs (`IdentityCreateTransition::estimated_funding_for_keys`, rounded up to whole duffs). A
-/// drain's lock is known only once built, so its floor is raised to that minimum instead: the
-/// builder refuses an undersized drain before anything is tracked or broadcast. A resumed lock
-/// is returned as it is.
+/// needs ([`keys_minimum_duffs`]). A drain's lock is known only once built, so its floor is
+/// raised to that minimum instead: the builder refuses an undersized drain before anything is
+/// tracked or broadcast. A resumed lock is returned as it is.
 fn refuse_funding_below_the_keys_minimum<'a>(
     funding: AssetLockFunding,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
+    user_fee_increase: UserFeeIncrease,
 ) -> Result<AssetLockFunding, PlatformWalletError> {
-    let minimum_credits = identity_funding_minimum(keys, network_version)?;
-    let minimum_duffs = minimum_credits.div_ceil(CREDITS_PER_DUFF);
+    let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
     let raised = |floor: Option<u64>| Some(floor.unwrap_or(0).max(minimum_duffs));
     match funding {
         AssetLockFunding::FromWalletBalance { amount_duffs, .. }
@@ -469,6 +515,28 @@ fn refuse_funding_below_the_keys_minimum<'a>(
         }),
         funding => Ok(funding),
     }
+}
+
+/// Refuses a resumed lock of `amount_duffs` that the resume would send for the first time, when
+/// it holds less than an identity create that registers `keys`, submitted with
+/// `user_fee_increase`, needs at the network's protocol version `network_version`
+/// ([`keys_minimum_duffs`]): as [`PlatformWalletError::IdentityFundingBelowMinimum`], marked as
+/// made before anything was dispatched. The caller classes it for the lock it holds.
+fn refuse_a_lock_below_the_keys_minimum<'a>(
+    amount_duffs: u64,
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    network_version: u32,
+    user_fee_increase: UserFeeIncrease,
+) -> Result<(), PlatformWalletError> {
+    let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
+    if amount_duffs < minimum_duffs {
+        return Err(PlatformWalletError::IdentityFundingBelowMinimum {
+            funding_duffs: amount_duffs,
+            minimum_duffs,
+        }
+        .before_dispatch());
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -949,7 +1017,7 @@ mod tests {
         .keys;
         let public_keys: Vec<IdentityPublicKey> = keys.iter().map(|key| key.key.clone()).collect();
         let minimum_duffs =
-            IdentityCreateTransition::estimated_funding_for_keys(&public_keys, latest)
+            IdentityCreateTransition::estimated_funding_for_keys(&public_keys, 0, latest)
                 .expect("an estimate")
                 .div_ceil(CREDITS_PER_DUFF);
         let from_wallet = |amount_duffs| AssetLockFunding::FromWalletBalance {
@@ -962,6 +1030,7 @@ mod tests {
             from_wallet(minimum_duffs - 1),
             &public_keys,
             latest.protocol_version,
+            0,
         )
         .expect_err("one duff short");
         assert!(
@@ -980,6 +1049,7 @@ mod tests {
                 from_wallet(minimum_duffs),
                 &public_keys,
                 latest.protocol_version,
+                0,
             ),
             Ok(AssetLockFunding::FromWalletBalance { amount_duffs, .. }) if amount_duffs == minimum_duffs
         ));
@@ -994,6 +1064,7 @@ mod tests {
                 },
                 &public_keys,
                 latest.protocol_version,
+                0,
             )
             .expect("a drain is not refused");
             assert!(matches!(
@@ -1012,9 +1083,118 @@ mod tests {
                 },
                 &public_keys,
                 latest.protocol_version,
+                0,
             ),
             Ok(AssetLockFunding::FromExistingAssetLock { out_point: resumed, .. }) if resumed == out_point
         ));
+    }
+
+    /// A user fee increase raises what a lock must hold, as Drive raises the processing before
+    /// it checks the lock can pay: at 2,000 percent, the default minimum is refused before
+    /// anything is funded, with the raised minimum, which itself passes; a drain's floor is
+    /// raised to it. A resumed `Built` lock is held to the same raised minimum.
+    #[test]
+    fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
+        use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+        use key_wallet::bip32::ChildIndex;
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+
+        const INCREASE: UserFeeIncrease = 2_000;
+        let latest = PlatformVersion::latest();
+        let public_keys: Vec<IdentityPublicKey> = new_identity_keys(
+            &[0x5A; 64],
+            dashcore::Network::Testnet,
+            0,
+            latest.protocol_version,
+        )
+        .expect("keys")
+        .keys
+        .into_iter()
+        .map(|key| key.key)
+        .collect();
+        let minimum_at = |user_fee_increase| {
+            IdentityCreateTransition::estimated_funding_for_keys(
+                &public_keys,
+                user_fee_increase,
+                latest,
+            )
+            .expect("an estimate")
+            .div_ceil(CREDITS_PER_DUFF)
+        };
+        let default_minimum = minimum_at(0);
+        let raised_minimum = minimum_at(INCREASE);
+        assert!(raised_minimum > default_minimum);
+
+        let refused = refuse_funding_below_the_keys_minimum(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: default_minimum,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            &public_keys,
+            latest.protocol_version,
+            INCREASE,
+        )
+        .expect_err("enough at default pricing, short at the increase");
+        assert!(
+            matches!(
+                refused.dispatched_source(),
+                PlatformWalletError::IdentityFundingBelowMinimum { funding_duffs, minimum_duffs }
+                    if *funding_duffs == default_minimum && *minimum_duffs == raised_minimum
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+        assert!(refuse_funding_below_the_keys_minimum(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: raised_minimum,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            &public_keys,
+            latest.protocol_version,
+            INCREASE,
+        )
+        .is_ok());
+        assert!(matches!(
+            refuse_funding_below_the_keys_minimum(
+                AssetLockFunding::DrainAccountBalance {
+                    account: AssetLockFundingAccount::Bip44 {
+                        account_index: ChildIndex::ZERO,
+                    },
+                    minimum_lock_duffs: None,
+                },
+                &public_keys,
+                latest.protocol_version,
+                INCREASE,
+            ),
+            Ok(AssetLockFunding::DrainAccountBalance { minimum_lock_duffs: Some(raised), .. })
+                if raised == raised_minimum
+        ));
+
+        let refused = refuse_a_lock_below_the_keys_minimum(
+            raised_minimum - 1,
+            &public_keys,
+            latest.protocol_version,
+            INCREASE,
+        )
+        .expect_err("a resumed lock one duff short");
+        assert!(
+            matches!(
+                refused.dispatched_source(),
+                PlatformWalletError::IdentityFundingBelowMinimum { minimum_duffs, .. }
+                    if *minimum_duffs == raised_minimum
+            ),
+            "{refused:?}"
+        );
+        assert!(refuse_a_lock_below_the_keys_minimum(
+            raised_minimum,
+            &public_keys,
+            latest.protocol_version,
+            INCREASE,
+        )
+        .is_ok());
     }
 
     /// Pins the IS-timeout discriminator: only `FinalityTimeout`

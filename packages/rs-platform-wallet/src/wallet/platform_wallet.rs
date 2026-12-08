@@ -21,8 +21,9 @@ use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
-    identity_funding_fee_for_inputs, refuse_keys_the_network_refuses_now, IdentityFundingInputs,
-    TopUpScope,
+    identity_create_size_for_inputs, identity_funding_fee_for_inputs,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, IdentityFundingInputs,
+    NoStoredKeyAddressSigner, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -961,55 +962,91 @@ impl PlatformWallet {
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
     {
-        let inputs = match inputs {
-            IdentityFundingInputs::Explicit(inputs) => inputs,
+        // The optional refund-style `output` is credited on-chain via an
+        // `AddBalanceToAddress` DELTA at the proof's block height. The
+        // reconciled absolutes carry that height as their pin
+        // (`AddressFunds::as_of_height`), so the sync's delta replay drops
+        // the credit instead of re-applying it on top (ADDR-09).
+        let (registered_identity, address_infos, proof_height) = match inputs {
+            IdentityFundingInputs::Explicit(inputs) => {
+                self.identity
+                    .register_from_addresses(
+                        identity,
+                        inputs,
+                        output,
+                        identity_index,
+                        identity_signer,
+                        input_address_signer,
+                        settings,
+                    )
+                    .await?
+            }
             IdentityFundingInputs::Auto {
                 account_index,
                 amount,
             } => {
-                // The fee is estimated at the version the keys are checked at; the
-                // registration checks them again before it signs.
+                // The fee is estimated at the version the keys are checked at, with the fee
+                // increase the create is submitted with, which Drive applies to the processing
+                // before it checks that the paying input can afford it; the registration
+                // checks the keys again before it signs.
+                let user_fee_increase = settings
+                    .and_then(|settings| settings.user_fee_increase)
+                    .unwrap_or(0);
                 let network_version =
                     refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values())
                         .await?;
                 let fee_for_inputs = identity_funding_fee_for_inputs(
                     identity.public_keys().values(),
                     output.is_some(),
+                    user_fee_increase,
                     network_version,
                 )?;
+                let create_size = identity_create_size_for_inputs(
+                    identity.public_keys().values(),
+                    output,
+                    user_fee_increase,
+                );
                 let excluded: BTreeMap<PlatformAddress, Credits> = output.into_iter().collect();
                 let total = amount
                     .checked_add(output.map_or(0, |(_, credits)| credits))
                     .ok_or(PlatformWalletError::InputSumOverflow)?;
-                self.platform
+                let inputs = self
+                    .platform
                     .auto_select_identity_funding_inputs(
                         account_index,
                         total,
                         &excluded,
                         fee_for_inputs,
+                        create_size,
                         input_address_signer,
                     )
                     .await
-                    .map_err(PlatformWalletError::before_dispatch)?
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                // The selection reserved the paying input's fee without the storage of an
+                // input's public key, so a witness asking for one is refused before it is
+                // sent.
+                let address_signer = NoStoredKeyAddressSigner::new(input_address_signer);
+                match self
+                    .identity
+                    .register_from_addresses(
+                        identity,
+                        inputs,
+                        output,
+                        identity_index,
+                        identity_signer,
+                        &address_signer,
+                        settings,
+                    )
+                    .await
+                {
+                    Ok(registered) => registered,
+                    Err(_) if address_signer.refused_a_stored_key() => {
+                        return Err(stored_input_key_refusal());
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         };
-        // The optional refund-style `output` is credited on-chain via an
-        // `AddBalanceToAddress` DELTA at the proof's block height. The
-        // reconciled absolutes carry that height as their pin
-        // (`AddressFunds::as_of_height`), so the sync's delta replay drops
-        // the credit instead of re-applying it on top (ADDR-09).
-        let (registered_identity, address_infos, proof_height) = self
-            .identity
-            .register_from_addresses(
-                identity,
-                inputs,
-                output,
-                identity_index,
-                identity_signer,
-                input_address_signer,
-                settings,
-            )
-            .await?;
         self.platform
             .reconcile_address_infos(&address_infos, proof_height, "identity registration")
             .await;

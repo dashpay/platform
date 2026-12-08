@@ -949,11 +949,14 @@ public enum PlatformWalletError: LocalizedError {
     case assetLockFeeAboveCeiling(feeDuffs: UInt64, maxFeeDuffs: UInt64, payment: PlatformPaymentClass? = nil)
     /// An asset-lock identity registration was asked to lock `fundingDuffs`,
     /// below `minimumDuffs`, what the keys it registers need at the network's
-    /// protocol version by the wallet's estimate (code 100). Refused before a
-    /// lock was built or funded: nothing was sent, and Rust classes it
-    /// `.notSent`, not retryable as it is. Register again with at least
-    /// `minimumDuffs`; `ManagedPlatformWallet.newIdentityFundingMinimumCredits(includeDashPayKeys:)`
-    /// gives the figure ahead of time.
+    /// protocol version by the wallet's estimate (code 100). For a new lock
+    /// it is refused before a lock was built or funded: nothing was sent, and
+    /// Rust classes it `.notSent`, not retryable as it is. Register again with
+    /// at least `minimumDuffs`;
+    /// `ManagedPlatformWallet.newIdentityFundingMinimumCredits(includeDashPayKeys:)`
+    /// gives the figure ahead of time. When resuming a tracked lock that was
+    /// built but never proven sent, the lock is refused before it is sent and
+    /// stays tracked: `payment` names it as held, and the funds stay in it.
     case identityFundingBelowMinimum(fundingDuffs: UInt64, minimumDuffs: UInt64, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than

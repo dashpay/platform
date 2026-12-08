@@ -1125,15 +1125,18 @@ sealed class DashSdkError(
 
         /**
          * `ErrorIdentityFundingBelowMinimum` (native code 100). An
-         * asset-lock-funded identity registration
-         * (`IdentityRegistration.registerWithWalletFunding`) was asked to
-         * lock [fundingDuffs], less than [minimumDuffs], Rust's estimate of
-         * what the identity create registering its keys takes from the lock
-         * at the network's protocol version. Refused before any asset lock
-         * was built or funded; Rust classes it not sent and not retryable as
-         * it is: register again with at least [minimumDuffs], which
+         * asset-lock-funded identity registration would lock [fundingDuffs],
+         * less than [minimumDuffs], Rust's estimate of what the identity
+         * create registering its keys takes from the lock at the network's
+         * protocol version. From `IdentityRegistration.registerWithWalletFunding`,
+         * refused before any asset lock was built or funded; Rust classes it
+         * not sent and not retryable as it is: register again with at least
+         * [minimumDuffs], which
          * `IdentityRegistration.newIdentityFundingMinimumCredits` gives ahead of
-         * time. Both figures come from the native message, the stable JSON
+         * time. From `IdentityRegistration.resumeWithExistingAssetLock`, for a
+         * lock still built and never sent: refused before it was sent, and
+         * Rust names the lock as held ([heldAssetLock]). Both figures come
+         * from the native message, the stable JSON
          * `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}`; a message that does
          * not decode maps to [Generic] with code 100.
          * ← Swift `PlatformWalletError.identityFundingBelowMinimum`.

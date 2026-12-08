@@ -2,10 +2,18 @@ package org.dashfoundation.dashsdk.identity
 
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.wallet.TeardownGate
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -391,6 +399,51 @@ class NewIdentityKeysTest {
         failure as DashSdkError.PlatformWallet.Generic
         assertEquals(14, failure.nativeCode)
         assertEquals(PaymentDelivery.NOT_SENT, failure.delivery)
+    }
+
+    /**
+     * An address-funded registration that completed natively after its
+     * caller was cancelled still hands the identity id back, gated or not,
+     * so the caller can tell the identity exists and does not register
+     * again with fresh inputs.
+     */
+    @Test
+    fun `should give a cancelled caller the id of an identity the auto registration created`() = runBlocking {
+        val rows = NewIdentityKeySet.decode(0, blob(postQuantumRows())).use { it.registrationRows() }
+        val identityId = ByteArray(32) { 6 }
+        for (gate in listOf(TeardownGate(), null)) {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val received = CompletableDeferred<ByteArray>()
+            val registration = IdentityRegistration(
+                gate = gate,
+                registerFromAddressesAutoNative = RegisterFromAddressesAutoNativeCall { _, _, _, _, _, _ ->
+                    entered.countDown()
+                    // The blocking JNI call does not observe cancellation; it
+                    // completes only after the caller has been cancelled.
+                    release.await()
+                    identityId
+                },
+            )
+
+            val op = launch(Dispatchers.Default) {
+                received.complete(registration.registerFromAddressesAuto(1, 0, rows, 2, 0, 30_000_000L))
+            }
+            try {
+                assertTrue("native registration never started", entered.await(5, TimeUnit.SECONDS))
+            } finally {
+                // Always release the simulated native call: a failed start
+                // assertion would otherwise leave it blocked and hang runBlocking.
+                op.cancel()
+                release.countDown()
+            }
+            withTimeout(5_000) { op.join() }
+
+            assertTrue(op.isCancelled)
+            assertTrue("the created identity's id was dropped", received.isCompleted)
+            assertArrayEquals(identityId, received.await())
+            gate?.let { withTimeout(5_000) { it.closeAndAwait() } }
+        }
     }
 
     private fun Row.copy(

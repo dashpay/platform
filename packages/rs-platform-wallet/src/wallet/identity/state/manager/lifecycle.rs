@@ -30,8 +30,9 @@ use dpp::prelude::Identifier;
 /// breadcrumb `(wallet_id, identity_index, key_id)` whatever the variant. A
 /// flow with no seed to check against leaves it empty, and a key of a type not
 /// stamped by type alone (`ML_DSA_65` among them) then takes no breadcrumb: it
-/// signs from the copy the host stored at registration until a load or a
-/// discovery scan derives and checks it.
+/// signs from the copy the host stored at registration, and takes its
+/// breadcrumb only once discovery or loading finds post-quantum identities
+/// (#6689); both find an identity by its secp256k1 master key's hash today.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NewIdentityKeyOrigin {
     /// Each key was derived from the wallet seed at the identity's own index
@@ -627,7 +628,7 @@ mod tests {
 
     /// A new identity's post-quantum key takes no breadcrumb when the flow did not check it
     /// against the seed: the caller supplied it, and nothing derived the key at its slot and
-    /// compared it. Discovery and loading give it one once they have. Its ECDSA keys take theirs
+    /// compared it; it signs from the copy the host stored. Its ECDSA keys take theirs
     /// by type. Every key is stored again on its own, so a later store still puts the
     /// post-quantum key on file when the first store failed.
     #[test]

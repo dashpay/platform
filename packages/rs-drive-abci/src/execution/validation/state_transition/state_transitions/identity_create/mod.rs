@@ -516,12 +516,13 @@ mod tests {
         assert_eq!(identity_balance, expected_identity_balance);
     }
 
-    /// The credits an asset-lock identity create registering `keys` takes from its lock at
-    /// `protocol_version`, on a chain with the system contracts: the lock's value less the new
-    /// identity's balance.
+    /// The credits an asset-lock identity create registering `keys`, submitted with
+    /// `user_fee_increase`, takes from its lock at `protocol_version`, on a chain with the system
+    /// contracts: the lock's value less the new identity's balance.
     async fn credits_an_identity_create_takes(
         protocol_version: dpp::version::ProtocolVersion,
         keys: Vec<(IdentityPublicKey, [u8; 32])>,
+        user_fee_increase: dpp::prelude::UserFeeIncrease,
     ) -> dpp::fee::Credits {
         let platform_version = PlatformVersion::get(protocol_version)
             .expect("expected platform version for the requested protocol_version");
@@ -579,7 +580,7 @@ mod tests {
                 pk.as_slice(),
                 &signer,
                 &NativeBlsModule,
-                0,
+                user_fee_increase,
                 platform_version,
             )
             .await
@@ -647,9 +648,14 @@ mod tests {
     /// (`IdentityCreateTransition::estimated_fee_for_keys`) never falls short of what Drive takes
     /// from the lock, and errs high by at most a quarter, for the key sets a wallet registers:
     /// two `ML_DSA_65` keys, the four of a new identity, those four with the DashPay pair, and
-    /// before protocol version 16 the four classical keys, with and without the pair. The
-    /// funding estimate (`estimated_funding_for_keys`) is the larger of that and the version's
-    /// processing floor, which a classical set's fee is below.
+    /// before protocol version 16 the four classical keys, with and without the pair; and for
+    /// the four keys submitted with a user fee increase of 100 percent, which Drive applies to
+    /// the processing component only, before it checks that the lock can pay (an estimate that
+    /// raised the storage too would be twice the fee). Every case checks both bounds, so a
+    /// change to Drive's storage layout that moves the fee past the estimate, or more than a
+    /// quarter below it, fails here. The funding estimate (`estimated_funding_for_keys`) is the
+    /// larger of that and the version's processing floor, which a classical set's fee is below
+    /// and which no fee increase raises.
     #[tokio::test]
     async fn should_estimate_at_least_the_fee_an_identity_create_takes_and_at_most_a_quarter_more()
     {
@@ -698,37 +704,51 @@ mod tests {
                 .chain(dashpay_pair.iter().cloned())
                 .collect()
         };
-        for (label, protocol_version, roles) in [
+        for (label, protocol_version, roles, user_fee_increase) in [
             (
                 "two ML_DSA_65 keys",
                 latest,
                 vec![post_quantum[0].clone(), post_quantum[2].clone()],
+                0,
             ),
             (
                 "the new identity's four keys",
                 latest,
                 post_quantum.to_vec(),
+                0,
             ),
             (
                 "the four keys and the DashPay pair",
                 latest,
                 with_pair(&post_quantum),
+                0,
             ),
-            ("the classical four keys", 15, classical.to_vec()),
+            (
+                "the four keys with a fee increase of 100 percent",
+                latest,
+                post_quantum.to_vec(),
+                100,
+            ),
+            ("the classical four keys", 15, classical.to_vec(), 0),
             (
                 "the classical four keys and the DashPay pair",
                 15,
                 with_pair(&classical),
+                0,
             ),
         ] {
             let platform_version = PlatformVersion::get(protocol_version).expect("a version");
             let keys = keys_in_roles(&roles, platform_version);
             let public_keys: Vec<IdentityPublicKey> =
                 keys.iter().map(|(key, _)| key.clone()).collect();
-            let taken = credits_an_identity_create_takes(protocol_version, keys).await;
-            let estimate =
-                IdentityCreateTransition::estimated_fee_for_keys(&public_keys, platform_version)
-                    .expect("an estimate");
+            let taken =
+                credits_an_identity_create_takes(protocol_version, keys, user_fee_increase).await;
+            let estimate = IdentityCreateTransition::estimated_fee_for_keys(
+                &public_keys,
+                user_fee_increase,
+                platform_version,
+            )
+            .expect("an estimate");
             assert!(
                 estimate >= taken,
                 "{label}: the estimate {estimate} is below the {taken} credits taken"
@@ -747,6 +767,7 @@ mod tests {
             assert_eq!(
                 IdentityCreateTransition::estimated_funding_for_keys(
                     &public_keys,
+                    user_fee_increase,
                     platform_version
                 )
                 .expect("an estimate"),

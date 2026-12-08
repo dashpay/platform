@@ -30,16 +30,26 @@
   key is derived, with the DashPay pair the hosts add when asked. The estimate
   is dpp's `IdentityCreateTransition::estimated_funding_for_keys` (and
   `IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), an upper
-  bound for funding, not consensus. `register_identity_with_funding` refuses a
-  new lock below it before anything is built
-  (`PlatformWalletError::IdentityFundingBelowMinimum`, FFI code 100). The keys'
+  bound for funding, not consensus; both estimators take the user fee
+  increase the create is submitted with, which raises the processing part
+  only, as Drive does. `register_identity_with_funding` refuses a new lock
+  below it, at the fee increase of its `PutSettings`, before anything is built
+  (`PlatformWalletError::IdentityFundingBelowMinimum`, FFI code 100), and a
+  resumed lock still `Built` below it before the resume would send it, naming
+  the lock as held. The keys'
   owner refuses a seed that is not the wallet's, and keys the SDK's pinned
   version cannot build (`IdentityKeysNeedNewerSdkVersion`, FFI code 75), and
   stores keys only while the wallet is the manager's
   (`IdentityWallet::persist_new_identity_keys`). `NewIdentityKeysFFI` gains
   `funding_minimum_credits`. `PlatformWallet::register_from_addresses` takes
   `IdentityFundingInputs` (`Explicit` inputs or `Auto` selection whose first
-  input keeps the fee; C ABI `platform_wallet_register_identity_with_signer_auto`).
+  input keeps the fee at the settings' fee increase and whose signed create
+  fits `max_state_transition_size`, trading a post-quantum input for a smaller
+  one when that fits; C ABI `platform_wallet_register_identity_with_signer_auto`).
+  An `Auto` registration refuses, before it is sent, an address witness that
+  asks Platform to store its public key, which the reserved fee does not
+  cover. `classical_new_identity_keys` refuses a key count past the hardened
+  index range before deriving any key.
   Swift adds `ManagedPlatformWallet.newIdentityFundingMinimumCredits` and
   `registerIdentityFromAddresses(accountIndex:amountCredits:...)` and the
   error case `identityFundingBelowMinimum`; Kotlin adds

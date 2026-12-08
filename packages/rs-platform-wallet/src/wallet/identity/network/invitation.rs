@@ -539,9 +539,11 @@ impl IdentityWallet {
         // misses is not restored by a routine re-sync; see
         // `IdentityManager::record_new_identity`. This flow has no seed to
         // check the keys against, so a key of a type not stamped by type alone
-        // (`ML_DSA_65` among them) takes no derivation breadcrumb here: it
-        // signs from the copy the host stored until a load or a discovery scan
-        // derives and checks it.
+        // (`ML_DSA_65` among them) takes no derivation breadcrumb here: a
+        // post-quantum claim's `ML_DSA_65` keys sign from the copies the host
+        // stored, and take their breadcrumbs only once discovery or loading
+        // finds post-quantum identities (#6689). Both find an identity by its
+        // secp256k1 master key's hash today, so neither finds such a claim.
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.

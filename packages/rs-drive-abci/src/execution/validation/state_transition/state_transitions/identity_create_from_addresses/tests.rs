@@ -12715,13 +12715,15 @@ mod tests {
     /// takes from that input.
     mod fee_estimate_calibration {
         use super::*;
+        use dpp::prelude::UserFeeIncrease;
 
         /// The fee an identity create registering `roles` takes from its single input, at the
-        /// latest protocol version, with an output to a new address when `with_output`, and the
-        /// keys it registered.
+        /// latest protocol version, with an output to a new address when `with_output`,
+        /// submitted with `user_fee_increase`, and the keys it registered.
         async fn fee_taken_from_the_input(
             roles: &[(Purpose, SecurityLevel, KeyType)],
             with_output: bool,
+            user_fee_increase: UserFeeIncrease,
         ) -> (Credits, Vec<IdentityPublicKey>) {
             let platform_version = PlatformVersion::latest();
             let mut platform = TestPlatformBuilder::new()
@@ -12772,16 +12774,20 @@ mod tests {
             let output = with_output.then(|| (create_p2pqkh_address(22), dash_to_credits!(0.1)));
             let mut inputs = BTreeMap::new();
             inputs.insert(address, (1 as AddressNonce, input_amount));
-            let transition = create_signed_identity_create_from_addresses_transition(
+            let transition = IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
                 &identity,
-                &address_signer,
-                &identity_signer,
                 inputs,
                 output,
-                None,
+                AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
+                    0,
+                )]),
+                &identity_signer,
+                &address_signer,
+                user_fee_increase,
                 platform_version,
             )
-            .await;
+            .await
+            .expect("should create transition");
 
             let platform_state = platform.state.load();
             let transaction = platform.drive.grove.start_transaction();
@@ -12821,8 +12827,9 @@ mod tests {
         }
 
         /// For one `ML_DSA_65` key and for the four of a new identity, with and without an
-        /// output, the estimate is never below the fee Drive takes from the paying input, and
-        /// at most a quarter above it.
+        /// output, and for the four submitted with a user fee increase of 100 percent (which
+        /// Drive applies to the processing component only), the estimate is never below the fee
+        /// Drive takes from the paying input, and at most a quarter above it.
         #[tokio::test]
         async fn should_estimate_at_least_the_fee_taken_from_the_paying_input_and_at_most_a_quarter_more(
         ) {
@@ -12835,26 +12842,32 @@ mod tests {
                 (AUTHENTICATION, CRITICAL, ML_DSA_65),
                 (TRANSFER, CRITICAL, ML_DSA_65),
             ];
-            for (roles, with_output) in [(&four[..1], false), (&four[..], false), (&four[..], true)]
-            {
-                let (taken, keys) = fee_taken_from_the_input(roles, with_output).await;
+            for (roles, with_output, user_fee_increase) in [
+                (&four[..1], false, 0),
+                (&four[..], false, 0),
+                (&four[..], true, 0),
+                (&four[..], false, 100),
+            ] {
+                let (taken, keys) =
+                    fee_taken_from_the_input(roles, with_output, user_fee_increase).await;
                 let estimate = IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
                     &keys,
                     1,
                     with_output,
+                    user_fee_increase,
                     PlatformVersion::latest(),
                 )
                 .expect("an estimate");
                 assert!(
                     estimate >= taken,
-                    "{} keys, output {with_output}: the estimate {estimate} is below the {taken} \
-                     credits taken",
+                    "{} keys, output {with_output}, fee increase {user_fee_increase}: the \
+                     estimate {estimate} is below the {taken} credits taken",
                     roles.len()
                 );
                 assert!(
                     estimate <= taken + taken / 4,
-                    "{} keys, output {with_output}: the estimate {estimate} is more than a \
-                     quarter above the {taken} credits taken",
+                    "{} keys, output {with_output}, fee increase {user_fee_increase}: the \
+                     estimate {estimate} is more than a quarter above the {taken} credits taken",
                     roles.len()
                 );
             }

@@ -1217,6 +1217,12 @@ struct CreateIdentityView: View {
         let submittedFunding = fundingSelection
         let registersDashPayKeys = shouldRegisterDashPayKeys
         let network: Network = platformState.currentNetwork
+        // The amount the user approved, read once, before anything is awaited:
+        // a minimum Rust gives while the keys are derived can fill a new amount
+        // in (`loadFundingMinimum`), and this submission funds only what the
+        // user saw.
+        let approvedAmountDuffs = parsedAmountDuffs
+        let approvedAmountCredits = parsedAmountCredits
 
         // Deriving the keys asks the network for its protocol version, so
         // it runs off the main actor (`prePersistIdentityKeysForRegistration`
@@ -1323,6 +1329,7 @@ struct CreateIdentityView: View {
             if let account = selectedPlatformAccount {
                 submitPlatformPayment(
                     account: account,
+                    approvedAmountCredits: approvedAmountCredits,
                     walletId: walletId,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
@@ -1333,6 +1340,7 @@ struct CreateIdentityView: View {
             } else if let account = selectedCoreAccount {
                 submitCoreFunded(
                     account: account,
+                    approvedAmountDuffs: approvedAmountDuffs,
                     walletId: walletId,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
@@ -1507,8 +1515,11 @@ struct CreateIdentityView: View {
     /// Platform-Payment funded registration. The wallet selects the
     /// selected account's addresses that give the new identity the amount
     /// and keep the registration fee on the address that pays it.
+    /// `approvedAmountCredits` is the amount `submit()` read before it
+    /// awaited anything.
     private func submitPlatformPayment(
         account: PersistentAccount,
+        approvedAmountCredits: UInt64?,
         walletId: Data,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
@@ -1516,7 +1527,7 @@ struct CreateIdentityView: View {
         managedWallet: ManagedPlatformWallet,
         network: Network
     ) {
-        guard let targetCredits = parsedAmountCredits, targetCredits > 0 else {
+        guard let targetCredits = approvedAmountCredits, targetCredits > 0 else {
             submitError = .init(message: "Enter a positive amount.")
             return
         }
@@ -1581,8 +1592,13 @@ struct CreateIdentityView: View {
     /// dismissing the sheet doesn't abort the registration —
     /// `RegistrationProgressView` can be opened from the home /
     /// identities tab to follow the same controller through.
+    ///
+    /// `approvedAmountDuffs` is the amount `submit()` read before it awaited
+    /// anything, and the only one this funds: the field may have been filled
+    /// in again since.
     private func submitCoreFunded(
         account: PersistentAccount,
+        approvedAmountDuffs: UInt64?,
         walletId: Data,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
@@ -1590,8 +1606,26 @@ struct CreateIdentityView: View {
         managedWallet: ManagedPlatformWallet,
         network: Network
     ) {
-        guard let amountDuffs = parsedAmountDuffs, amountDuffs > 0 else {
+        guard let amountDuffs = approvedAmountDuffs, amountDuffs > 0 else {
             submitError = .init(message: "Enter a positive amount.")
+            return
+        }
+        // Rust's minimum for this selection may have arrived while the keys were
+        // derived (the DashPay choice's figure, late) and be above the amount
+        // the user approved. The user reviews the amount, which that answer
+        // filled in again unless they had typed over it, instead of this
+        // registration funding a different amount or being refused.
+        let (approvedCredits, overflowed) = amountDuffs.multipliedReportingOverflow(
+            by: IdentityRegistrationFunding.creditsPerDuff
+        )
+        if !overflowed,
+           case .loaded(let request, _, let minimumCredits) = fundingMinimum,
+           request == fundingMinimumRequest,
+           approvedCredits < minimumCredits {
+            submitError = .init(
+                message: "The minimum for these keys arrived while they were derived and is "
+                    + "above the amount you approved. Check the amount and tap Create Identity again."
+            )
             return
         }
         // An amount below what the keys this registration carries need (Rust's

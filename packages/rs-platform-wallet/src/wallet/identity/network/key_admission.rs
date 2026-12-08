@@ -13,9 +13,7 @@
 //! too, before anything is funded: the SDK would refuse to build it only once the funds are
 //! committed.
 
-use dash_sdk::platform::identity_keys::{
-    check_identity_create_keys, check_identity_create_keys_now, IdentityCreateKeysError,
-};
+use dash_sdk::platform::identity_keys::{check_identity_create_keys, IdentityCreateKeysError};
 use dash_sdk::Sdk;
 use dpp::identity::IdentityPublicKey;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -83,11 +81,11 @@ pub(crate) fn refuse_keys_the_sdk_cannot_build<'a>(
     .before_dispatch())
 }
 
-/// [`refuse_keys_the_network_refuses`] at the protocol version the network runs as of this call,
-/// by the SDK's own check (`dash_sdk::platform::identity_keys::check_identity_create_keys_now`,
-/// which proves the version with `Sdk::network_protocol_version_now`, one proved query, as the
-/// keys of a new identity are decided), then [`refuse_keys_the_sdk_cannot_build`] at the SDK's
-/// version. Returns the network's version the keys were checked at.
+/// [`refuse_keys_the_network_refuses`] at the protocol version the network runs as of this call
+/// (`Sdk::network_protocol_version_now`, one proved query, as the keys of a new identity are
+/// decided), then [`refuse_keys_the_sdk_cannot_build`] at the SDK's version. Returns the
+/// network's version the keys were checked at: the one this call proved, never one a concurrent
+/// answer proved since.
 ///
 /// Refused when that version cannot be proved: the version the network applies is then not
 /// known, and the keys cannot be checked. Every refusal is marked as made before anything was
@@ -97,22 +95,10 @@ pub(crate) async fn refuse_keys_the_network_refuses_now<'a>(
     sdk: &Sdk,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
 ) -> Result<u32, PlatformWalletError> {
-    check_identity_create_keys_now(sdk, keys.clone())
-        .await
-        .map_err(identity_create_keys_refusal)?;
-    // The version the check above proved, or a newer one a concurrent answer proved since: a
-    // verified version never goes down.
-    let network_version = sdk
-        .protocol_version_info()
-        .verified_version
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(
-                "the network's protocol version was not proved, so the identity keys cannot be \
-                 checked; nothing was sent"
-                    .to_string(),
-            )
-            .before_dispatch()
-        })?;
+    let network_version = sdk.network_protocol_version_now().await.map_err(|error| {
+        identity_create_keys_refusal(IdentityCreateKeysError::NetworkVersion(Box::new(error)))
+    })?;
+    refuse_keys_the_network_refuses(network_version, keys.clone())?;
     refuse_keys_the_sdk_cannot_build(sdk.version().protocol_version, network_version, keys)?;
     Ok(network_version)
 }
@@ -271,6 +257,25 @@ mod tests {
             .expect("admitted"),
             latest
         );
+
+        // The version returned is the one the keys were checked at, the network's, though the
+        // SDK builds at a newer one: a classical master key passes at 15, a post-quantum one is
+        // refused there.
+        assert_eq!(
+            refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&secp256k1_master()])
+                .await
+                .expect("admitted at 15"),
+            15
+        );
+        let refused =
+            refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&ml_dsa_65_master()])
+                .await
+                .map(|_| ());
+        assert!(
+            matches!(&refused, Err(error) if error.to_string().contains("protocol version 16")),
+            "{refused:?}"
+        );
+        assert_refused_before_dispatch(refused);
 
         let refused =
             refuse_keys_the_network_refuses_now(&sdk_at(15, Some(latest)), [&ml_dsa_65_master()])

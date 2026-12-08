@@ -155,12 +155,40 @@ async fn track_chain_locked_lock_at(
     funding_type: AssetLockFundingType,
     identity_index: u32,
 ) -> (OutPoint, key_wallet::bip32::DerivationPath) {
+    track_lock_of(
+        wallet,
+        signer,
+        funding_type,
+        identity_index,
+        1_000_000,
+        AssetLockStatus::ChainLocked,
+    )
+    .await
+}
+
+/// Track a lock of `amount_duffs` of `funding_type` at `identity_index`, built from the wallet's
+/// own funding account so its credit-output path re-derives on resume, at `status`: holding a
+/// ChainLock proof, unless it is `Built`, which holds none and has no record proving it final.
+/// Returns its outpoint and its credit-output path.
+async fn track_lock_of(
+    wallet: &PlatformWallet,
+    signer: &WalletSigner,
+    funding_type: AssetLockFundingType,
+    identity_index: u32,
+    amount_duffs: u64,
+    status: AssetLockStatus,
+) -> (OutPoint, key_wallet::bip32::DerivationPath) {
     let (transaction, path) = wallet
         .asset_locks
-        .build_asset_lock_transaction(1_000_000, 0, funding_type, identity_index, signer)
+        .build_asset_lock_transaction(amount_duffs, 0, funding_type, identity_index, signer)
         .await
         .expect("build the asset lock");
     let out_point = OutPoint::new(transaction.txid(), 0);
+    let proof =
+        (status != AssetLockStatus::Built).then_some(AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 42,
+            out_point,
+        }));
     let mut wm = wallet.wallet_manager().write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .expect("wallet registered")
@@ -175,15 +203,27 @@ async fn track_chain_locked_lock_at(
                 account_index: 0,
                 funding_type,
                 identity_index,
-                amount: 1_000_000,
-                status: AssetLockStatus::ChainLocked,
-                proof: Some(AssetLockProof::Chain(ChainAssetLockProof {
-                    core_chain_locked_height: 42,
-                    out_point,
-                })),
+                amount: amount_duffs,
+                status,
+                proof,
             },
         );
     (out_point, path)
+}
+
+/// The status of the tracked lock at `out_point`.
+async fn tracked_status(wallet: &PlatformWallet, out_point: OutPoint) -> AssetLockStatus {
+    wallet
+        .wallet_manager()
+        .read()
+        .await
+        .get_wallet_info(&wallet.wallet_id())
+        .expect("wallet registered")
+        .tracked_asset_locks
+        .get(&out_point)
+        .expect("the lock is still tracked")
+        .status
+        .clone()
 }
 
 fn resume(out_point: OutPoint) -> AssetLockFunding {
@@ -296,16 +336,11 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
         .expect_err("the mock SDK proves no protocol version");
 
     assert_holds(&error, out_point);
-    let wm = wallet.wallet_manager().read().await;
-    let status = wm
-        .get_wallet_info(&wallet.wallet_id())
-        .expect("wallet registered")
-        .tracked_asset_locks
-        .get(&out_point)
-        .expect("the lock is still tracked")
-        .status
-        .clone();
-    assert_eq!(status, AssetLockStatus::Built, "the lock was not broadcast");
+    assert_eq!(
+        tracked_status(&wallet, out_point).await,
+        AssetLockStatus::Built,
+        "the lock was not broadcast"
+    );
 }
 
 /// An identity signer that holds no key, as [`KeylessSigner`], and records the type of every
@@ -458,7 +493,8 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
 /// A new lock smaller than the new identity's keys need is refused before it is built: the
 /// estimate at the network's version for the four `ML_DSA_65` keys is above 250,000 duffs. The
 /// refusal is typed, carries the minimum, and nothing was built, tracked or sent. A resumed lock
-/// is not refused for its amount: it goes on to the identity signer.
+/// that already holds its proof is not refused for its amount, however small: it is out, and it
+/// goes on to the identity signer.
 #[tokio::test]
 async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
@@ -515,12 +551,14 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
         );
     }
 
-    // A resumed lock of 1,000,000 duffs is not refused for its amount.
-    let out_point = track_chain_locked_lock(
+    // A resumed chain-locked lock below the minimum is not refused for its amount.
+    let (out_point, _) = track_lock_of(
         &wallet,
         &signer,
         AssetLockFundingType::IdentityRegistration,
         0,
+        minimum_duffs - 1,
+        AssetLockStatus::ChainLocked,
     )
     .await;
     let identity_signer = RecordingKeylessSigner::default();
@@ -539,6 +577,132 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
         .expect_err("the identity signer holds no key");
     assert_holds(&error, out_point);
     assert!(!identity_signer.asked().is_empty(), "the create was signed");
+}
+
+/// The settings' user fee increase, which Drive applies to the processing before it checks the
+/// lock can pay, raises what a new lock must hold: at 2,000 percent, a lock of the default
+/// minimum is refused before anything is built, with the raised minimum.
+#[tokio::test]
+async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_increase() {
+    use dash_sdk::platform::transition::put_settings::PutSettings;
+    use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+
+    let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
+    network_at_the_latest_protocol_version(&wallet).await;
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
+        .expect("the new identity's keys");
+    let default_minimum = keys.funding_minimum_credits.div_ceil(1_000);
+    let public_keys: Vec<IdentityPublicKey> = keys.keys.iter().map(|key| key.key.clone()).collect();
+    let raised_minimum = IdentityCreateTransition::estimated_funding_for_keys(
+        &public_keys,
+        2_000,
+        dpp::version::PlatformVersion::latest(),
+    )
+    .expect("an estimate")
+    .div_ceil(1_000);
+    assert!(raised_minimum > default_minimum);
+
+    let identity_signer = RecordingKeylessSigner::default();
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: default_minimum,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            0,
+            keys.keys
+                .iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            &identity_signer,
+            &signer,
+            None,
+            Some(PutSettings {
+                user_fee_increase: Some(2_000),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect_err("short at the fee increase");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityFundingBelowMinimum { funding_duffs, minimum_duffs }
+                if *funding_duffs == default_minimum && *minimum_duffs == raised_minimum
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    let wm = wallet.wallet_manager().read().await;
+    assert!(
+        wm.get_wallet_info(&wallet.wallet_id())
+            .expect("wallet registered")
+            .tracked_asset_locks
+            .is_empty(),
+        "no lock was built"
+    );
+}
+
+/// A resumed lock still `Built`, which the resume would send for the first time, is held to
+/// what the keys need at the network's version: one a duff short, as a lock built before an
+/// upgrade brought larger keys can be, is refused before it is sent, carries its amount and the
+/// minimum, stays `Built` and tracked, and is named as held. Nothing is signed.
+#[tokio::test]
+async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_sending_it() {
+    let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
+    network_at_the_latest_protocol_version(&wallet).await;
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
+        .expect("the new identity's keys");
+    let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
+    let (out_point, _) = track_lock_of(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+        minimum_duffs - 1,
+        AssetLockStatus::Built,
+    )
+    .await;
+
+    let identity_signer = RecordingKeylessSigner::default();
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            resume(out_point),
+            0,
+            keys.keys
+                .iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            &identity_signer,
+            &signer,
+            None,
+            None,
+        )
+        .await
+        .expect_err("a duff short");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityFundingBelowMinimum {
+                funding_duffs,
+                minimum_duffs: minimum,
+            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs
+        ),
+        "{error:?}"
+    );
+    assert_holds(&error, out_point);
+    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert_eq!(
+        tracked_status(&wallet, out_point).await,
+        AssetLockStatus::Built,
+        "the lock was not sent"
+    );
 }
 
 #[tokio::test]
