@@ -16,6 +16,11 @@ pub enum WasmDppErrorKind {
     Serialization,
     /// Type conversion failure.
     Conversion,
+    /// A data contract is not whole at the protocol version it is written, read out or
+    /// registered at: a reader of its bytes there would hold another contract. The message
+    /// names the part. Write it at a protocol version that carries it whole, or call
+    /// `rebuildAt` first.
+    DataContractNotWhole,
     /// Catch-all for other failure modes.
     Generic,
 }
@@ -60,7 +65,11 @@ impl WasmDppError {
 impl From<ProtocolError> for WasmDppError {
     fn from(error: ProtocolError) -> Self {
         let code = consensus_error_code(&error);
-        Self::new(WasmDppErrorKind::Protocol, error.to_string(), code)
+        let kind = match &error {
+            ProtocolError::DataContractNotWholeError(_) => WasmDppErrorKind::DataContractNotWhole,
+            _ => WasmDppErrorKind::Protocol,
+        };
+        Self::new(kind, error.to_string(), code)
     }
 }
 
@@ -101,6 +110,7 @@ impl WasmDppError {
             WasmDppErrorKind::InvalidArgument => "InvalidArgument",
             WasmDppErrorKind::Serialization => "Serialization",
             WasmDppErrorKind::Conversion => "Conversion",
+            WasmDppErrorKind::DataContractNotWhole => "DataContractNotWhole",
             WasmDppErrorKind::Generic => "Generic",
         }
         .to_string()

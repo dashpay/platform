@@ -61,6 +61,10 @@ pub enum WasmSdkErrorKind {
     /// added the feature; retrying sooner does not help, unless the error is retriable: the
     /// SDK could not learn the network's version, which may serve the query already.
     ProtocolVersionNotActive,
+    /// A data contract is not whole at the protocol version it is written or registered at: a
+    /// reader of its bytes there would hold another contract. The message names the part.
+    /// Use a protocol version that carries it whole, or call the contract's `rebuildAt` first.
+    DataContractNotWhole,
 }
 
 /// Structured error surfaced to JS consumers
@@ -383,7 +387,11 @@ impl From<IdentityCreateKeysError> for WasmSdkError {
 impl From<ProtocolError> for WasmSdkError {
     fn from(err: ProtocolError) -> Self {
         let code = consensus_error_code(&err);
-        Self::new(WasmSdkErrorKind::Protocol, err.to_string(), code, false)
+        let kind = match &err {
+            ProtocolError::DataContractNotWholeError(_) => WasmSdkErrorKind::DataContractNotWhole,
+            _ => WasmSdkErrorKind::Protocol,
+        };
+        Self::new(kind, err.to_string(), code, false)
     }
 }
 
@@ -408,6 +416,7 @@ impl From<WasmDppError> for WasmSdkError {
             WasmDppErrorKind::Serialization => WasmSdkErrorKind::SerializationError,
             WasmDppErrorKind::Conversion => WasmSdkErrorKind::SerializationError,
             WasmDppErrorKind::Generic => WasmSdkErrorKind::Generic,
+            WasmDppErrorKind::DataContractNotWhole => WasmSdkErrorKind::DataContractNotWhole,
         };
         Self {
             kind,
@@ -464,6 +473,7 @@ impl WasmSdkError {
             K::DecryptionFailed => "DecryptionFailed",
             K::EncryptionKeyNotFound => "EncryptionKeyNotFound",
             K::ProtocolVersionNotActive => "ProtocolVersionNotActive",
+            K::DataContractNotWhole => "DataContractNotWhole",
         }
         .to_string()
     }
@@ -833,6 +843,32 @@ mod tests {
         let error = WasmSdkError::from(ProtocolError::Generic("not consensus".to_string()));
 
         assert_eq!(error.code(), -1);
+    }
+
+    /// A contract not whole at a protocol version keeps its own kind through both paths it
+    /// reaches JS by, so an app tells it from other protocol errors without reading the
+    /// message.
+    #[test]
+    fn should_keep_the_kind_of_a_data_contract_not_whole_error() {
+        use dash_sdk::dpp::data_contract::errors::{
+            DataContractNotWholeError, DataContractPartNotWhole,
+        };
+        let not_whole = || {
+            ProtocolError::from(DataContractNotWholeError::new(
+                8,
+                DataContractPartNotWhole::Tokens,
+            ))
+        };
+
+        for error in [
+            WasmSdkError::from(not_whole()),
+            WasmSdkError::from(WasmDppError::from(not_whole())),
+        ] {
+            assert_eq!(error.kind(), WasmSdkErrorKind::DataContractNotWhole);
+            assert_eq!(error.name(), "DataContractNotWhole");
+            assert!(error.message().contains("tokens"));
+            assert_eq!(error.code(), -1);
+        }
     }
 
     /// A query the network cannot serve yet is refused before it is sent: JS can tell it

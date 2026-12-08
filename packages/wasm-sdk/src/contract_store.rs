@@ -30,10 +30,7 @@ use base64::Engine;
 use dash_sdk::dpp::dashcore::Network;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
-use dash_sdk::dpp::serialization::{
-    PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
-    PlatformSerializableWithPlatformVersion,
-};
+use dash_sdk::dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::{DataContract, Identifier};
 use serde::{Deserialize, Serialize};
@@ -132,7 +129,13 @@ pub(crate) fn load_all(slot: Slot, platform_version: &PlatformVersion) -> Vec<Da
 
 /// Persist `contract` for `network`, replacing any entry under its id.
 /// Silent when the network is not persisted, the contract does not
-/// serialize, or the map is full.
+/// serialize whole, or the map is full.
+///
+/// The bytes are the contract's whole bytes at `platform_version`
+/// (`DataContract::serialize_whole_to_bytes`): a contract this SDK's version
+/// cannot carry whole, as one a network at a later version served can be, is
+/// not persisted, so the next load fetches it again instead of seeding the
+/// cache with a reduced contract.
 pub(crate) fn store(slot: Slot, contract: &DataContract, platform_version: &PlatformVersion) {
     store_internal(slot, contract, false, platform_version);
 }
@@ -155,7 +158,7 @@ fn store_internal(
     let Some(key) = storage_key(slot) else {
         return;
     };
-    let Ok(bytes) = contract.serialize_to_bytes_with_platform_version(platform_version) else {
+    let Ok(bytes) = contract.serialize_whole_to_bytes(platform_version) else {
         return;
     };
     let id = contract.id().to_string(Encoding::Base58);
@@ -225,6 +228,7 @@ mod tests {
     use crate::sdk::WasmSdk;
     use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dash_sdk::dpp::document::DocumentV0;
+    use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dash_sdk::dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dash_sdk::platform::Document;
     use dash_sdk::SdkBuilder;

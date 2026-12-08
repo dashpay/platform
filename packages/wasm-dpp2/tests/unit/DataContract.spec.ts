@@ -59,7 +59,9 @@ describe('DataContract', () => {
     it('should allow to convert DataContract to bytes and from bytes', () => {
       const [dataContractBytes] = dataContractsBytes;
 
-      const dataContract = wasm.DataContract.fromJSON(json, true);
+      // Written at the protocol version it is built at: the fixture holds protocol version
+      // 1's bytes
+      const dataContract = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
 
       expect(dataContract.toBytes(new PlatformVersion(1))).to.deep.equal(fromHexString(dataContractBytes));
 
@@ -82,9 +84,10 @@ describe('DataContract', () => {
         false,
         new PlatformVersion(1),
       );
-      const dataContractFromValue = wasm.DataContract.fromJSON(json, true);
+      const dataContractFromValue = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
 
-      expect(dataContractFromBytes.toObject()).to.deep.equal(dataContractFromValue.toObject());
+      expect(dataContractFromBytes.toObject(new PlatformVersion(1)))
+        .to.deep.equal(dataContractFromValue.toObject(new PlatformVersion(1)));
     });
 
     it('should allow to create DataContract from bytes with full validation and without version', () => {
@@ -102,7 +105,7 @@ describe('DataContract', () => {
 
   describe('fromObject()', () => {
     it('should allow to create DataContract from object produced by toObject', () => {
-      const originalContract = wasm.DataContract.fromJSON(json, true);
+      const originalContract = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
       const objectRepresentation = originalContract.toObject(new PlatformVersion(1));
 
       const reconstructedContract = wasm.DataContract.fromObject(
@@ -145,7 +148,7 @@ describe('DataContract', () => {
 
   describe('toJSON()', () => {
     it('should allow to get json', () => {
-      const dataContract = wasm.DataContract.fromJSON(json, true);
+      const dataContract = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
 
       expect(dataContract.toJSON(new PlatformVersion(1))).to.deep.equal(json);
     });
@@ -393,6 +396,105 @@ describe('DataContract', () => {
       };
 
       expect(schemas).to.deep.equal(expectedSchema);
+    });
+  });
+
+  describe('a contract whole at a protocol version', () => {
+    // One document type, `note`, with an integer property bounded 0..255: a 64-bit integer
+    // while integer properties are unsized, and a one-byte integer sized.
+    const counterNote = {
+      note: {
+        type: 'object',
+        properties: {
+          count: {
+            type: 'integer', minimum: 0, maximum: 255, position: 0,
+          },
+        },
+        additionalProperties: false,
+      },
+    };
+
+    const builtAt = (platformVersion: InstanceType<typeof wasm.PlatformVersion>) => (
+      new wasm.DataContract({
+        ownerId: object.ownerId,
+        identityNonce: BigInt(2),
+        schemas: counterNote,
+        definitions: null,
+        fullValidation: true,
+        platformVersion,
+      })
+    );
+
+    it('should write a contract at the protocol version it was built at and read it back as itself', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = builtAt(platformVersion);
+
+      const bytes = dataContract.toBytes(platformVersion);
+      const readBack = wasm.DataContract.fromBytes(bytes, false, platformVersion);
+
+      expect(readBack.config).to.deep.equal(dataContract.config);
+      expect(readBack.toBytes(platformVersion)).to.deep.equal(bytes);
+    });
+
+    it('should refuse to write a contract where the protocol version cannot carry it whole', () => {
+      const dataContract = builtAt(PlatformVersion.latest());
+      expect(dataContract.config.sizedIntegerTypes).to.equal(true);
+
+      const platformVersion = new PlatformVersion(8);
+      const writers = [
+        () => dataContract.toBytes(platformVersion),
+        () => dataContract.toHex(platformVersion),
+        () => dataContract.toBase64(platformVersion),
+        () => dataContract.toObject(platformVersion),
+        () => dataContract.toJSON(platformVersion),
+      ];
+
+      writers.forEach((write) => {
+        let thrown: { name?: string, kind?: number, message?: string } | undefined;
+        try {
+          write();
+        } catch (error) {
+          thrown = error as typeof thrown;
+        }
+        expect(thrown?.name).to.equal('DataContractNotWhole');
+        expect(thrown?.kind).to.equal(wasm.WasmDppErrorKind.DataContractNotWhole);
+        expect(thrown?.message).to.match(/not whole at protocol version 8/);
+        expect(thrown?.message).to.match(/sizedIntegerTypes/);
+        expect(thrown?.message).to.match(/rebuildAt/);
+      });
+    });
+
+    it('should rebuild a contract of protocol version 1 at the latest protocol version', () => {
+      const first = new PlatformVersion(1);
+      const latest = PlatformVersion.latest();
+      const dataContract = builtAt(first);
+      const configBefore = dataContract.config;
+      expect(configBefore.$formatVersion).to.equal('0');
+
+      dataContract.rebuildAt(latest);
+
+      // The lowest config generation the version registers, every value kept, and integer
+      // properties left unsized
+      const { $formatVersion, sizedIntegerTypes, ...values } = dataContract.config;
+      const { $formatVersion: formatBefore, ...valuesBefore } = configBefore;
+      expect(formatBefore).to.equal('0');
+      expect($formatVersion).to.equal('1');
+      expect(sizedIntegerTypes).to.equal(false);
+      expect(values).to.deep.equal(valuesBefore);
+
+      const bytes = dataContract.toBytes(latest);
+      expect(wasm.DataContract.fromBytes(bytes, false, latest).toBytes(latest)).to.deep.equal(bytes);
+    });
+
+    it('should refuse a rebuild the protocol version cannot hold and leave the contract unchanged', () => {
+      const latest = PlatformVersion.latest();
+      const dataContract = builtAt(latest);
+      const bytesBefore = dataContract.toBytes(latest);
+
+      expect(() => dataContract.rebuildAt(new PlatformVersion(8)))
+        .to.throw(/sizedIntegerTypes/).with.property('name', 'DataContractNotWhole');
+
+      expect(dataContract.toBytes(latest)).to.deep.equal(bytesBefore);
     });
   });
 
