@@ -2771,9 +2771,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.tokenHistory (by date, and by an identity as actor or subject), tokenEmergencyActionHistory and tokenConfigUpdateHistory each call one export of packages/rs-platform-wallet-ffi/src/tokens/history.rs and decode its page JSON into TokenHistoryPage as received; which reads exist, their order and the protocol version they need are the Rust wallet's, and TokenHistoryKind.isIndexedByDate() and isIndexed(byIdentityAs:) ask it which reads a kind has. SwiftExampleApp has no history screen yet."
+          "reason": null
         },
         "kotlin": {
           "sdk": "unsupported",
@@ -2797,6 +2797,14 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenHistoryDecodingTests.swift",
           "id": "testShouldDecodeTheEnvelopeOfAnEntryAndTheCursorOfTheNextPage",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenHistoryDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/TokenHistoryPresentationTests.swift",
+          "id": "testShouldHandTheWalletsEntriesAndCursorToTheLoaderUnchanged",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/TokenHistoryPresentationTests",
           "covers_restart": false
         }
       ]
