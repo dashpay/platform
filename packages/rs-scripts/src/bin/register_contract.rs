@@ -15,11 +15,13 @@
 //!
 //! The file is registered as written. A network from protocol version
 //! 12 does not register a config whose `$formatVersion` is `"0"`, and
-//! a file with no `config` is read with such a config, so the
-//! transition is refused before it is signed. Give the file
+//! a file whose own top-level `$formatVersion` is `"0"` and that has
+//! no `config` is read with such a config, so the transition is
+//! refused before it is signed. Give that file
 //! `"config": { "$formatVersion": "1", "sizedIntegerTypes": false }`:
 //! settings left out take their defaults, and every integer property
-//! stays a 64-bit integer (see the README).
+//! stays a 64-bit integer. A file of a later format with no `config`
+//! needs no change (see the README).
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
