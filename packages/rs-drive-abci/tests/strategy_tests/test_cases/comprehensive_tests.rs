@@ -460,5 +460,25 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" | ")
         );
+
+        // Every input of this simulation comes from a fixed seed, so the chain it builds is the
+        // same on every run, and its last app hash covers everything the blocks wrote. It moves
+        // with any change to what the latest protocol version executes for the operations above:
+        // re-pin it in the pull request that makes such a change, and treat a move in any other
+        // pull request as a difference in block execution to explain.
+        assert_eq!(
+            hex::encode(
+                outcome
+                    .abci_app
+                    .platform
+                    .drive
+                    .grove
+                    .root_hash(None, &platform_version.drive.grove_version)
+                    .unwrap()
+                    .unwrap()
+            ),
+            "52fd8dea4656cd69b687235640797f75273eba9510c5586d55a9874a08768e38",
+            "the app hash after the last block"
+        );
     }
 }
