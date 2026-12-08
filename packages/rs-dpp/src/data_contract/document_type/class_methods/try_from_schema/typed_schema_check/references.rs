@@ -20,7 +20,7 @@ use crate::data_contract::document_type::definition::v0::reference::{
     RequiredTerm, TypeCondition, WhereComparison, WhereCondition,
 };
 use crate::data_contract::document_type::definition::v0::support::{
-    NameOrConstant, OneOrMany, Scalar,
+    NameOrConstant, OneOrMany, OrderedMap, Scalar,
 };
 
 /// The kinds of document a reference naming its target through the referring document
@@ -118,29 +118,11 @@ pub(super) fn refers_to(place: &Place<'_>, reference: &Reference) -> Checked {
         }
     }
     if let Some(contract_id) = &reference.contract_id {
-        place.at("contractId", |place| match contract_id {
-            ContractId::Text(text) if is_read_from_referring_document(text) => {
-                read_from_referring_document(place, text)
-            }
-            ContractId::Text(text) => {
-                let length = text.chars().count();
-                let base58 = text
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() && !matches!(c, '0' | 'O' | 'I' | 'l'));
-                place.ensure((32..=44).contains(&length) && base58, || {
-                    format!("\"{text}\" is not a contract id")
-                })
-            }
-            ContractId::Bytes(_) => Ok(()),
-        })?;
+        place.at("contractId", |place| named_contract(place, contract_id))?;
     }
     if let Some(document_type) = &reference.document_type {
         place.at("documentType", |place| {
-            if is_read_from_referring_document(document_type) {
-                read_from_referring_document(place, document_type)
-            } else {
-                place.word(document_type)
-            }
+            named_document_type(place, document_type)
         })?;
     }
     if let Some(requirements) = &reference.document_type_requirements {
@@ -176,36 +158,10 @@ pub(super) fn refers_to(place: &Place<'_>, reference: &Reference) -> Checked {
         })?;
     }
     if let Some(find_by) = &reference.find_by {
-        place.at("findBy", |place| {
-            place.count(find_by.len(), 1, Some(MAX_LISTED))?;
-            for (name, source) in find_by.iter() {
-                place.at(name, |place| {
-                    place.short_text(name)?;
-                    lookup_source(place, source)
-                })?;
-            }
-            Ok(())
-        })?;
+        place.at("findBy", |place| lookup_keys(place, find_by))?;
     }
     if let Some(conditions) = &reference.conditions {
-        place.at("where", |place| {
-            place.count(conditions.len(), 1, Some(MAX_LISTED))?;
-            for (name, condition) in conditions.iter() {
-                place.at(name, |place| {
-                    place.ensure(
-                        name.chars().count() <= MAX_SHORT_TEXT_CHARS
-                            && (is_path(name) || matches!(name, "$ownerId" | "$creatorId" | "$id")),
-                        || {
-                            format!(
-                                "\"{name}\" is not a property, `$ownerId`, `$creatorId` or `$id`"
-                            )
-                        },
-                    )?;
-                    where_condition(place, condition)
-                })?;
-            }
-            Ok(())
-        })?;
+        place.at("where", |place| where_entries(place, conditions))?;
     }
     if let Some(constraints) = &reference.constraints {
         place.at("constraints", |place| {
@@ -213,6 +169,64 @@ pub(super) fn refers_to(place: &Place<'_>, reference: &Reference) -> Checked {
         })?;
     }
     placement(place, reference)
+}
+
+/// The contract a reference names: read from the referring document, or a contract id in
+/// base58.
+fn named_contract(place: &Place<'_>, contract_id: &ContractId) -> Checked {
+    match contract_id {
+        ContractId::Text(text) if is_read_from_referring_document(text) => {
+            read_from_referring_document(place, text)
+        }
+        ContractId::Text(text) => {
+            let length = text.chars().count();
+            let base58 = text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() && !matches!(c, '0' | 'O' | 'I' | 'l'));
+            place.ensure((32..=44).contains(&length) && base58, || {
+                format!("\"{text}\" is not a contract id")
+            })
+        }
+        ContractId::Bytes(_) => Ok(()),
+    }
+}
+
+/// The document type a reference names: read from the referring document, or a name.
+fn named_document_type(place: &Place<'_>, document_type: &str) -> Checked {
+    if is_read_from_referring_document(document_type) {
+        read_from_referring_document(place, document_type)
+    } else {
+        place.word(document_type)
+    }
+}
+
+/// `findBy`: 1 to 10 keys, each a short text, and where each takes its value from.
+fn lookup_keys(place: &Place<'_>, find_by: &OrderedMap<LookupSource>) -> Checked {
+    place.count(find_by.len(), 1, Some(MAX_LISTED))?;
+    for (name, source) in find_by.iter() {
+        place.at(name, |place| {
+            place.short_text(name)?;
+            lookup_source(place, source)
+        })?;
+    }
+    Ok(())
+}
+
+/// `where`: 1 to 10 entries, each keyed by a property, `$ownerId`, `$creatorId` or `$id`, and
+/// what each compares the referenced value with.
+fn where_entries(place: &Place<'_>, conditions: &OrderedMap<WhereCondition>) -> Checked {
+    place.count(conditions.len(), 1, Some(MAX_LISTED))?;
+    for (name, condition) in conditions.iter() {
+        place.at(name, |place| {
+            place.ensure(
+                name.chars().count() <= MAX_SHORT_TEXT_CHARS
+                    && (is_path(name) || matches!(name, "$ownerId" | "$creatorId" | "$id")),
+                || format!("\"{name}\" is not a property, `$ownerId`, `$creatorId` or `$id`"),
+            )?;
+            where_condition(place, condition)
+        })?;
+    }
+    Ok(())
 }
 
 /// Which keywords of `reference` go together, and which do not.

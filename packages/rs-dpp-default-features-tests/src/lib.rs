@@ -9,7 +9,7 @@
 //! compile against one. Run them alone:
 //!
 //! ```text
-//! cargo test -p dpp-default-features-tests --test untrusted_decoder
+//! cargo test -p dpp-default-features-tests --test untrusted_decoder --test role_shape
 //! ```
 //!
 //! An SDK builds dpp with `validation` and without `legacy-schema-validation`, the schema checks

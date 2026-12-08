@@ -259,6 +259,56 @@ mod tests {
         })
     }
 
+    /// The bytes a config V3 writes, pinned: moderation off and two roles, a lookup bounded by a
+    /// `where` and a by-id leaf in another contract. A field of the config or of a role reordered,
+    /// added before another or removed changes them, which a round trip does not see.
+    #[test]
+    fn should_encode_a_config_v3_as_pinned() {
+        use platform_serialization::PLATFORM_BINCODE_CONFIG;
+        let role = |declaration| {
+            platform_value::from_value::<ContractRole>(declaration).expect("the role reads")
+        };
+        let config = DataContractConfig::V3(DataContractConfigV3 {
+            roles: BTreeMap::from([
+                (
+                    "editor".to_string(),
+                    role(platform_value!({
+                        "$formatVersion": "0",
+                        "documentType": "member",
+                        "findBy": { "identityId": "$actorId" },
+                        "where": { "rank": { "in": [1, 2] } },
+                    })),
+                ),
+                (
+                    "projectOwner".to_string(),
+                    role(platform_value!({
+                        "$formatVersion": "0",
+                        "contractId": "CUjAw7eD64wmaznNrfC5sKdn4Lpr1wBvWKMjGLrmEs5h",
+                        "documentType": "project",
+                        "findBy": { "$id": "projectId" },
+                        "where": { "$ownerId": "$actorId" },
+                    })),
+                ),
+            ]),
+            ..DataContractConfigV3::default()
+        });
+        let bytes = bincode::encode_to_vec(&config, PLATFORM_BINCODE_CONFIG).expect("encodes");
+        assert_eq!(hex::encode(&bytes), GOLDEN_CONFIG_V3);
+        let (decoded, read): (DataContractConfig, usize) =
+            bincode::decode_from_slice(&bytes, PLATFORM_BINCODE_CONFIG).expect("decodes");
+        assert_eq!(read, bytes.len());
+        assert_eq!(decoded, config);
+    }
+
+    /// Format 3 (`03`); V2's fields: not deletable, not readonly, no history, documents not
+    /// keeping history, mutable and deletable by default (`000000000101`), no key requirements
+    /// (`0000`), sized integer types (`01`); no moderation (`00`); two roles by name, `editor`
+    /// then `projectOwner`, each a role of format 0 as `GOLDEN_MEMBER_ROLE` reads one: `editor`
+    /// declares `documentType`, `findBy` and `where` (mask `1c`), its `in` two integers;
+    /// `projectOwner` declares `contractId` too (mask `1e`), written as text (`00`, 44
+    /// characters).
+    const GOLDEN_CONFIG_V3: &str = "03000000000101000001000206656469746f72001c066d656d626572010a6964656e7469747949640008246163746f724964010472616e6b0102020100010100020c70726f6a6563744f776e6572001e002c43556a41773765443634776d617a6e4e72664335734b646e344c707231774276574b4d6a474c726d457335680770726f6a6563740103246964000970726f6a65637449640108246f776e657249640008246163746f724964";
+
     /// A config V3 is tagged `"3"`, and its roles travel by name, each with its own format
     /// version.
     #[test]
