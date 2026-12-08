@@ -21,7 +21,6 @@ use crate::state_transition::errors::{
 use crate::util::slh_dsa_sha2_128s;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use dashcore::crypto::ecdsa::EcdsaPublicKey;
-#[cfg(feature = "state-transition-signing")]
 use dashcore::Network;
 use derive_more::From;
 #[cfg(feature = "state-transition-signing")]
@@ -253,6 +252,33 @@ pub fn ecdsa_secp256k1_point_matches_key_data(
             .is_ok_and(|point| point.to_uncompressed().as_slice() == key_data),
         _ => false,
     }
+}
+
+/// The key of `keys` whose private key is `private_key`, as dpp's ownership check decides
+/// ([`KeyType::private_key_matches_public_key_data`]), for a caller that holds a private key and
+/// an identity's keys and wants the key to link it to, such as an import of a private key.
+///
+/// More than one key can hold the same private key: an identity can hold one point twice, such
+/// as an `ECDSA_SECP256K1` point stored uncompressed and since disabled beside its compressed,
+/// enabled replacement. Then an enabled key comes first, and among those of the same state the
+/// lowest key id, the order the SDK's encrypted-document sender lookup takes. A key whose type
+/// takes no private key of this size, or none at all, matches nothing. `None` when no key of
+/// `keys` holds `private_key`.
+pub fn identity_public_key_for_private_key<'a, I>(
+    keys: I,
+    private_key: &[u8],
+    network: Network,
+) -> Option<&'a IdentityPublicKey>
+where
+    I: IntoIterator<Item = &'a IdentityPublicKey>,
+{
+    keys.into_iter()
+        .filter(|key| {
+            key.key_type()
+                .private_key_matches_public_key_data(key.data().as_slice(), private_key, network)
+                .unwrap_or(false)
+        })
+        .min_by_key(|key| (key.disabled_at().is_some(), key.id()))
 }
 
 impl IdentityPublicKey {
@@ -901,11 +927,16 @@ mod random_tests {
 
 #[cfg(all(test, feature = "state-transition-signing"))]
 mod sign_with_private_key_tests {
-    use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-    use crate::identity::identity_public_key::ecdsa_secp256k1_point_matches_key_data;
+    use crate::identity::identity_public_key::accessors::v0::{
+        IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+    };
     use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
     use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use crate::identity::identity_public_key::{
+        ecdsa_secp256k1_point_matches_key_data, identity_public_key_for_private_key,
+    };
     use crate::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+    use crate::util::hash::ripemd160_sha256;
     use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
     use crate::ProtocolError;
     use dashcore::Network;
@@ -1103,6 +1134,100 @@ mod sign_with_private_key_tests {
         assert!(!ecdsa_secp256k1_point_matches_key_data(
             &no_point, &[0u8; 65]
         ));
+    }
+
+    /// The key a private key is linked to among an identity's keys: an enabled key before a
+    /// disabled one of the same point, then the lowest key id; a disabled key only when no
+    /// enabled key holds the private key; a key of another point or a type that takes no private
+    /// key of this size, never.
+    #[test]
+    fn should_link_a_private_key_to_an_enabled_key_of_its_point_first() {
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+
+        let private_key = [9u8; 32];
+        let point = EcdsaSecretKey::from_bytes(&private_key)
+            .expect("expected a valid scalar")
+            .public_key();
+        let other_point = EcdsaSecretKey::from_bytes(&[10u8; 32])
+            .expect("expected a valid scalar")
+            .public_key();
+        let with_id = |id, key_type, data: Vec<u8>, disabled: bool| {
+            let mut key = key_of(key_type, data);
+            key.set_id(id);
+            if disabled {
+                key.set_disabled_at(1);
+            }
+            key
+        };
+        let ids = |keys: &[IdentityPublicKey]| {
+            identity_public_key_for_private_key(keys, &private_key, Network::Testnet)
+                .map(|key| key.id())
+        };
+
+        // The reviewed case: id 4, the point uncompressed and disabled; id 6, the point
+        // compressed and enabled.
+        let uncompressed_disabled = with_id(
+            4,
+            KeyType::ECDSA_SECP256K1,
+            point.to_uncompressed().to_vec(),
+            true,
+        );
+        let compressed_enabled = with_id(
+            6,
+            KeyType::ECDSA_SECP256K1,
+            point.to_compressed().to_vec(),
+            false,
+        );
+        assert_eq!(
+            ids(&[uncompressed_disabled.clone(), compressed_enabled.clone()]),
+            Some(6)
+        );
+        assert_eq!(
+            ids(&[compressed_enabled.clone(), uncompressed_disabled.clone()]),
+            Some(6)
+        );
+
+        // Both enabled: the lowest key id, whatever the order given.
+        let uncompressed_enabled = with_id(
+            4,
+            KeyType::ECDSA_SECP256K1,
+            point.to_uncompressed().to_vec(),
+            false,
+        );
+        assert_eq!(
+            ids(&[compressed_enabled.clone(), uncompressed_enabled.clone()]),
+            Some(4)
+        );
+
+        // Only a disabled key holds it: that one. A key held only uncompressed is found too.
+        assert_eq!(ids(&[uncompressed_disabled.clone()]), Some(4));
+        assert_eq!(ids(&[uncompressed_enabled]), Some(4));
+
+        // A hash key of the point holds it as well.
+        let hash = with_id(
+            2,
+            KeyType::ECDSA_HASH160,
+            ripemd160_sha256(&point.to_compressed()).to_vec(),
+            false,
+        );
+        assert_eq!(ids(&[compressed_enabled.clone(), hash]), Some(2));
+
+        // Another point, and a type whose private key is not 32 bytes, match nothing.
+        let other = with_id(
+            1,
+            KeyType::ECDSA_SECP256K1,
+            other_point.to_compressed().to_vec(),
+            false,
+        );
+        let ml_kem = with_id(
+            3,
+            KeyType::ML_KEM_768,
+            vec![0u8; KeyType::ML_KEM_768.default_size()],
+            false,
+        );
+        assert_eq!(ids(&[other.clone(), ml_kem.clone()]), None);
+        assert_eq!(ids(&[other, ml_kem, compressed_enabled]), Some(6));
+        assert_eq!(ids(&[]), None);
     }
 
     /// A key type that does not sign with a private key is refused before the private key is
