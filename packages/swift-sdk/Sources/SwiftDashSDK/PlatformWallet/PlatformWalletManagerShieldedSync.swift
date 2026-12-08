@@ -2542,7 +2542,8 @@ extension PlatformWalletManager {
     ///
     /// The identity mints alone: no group action is proposed or co-signed
     /// here. `publicNote` is the mint's optional public note, passed to Rust
-    /// as given; `nil` or an empty string means none.
+    /// as given; `nil` or an empty string means none. A note holding a NUL
+    /// character is refused here, since it cannot cross as a C string whole.
     ///
     /// `identitySigner` signs with the identity's AUTHENTICATION key at
     /// CRITICAL level, as its other token transitions do; the identity pays
@@ -2597,6 +2598,13 @@ extension PlatformWalletManager {
         guard dataContractId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "dataContractId must be exactly 32 bytes"
+            )
+        }
+        // The note crosses as a C string, which ends at its first zero byte:
+        // a note holding one would be signed cut short.
+        if let publicNote, publicNote.utf8.contains(0) {
+            throw PlatformWalletError.invalidParameter(
+                "publicNote must not contain a NUL character"
             )
         }
 

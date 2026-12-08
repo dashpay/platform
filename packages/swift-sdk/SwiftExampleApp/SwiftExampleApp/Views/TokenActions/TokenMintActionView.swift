@@ -94,7 +94,7 @@ struct TokenMintActionView: View {
                 }
             }
 
-            if let groupPosition = inferredGroupPosition {
+            if destination == .identityBalance, let groupPosition = inferredGroupPosition {
                 Section("Group action") {
                     Label(
                         "This mint requires a group action.",
@@ -126,6 +126,12 @@ struct TokenMintActionView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .accessibilityIdentifier("tokenMint.toPoolNote")
+                        if inferredGroupPosition != nil {
+                            Text("This token's mint rule names a group. A mint into the pool is sent by this identity alone, with no group action, so it goes out only if this identity's power meets the group's threshold by itself.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .accessibilityIdentifier("tokenMint.toPoolGroupNote")
+                        }
                     }
                 } else {
                     LabeledContent("Destination", value: MintDestination.identityBalance.rawValue)
@@ -264,13 +270,12 @@ struct TokenMintActionView: View {
     }
 
     /// Whether the form offers the shielded pool as a destination: Rust says
-    /// the token has a pool, and the mint neither takes a group action nor
-    /// goes to a fixed destination. The pool mint is sent by this identity
-    /// alone and chooses its recipient, so it covers neither of those; Rust
-    /// refuses both whatever this form shows.
+    /// the token has a pool, and the token's own flag lets a mint choose its
+    /// destination. Whether this identity may make the mint alone (a group
+    /// member whose power meets the threshold may) is Rust's call when the
+    /// mint is submitted; its refusal is local and costs nothing.
     private var poolChoiceOffered: Bool {
         poolState == .loaded(.available)
-            && inferredGroupPosition == nil
             && token.mintingAllowChoosingDestination
     }
 
@@ -297,9 +302,7 @@ struct TokenMintActionView: View {
             }
             .font(.caption)
         case .loaded(.available):
-            Text(inferredGroupPosition != nil
-                ? "This mint takes a group action, which can't mint into the token's shielded pool here."
-                : "This token mints to a fixed destination, so it can't be minted into its shielded pool.")
+            Text("This token mints to a fixed destination, so it can't be minted into its shielded pool.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .accessibilityIdentifier("tokenMint.poolUnavailable")
