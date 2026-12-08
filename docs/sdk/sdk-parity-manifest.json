@@ -127,6 +127,7 @@
     "platform_wallet_token_transfer": "packages/rs-platform-wallet-ffi/src/tokens/transfer.rs",
     "platform_wallet_token_update_config_and_refresh": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
     "platform_wallet_top_up_external_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
+    "platform_wallet_register_identity_with_signer_auto": "packages/rs-platform-wallet-ffi/src/identity_registration_with_signer.rs",
     "platform_wallet_top_up_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_top_up_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_topup_identity_with_existing_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
@@ -1815,6 +1816,7 @@
       "area": "shared_policy",
       "shared_apis": [
         "platform_address_wallet_addresses_with_balances",
+        "platform_wallet_register_identity_with_signer_auto",
         "platform_wallet_top_up_from_addresses_with_signer",
         "platform_wallet_top_up_identity_from_addresses_with_signer"
       ],
@@ -1830,7 +1832,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "The shared addresses-with-balances query is fixed to the first Platform Payment account, while Android pre-enumerates those results and greedily packs inputs. There is no caller-selected account parameter or shared account-scoped composite."
+          "reason": "Identity registration lets Rust select the account's inputs: IdentityRegistration.registerFromAddressesAuto bridges platform_wallet_register_identity_with_signer_auto (JNI registerIdentityFromAddressesAuto), and CreateIdentityScreen uses it for the first Platform Payment account. Top-ups from addresses still take inputs the example app packs greedily."
         }
       },
       "verification": [

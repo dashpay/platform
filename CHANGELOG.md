@@ -40,6 +40,14 @@
   `funding_minimum_credits`. `PlatformWallet::register_from_addresses` takes
   `IdentityFundingInputs` (`Explicit` inputs or `Auto` selection whose first
   input keeps the fee; C ABI `platform_wallet_register_identity_with_signer_auto`).
+  Swift adds `ManagedPlatformWallet.newIdentityFundingMinimumCredits` and
+  `registerIdentityFromAddresses(accountIndex:amountCredits:...)` and the
+  error case `identityFundingBelowMinimum`; Kotlin adds
+  `NewIdentityKeySet.fundingMinimumCredits`,
+  `IdentityRegistration.newIdentityFundingMinimumCredits`,
+  `registerFromAddressesAuto` and
+  `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum`. A Swift
+  `switch` over every `PlatformWalletError` needs the new arm.
 - **platform-wallet (breaking for a persister of your own):** the platform
   address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
   `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
