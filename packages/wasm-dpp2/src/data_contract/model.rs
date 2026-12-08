@@ -737,23 +737,26 @@ impl DataContractWasm {
         Ok(())
     }
 
-    /// Replaces the config and rebuilds the document types from it, which are compiled from
-    /// the config too. A config that leaves `sizedIntegerTypes` out keeps the contract's own.
-    /// Throws, leaving the contract as it was, where they do not build under it.
+    /// Changes the config and rebuilds the document types from it, which are compiled from
+    /// the config too. `config` names the fields to change: each field it gives replaces the
+    /// contract's, and every other keeps its value, so both a whole config and a part of one
+    /// can be given. Leaving `sizedIntegerTypes` out keeps the contract's integer properties
+    /// as they are, and the config keeps its `$formatVersion` unless a field given needs a
+    /// later one. Throws, leaving the contract as it was, where the document types do not
+    /// build under the result or `platformVersion` cannot hold it.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,
-        config: DataContractConfigJs,
+        #[wasm_bindgen(unchecked_param_type = "Partial<DataContractConfig>")] config: JsValue,
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<()> {
-        let config: JsValue = config.into();
         let platform_version: PlatformVersion = platform_version.try_into()?;
 
         let config_value: Value = serde_wasm_bindgen::from_value(config)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
         self.0
-            .set_config_from_value_and_rebuild_document_types(config_value, &platform_version)?;
+            .patch_config_and_rebuild_document_types(config_value, &platform_version)?;
 
         Ok(())
     }

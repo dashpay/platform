@@ -38,9 +38,18 @@
   rebuilds the contract's document types for the new config
   (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
   in what a document type does not declare), where it assigned the config
-  alone. A config that leaves `sizedIntegerTypes` out keeps the contract's
-  sizing, where it took the default (`true` from protocol version 9): pass
-  `sizedIntegerTypes: true` to turn sizing on. A contract read at protocol
+  alone. `config` names the fields to change: every field it leaves out keeps
+  the contract's value, where it took the default, so a part of a config can
+  be given as well as a whole one. Leaving `sizedIntegerTypes` out keeps the
+  contract's sizing (the default is `true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. The config keeps its
+  `$formatVersion` unless a field given needs a later one
+  (`sizedIntegerTypes: true` needs `"1"`, `moderation` needs `"2"`), where it
+  took the one the protocol version reads: from `"1"` a transferable or
+  tradeable document type has `$creatorId`, so a contract registered at
+  protocol version 1 to 8 no longer gains it by an unrelated edit. A
+  `sizedIntegerTypes` that is not a boolean is refused at every protocol
+  version, where one before 9 passed over it. A contract read at protocol
   version 1 to 8 and edited at 9 or later
   becomes the contract a reader at that version builds. It throws, leaving the
   contract unchanged, when the schemas cannot be built under the config, when

@@ -248,6 +248,63 @@ impl DataContractConfig {
         }
     }
 
+    /// This config with `patch` laid over it: a map, in the config's value form, of the fields
+    /// to change. Each field `patch` gives replaces the config's, and every other keeps its
+    /// value. For a client's edit of a contract's config
+    /// (`DataContract::patch_config_and_rebuild_document_types`).
+    ///
+    /// * `sizedIntegerTypes` left out, or given as null, keeps the config's own, off for a
+    ///   generation 0 config, which has no such field. Read with the default of a later
+    ///   generation, on, a patch that never named it would size every integer property.
+    /// * The result is in this config's generation, or in the earliest later one that holds
+    ///   what the result declares: generation 1 for `sizedIntegerTypes: true`, 2 for a
+    ///   moderation declaration, 3 for roles. A `$formatVersion` in `patch` is passed over:
+    ///   the generation follows what the config declares.
+    /// * A value of the wrong type for its field is refused, `sizedIntegerTypes` included
+    ///   whatever the generation.
+    ///
+    /// Whether a protocol version can hold the result is not judged here
+    /// ([`Self::ensure_admitted_by_platform_version`], [`Self::loses_sized_integer_types_at`]).
+    #[cfg(feature = "value-conversion")]
+    pub fn patched_with(&self, patch: Value) -> Result<DataContractConfig, ProtocolError> {
+        const FORMAT_VERSION: &str = "$formatVersion";
+        const SIZED_INTEGER_TYPES: &str = "sizedIntegerTypes";
+
+        let mut config = platform_value::to_value(self)?;
+        for (field, value) in patch.into_map()? {
+            let field = field.to_str()?;
+            let passed_over =
+                field == FORMAT_VERSION || (field == SIZED_INTEGER_TYPES && value.is_null());
+            if !passed_over {
+                config.set_value(field, value)?;
+            }
+        }
+        // A generation 0 config has no such key, and a later one reads its absence as on
+        let sized_integer_types = match config.get_optional_bool(SIZED_INTEGER_TYPES)? {
+            Some(sized_integer_types) => sized_integer_types,
+            None => self.sized_integer_types(),
+        };
+        config.set_value(SIZED_INTEGER_TYPES, Value::Bool(sized_integer_types))?;
+
+        let declares = |field: &str| -> Result<bool, ProtocolError> {
+            Ok(config
+                .get_optional_value(field)?
+                .is_some_and(|value| !value.is_null()))
+        };
+        let needed = if declares(property::ROLES)? {
+            3
+        } else if declares(property::MODERATION)? {
+            2
+        } else if sized_integer_types {
+            1
+        } else {
+            0
+        };
+        let generation = self.version().max(needed);
+        config.set_value(FORMAT_VERSION, Value::Text(generation.to_string()))?;
+        platform_value::from_value(config).map_err(ProtocolError::ValueError)
+    }
+
     /// A config version below 3 has no `roles` key and would parse a value around one,
     /// dropping it. Refused instead, like lowering a config declaring roles.
     fn refuse_roles_the_version_can_not_parse(

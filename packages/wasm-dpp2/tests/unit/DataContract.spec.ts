@@ -267,6 +267,40 @@ describe('DataContract', () => {
       expect(dataContract.toBytes(platformVersion)).to.deep.equal(bytesBefore);
     });
 
+    it('should keep the values of the fields a config leaves out', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      dataContract.setConfig({ keepsHistory: true, documentsMutableContractDefault: false }, platformVersion);
+      const configBefore = dataContract.config;
+      expect(configBefore.keepsHistory).to.equal(true);
+      expect(configBefore.documentsMutableContractDefault).to.equal(false);
+
+      // Only the field to change: every other keeps its value, not its default
+      dataContract.setConfig({ canBeDeleted: true }, platformVersion);
+
+      expect(dataContract.config).to.deep.equal({ ...configBefore, canBeDeleted: true });
+    });
+
+    it('should keep the generation of a config given back, and raise it only for a field that needs it', () => {
+      // A contract registered at protocol version 1 to 8 holds a config of generation 0. Its
+      // document types and the format of its documents follow that generation, so an edit
+      // that asks for nothing newer leaves it.
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const configBefore = dataContract.config;
+      expect(configBefore.$formatVersion).to.equal('0');
+
+      dataContract.setConfig({ ...configBefore, canBeDeleted: !configBefore.canBeDeleted }, platformVersion);
+
+      expect(dataContract.config).to.deep.equal({ ...configBefore, canBeDeleted: !configBefore.canBeDeleted });
+
+      dataContract.setConfig({ sizedIntegerTypes: true }, platformVersion);
+
+      expect(dataContract.config.$formatVersion).to.equal('1');
+      expect(dataContract.config.sizedIntegerTypes).to.equal(true);
+      expect(dataContract.config.canBeDeleted).to.equal(!configBefore.canBeDeleted);
+    });
+
     it('should refuse sizedIntegerTypes where the protocol version has no such config field', () => {
       // Protocol version 8 reads config version 0, which has no `sizedIntegerTypes`: asked
       // for, it is refused rather than dropped while the rest of the config is set.
@@ -288,7 +322,8 @@ describe('DataContract', () => {
       const platformVersion = PlatformVersion.latest();
       // A version 0 config has no `sizedIntegerTypes`, so the contract's own config does not
       // carry the key. Read with the default it would size `count` as a one-byte integer and
-      // change how the contract's documents are written.
+      // change how the contract's documents are written. The config stays version 0, which
+      // holds no sizing.
       const dataContract = wasm.DataContract.fromJSON({
         ...json,
         documentSchemas: {
@@ -312,7 +347,8 @@ describe('DataContract', () => {
       );
 
       expect(dataContract.config.canBeDeleted).to.equal(!configBefore.canBeDeleted);
-      expect(dataContract.config.sizedIntegerTypes).to.equal(false);
+      expect(dataContract.config.$formatVersion).to.equal('0');
+      expect(dataContract.config).to.not.have.property('sizedIntegerTypes');
 
       // Sizing is turned on only where the config asks for it
       dataContract.setConfig({ ...dataContract.config, sizedIntegerTypes: true }, platformVersion);
