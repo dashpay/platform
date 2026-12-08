@@ -31,7 +31,7 @@ use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::class_methods::compile_role::{
-    compile_role, is_role_name, role_target_refusal,
+    is_role_name, role_target_refusal, RoleCompilations,
 };
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::v5::may_be_absent;
@@ -41,6 +41,7 @@ use crate::data_contract::document_type::class_methods::try_from_schema::{
 use crate::data_contract::document_type::class_methods::validate_permissions::role_leaves::{
     role_source_error, role_where_referenced_side_error,
 };
+use crate::data_contract::document_type::definition::v0::reference::Reference;
 use crate::data_contract::document_type::definition::SchemaDefinitions;
 use crate::data_contract::document_type::held_definition::HeldSchemaDefinitions;
 use crate::data_contract::document_type::permissions::{
@@ -62,25 +63,123 @@ use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Each role `config` declares, compiled ([`compile_role`]), or the refusal of its declaration.
-/// The outer error is an internal one, a table that compiles no role.
+/// Each role `config` declares, compiled ([`RoleCompilations`]), or the refusal of its declaration.
 type CompiledRoles = BTreeMap<String, Result<RoleTarget, String>>;
 
+/// Each role `config` declares, compiled: what the parse of the document types compiled
+/// (`roles`), and the roles no type names compiled here, once. The error is an internal one, a
+/// table that compiles no role.
 fn compiled_roles(
     config: &DataContractConfig,
+    mut roles: RoleCompilations,
     platform_version: &PlatformVersion,
 ) -> Result<CompiledRoles, ProtocolError> {
-    let declared = config.roles().into_iter().flatten();
-    // More roles than a contract may declare are refused by their count, none compiled
-    let max_roles = usize::from(platform_version.system_limits.max_contract_roles);
-    if config.roles().is_some_and(|roles| roles.len() > max_roles) {
-        return Ok(CompiledRoles::new());
+    for (name, role) in config.roles().into_iter().flatten() {
+        // A refusal is kept with the compile, and read with the others below
+        let _ = roles.compiled(name, role.declaration(), platform_version)?;
     }
-    declared
-        .map(|(name, role)| {
-            compile_role(role.declaration(), platform_version).map(|target| (name.clone(), target))
-        })
-        .collect()
+    Ok(roles.into_compiled())
+}
+
+/// Generation 0 of the limits of the shared roles `config` declares that are judged before any
+/// is compiled: at most `max_contract_roles` roles, each named by a letter and up to 63 letters,
+/// digits, underscores or hyphens, whose expression holds at most
+/// `max_reference_expression_depth` combinators on any path to a leaf and at most
+/// `max_reference_operands` operands in a list, the limits of the shipped references' check on
+/// a role's own expressions. The rest of a role is judged once it is compiled.
+pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn validate_declared_roles_v0(
+    config: &DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> Result<(), DataContractError> {
+    let Some(declared) = config.roles() else {
+        return Ok(());
+    };
+    let limits = &platform_version.system_limits;
+    let structure = |message: String| DataContractError::InvalidContractStructure(message);
+    let max_roles = limits.max_contract_roles;
+    if declared.len() > usize::from(max_roles) {
+        return Err(structure(format!(
+            "config.roles declares {} roles, above the maximum of {max_roles}",
+            declared.len()
+        )));
+    }
+    for (name, role) in declared {
+        if !is_role_name(name) {
+            return Err(structure(format!(
+                "config.roles names a role \"{name}\", but a role name is a letter, then up to \
+                 63 letters, digits, underscores or hyphens"
+            )));
+        }
+        if let Some(reason) = declared_expression_error(
+            role.declaration(),
+            limits.max_reference_expression_depth,
+            limits.max_reference_operands,
+        ) {
+            return Err(structure(format!(
+                "config.roles role \"{name}\" declares a reference {reason}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Why the role `declaration` breaks the limits on the shape of a reference expression, `None`
+/// when it keeps them: at most `max_depth` combinators on any path to a leaf, at most
+/// `max_operands` operands in a list, each list named by where it sits (`anyOf`,
+/// `anyOf[1].allOf`). A list with both combinators is counted as each, and refused by the
+/// compile.
+fn declared_expression_error(
+    declaration: &Reference,
+    max_depth: u16,
+    max_operands: u16,
+) -> Option<String> {
+    let depth = declared_expression_depth(declaration);
+    if depth > usize::from(max_depth) {
+        return Some(format!(
+            "expression nested {depth} deep, above the maximum of {max_depth}"
+        ));
+    }
+    // (the node, where it sits), in the order a walk reads the lists: each before its operands
+    let mut to_read: Vec<(&Reference, String)> = vec![(declaration, String::new())];
+    while let Some((node, path)) = to_read.pop() {
+        let separator = if path.is_empty() { "" } else { "." };
+        let mut operand_lists = Vec::new();
+        for (combinator, operands) in [("anyOf", &node.any_of), ("allOf", &node.all_of)] {
+            let Some(operands) = operands else {
+                continue;
+            };
+            let here = format!("{path}{separator}{combinator}");
+            let count = operands.len();
+            if count > usize::from(max_operands) {
+                return Some(format!(
+                    "{here} of {count} operands, above the maximum of {max_operands}"
+                ));
+            }
+            operand_lists.push((here, operands));
+        }
+        // Last pushed, first read: the operands of a list in their order, the lists in theirs
+        for (here, operands) in operand_lists.into_iter().rev() {
+            for (index, operand) in operands.iter().enumerate().rev() {
+                to_read.push((&operand.0, format!("{here}[{index}]")));
+            }
+        }
+    }
+    None
+}
+
+/// How many `anyOf` and `allOf` sit on the longest path from `declaration` to a leaf.
+fn declared_expression_depth(declaration: &Reference) -> usize {
+    let mut deepest = 0;
+    let mut to_read: Vec<(&Reference, usize)> = vec![(declaration, 0)];
+    while let Some((node, depth)) = to_read.pop() {
+        deepest = deepest.max(depth);
+        for operands in [&node.any_of, &node.all_of].into_iter().flatten() {
+            for operand in operands {
+                to_read.push((&operand.0, depth + 1));
+            }
+        }
+    }
+    deepest
 }
 
 /// Generation 0 of the contract-wide permission checks: the roles `config` declares, compiled;
@@ -89,13 +188,14 @@ fn compiled_roles(
 pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn validate_contract_permissions_v0(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
+    roles: RoleCompilations,
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
     definitions: Option<ContractDefinitions<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let compiled_roles = compiled_roles(config, platform_version)?;
+    let compiled_roles = compiled_roles(config, roles, platform_version)?;
     // A `when` reads its totals as a rule of the type does, one granting a create judging
     // that write
     validate_property_constraint_aggregates(
@@ -145,23 +245,12 @@ fn validate_roles_and_rules(
     let structure = |message: String| DataContractError::InvalidContractStructure(message);
     let mut budget = StepBudget::new(limits.max_role_classification_steps);
 
-    // The roles as the config declares them, each compiled, borrowed from the compilation
+    // The roles as the config declares them, each compiled, borrowed from the compilation. Their
+    // number, names and the shape of each expression were judged before any was compiled
+    // ([`validate_declared_roles_v0`])
     let mut roles: BTreeMap<&str, &RoleTarget> = BTreeMap::new();
-    if let Some(declared) = config.roles() {
-        let max_roles = limits.max_contract_roles;
-        if declared.len() > usize::from(max_roles) {
-            return Err(structure(format!(
-                "config.roles declares {} roles, above the maximum of {max_roles}",
-                declared.len()
-            )));
-        }
+    if config.roles().is_some() {
         for (name, compiled) in compiled_roles {
-            if !is_role_name(name) {
-                return Err(structure(format!(
-                    "config.roles names a role \"{name}\", but a role name is a letter, then up \
-                     to 63 letters, digits, underscores or hyphens"
-                )));
-            }
             let target = compiled
                 .as_ref()
                 .map_err(|refusal| structure(format!("config.roles role \"{name}\" {refusal}")))?;
@@ -170,15 +259,8 @@ fn validate_roles_and_rules(
             }
             budget.charge(target.leaf_count())?;
             // Every declared role, named by a rule or not, is a reference expression the
-            // contract keeps, held to the limits of any, as the references are where the
-            // build validates
-            #[cfg(feature = "validation")]
-            if let Some(reason) = role_expression_error(
-                target,
-                data_contract_id,
-                limits.max_reference_expression_depth,
-                limits.max_reference_operands,
-            ) {
+            // contract keeps, whose lists repeat no operand, as a reference's do
+            if let Some(reason) = repeated_operand_error(target, data_contract_id) {
                 return Err(structure(format!(
                     "config.roles role \"{name}\" declares a reference {reason}"
                 )));
@@ -280,32 +362,14 @@ fn validate_roles_and_rules(
     Ok(())
 }
 
-/// Why the role `target`, declared in the contract `contract_id`, breaks the limits on
-/// reference expressions, `None` when it keeps them: at most `max_depth` combinators on any path
-/// to a leaf, at most `max_operands` operands in a list, and no operand repeating an earlier one
-/// of its list, a leaf naming `contract_id` taken as the same as one that omits it. The rules and
-/// messages of the shipped references' check, on a role's own expressions, which may hold the
-/// by-id leaves the shipped grammar has no place for.
-#[cfg(feature = "validation")]
-fn role_expression_error(
-    target: &RoleTarget,
-    contract_id: Identifier,
-    max_depth: u16,
-    max_operands: u16,
-) -> Option<String> {
-    let depth = target.expression_depth();
-    if depth > usize::from(max_depth) {
-        return Some(format!(
-            "expression nested {depth} deep, above the maximum of {max_depth}"
-        ));
-    }
+/// Why the role `target`, declared in the contract `contract_id`, repeats an operand, `None`
+/// when it repeats none: no operand of a list repeats an earlier one of it, a leaf naming
+/// `contract_id` taken as the same as one that omits it. The rule and message of the shipped
+/// references' check, on a role's own expressions, which may hold the by-id leaves the shipped
+/// grammar has no place for. The depth and the length of each list are judged before the role
+/// is compiled ([`declared_expression_error`]).
+fn repeated_operand_error(target: &RoleTarget, contract_id: Identifier) -> Option<String> {
     for (list_path, operands) in target.operand_lists() {
-        let count = operands.len();
-        if count > usize::from(max_operands) {
-            return Some(format!(
-                "{list_path} of {count} operands, above the maximum of {max_operands}"
-            ));
-        }
         let normalized: Vec<RoleTarget> = operands
             .iter()
             .map(|operand| operand.with_own_contract_id_omitted(contract_id))

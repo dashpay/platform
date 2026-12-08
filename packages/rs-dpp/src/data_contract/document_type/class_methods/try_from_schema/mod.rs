@@ -5,6 +5,7 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::class_methods::apply_required_since::{
     apply_declared_required_since, apply_required_since,
 };
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
 use crate::data_contract::document_type::definition::v0::property::{
@@ -135,6 +136,41 @@ impl DocumentType {
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::try_from_schema_in_contract(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            name,
+            schema,
+            schema_defs,
+            token_configurations,
+            data_contact_config,
+            &mut RoleCompilations::default(),
+            full_validation,
+            validation_operations,
+            platform_version,
+        )
+    }
+
+    /// [`Self::try_from_schema`] for a document type built with the others of its contract:
+    /// `roles` holds the shared roles the build has compiled, which a generation reading
+    /// permissions (5) takes a role from, compiling it only where no type before named it. The
+    /// generations before it read no role.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn try_from_schema_in_contract(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        schema: Value,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        roles: &mut RoleCompilations,
+        full_validation: bool,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -217,6 +253,7 @@ impl DocumentType {
                 schema_defs,
                 token_configurations,
                 data_contact_config,
+                roles,
                 full_validation,
                 validation_operations,
                 platform_version,

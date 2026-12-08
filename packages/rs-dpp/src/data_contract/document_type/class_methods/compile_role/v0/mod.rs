@@ -33,8 +33,9 @@
 //!
 //! **Compiled, then judged.** A config holds a role as declared; reading one checks the
 //! grammar's shape only. Registration compiles it ([`compile_role`]): it refuses what the
-//! grammar holds and a role does not take, then reads each leaf through the shared reference
-//! parse, which reads `"$actorId"` as the appended actor variants (`apply_property_reference`
+//! grammar holds and a role does not take, holds each leaf to the shape an `ownerRefersTo`
+//! keeps (an `in` of at most 30 values, lists and names of bounded length), then reads each leaf
+//! through the shared reference parse, which reads `"$actorId"` as the appended actor variants (`apply_property_reference`
 //! 2). It judges the compiled role
 //! ([`role_target_refusal`](super::role_target_refusal)), with each document type naming it,
 //! and under full validation holds it to the version's limits on a reference expression.
@@ -42,6 +43,8 @@
 use super::compiled::rounded_number_refusal;
 use super::located;
 use crate::data_contract::document_type::class_methods::try_from_schema::apply_property_reference;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::try_from_schema::typed_schema_check::role_leaf_shape_refusal;
 use crate::data_contract::document_type::definition::v0::reference::{
     ContractId, LookupSource, Reference, WhereComparison, WhereCondition as DeclaredWhere,
 };
@@ -372,6 +375,12 @@ fn compile_leaf(
     platform_version: &PlatformVersion,
 ) -> Result<Result<RoleTarget, String>, ProtocolError> {
     if let Some(refusal) = leaf_declaration_refusal(reference) {
+        return Ok(Err(at_path(path, refusal)));
+    }
+    // Within the shape an `ownerRefersTo` is held to before the reference parse reads it, on
+    // every compile: the grammar's limits, which no protocol version changes
+    #[cfg(feature = "validation")]
+    if let Some(refusal) = role_leaf_shape_refusal(reference, platform_version)? {
         return Ok(Err(at_path(path, refusal)));
     }
     let id_source = reference

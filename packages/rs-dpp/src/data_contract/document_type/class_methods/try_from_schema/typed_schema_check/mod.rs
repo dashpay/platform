@@ -41,6 +41,7 @@ mod document_type;
 mod indexes;
 mod properties;
 mod references;
+pub(in crate::data_contract::document_type::class_methods) use references::role_leaf_shape_refusal;
 mod rules;
 #[cfg(test)]
 mod tests;

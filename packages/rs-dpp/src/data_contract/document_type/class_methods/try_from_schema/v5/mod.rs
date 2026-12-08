@@ -5,8 +5,8 @@
 //! may name the contract's shared roles (`config.roles`) as `@<name>`. Generation 5 reads the
 //! keyword on every parse, validating or not, as every doctype-level keyword: the rules, their
 //! subjects, actions and fields, their `when` conditions (`parse_permission_condition`), and
-//! each role a rule names, compiled ([`compile_role`]) and parsed with this type as the
-//! declaring one. Under full validation it then holds the rules to the type
+//! each role a rule names, compiled once for the contract's build ([`RoleCompilations`]) and
+//! parsed with this type as the declaring one. Under full validation it then holds the rules to the type
 //! ([`validate_document_type_permissions`]); what the rules and roles say about the contract's
 //! other types is checked once all are parsed
 //! ([`validate_contract_permissions`](crate::data_contract::document_type::class_methods::validate_permissions::validate_contract_permissions)).
@@ -18,7 +18,7 @@ mod roles;
 use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::class_methods::compile_role::compile_role;
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
 use crate::data_contract::document_type::class_methods::validate_permissions::validate_document_type_permissions;
@@ -53,7 +53,9 @@ use super::property_equality_kind;
 /// `typed` is the typed definition the type is built from, with the contract's typed
 /// definitions, when it is built from one: every stage of generation 4 reads it, and
 /// `permissions` is read from it too, as the definition writes it ([`written_permissions`]).
-/// Otherwise `permissions` is read from `schema`.
+/// Otherwise `permissions` is read from `schema`. `roles` holds the shared roles the build of
+/// the contract has compiled: a role this type names is compiled only if no type before it
+/// named it.
 ///
 /// This parser is reachable only from a protocol version whose tables select it; none does
 /// yet, only the mock version exercising document permissions (`TEST_PLATFORM_V5`).
@@ -68,6 +70,7 @@ fn try_from_schema_generation_5(
     typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
+    roles: &mut RoleCompilations,
     full_validation: bool,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
@@ -104,6 +107,7 @@ fn try_from_schema_generation_5(
         declaration,
         name,
         data_contact_config,
+        roles,
         platform_version,
     )?;
     let Some(permissions) = permissions else {
@@ -125,7 +129,9 @@ fn try_from_schema_generation_5(
 }
 
 impl DocumentType {
-    /// Dispatches to this module's generation-5 parser and wraps the result.
+    /// Dispatches to this module's generation-5 parser and wraps the result: the roles the type
+    /// names are taken from `roles`, what the build of its contract has compiled, and compiled
+    /// into it where no type before named them.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_schema_v5(
         data_contract_id: Identifier,
@@ -136,6 +142,7 @@ impl DocumentType {
         schema_defs: Option<&BTreeMap<String, Value>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
+        roles: &mut RoleCompilations,
         full_validation: bool,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
@@ -150,6 +157,7 @@ impl DocumentType {
             None,
             token_configurations,
             data_contact_config,
+            roles,
             full_validation,
             validation_operations,
             platform_version,
@@ -161,7 +169,8 @@ impl DocumentType {
     /// stage reads `definition` and the contract's `definitions`, its `permissions` included,
     /// and is handed no schema and no `$defs`. The document type keeps `definition` and holds no
     /// schema, as generation 4 builds one. `contested_patterns` says whether the patterns of its
-    /// contested indexes are compiled as they are read.
+    /// contested indexes are compiled as they are read. `roles` holds the shared roles the build
+    /// of the contract has compiled.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_5(
         data_contract_id: Identifier,
@@ -172,6 +181,7 @@ impl DocumentType {
         definitions: Option<&SortedMap<Property>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
+        roles: &mut RoleCompilations,
         full_validation: bool,
         contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
@@ -192,6 +202,7 @@ impl DocumentType {
             }),
             token_configurations,
             data_contact_config,
+            roles,
             full_validation,
             validation_operations,
             platform_version,
@@ -265,12 +276,14 @@ fn written_permissions(
 /// on every parse: an object of rules by name (an empty one grants nothing), each naming one
 /// subject or a list of them, no two alike, a list of actions, no two alike, `fields` exactly
 /// when it grants a create or a replace, and an optional `when`; each role a rule names is one
-/// the config declares, parsed with this type as the declaring one ([`roles::parse_role`]).
+/// the config declares, compiled once for the build (`roles`) and parsed with this type as the
+/// declaring one ([`roles::parse_role`]).
 pub(super) fn parse_permissions(
     document_type: &DocumentTypeV2,
     declaration: Option<&Value>,
     type_name: &str,
     config: &DataContractConfig,
+    roles: &mut RoleCompilations,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentPermissions>, PermissionsError> {
     let Some(declaration) = declaration else {
@@ -372,13 +385,15 @@ pub(super) fn parse_permissions(
 
     let mut parsed_roles = BTreeMap::new();
     for (role, declaration) in named_roles {
-        let target = compile_role(declaration.declaration(), platform_version)
+        let target = roles
+            .compiled(&role, declaration.declaration(), platform_version)
             .map_err(|error| PermissionsError::Internal(Box::new(error)))?
             .map_err(|refusal| {
                 DataContractError::InvalidContractStructure(format!(
                     "document type \"{type_name}\" names the role \"@{role}\", which {refusal}"
                 ))
-            })?;
+            })?
+            .clone();
         roles::parse_role(document_type, type_name, &role, &target)?;
         parsed_roles.insert(role, target);
     }

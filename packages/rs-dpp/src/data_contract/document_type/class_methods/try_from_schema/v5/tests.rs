@@ -57,6 +57,34 @@ fn accepted(contract: &Value) -> DataContract {
     register(contract).unwrap_or_else(|error| panic!("expected the contract to register: {error}"))
 }
 
+/// `contract`, registered, written as the definitions a transition carries and built from them,
+/// as protocol version 16 and later build every contract a transition carries.
+fn built_from_definitions(
+    contract: &DataContract,
+    full_validation: bool,
+) -> Result<DataContract, ProtocolError> {
+    DataContract::try_from_platform_versioned(
+        as_definitions(contract),
+        full_validation,
+        &mut vec![],
+        &TEST_PLATFORM_V5,
+    )
+}
+
+/// `contract`, registered, written as the definitions a transition carries.
+fn as_definitions(contract: &DataContract) -> DataContractInSerializationFormat {
+    use platform_version::TryIntoPlatformVersioned;
+    let format: DataContractInSerializationFormat = contract
+        .clone()
+        .try_into_platform_versioned(&TEST_PLATFORM_V5)
+        .expect("the contract writes");
+    DataContractInSerializationFormat::V3(
+        format
+            .try_as_definitions(&TEST_PLATFORM_V5)
+            .expect("the schemas read as definitions"),
+    )
+}
+
 fn refused(contract: &Value, fragment: &str) {
     match register(contract) {
         Ok(_) => panic!("expected the contract to be refused with {fragment:?}"),

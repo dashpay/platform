@@ -649,8 +649,9 @@ fn role_nested(levels: usize) -> Value {
 /// The read of a role is refused at the first combinator past the bound the typed definition
 /// holds a reference to, before it reads any deeper: on a thread with the default 2 MiB stack,
 /// a role nested 200 levels gets the normal refusal rather than walking all of them first.
-/// Within that bound, registration refuses the first combinator past the bound the compiled
-/// role is read back from bytes under, before compiling any deeper.
+/// Within that bound, registration refuses it at the protocol version's depth limit before
+/// compiling it, and a parse without validation refuses the first combinator past the bound the
+/// compiled role is read back from bytes under, before compiling any deeper.
 #[test]
 fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
     let mut contract = club();
@@ -679,26 +680,44 @@ fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
 
     let mut contract = club();
     contract["config"]["roles"]["deep"] = versioned_role(role_nested(40));
-    let outcome = std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
-        .spawn(move || {
-            register(&contract)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })
-        .expect("a test thread starts")
-        .join()
-        .expect("the read finishes on a default-sized stack");
-    match outcome {
-        Ok(()) => panic!("expected the deep role to be refused"),
-        Err(message) => assert!(
-            message.contains(&format!(
-                "config.roles role \"deep\" declares a reference expression nested {} deep, \
-                 above the maximum of {MAX_ROLE_EXPRESSION_DECODE_DEPTH}",
-                MAX_ROLE_EXPRESSION_DECODE_DEPTH + 1
-            )),
-            "{message}"
+    contract["documentSchemas"]["event"]["permissions"]["deepCancels"] =
+        json!({ "roles": "@deep", "actions": ["delete"] });
+    let max_depth = TEST_PLATFORM_V5
+        .system_limits
+        .max_reference_expression_depth;
+    for (full_validation, refusal) in [
+        (
+            true,
+            format!(
+                "config.roles role \"deep\" declares a reference expression nested 40 deep, \
+                 above the maximum of {max_depth}"
+            ),
         ),
+        (
+            false,
+            format!(
+                "names the role \"@deep\", which declares a reference expression nested {} \
+                 deep, above the maximum of {MAX_ROLE_EXPRESSION_DECODE_DEPTH}",
+                MAX_ROLE_EXPRESSION_DECODE_DEPTH + 1
+            ),
+        ),
+    ] {
+        let contract = contract.clone();
+        let outcome = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let value = platform_value::to_value(&contract).expect("converts");
+                DataContract::from_value(value, full_validation, &TEST_PLATFORM_V5)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+            .expect("a test thread starts")
+            .join()
+            .expect("the read finishes on a default-sized stack");
+        match outcome {
+            Ok(()) => panic!("expected the deep role to be refused, {full_validation}"),
+            Err(message) => assert!(message.contains(&refusal), "{message}"),
+        }
     }
 }
 
@@ -1330,5 +1349,222 @@ fn should_refuse_a_reference_keyword_no_role_leaf_takes() {
         let mut admin = find_by_identity("admin");
         admin[keyword] = value;
         refused(&club_with_admin_role(admin), fragment);
+    }
+}
+
+// ---- the shape of a reference, and one compile per contract build -----------------------------
+
+/// The club with every admin holding a required `rank`, and the `admin` role finding only the
+/// admins whose rank is one of the first `ranks` numbers.
+fn club_with_admin_ranks(ranks: usize) -> Value {
+    let mut contract = club();
+    contract["documentSchemas"]["admin"]["properties"]["rank"] =
+        json!({ "type": "integer", "minimum": 0, "position": 1 });
+    contract["documentSchemas"]["admin"]["required"] = json!(["identityId", "rank"]);
+    contract["config"]["roles"]["admin"]["where"] =
+        json!({ "rank": { "in": (0..ranks).collect::<Vec<usize>>() } });
+    contract
+}
+
+/// The error `contract`'s registration gives, which must be `InvalidContractStructure` (10231)
+/// holding `fragment`.
+fn refused_as_structure(contract: &Value, fragment: &str) {
+    use crate::consensus::codes::ErrorWithCode;
+    let refusal = register(contract).expect_err("expected the contract to be refused");
+    let ProtocolError::ConsensusError(error) = &refusal else {
+        panic!("expected a consensus error: {refusal:?}");
+    };
+    assert_eq!(error.code(), 10231, "{error:?}");
+    assert!(
+        refusal.to_string().contains(fragment),
+        "expected {fragment:?} in: {refusal}"
+    );
+}
+
+/// A role's `where` lists at most 30 values in an `in`, as a reference's does.
+#[test]
+fn should_refuse_a_role_where_in_listing_more_than_30_values() {
+    accepted(&club_with_admin_ranks(30));
+    refused_as_structure(
+        &club_with_admin_ranks(31),
+        "names the role \"@admin\", which breaks the shape of a reference at where.rank.in: 31 \
+         entries are not 2 to 30",
+    );
+}
+
+/// A role leaf takes the shape a reference takes: each shape `ownerRefersTo` may not take, a
+/// role may not take either, refused as the contract structure error a role's refusal is.
+#[test]
+fn should_hold_a_role_leaf_to_the_shape_limits_of_a_reference() {
+    let long_name = "a".repeat(257);
+    let entries = |count: usize| {
+        (0..count)
+            .map(|index| (format!("p{index}"), json!({ "const": index })))
+            .collect::<serde_json::Map<String, Value>>()
+    };
+    let shapes = [
+        (
+            "where",
+            json!({ "rank": { "in": (0..31).collect::<Vec<usize>>() } }),
+        ),
+        ("where", json!({ "rank": { "in": [1, "two"] } })),
+        ("where", json!({ "rank": { "in": [1, 1] } })),
+        ("where", Value::Object(entries(11))),
+        ("where", json!({ long_name.clone(): { "const": 1 } })),
+        ("where", json!({ "rank": long_name.clone() })),
+        (
+            "findBy",
+            json!({ "identityId": "$actorId", long_name.clone(): "rank" }),
+        ),
+    ];
+    // The forms the shapes are added to: an ownerRefersTo on a type without permissions, and
+    // the club's admin role
+    let notice = |shape: Option<(&str, &Value)>| {
+        let mut contract = club_with_admin_ranks(2);
+        let mut reference = json!({
+            "type": "deletableDocument",
+            "documentType": "admin",
+            "findBy": { "identityId": "." }
+        });
+        if let Some((keyword, value)) = shape {
+            let mut value = value.clone();
+            // The role names the actor where the reference names its own value
+            if keyword == "findBy" {
+                value["identityId"] = json!(".");
+            }
+            reference[keyword] = value;
+        }
+        contract["documentSchemas"]["notice"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": { "text": { "type": "string", "maxLength": 64, "position": 0 } },
+            "required": ["text"],
+            "additionalProperties": false,
+            "ownerRefersTo": reference
+        });
+        contract
+    };
+    let role = |(keyword, value): (&str, &Value)| {
+        let mut contract = club_with_admin_ranks(2);
+        let admin = &mut contract["config"]["roles"]["admin"];
+        if keyword == "findBy" {
+            admin["findBy"] = value.clone();
+        } else {
+            admin[keyword] = value.clone();
+        }
+        contract
+    };
+    accepted(&notice(None));
+    for (keyword, value) in &shapes {
+        let shape = (*keyword, value);
+        assert!(
+            register(&notice(Some(shape))).is_err(),
+            "ownerRefersTo with {keyword} {value} is refused"
+        );
+        refused_as_structure(
+            &role(shape),
+            "names the role \"@admin\", which breaks the shape of a reference at ",
+        );
+    }
+}
+
+/// How many roles `build` compiles.
+fn compiles_during<T>(build: impl FnOnce() -> T) -> (T, usize) {
+    use crate::data_contract::document_type::class_methods::compile_role::ROLES_COMPILED;
+    ROLES_COMPILED.set(0);
+    let built = build();
+    (built, ROLES_COMPILED.get())
+}
+
+/// The club with `boards` more document types, each granting the club's members a create.
+fn club_with_boards(boards: usize) -> Value {
+    let mut contract = club();
+    for index in 0..boards {
+        contract["documentSchemas"][format!("board{index}")] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": { "text": { "type": "string", "maxLength": 64, "position": 0 } },
+            "required": ["text"],
+            "additionalProperties": false,
+            "permissions": {
+                "membersPost": { "roles": "@member", "actions": ["create"], "fields": ["*"] },
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+            }
+        });
+    }
+    contract
+}
+
+/// A build compiles each shared role once, however many document types name it: the first type
+/// naming it compiles it, the types after it and the contract-wide checks read what it compiled,
+/// and a role no type names is compiled once by those checks. So it does from a schema, from a
+/// definition, validating or not.
+#[test]
+fn should_compile_each_shared_role_once_per_contract_build() {
+    let mut contract = club_with_boards(50);
+    // A role no type names
+    contract["config"]["roles"]["spare"] = versioned_role(find_by_identity("member"));
+    let declared = 3;
+    let (registered, compiles) = compiles_during(|| accepted(&contract));
+    assert_eq!(compiles, declared, "registered from schemas");
+    let value = platform_value::to_value(&contract).expect("converts");
+    let (read, compiles) =
+        compiles_during(|| DataContract::from_value(value, false, &TEST_PLATFORM_V5));
+    read.expect("the contract reads without registration");
+    // Read without registration, no contract-wide check compiles the role no type names
+    assert_eq!(compiles, declared - 1, "read from schemas");
+    for full_validation in [true, false] {
+        let (built, compiles) =
+            compiles_during(|| built_from_definitions(&registered, full_validation));
+        built.expect("the contract builds from its definitions");
+        let expected = if full_validation {
+            declared
+        } else {
+            declared - 1
+        };
+        assert_eq!(
+            compiles, expected,
+            "built from definitions, full validation {full_validation}"
+        );
+    }
+}
+
+/// The limits of the roles a contract declares, their number and the shape of each expression,
+/// are judged before any role is compiled.
+#[test]
+fn should_refuse_too_many_roles_or_a_role_past_the_expression_limits_before_compiling_one() {
+    let limits = &TEST_PLATFORM_V5.system_limits;
+    let leaf = |seed: u16| {
+        json!({
+            "documentType": "admin",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
+        })
+    };
+    let mut too_many = club();
+    for index in 0..=limits.max_contract_roles {
+        too_many["config"]["roles"][format!("spare{index}")] =
+            versioned_role(find_by_identity("member"));
+    }
+    let mut deep = leaf(0);
+    for level in 0..=limits.max_reference_expression_depth {
+        let combinator = if level % 2 == 0 { "anyOf" } else { "allOf" };
+        deep = json!({ combinator: [deep, leaf(level + 1)] });
+    }
+    let mut too_deep = club();
+    too_deep["config"]["roles"]["admin"] = versioned_role(deep);
+    let mut too_wide = club();
+    too_wide["config"]["roles"]["admin"] = versioned_role(json!({
+        "anyOf": (0..=limits.max_reference_operands).map(leaf).collect::<Vec<Value>>()
+    }));
+    for (contract, fragment) in [
+        (too_many, "above the maximum of 16"),
+        (too_deep, "deep, above the maximum of"),
+        (too_wide, "operands, above the maximum of"),
+    ] {
+        let ((), compiles) = compiles_during(|| refused(&contract, fragment));
+        assert_eq!(compiles, 0, "{fragment}");
     }
 }
