@@ -64,26 +64,12 @@ struct CreateIdentityView: View {
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var platformState: AppState
 
-    /// Default number of Platform identity keys to register in this
-    /// first-pass flow. The Rust-owned per-slot policy
-    /// (`dash_sdk_derive_and_persist_identity_keys`) maps these to:
-    /// key 0 AUTHENTICATION/MASTER, key 1 AUTHENTICATION/CRITICAL,
-    /// key 2 AUTHENTICATION/HIGH, key 3 TRANSFER/CRITICAL. The
-    /// TRANSFER/CRITICAL key is required to sign IdentityCreditTransfer
-    /// (ID-04) and IdentityCreditWithdrawal (ID-10) — without it those
-    /// broadcasts are rejected on-chain with "no transfer public key".
-    /// Advanced override is intentionally not exposed here yet.
-    private static let defaultKeyCount: UInt32 = 4
-
-    /// Number of extra keys added when `addDashPayKeys` is on
-    /// (encryption + decryption).
-    private static let dashPayExtraKeyCount: UInt32 = 2
-
-    /// Per-key cost in credits (from
-    /// `IdentityCreateTransition::calculate_min_required_fee_v1`).
-    /// Used to scale the asset-lock minimum when extra keys are
-    /// requested.
-    private static let identityKeyCreationCostCredits: UInt64 = 6_500_000
+    // The new identity's own keys (how many, and each key's type, purpose
+    // and security level) are decided by Rust from the network's protocol
+    // version when `submit()` derives them
+    // (`prePersistIdentityKeysForRegistration(identityIndex:)`); this view
+    // registers the rows it gets back unchanged, and adds only the optional
+    // DashPay pair after them.
 
     /// DashPay system contract id (32 bytes), source-of-truth
     /// `packages/dashpay-contract/src/lib.rs::ID_BYTES`. Mirrored
@@ -120,7 +106,7 @@ struct CreateIdentityView: View {
     /// `drive_abci_validation_versions/` (`v8.rs` pre-v13, `v9.rs`
     /// from v13). There is no FFI getter for this set, so it's
     /// mirrored here — same precedent as
-    /// `identityKeyCreationCostCredits` / `dashpayContractId`. If the
+    /// `IdentityRegistrationFunding` / `dashpayContractId`. If the
     /// versioned set changes on the Rust side, update these constants
     /// to match (a submitted denomination not in the on-chain set is
     /// rejected at validation).
@@ -161,31 +147,6 @@ struct CreateIdentityView: View {
     /// identity path.
     private static let duffsPerDash: UInt64 = 100_000_000
 
-    /// Protocol minimum asset-lock funding for an identity create.
-    /// Mirrors `IdentityCreateTransition::calculate_min_required_fee_v1`
-    /// in `rs-platform-version`:
-    ///   identity_create_base_cost (2_000_000 credits)
-    ///   + asset_lock_base (200_000 duffs * 1000 credits/duff = 200_000_000)
-    ///   + identity_key_in_creation_cost (6_500_000) * defaultKeyCount (4)
-    ///   = 228_000_000 credits / 1000 = 228_000 duffs (0.002280 DASH).
-    /// The v0 floor was 200_000 duffs but with key_in_creation_cost
-    /// dynamic at v1, the per-key surcharge has to be added. Submitting
-    /// below this gets rejected by Platform with
-    /// `IdentityAssetLockTransactionOutPointNotEnoughBalance`. Use
-    /// `minFundingDuffs(forKeyCount:)` for the active per-flow value
-    /// when extra keys (e.g. the DashPay encryption/decryption pair)
-    /// bump the per-key surcharge.
-    private static let minIdentityFundingDuffsForDefaultKeys: UInt64 = 228_000
-
-    /// Recompute the minimum-funding floor for `keyCount` total
-    /// identity keys. Formula above; result is in duffs (credits ÷ 1000).
-    private static func minFundingDuffs(forKeyCount keyCount: UInt32) -> UInt64 {
-        let base: UInt64 = 2_000_000
-        let assetLockBaseCredits: UInt64 = 200_000_000
-        let perKey = identityKeyCreationCostCredits * UInt64(keyCount)
-        return (base + assetLockBaseCredits + perKey) / 1_000
-    }
-
     /// Whether the DashPay-keys toggle ACTUALLY applies to the
     /// active submission, mirroring `dashpayKeysSection`'s
     /// visibility predicate. The Toggle UI is hidden for resume /
@@ -201,17 +162,21 @@ struct CreateIdentityView: View {
         return addDashPayKeys
     }
 
-    /// Total identity keys this submission will register, given the
-    /// current DashPay-keys toggle. Drives the asset-lock minimum
-    /// + the on-screen min-funding hint.
-    private var plannedIdentityKeyCount: UInt32 {
-        Self.defaultKeyCount + (shouldRegisterDashPayKeys ? Self.dashPayExtraKeyCount : 0)
+    /// The keys this submission adds after the new identity's own keys,
+    /// given the current DashPay-keys toggle: the DashPay pair or none.
+    private var plannedExtraKeyCount: Int {
+        shouldRegisterDashPayKeys ? IdentityRegistrationKeys.dashpayKeyPairCount : 0
     }
 
-    /// Per-submission minimum funding in duffs — scales with
-    /// `plannedIdentityKeyCount`.
-    private var currentMinFundingDuffs: UInt64 {
-        Self.minFundingDuffs(forKeyCount: plannedIdentityKeyCount)
+    /// The part of the asset-lock minimum known before submit, in duffs:
+    /// the base costs and the DashPay pair, without the new identity's own
+    /// keys, whose number Rust decides when `submit()` derives them. A lower
+    /// bound, so the submit button never lights up for an amount that is
+    /// short whatever keys the identity gets; `submitCoreFunded` checks the
+    /// amount against the full minimum once the keys are known, before any
+    /// funds move.
+    private var knownMinFundingDuffs: UInt64 {
+        IdentityRegistrationFunding.minimumDuffs(forKeyCount: plannedExtraKeyCount)
     }
 
     /// Default funding amount pre-filled into the field for the Core
@@ -264,7 +229,8 @@ struct CreateIdentityView: View {
     @State private var identityIndex: UInt32? = nil
 
     /// Register the optional pair of DashPay encryption/decryption
-    /// keys (kid=3 ENCRYPTION + kid=4 DECRYPTION, both MEDIUM
+    /// keys (ENCRYPTION then DECRYPTION, at the two key ids after the
+    /// new identity's own keys, both MEDIUM
     /// security, both ECDSA-secp256k1, both bound to the DashPay
     /// system contract's `contactRequest` document type) at
     /// identity-creation time. Default-on because the rest of the
@@ -760,11 +726,20 @@ struct CreateIdentityView: View {
                     raw: coreAccountBalanceDuffs(account),
                     divisor: Double(Self.duffsPerDash)
                 )
+                // The full minimum depends on how many keys the new
+                // identity registers, which Rust decides from the
+                // network's protocol version only when Create derives
+                // them; the footer shows the known part and the per-key
+                // cost rather than a total for an assumed key count.
                 let minimum = Self.formatDash(
-                    raw: currentMinFundingDuffs,
+                    raw: knownMinFundingDuffs,
                     divisor: Double(Self.duffsPerDash)
                 )
-                Text("Available: \(available). Minimum: \(minimum). Rust builds an asset-lock transaction from your Core UTXOs and the locked funds become the new identity's initial credit balance.")
+                let perKey = Self.formatDash(
+                    raw: IdentityRegistrationFunding.keyCreationDuffs(forKeyCount: 1),
+                    divisor: Double(Self.duffsPerDash)
+                )
+                Text("Available: \(available). Minimum: \(minimum) plus \(perKey) for each of the new identity's own keys, which the network's protocol version decides when you tap Create; the amount is checked against the full minimum before any funds move. Rust builds an asset-lock transaction from your Core UTXOs and the locked funds become the new identity's initial credit balance.")
             }
         }
     }
@@ -937,8 +912,9 @@ struct CreateIdentityView: View {
         if fundingSelection == .shieldedBalance {
             return "The two extra keys add their per-key creation cost to the metered fee taken from the chosen denomination."
         }
-        let extraDuffs = currentMinFundingDuffs
-            - Self.minFundingDuffs(forKeyCount: Self.defaultKeyCount)
+        let extraDuffs = IdentityRegistrationFunding.keyCreationDuffs(
+            forKeyCount: IdentityRegistrationKeys.dashpayKeyPairCount
+        )
         return "Adds \(extraDuffs) duffs to the asset-lock minimum."
     }
 
@@ -960,7 +936,7 @@ struct CreateIdentityView: View {
                 Text(
                     addDashPayKeys
                     ? "Registers 2 additional keys at registration — one Encryption + one Decryption (both MEDIUM security, ECDSA secp256k1, bound to the DashPay system contract's `contactRequest` document type). Required for sending and accepting friend requests, sending payments to contacts, and DashPay profile flows. \(dashpayKeysCostNote)"
-                    : "Identity will register with the default 3 authentication keys only. You can add DashPay encryption/decryption keys later via Add Identity Key on the identity detail screen — but flows like Add Friend won't work until those keys exist."
+                    : "The identity will register only its own keys, the set the network's protocol version gives a new identity. You can add DashPay encryption/decryption keys later via Add Identity Key on the identity detail screen, but flows like Add Friend won't work until those keys exist."
                 )
             }
         }
@@ -1085,7 +1061,7 @@ struct CreateIdentityView: View {
             if let account = selectedCoreAccount {
                 guard let duffs = parsedAmountDuffs else { return false }
                 let available = coreAccountBalanceDuffs(account)
-                return duffs >= currentMinFundingDuffs && duffs <= available
+                return duffs >= knownMinFundingDuffs && duffs <= available
             }
             if fundingSelection == .shieldedBalance {
                 // Re-check availability (the bound wallet / balance could
@@ -1167,107 +1143,146 @@ struct CreateIdentityView: View {
         // buffers immediately. The mnemonic stays in Keychain; the
         // derivation path lives on `PersistentPlatformAddress`.
         let signer = KeychainSigner(modelContainer: modelContext.container)
-        var identityPubkeys: [ManagedPlatformWallet.IdentityPubkey]
-        do {
-            // Single-FFI derive + persist. The Rust side owns the
-            // per-key MASTER-vs-HIGH policy and ships back the
-            // ready-to-use `IdentityPubkey` rows; the Swift caller
-            // does not recreate the policy. See
-            // swift-sdk/CLAUDE.md "no mnemonic round-tripping" —
-            // both the mnemonic fetch and the per-key Keychain
-            // write are now Rust → Swift callbacks orchestrated by
-            // the Rust loop, not Swift-side glue.
-            identityPubkeys = try managedWallet.prePersistIdentityKeysForRegistration(
-                identityIndex: identityIndex,
-                keyCount: Self.defaultKeyCount,
-                network: platformState.currentNetwork
-            )
-        } catch {
-            submitError = .init(
-                message: "Could not pre-derive identity keys: \(error.localizedDescription)"
-            )
-            return
-        }
+        // What this submission was started with. The pickers stay live
+        // while the keys are derived, and keys derived for one selection
+        // are never submitted with another.
+        let submittedWallet = walletSelection
+        let submittedFunding = fundingSelection
+        let registersDashPayKeys = shouldRegisterDashPayKeys
+        let network: Network = platformState.currentNetwork
 
-        // Optional DashPay key pair — Encryption (kid=N) + Decryption
-        // (kid=N+1) bound to DashPay's `contactRequest` document
-        // type, MEDIUM security level, ECDSA-secp256k1. Registered
-        // alongside the default auth keys when the user has
-        // `addDashPayKeys` on (default) so the post-registration
-        // DashPay flow (send contact request, accept, send payment)
-        // is usable without a follow-up Add Identity Key round.
-        //
-        // The Rust pre-persist call above only knows about the
-        // auth-key policy (master + HIGH). For the encryption /
-        // decryption pair we re-use the same per-slot derivation
-        // FFI the manual Add Identity Key flow uses, build the
-        // matching `IdentityPubkey` rows here with explicit
-        // `contractBounds`, and store the private bytes under the
-        // walletId-namespaced keychain account so the trampoline
-        // can find them when DashPay flows ask the new keys to
-        // sign.
-        if shouldRegisterDashPayKeys {
+        // Deriving the keys asks the network for its protocol version, so
+        // it runs off the main actor (`prePersistIdentityKeysForRegistration`
+        // is async); the button shows progress meanwhile.
+        isCreating = true
+        Task { @MainActor in
+            var identityPubkeys: [ManagedPlatformWallet.IdentityPubkey]
             do {
-                identityPubkeys.append(contentsOf: try makeDashpayKeyPair(
-                    managedWallet: managedWallet,
-                    walletId: walletId,
-                    identityIndex: identityIndex,
-                    firstKeyId: Self.defaultKeyCount,
-                    network: platformState.currentNetwork
-                ))
+                // One Rust call decides the new identity's keys from the
+                // network's protocol version (how many, and each key's
+                // type, purpose and security level), stores each private
+                // key in the Keychain through the persister callback, and
+                // returns the rows. They are registered unchanged. See
+                // swift-sdk/CLAUDE.md "no mnemonic round-tripping": both the
+                // mnemonic fetch and the per-key Keychain write are
+                // Rust -> Swift callbacks orchestrated by the Rust loop.
+                identityPubkeys = try await managedWallet.prePersistIdentityKeysForRegistration(
+                    identityIndex: identityIndex
+                )
             } catch {
+                isCreating = false
                 submitError = .init(
-                    message: "Could not derive DashPay keys: \(error.localizedDescription)"
+                    message: "Could not pre-derive identity keys: \(error.localizedDescription)"
                 )
                 return
             }
-        }
 
-        let network: Network = platformState.currentNetwork
+            // The rebuild gate checked above is checked again: a rebuild
+            // (a network switch among them) may have reserved its slot
+            // while the keys were derived, and no registration starts
+            // after that.
+            if let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk) {
+                isCreating = false
+                submitError = .init(message: refusal)
+                return
+            }
+            guard
+                platformState.currentNetwork == network,
+                walletSelection == submittedWallet,
+                fundingSelection == submittedFunding,
+                self.identityIndex == identityIndex,
+                shouldRegisterDashPayKeys == registersDashPayKeys
+            else {
+                isCreating = false
+                submitError = .init(
+                    message: "The selection changed while the identity keys were derived. "
+                        + "Check it and tap Create Identity again."
+                )
+                return
+            }
 
-        // Dispatch by funding source.
-        if let account = selectedPlatformAccount {
-            submitPlatformPayment(
-                account: account,
-                walletId: walletId,
-                identityIndex: identityIndex,
-                identityPubkeys: identityPubkeys,
-                signer: signer,
-                managedWallet: managedWallet,
-                network: network
-            )
-        } else if let account = selectedCoreAccount {
-            submitCoreFunded(
-                account: account,
-                walletId: walletId,
-                identityIndex: identityIndex,
-                identityPubkeys: identityPubkeys,
-                signer: signer,
-                managedWallet: managedWallet,
-                network: network
-            )
-        } else if fundingSelection == .unusedAssetLock,
-                  let lock = selectedAssetLock {
-            submitResumed(
-                lock: lock,
-                walletId: walletId,
-                identityIndex: identityIndex,
-                identityPubkeys: identityPubkeys,
-                signer: signer,
-                managedWallet: managedWallet,
-                network: network
-            )
-        } else if fundingSelection == .shieldedBalance {
-            submitShieldedFunded(
-                walletId: walletId,
-                identityIndex: identityIndex,
-                identityPubkeys: identityPubkeys,
-                signer: signer,
-                managedWallet: managedWallet,
-                network: network
-            )
-        } else {
-            submitError = .init(message: "Selected funding source is not yet supported.")
+            // Optional DashPay key pair: Encryption then Decryption, at the
+            // two key ids after the new identity's own keys, bound to
+            // DashPay's `contactRequest` document type, MEDIUM security
+            // level, ECDSA-secp256k1. Registered alongside the identity's
+            // own keys when the user has `addDashPayKeys` on (default) so
+            // the post-registration DashPay flow (send contact request,
+            // accept, send payment) is usable without a follow-up Add
+            // Identity Key round.
+            //
+            // The Rust pre-persist call above decides only the identity's
+            // own keys. For the encryption / decryption pair we re-use the
+            // same per-slot derivation FFI the manual Add Identity Key flow
+            // uses, build the matching `IdentityPubkey` rows here with
+            // explicit `contractBounds`, and store the private bytes under
+            // the walletId-namespaced keychain account so the trampoline
+            // can find them when DashPay flows ask the new keys to sign.
+            if registersDashPayKeys {
+                do {
+                    identityPubkeys.append(contentsOf: try makeDashpayKeyPair(
+                        managedWallet: managedWallet,
+                        walletId: walletId,
+                        identityIndex: identityIndex,
+                        firstKeyId: IdentityRegistrationKeys.dashpayFirstKeyId(after: identityPubkeys),
+                        network: network
+                    ))
+                } catch {
+                    isCreating = false
+                    submitError = .init(
+                        message: "Could not derive DashPay keys: \(error.localizedDescription)"
+                    )
+                    return
+                }
+            }
+
+            // Each dispatch sets `isCreating` again once its registration
+            // starts; one that refuses to start leaves it cleared.
+            isCreating = false
+
+            // Dispatch by funding source.
+            if let account = selectedPlatformAccount {
+                submitPlatformPayment(
+                    account: account,
+                    walletId: walletId,
+                    identityIndex: identityIndex,
+                    identityPubkeys: identityPubkeys,
+                    signer: signer,
+                    managedWallet: managedWallet,
+                    network: network
+                )
+            } else if let account = selectedCoreAccount {
+                submitCoreFunded(
+                    account: account,
+                    walletId: walletId,
+                    identityIndex: identityIndex,
+                    identityPubkeys: identityPubkeys,
+                    signer: signer,
+                    managedWallet: managedWallet,
+                    network: network
+                )
+            } else if fundingSelection == .unusedAssetLock,
+                      let lock = selectedAssetLock {
+                submitResumed(
+                    lock: lock,
+                    walletId: walletId,
+                    identityIndex: identityIndex,
+                    identityPubkeys: identityPubkeys,
+                    signer: signer,
+                    managedWallet: managedWallet,
+                    network: network
+                )
+            } else if fundingSelection == .shieldedBalance {
+                submitShieldedFunded(
+                    walletId: walletId,
+                    identityIndex: identityIndex,
+                    identityPubkeys: identityPubkeys,
+                    signer: signer,
+                    managedWallet: managedWallet,
+                    network: network
+                )
+            } else {
+                submitError = .init(message: "Selected funding source is not yet supported.")
+            }
         }
     }
 
@@ -1504,6 +1519,23 @@ struct CreateIdentityView: View {
     ) {
         guard let amountDuffs = parsedAmountDuffs, amountDuffs > 0 else {
             submitError = .init(message: "Enter a positive amount.")
+            return
+        }
+        // The full asset-lock minimum, for the keys this registration
+        // actually carries (Rust's set plus any DashPay pair). Checked here,
+        // before the asset lock is built, because the key count is only
+        // known once the keys are derived; `canSubmit` checked the part
+        // known before.
+        let minimumDuffs = IdentityRegistrationFunding.minimumDuffs(
+            forKeyCount: identityPubkeys.count
+        )
+        guard amountDuffs >= minimumDuffs else {
+            let minimum = Self.formatDash(raw: minimumDuffs, divisor: Double(Self.duffsPerDash))
+            submitError = .init(
+                message: "The new identity registers \(identityPubkeys.count) keys, "
+                    + "so the asset lock must be at least \(minimum). "
+                    + "Raise the amount and tap Create Identity again. Nothing was sent."
+            )
             return
         }
 
@@ -1951,9 +1983,9 @@ struct CreateIdentityView: View {
     ///
     /// Conceptually this is the per-key body that
     /// `prePersistIdentityKeysForRegistration` would emit if Rust
-    /// owned the DashPay-purpose policy too — we keep it Swift-side
-    /// for now because the Rust function's per-slot purpose table
-    /// is hardcoded to the auth pattern (MASTER + HIGH×N).
+    /// owned the DashPay-purpose policy too. It stays Swift-side
+    /// because that Rust call decides only the new identity's own
+    /// keys.
     private func makeDashpayKeyPair(
         managedWallet: ManagedPlatformWallet,
         walletId: Data,

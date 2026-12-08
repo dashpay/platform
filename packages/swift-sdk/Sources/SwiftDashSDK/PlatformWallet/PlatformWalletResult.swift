@@ -1062,8 +1062,11 @@ public enum PlatformWalletError: LocalizedError {
     case shieldedWithdrawalAmountOutOfRange(String, payment: PlatformPaymentClass? = nil)
     /// The network runs a protocol version this SDK has no tables for (code
     /// 81), so a shielded transfer, unshield, withdrawal or identity top-up
-    /// from the pool, or its plan, cannot be priced. Nothing is built or
-    /// broadcast and no note stays reserved; only an app update lifts it.
+    /// from the pool, or its plan, cannot be priced, and the keys a new
+    /// identity registers cannot be decided
+    /// (`prePersistIdentityKeysForRegistration(identityIndex:)`). Nothing is
+    /// built or broadcast and no note stays reserved; only an app update
+    /// lifts it.
     case networkProtocolVersionUnsupported(String, payment: PlatformPaymentClass? = nil)
     /// Platform could not be asked for an identity the operation names (code
     /// 80): the lookup itself failed, before anything was signed, reserved or
