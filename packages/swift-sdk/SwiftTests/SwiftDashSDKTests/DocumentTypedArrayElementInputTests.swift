@@ -40,10 +40,112 @@ final class DocumentTypedArrayElementInputTests: XCTestCase {
         XCTAssertEqual(element.value(fromInput: "4.2"), .failure(.notAnInteger("4.2")))
         XCTAssertEqual(element.value(fromInput: "abc"), .failure(.notAnInteger("abc")))
         XCTAssertEqual(element.value(fromInput: "   "), .failure(.empty))
-        // Beyond Int64 is not a whole number Swift can send
+        // Beyond UInt64 is not a whole number JSON can carry to DPP
         XCTAssertEqual(
             element.value(fromInput: "99999999999999999999"),
             .failure(.notAnInteger("99999999999999999999")))
+    }
+
+    // MARK: - Integer beyond Int
+
+    private let u64 = Element.integer(minimum: nil, maximum: nil, allowedValues: nil, integerType: .u64)
+
+    /// A `u64` holds values above `Int.max`; they must reach the JSON exactly
+    /// as typed, not be refused or rounded through `Double`.
+    func testIntegerInputAboveIntMaxIsAcceptedAndKeptExactly() throws {
+        for text in ["9223372036854775808", "18446744073709551615"] {
+            let value = try u64.value(fromInput: text).get()
+            XCTAssertEqual(value, .integer(Int128(text)!))
+            XCTAssertEqual(value.inputText, text)
+            XCTAssertEqual(u64.value(fromInput: value.inputText), .success(value))
+        }
+    }
+
+    func testIntegerInputAboveIntMaxEncodesAsAnExactJSONInteger() throws {
+        let numbers = DocumentTypedArray(
+            path: "big", element: u64, minItems: nil, maxItems: 4, uniqueItems: true)
+        let array = try numbers.jsonArray(
+            fromInputs: ["9223372036854775808", "18446744073709551615", "-9223372036854775808", "7"]
+        ).get()
+
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(["big": array]))
+        let data = try JSONSerialization.data(withJSONObject: ["big": array])
+        XCTAssertEqual(
+            String(data: data, encoding: .utf8),
+            #"{"big":[9223372036854775808,18446744073709551615,-9223372036854775808,7]}"#)
+    }
+
+    func testIntegerInputBeyondUInt64OrBelowInt64OrFractionalIsRefused() {
+        XCTAssertEqual(
+            u64.value(fromInput: "18446744073709551616"),
+            .failure(.notAnInteger("18446744073709551616")))
+        XCTAssertEqual(
+            u64.value(fromInput: "-9223372036854775809"),
+            .failure(.notAnInteger("-9223372036854775809")))
+        XCTAssertEqual(u64.value(fromInput: "1.5"), .failure(.notAnInteger("1.5")))
+    }
+
+    func testNegativeIntegerInputIsStillAccepted() throws {
+        let element = Element.integer(minimum: nil, maximum: nil, allowedValues: nil, integerType: .i64)
+
+        XCTAssertEqual(element.value(fromInput: "-1"), .success(.integer(-1)))
+        let lowest = try element.value(fromInput: "-9223372036854775808").get()
+        XCTAssertEqual(lowest.inputText, "-9223372036854775808")
+        XCTAssertEqual(lowest.jsonValue as? Int, Int.min)
+    }
+
+    func testDeclaredMaximumAboveIntMaxIsHonoured() {
+        let maximum = Int128(UInt64.max) - 5
+        let element = Element.integer(minimum: nil, maximum: maximum, allowedValues: nil, integerType: .u64)
+
+        XCTAssertEqual(
+            element.value(fromInput: "18446744073709551610"),
+            .success(.integer(maximum)))
+        XCTAssertEqual(
+            element.value(fromInput: "9223372036854775808"),
+            .success(.integer(Int128(Int.max) + 1)))
+        XCTAssertEqual(
+            element.value(fromInput: "18446744073709551611"),
+            .failure(.outOfRange(
+                value: "18446744073709551611", minimum: nil, maximum: "18446744073709551610")))
+    }
+
+    /// Bounds and `enum` members above `Int.max` come back from
+    /// `JSONSerialization` as unsigned numbers; they must be read, not dropped.
+    func testSchemaBoundsAndEnumMembersAboveIntMaxAreRead() throws {
+        let json = #"""
+            {"type": "u64", "minimum": 9223372036854775808, "maximum": 18446744073709551615,
+             "enum": [9223372036854775808, 18446744073709551615, 18446744073709551616, 1.5]}
+            """#
+        let items = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let element = try XCTUnwrap(Element(itemsSchema: items))
+
+        XCTAssertEqual(
+            element,
+            .integer(
+                minimum: Int128(Int.max) + 1,
+                maximum: Int128(UInt64.max),
+                allowedValues: [Int128(Int.max) + 1, Int128(UInt64.max)],
+                integerType: .u64))
+        XCTAssertEqual(element.allowedInputs, ["9223372036854775808", "18446744073709551615"])
+        XCTAssertEqual(
+            element.value(fromInput: "18446744073709551615"),
+            .success(.integer(Int128(UInt64.max))))
+        XCTAssertEqual(
+            element.value(fromInput: "9223372036854775809"),
+            .failure(.notAllowed(
+                value: "9223372036854775809",
+                allowed: ["9223372036854775808", "18446744073709551615"])))
+    }
+
+    /// `value(fromInput:)` never makes one, but a payload JSON cannot carry
+    /// is refused by `JSONSerialization` instead of being sent as another
+    /// number.
+    func testIntegerPayloadBeyondUInt64IsNotValidJSON() {
+        let beyond = Value.integer(Int128(UInt64.max) + 1)
+
+        XCTAssertFalse(JSONSerialization.isValidJSONObject([beyond.jsonValue]))
     }
 
     func testIntegerInputOutsideTheDeclaredRangeIsRefused() {

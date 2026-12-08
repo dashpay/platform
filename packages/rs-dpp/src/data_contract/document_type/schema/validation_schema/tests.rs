@@ -623,10 +623,10 @@ fn should_parse_every_pattern_that_compiles() {
     );
 }
 
-/// Protocol versions 15 and 16 build a document type's validator by two generations, each
-/// kept in its own slot of the type: generation 0 refuses a `type` that names an integer
-/// type, which generation 1 reads. What one protocol version built and kept is never what
-/// the other reads, whichever asked first.
+/// Protocol versions 15 and 16 build a document type's validator with the one generation of
+/// the builder in two ways, each kept in its own slot of the type: protocol version 15
+/// refuses a `type` that names an integer type, which protocol version 16 reads. What one
+/// protocol version built and kept is never what the other reads, whichever asked first.
 #[cfg(feature = "validation")]
 #[test]
 fn should_keep_the_validator_of_each_protocol_version_apart_whichever_is_built_first() {

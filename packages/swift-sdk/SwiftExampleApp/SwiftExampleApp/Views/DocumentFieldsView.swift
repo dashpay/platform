@@ -319,10 +319,21 @@ struct DocumentFieldsView: View {
             }
         }
 
-        // Add number fields
+        // Add number fields. An integer field is read as the SDK reads an
+        // integer element: any whole number from Int64.min to UInt64.max,
+        // sent exactly (a `UInt64` above Int.max). One that is not such a
+        // number is left out, like an invalid number, and is never sent
+        // through `Double`, which would round it.
+        let wholeNumber = DocumentTypedArray.Element.integer(
+            minimum: nil, maximum: nil, allowedValues: nil)
         for (key, value) in numberFields {
             if !value.isEmpty {
-                if let intValue = Int(value) {
+                let type = documentType.propertiesList?.first(where: { $0.name == key })?.type
+                if DocumentIntegerType.isInteger(schemaType: type) {
+                    if case let .success(integer) = wholeNumber.value(fromInput: value) {
+                        values[key] = integer.jsonValue
+                    }
+                } else if let intValue = Int(value) {
                     values[key] = intValue
                 } else if let doubleValue = Double(value) {
                     values[key] = doubleValue

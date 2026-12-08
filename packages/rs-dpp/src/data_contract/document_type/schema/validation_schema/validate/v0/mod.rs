@@ -992,6 +992,9 @@ fn types_admit(types: &JsonTypes, instance: &JsonValue) -> bool {
         (JsonType::Integer, JsonValue::Number(number)) => {
             number.is_u64() || number.is_i64() || value_as_f64(number).fract() == 0.
         }
+        // Only a type that names an integer type has a range. No validation schema built
+        // through protocol version 15 holds one: its builder refuses the name. For the seven
+        // types of those versions this arm gives `false`, as the arm below gave before it
         (json_type, JsonValue::Number(number)) => {
             json_type.integer_range().is_some_and(|(least, most)| {
                 let integer = number

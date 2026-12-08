@@ -66,7 +66,9 @@ fn meta_schema_refusal(root: &JsonValue) -> Option<String> {
 
 /// The native check of `root`.
 fn native_refusal(root: &JsonValue) -> Option<JsonSchemaError> {
-    match Checker::new(SchemaRules::Protocol15, PlatformVersion::latest()).root(root) {
+    match Checker::new(SchemaRules::Protocol15, PlatformVersion::latest())
+        .and_then(|checker| checker.root(root))
+    {
         Ok(()) => None,
         Err(ProtocolError::ConsensusError(error)) => match *error {
             ConsensusError::BasicError(BasicError::JsonSchemaError(error)) => Some(error),
@@ -8946,5 +8948,30 @@ fn should_pair_the_reference_parse_reading_the_actor_with_the_check_admitting_it
     assert!(
         pairing > 0,
         "no table selects the reference parse reading the actor"
+    );
+}
+
+/// The check reads whether a `type` may name an integer type off the version table, and
+/// refuses a generation of that selector it does not know: it never falls back to the rules
+/// of a version without the names.
+#[test]
+fn should_refuse_a_generation_of_integer_type_names_the_check_does_not_know() {
+    let mut unknown = PlatformVersion::latest().clone();
+    unknown
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .integer_type_names = Some(1);
+    let root = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+    let refusal = Checker::new(SchemaRules::Protocol15, &unknown)
+        .and_then(|checker| checker.root(&root))
+        .expect_err("expected an unknown generation to be refused");
+    assert!(
+        matches!(
+            refusal,
+            ProtocolError::UnknownVersionMismatch { received: 1, .. }
+        ),
+        "{refusal}"
     );
 }

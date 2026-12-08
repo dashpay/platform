@@ -144,12 +144,14 @@ extension DocumentTypedArray {
     /// An integer element's `integerType` is the type its schema names
     /// (protocol version 16), `nil` for one written `"type": "integer"`. It
     /// is the name to show; `minimum` / `maximum` stay as declared, and DPP,
-    /// not the SDK, holds a value to the type's range.
+    /// not the SDK, holds a value to the type's range. Integer bounds and
+    /// members are `Int128` so that every integer JSON can carry to DPP,
+    /// `Int64.min` through `UInt64.max`, is held exactly.
     public enum Element: Equatable, Sendable {
         case integer(
-            minimum: Int?,
-            maximum: Int?,
-            allowedValues: [Int]?,
+            minimum: Int128?,
+            maximum: Int128?,
+            allowedValues: [Int128]?,
             integerType: DocumentIntegerType? = nil
         )
         case number(minimum: Double?, maximum: Double?, allowedValues: [Double]?)
@@ -173,17 +175,17 @@ extension DocumentTypedArray.Element {
     /// object, an array of arrays) is not an element DPP admits.
     ///
     /// An `enum` member or bound that no Swift value of the element type can
-    /// hold (an integer beyond `Int`) is left out, and an `enum` left empty
-    /// that way reads as `nil`: the client then checks less, and consensus
-    /// still checks everything.
+    /// hold (an integer outside `Int64.min...UInt64.max`) is left out, and an
+    /// `enum` left empty that way reads as `nil`: the client then checks
+    /// less, and consensus still checks everything.
     init?(itemsSchema items: [String: Any]) {
         typealias Reader = DocumentTypedArray
         switch items["type"] as? String {
         case let type where DocumentIntegerType.isInteger(schemaType: type):
             self = .integer(
-                minimum: Reader.jsonInteger(items["minimum"]),
-                maximum: Reader.jsonInteger(items["maximum"]),
-                allowedValues: Reader.members(items["enum"], Reader.jsonInteger),
+                minimum: Reader.jsonWholeNumber(items["minimum"]),
+                maximum: Reader.jsonWholeNumber(items["maximum"]),
+                allowedValues: Reader.members(items["enum"], Reader.jsonWholeNumber),
                 integerType: DocumentIntegerType(schemaType: type)
             )
         case "number":
@@ -235,6 +237,20 @@ extension DocumentTypedArray {
         jsonNumber(value).flatMap { Int(exactly: $0) }
     }
 
+    /// The whole numbers an integer element can hold: every integer the
+    /// JSON sent on can carry exactly, as `Int` or as `UInt64`. Not the range
+    /// of any one named type; DPP checks that.
+    static let wholeNumberRange = Int128(Int64.min)...Int128(UInt64.max)
+
+    /// A JSON integer within `wholeNumberRange`; `nil` for a fraction, a
+    /// boolean or a value beyond it. `JSONSerialization` reads an integer
+    /// above `Int.max` as an unsigned `NSNumber`, which only `UInt64` takes.
+    static func jsonWholeNumber(_ value: Any?) -> Int128? {
+        guard let number = jsonNumber(value) else { return nil }
+        if let signed = Int64(exactly: number) { return Int128(signed) }
+        return UInt64(exactly: number).map { Int128($0) }
+    }
+
     /// A JSON number read as `Double`; `nil` for a boolean.
     static func jsonDouble(_ value: Any?) -> Double? {
         jsonNumber(value)?.doubleValue
@@ -271,8 +287,9 @@ extension DocumentTypedArray {
     /// strings the sanitizer decodes. Never `Data`: `JSONSerialization`
     /// cannot encode `Data` inside an array.
     public enum ElementValue: Hashable, Sendable {
-        /// An integer element, sent as a JSON integer.
-        case integer(Int)
+        /// An integer element, sent as a JSON integer. `value(fromInput:)`
+        /// only makes one within `Int64.min...UInt64.max`.
+        case integer(Int128)
         /// A number element, sent as a JSON number (always finite).
         case number(Double)
         /// A boolean element, sent as a JSON boolean.
@@ -281,11 +298,18 @@ extension DocumentTypedArray {
         /// lowercase hex.
         case string(String)
 
-        /// The value as a `JSONSerialization`-encodable object: an `Int`,
-        /// `Double`, `Bool` or `String`.
+        /// The value as a `JSONSerialization`-encodable object: an `Int`
+        /// (or a `UInt64` above `Int.max`, which `JSONSerialization` also
+        /// writes exactly; a `Double` would round), `Double`, `Bool` or
+        /// `String`. An integer outside `Int64.min...UInt64.max` stays an
+        /// `Int128`, which `JSONSerialization.isValidJSONObject` refuses,
+        /// rather than be sent as some other number.
         public var jsonValue: Any {
             switch self {
-            case let .integer(value): return value
+            case let .integer(value):
+                if let signed = Int(exactly: value) { return signed }
+                if let unsigned = UInt64(exactly: value) { return unsigned }
+                return value
             case let .number(value): return value
             case let .boolean(value): return value
             case let .string(value): return value
@@ -315,7 +339,7 @@ extension DocumentTypedArray {
     public enum ElementInputError: Error, Equatable, Sendable, LocalizedError {
         /// Nothing entered for an element that is not a string.
         case empty
-        /// Not a whole number `Int` can hold.
+        /// Not a whole number from `Int64.min` to `UInt64.max`.
         case notAnInteger(String)
         /// Not a finite decimal number.
         case notANumber(String)
@@ -490,9 +514,9 @@ extension DocumentTypedArray.Element {
     /// Convert the text entered for one element into the value to send, or
     /// say why it is not one.
     ///
-    /// - Integer: a whole number within `minimum` / `maximum`. The range of
-    ///   the type the schema names (`u8` and so on) is not checked here;
-    ///   DPP holds the value to it.
+    /// - Integer: a whole number from `Int64.min` to `UInt64.max` within
+    ///   `minimum` / `maximum`. The range of the type the schema names (`u8`
+    ///   and so on) is not checked here; DPP holds the value to it.
     /// - Number: a finite decimal within `minimum` / `maximum`. A lone comma
     ///   reads as the decimal separator, which the decimal pad shows in some
     ///   locales.
@@ -525,7 +549,11 @@ extension DocumentTypedArray.Element {
                 text, minLength: minLength, maxLength: maxLength, allowedValues: allowedValues)
 
         case let .integer(minimum, maximum, allowedValues, _):
-            guard let value = Int(trimmed) else { return .failure(.notAnInteger(trimmed)) }
+            guard let value = Int128(trimmed),
+                  DocumentTypedArray.wholeNumberRange.contains(value)
+            else {
+                return .failure(.notAnInteger(trimmed))
+            }
             return Self.checked(
                 Value.integer(value),
                 isAllowed: allowedValues.map { $0.contains(value) },

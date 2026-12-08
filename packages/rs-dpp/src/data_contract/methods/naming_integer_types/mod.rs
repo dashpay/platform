@@ -171,6 +171,9 @@ mod tests {
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use crate::data_contract::document_type::DocumentPropertyType;
     use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
+    use crate::data_contract::serialized_version::{
+        ContractKeptAsStored, StoredContractAsDefinitions,
+    };
     use crate::data_contracts::SystemDataContract;
     use crate::system_data_contracts::load_system_data_contract;
     use platform_value::{platform_value, Identifier, Value};
@@ -462,5 +465,91 @@ mod tests {
         );
         let verdict = update_of(&stored_otherwise);
         assert!(!verdict.is_valid(), "expected the update to be refused");
+    }
+
+    /// The rewrite of stored contracts keeps a contract with a transient integer as schemas:
+    /// a transient value is never stored, so it was held to no range, and nobody asked for
+    /// the rewrite. Its owner can still update it. The update carries definitions, which
+    /// name every integer property: naming the transient one as the type its bounds give is
+    /// the property unchanged, and naming another type is a change of type, refused.
+    #[test]
+    fn should_let_an_owner_name_a_transient_integer_the_rewrite_left_as_it_was() {
+        let latest = PlatformVersion::latest();
+        let stored = DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::new([5; 32]),
+                "ownerId": Identifier::new([6; 32]),
+                "version": 1,
+                "config": platform_value::to_value(
+                    DataContractConfig::default_for_version(latest).expect("expected a config")
+                )
+                .expect("expected the config to write"),
+                "documentSchemas": {
+                    "tally": {
+                        "type": "object",
+                        "properties": {
+                            "label": { "type": "string", "maxLength": 20, "position": 0 },
+                            "count": { "type": "integer", "maximum": 10, "position": 1 }
+                        },
+                        "transient": ["count"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            false,
+            latest,
+        )
+        .expect("expected the contract");
+        assert_eq!(type_of(&stored, "count"), DocumentPropertyType::U8);
+
+        // The rewrite leaves it stored as it is
+        let stored_bytes = stored
+            .serialize_to_storage_bytes(latest)
+            .expect("expected the contract to be stored");
+        assert!(matches!(
+            DataContract::stored_bytes_as_definitions(&stored_bytes, latest)
+                .expect("expected the latest protocol version to store definitions"),
+            StoredContractAsDefinitions::Kept(
+                ContractKeptAsStored::NamedTypesRefuseAcceptedDocuments(_)
+            )
+        ));
+
+        let update_naming = |name: &str| {
+            let mut value = stored
+                .naming_integer_types(latest)
+                .expect("expected the schemas to be named")
+                .to_value(latest)
+                .expect("expected the contract to write its value");
+            value
+                .set_value_at_path(
+                    "documentSchemas.tally.properties.count",
+                    "type",
+                    name.into(),
+                )
+                .expect("expected the type to be set");
+            value
+                .set_value("version", 2u32.into())
+                .expect("expected the version to be set");
+            let named = DataContract::from_value(value, false, latest)
+                .expect("expected the update to build");
+            let carried = DataContract::try_from_platform_versioned(
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    &named, latest,
+                )
+                .expect("expected the update as definitions"),
+                false,
+                &mut vec![],
+                latest,
+            )
+            .expect("expected the update to build from its definitions");
+            stored
+                .validate_update(&carried, &BlockInfo::default(), latest)
+                .expect("expected a verdict")
+        };
+
+        let unchanged = update_naming("u8");
+        assert!(unchanged.is_valid(), "{:?}", unchanged.errors);
+        assert!(!update_naming("i64").is_valid());
     }
 }

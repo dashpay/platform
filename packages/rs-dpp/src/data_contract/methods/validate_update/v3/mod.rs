@@ -84,7 +84,15 @@ impl DataContract {
             // held to the types the stored contract's documents are stored as
             // (`naming_stored_integer_types`), so a name is never one a document was not
             // stored under. A stored contract whose integer types cannot be named so is
-            // judged as it is stored, where a property that names any type is a change
+            // judged as it is stored, where a property that names any type is a change.
+            //
+            // The rewrite of stored contracts keeps a contract as schemas where naming would
+            // give a range to a value that is never stored (a transient integer, a
+            // `contains` reading a definition): nobody asked for that rewrite, so it changes
+            // nothing a contract accepts. An update is the owner's own, and names those
+            // types too, on purpose: a definition names every integer property, a transient
+            // one included, so refusing the name here would leave such a contract with no
+            // update it could ever make. No stored value is read otherwise for it
             (None, Some(_)) => match self.naming_stored_integer_types(platform_version) {
                 Ok(named) => {
                     named.validate_update_v2(new_data_contract, block_info, platform_version)

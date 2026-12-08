@@ -60,7 +60,8 @@ use crate::data_contract::document_type::schema::legacy_schema::{
     unique_as_the_meta_schema_check_compared, LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
 };
 use crate::data_contract::document_type::schema::validation_schema::{
-    equal_json, is_unique, validator_regex_within, DocumentSchemaValidator,
+    equal_json, is_unique, reads_integer_type_names, validator_regex_within,
+    DocumentSchemaValidator,
 };
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
@@ -279,7 +280,7 @@ pub(super) fn check_document_type_schema(
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::Protocol15, platform_version).root(&root)
+    Checker::new(SchemaRules::Protocol15, platform_version)?.root(&root)
 }
 
 /// [`check_document_type_schema`] of `check_document_type_schema` 3: the same rules, with
@@ -290,7 +291,7 @@ pub(super) fn check_document_type_schema_admitting_permissions(
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::Protocol15WithPermissions, platform_version).root(&root)
+    Checker::new(SchemaRules::Protocol15WithPermissions, platform_version)?.root(&root)
 }
 
 /// The document meta-schemas v0 to v2 as written, each with the regex size limit the JSON
@@ -400,7 +401,7 @@ pub(super) fn check_document_type_schema_as_meta_schema_v3(
     platform_version: &PlatformVersion,
 ) -> Result<LegacySchema, ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::MetaSchemaV3, platform_version).root(&root)?;
+    Checker::new(SchemaRules::MetaSchemaV3, platform_version)?.root(&root)?;
     compiled_as_registration_compiles(root)
 }
 
@@ -500,9 +501,11 @@ type Checked = Result<(), ProtocolError>;
 
 impl Checker<'_> {
     /// The check of a document schema against `rules`, under the limits of
-    /// `platform_version`.
-    fn new(rules: SchemaRules, platform_version: &PlatformVersion) -> Self {
-        Self {
+    /// `platform_version`. Refuses a generation of `integer_type_names` this check does not
+    /// know, as the parser and the validation schema's builder do.
+    fn new(rules: SchemaRules, platform_version: &PlatformVersion) -> Result<Self, ProtocolError> {
+        let integer_type_names = reads_integer_type_names(platform_version)?;
+        Ok(Self {
             parent: None,
             rules,
             max_index_property_name_bytes: usize::from(
@@ -513,14 +516,8 @@ impl Checker<'_> {
                     .system_limits
                     .max_document_type_requirement_condition_text_length,
             ),
-            integer_type_names: platform_version
-                .dpp
-                .contract_versions
-                .document_type_versions
-                .schema
-                .integer_type_names
-                == Some(0),
-        }
+            integer_type_names,
+        })
     }
 
     /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` under
