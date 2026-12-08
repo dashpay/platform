@@ -192,9 +192,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      is one stored as its definitions.
 ///    - Of a contract keeping its history, the block rewrites the latest revision, which is
 ///      the contract, and writes the reference to it again. The revisions before it stay in
-///      the bytes they are stored in: a history has no length limit, and so the block does
-///      one read and at most one write for each contract, work that grows with the number
-///      of contracts and not with the revisions they keep. No block reads an earlier
+///      the bytes they are stored in: a history has no length limit, and so the block
+///      reads one stored contract for each contract and writes at most one (with the
+///      reference, three reads and two writes for a contract keeping its history), work that
+///      grows with the number of contracts and not with the revisions they keep. No block reads an earlier
 ///      revision. The history query serves it, with its schemas as before this version,
 ///      and its proof carries the stored bytes, which a client builds the revision from.
 ///    - The block reads the system contracts first and then every other contract in the

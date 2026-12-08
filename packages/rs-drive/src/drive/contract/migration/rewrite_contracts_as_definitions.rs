@@ -74,11 +74,14 @@ impl Drive {
     /// after that stay in the bytes they are stored in. The count is of stored bytes, which
     /// every node holds alike, so every node stops at the same contract.
     ///
-    /// The walk does one read and at most one write for each contract, so the work of the
-    /// block grows with the number of contracts in state and not with the revisions they
-    /// keep: a contract's history has no length limit. An earlier revision is read by the
-    /// history query and its proof alone, never while a block is executed, and is read from
-    /// its schemas as it was before this version, as a contract the walk leaves is.
+    /// The walk reads one stored contract for each contract and writes at most one, so the
+    /// work of the block grows with the number of contracts in state and not with the
+    /// revisions they keep: a contract's history has no length limit. For a contract keeping
+    /// its history that is three reads (its element, the reference, the revision the
+    /// reference names) and at most two writes (the revision and the reference). An earlier
+    /// revision is read by the history query and its proof alone, never while a block is
+    /// executed, and is read from its schemas as it was before this version, as a contract
+    /// the walk leaves is.
     ///
     /// DPP decides what a stored contract is rewritten to
     /// ([`DataContract::stored_bytes_as_definitions`]): only a contract whose definitions
@@ -246,7 +249,7 @@ impl Drive {
                 // The reference is read by its key, which gives the element as it is stored:
                 // a query over the history gives a reference with its path resolved, which
                 // takes more bytes
-                let latest_reference = self.grove_get_raw(
+                let latest_reference = self.grove_get_raw_optional(
                     SubtreePath::from(history.as_slice()),
                     &CONTRACT_LATEST_REVISION_KEY,
                     DirectQueryType::StatefulDirectQuery,
@@ -265,7 +268,7 @@ impl Drive {
                         hex::encode(contract_id)
                     ))));
                 };
-                let latest_revision = self.grove_get_raw(
+                let latest_revision = self.grove_get_raw_optional(
                     SubtreePath::from(history.as_slice()),
                     latest_key,
                     DirectQueryType::StatefulDirectQuery,
@@ -812,6 +815,59 @@ mod tests {
             let again = rewrite(&drive);
             assert_eq!(again.rewritten, 0);
             assert_eq!(again.already_definitions, 1);
+        }
+    }
+
+    /// A history that lost the reference to its latest revision, or the revision the
+    /// reference names, is not one a contract's history is written as: the walk fails,
+    /// naming the contract, and writes nothing.
+    #[test]
+    fn should_fail_on_a_history_without_its_reference_or_the_revision_it_names() {
+        use crate::error::drive::DriveError;
+        use crate::error::Error;
+
+        let latest = PlatformVersion::latest();
+        for (remove_the_reference, expected) in [
+            (
+                true,
+                "no reference to the latest revision in the history of contract",
+            ),
+            (false, "no latest revision in the history of contract"),
+        ] {
+            let drive = setup_drive_with_initial_state_structure(None);
+            let contract = apply_fixture_revisions(&drive, COMPILED_VERSION, true, 2, None);
+            drive.cache.data_contracts.clear();
+            let contract_id = contract.id();
+            let history_path = contract_keeping_history_root_path(contract_id.as_slice());
+            let key = if remove_the_reference {
+                vec![0]
+            } else {
+                stored_items(&drive, contract.id())
+                    .pop()
+                    .expect("expected the latest revision")
+                    .0
+            };
+            drive
+                .grove
+                .delete(&history_path, &key, None, None, &latest.drive.grove_version)
+                .unwrap()
+                .expect("expected to delete the key");
+            let root_before = root_hash(&drive);
+
+            let transaction = drive.grove.start_transaction();
+            let error = drive
+                .rewrite_contracts_as_definitions(&transaction, latest)
+                .expect_err("expected the walk to fail");
+            drop(transaction);
+            let Error::Drive(DriveError::CorruptedDriveState(message)) = &error else {
+                panic!("expected a corrupted state error, got {error:?}");
+            };
+            assert!(message.starts_with(expected), "{message}");
+            assert!(
+                message.contains(&hex::encode(contract.id().as_slice())),
+                "{message}"
+            );
+            assert_eq!(root_hash(&drive), root_before);
         }
     }
 
