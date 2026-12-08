@@ -736,9 +736,6 @@ pub(super) mod tests {
         assert_unavailable(chosen.unwrap_err());
     }
 
-    /// A key that produced a signature in the operation is never passed over: what it signed
-    /// may have been sent. A signer that signs with a key once and then reports it
-    /// unavailable ends the operation with that error.
     /// A selection that reads the identity again for the next key and finds it, or its
     /// wallet, gone reports that: the operation ends with the removal, not with the signer's
     /// report about the key passed over.
@@ -776,6 +773,9 @@ pub(super) mod tests {
         assert_eq!(host.asked(), vec![1]);
     }
 
+    /// A key that produced a signature in the operation is never passed over: what it signed
+    /// may have been sent. A signer that signs with a key once and then reports it
+    /// unavailable ends the operation with that error.
     #[tokio::test]
     async fn should_not_pass_over_a_key_that_already_signed() {
         #[derive(Debug, Default)]

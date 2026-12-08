@@ -1205,6 +1205,118 @@ async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
     }
 }
 
+/// A signer that refuses key 1, as [`MismatchedStoredKeys`] does, while another session
+/// deletes the name and registers it again: once it refused, the mock answers the name's
+/// domain with `replacement`.
+struct ReRegisteredWhileRefusing {
+    keys: super::super::super::signing_key::tests::MismatchedStoredKeys,
+    sdk: std::sync::Mutex<Option<Sdk>>,
+    replacement: Document,
+}
+
+impl std::fmt::Debug for ReRegisteredWhileRefusing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReRegisteredWhileRefusing")
+    }
+}
+
+#[async_trait::async_trait]
+impl Signer<IdentityPublicKey> for ReRegisteredWhileRefusing {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+        let signed = self.keys.sign(key, data).await;
+        let sdk = self.sdk.lock().expect("sdk").take();
+        if let (Err(_), Some(mut sdk)) = (&signed, sdk) {
+            let contract = Arc::new(
+                load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+                    .expect("bundled DPNS contract"),
+            );
+            let query = domain_by_normalized_label_query(
+                contract,
+                convert_to_homograph_safe_chars(dpns_label(PLAIN_LABEL)),
+            );
+            let mut mock = sdk.mock();
+            assert!(
+                mock.remove_fetch_expectation::<Document, _>(query.clone())
+                    .await,
+                "the checked registration was answered"
+            );
+            let documents: Documents =
+                Documents::from([(self.replacement.id(), Some(self.replacement.clone()))]);
+            mock.expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(documents))
+                .await
+                .expect("the replacement is answered");
+        }
+        signed
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+        self.keys.sign_create_witness(key, data).await
+    }
+
+    fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
+        self.keys.can_sign_with(key)
+    }
+}
+
+/// A tombstone that a fallback key would sign first checks the name is still the
+/// registration the user was shown: the name, deleted and registered again by the same owner
+/// while key 1 was refused, is refused as registered again, and key 2 is never asked.
+#[tokio::test]
+async fn should_not_tombstone_a_name_registered_again_while_the_first_key_was_refused() {
+    use super::super::super::signing_key::tests::MismatchedStoredKeys;
+
+    let owner = Identifier::from(OWNER);
+    let mut sdk = sdk_holding(
+        PLAIN_LABEL,
+        Some(domain_document(
+            PLAIN_LABEL,
+            Identifier::from(DOCUMENT),
+            owner,
+        )),
+    )
+    .await;
+    sdk.mock()
+        .expect_fetch(
+            (owner, dpns_contract_id()),
+            Some(IdentityContractNonceFetcher(STORED_NONCE)),
+        )
+        .await
+        .expect("expects the nonce read");
+    let signer = ReRegisteredWhileRefusing {
+        keys: MismatchedStoredKeys::new(&[1]),
+        sdk: std::sync::Mutex::new(Some(sdk.clone())),
+        replacement: domain_document(PLAIN_LABEL, Identifier::from([0xC3; 32]), owner),
+    };
+    let (wallet, mirror) = wallet_holding(sdk, &[PLAIN_LABEL, KEPT_LABEL]).await;
+
+    let error = wallet
+        .give_up_dpns_name(
+            &owner,
+            PLAIN_LABEL,
+            &Identifier::from(DOCUMENT),
+            DpnsNameGiveUpMethod::Tombstone,
+            &signer,
+        )
+        .await
+        .expect_err("the name was registered again");
+
+    assert!(
+        matches!(&error, PlatformWalletError::InvalidParameter(message) if message.contains("registered again")),
+        "{error:?}"
+    );
+    assert_eq!(signer.keys.asked(), vec![1]);
+    assert!(wallet.dpns_operation_gate.holds_nothing());
+    assert!(mirror.stored_dpns_removals().is_empty());
+}
+
 /// A give-up signed by the next key holds the name like any other: the first key refused, the
 /// second signs the delete, the mock accepts it and answers a proof it cannot verify, so the
 /// give-up is unconfirmed and the name stays held. Another give-up of the name then reports
