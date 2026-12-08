@@ -1332,11 +1332,11 @@ pub enum PlatformWalletError {
     /// the network's protocol version), in duffs, rounded up.
     ///
     /// For a new lock, refused before the lock was built or funded; nothing was sent, and the
-    /// host registers again with at least the minimum. For a resumed lock still `Built`, which
-    /// the resume would send for the first time (`funding_duffs` is its recorded amount),
-    /// refused before it was sent; the lock stays tracked and is named as held, and the host
-    /// registers keys it covers, or leaves it. A lock already sent is never refused for its
-    /// amount.
+    /// host registers again with at least the minimum. For a resumed lock the resume would relay
+    /// with no finality proof (`Built` or `Broadcast`; `funding_duffs` is its recorded amount),
+    /// refused before that relay: the call withheld it, the lock stays tracked and is named as
+    /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
+    /// leaves it. A lock with its proof is never refused for its amount.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
          lock of {funding_duffs} duffs was refused, and nothing was sent"

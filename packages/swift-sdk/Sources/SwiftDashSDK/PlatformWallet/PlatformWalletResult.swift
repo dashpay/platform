@@ -954,9 +954,13 @@ public enum PlatformWalletError: LocalizedError {
     /// Rust classes it `.notSent`, not retryable as it is. Register again with
     /// at least `minimumDuffs`;
     /// `ManagedPlatformWallet.newIdentityFundingMinimumCredits(includeDashPayKeys:)`
-    /// gives the figure ahead of time. When resuming a tracked lock that was
-    /// built but never proven sent, the lock is refused before it is sent and
-    /// stays tracked: `payment` names it as held, and the funds stay in it.
+    /// gives the figure ahead of time. When resuming a tracked lock that the
+    /// call would relay with no finality proof (still built, or recorded
+    /// broadcast after an attempt whose outcome was unknown), it means only
+    /// that this call withheld a relay: the outpoint stays tracked, `payment`
+    /// names it as held, and an earlier send of the same lock may still
+    /// confirm. A lock that already has its proof is never refused for its
+    /// amount.
     case identityFundingBelowMinimum(fundingDuffs: UInt64, minimumDuffs: UInt64, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than

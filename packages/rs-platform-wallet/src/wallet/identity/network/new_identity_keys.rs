@@ -507,8 +507,9 @@ impl IdentityWallet {
 /// identity Platform accepted against the keys the wallet derives at their slots: a key of a type
 /// not stamped with a derivation breadcrumb by type alone (`ML_DSA_65` among them) takes one only
 /// when it is the key the wallet derives there. It is called once Platform accepted, and only
-/// when such a key was registered, so a registration that needs none never reads the seed. The
-/// seed is wiped when the registration drops it.
+/// when such a key was registered, so a registration that needs none never reads the seed. A seed
+/// that is not this wallet's is not used, as if none was given. The seed is wiped when the
+/// registration drops it.
 pub type IdentityKeySeedResolver<'a> =
     &'a (dyn Fn() -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> + Send + Sync);
 
@@ -574,38 +575,56 @@ pub(crate) fn seed_verified_key_ids<'a>(
         .collect()
 }
 
-/// [`seed_verified_key_ids`] with the seed `key_seed` produces, asked for only when one of `keys`
-/// needs the check. With no `key_seed`, or one that fails (logged under `flow`), no key is
-/// checked: the keys that need the check take no breadcrumb.
-pub(crate) fn seed_verified_key_ids_from<'a>(
-    key_seed: Option<IdentityKeySeedResolver<'_>>,
-    network: Network,
-    identity_index: u32,
-    keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
-    flow: &str,
-) -> BTreeSet<KeyID> {
-    let Some(resolve_seed) = key_seed else {
-        return BTreeSet::new();
-    };
-    if !keys
-        .clone()
-        .into_iter()
-        .any(|key| takes_a_breadcrumb_once_checked(key.key_type()))
-    {
-        return BTreeSet::new();
-    }
-    match resolve_seed() {
-        Ok(seed) => seed_verified_key_ids(&seed, network, identity_index, keys, flow),
-        Err(e) => {
+impl IdentityWallet {
+    /// [`seed_verified_key_ids`] on this wallet's network with the seed `key_seed` produces,
+    /// asked for only when one of `keys` needs the check, and used only once it is shown to be
+    /// this wallet's ([`Self::refuse_a_seed_of_another_wallet`]): a resolver mapped to the wrong
+    /// wallet gives another wallet's seed, which may well derive the keys registered, and would
+    /// stamp them with breadcrumbs this wallet cannot derive from. With no `key_seed`, one that
+    /// fails, or one not shown to be this wallet's (each logged under `flow`), no key is
+    /// checked: the keys that need the check take no breadcrumb.
+    pub(crate) async fn seed_verified_key_ids_from<'a>(
+        &self,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        identity_index: u32,
+        keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
+        flow: &str,
+    ) -> BTreeSet<KeyID> {
+        let Some(resolve_seed) = key_seed else {
+            return BTreeSet::new();
+        };
+        if !keys
+            .clone()
+            .into_iter()
+            .any(|key| takes_a_breadcrumb_once_checked(key.key_type()))
+        {
+            return BTreeSet::new();
+        }
+        let seed = match resolve_seed() {
+            Ok(seed) => seed,
+            Err(e) => {
+                tracing::warn!(
+                    flow,
+                    identity_index,
+                    error = %e,
+                    "could not read the wallet's seed to check the new identity's keys; the keys \
+                     that need the check are stored without a derivation breadcrumb"
+                );
+                return BTreeSet::new();
+            }
+        };
+        if let Err(e) = self.refuse_a_seed_of_another_wallet(&seed).await {
             tracing::warn!(
                 flow,
                 identity_index,
                 error = %e,
-                "could not read the wallet's seed to check the new identity's keys; the keys \
-                 that need the check are stored without a derivation breadcrumb"
+                "the seed given to check the new identity's keys is not shown to be this \
+                 wallet's; the keys that need the check are stored without a derivation \
+                 breadcrumb"
             );
-            BTreeSet::new()
+            return BTreeSet::new();
         }
+        seed_verified_key_ids(&seed, self.sdk.network, identity_index, keys, flow)
     }
 }
 
@@ -911,42 +930,65 @@ mod tests {
         .is_empty());
     }
 
-    /// The seed is asked for only when a key needs the check, and a seed that cannot be read
-    /// verifies nothing.
-    #[test]
-    fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
+    /// The seed is asked for only when a key needs the check, and a seed that cannot be read, or
+    /// that is not this wallet's, verifies nothing: another wallet's seed is not used even for
+    /// keys it derived itself.
+    #[tokio::test]
+    async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        use crate::wallet::identity::network::signing_key::tests::wallet_with_signing_keys_on;
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        // The seed of the wallet `wallet_with_signing_keys_on` creates.
+        const WALLET_SEED: [u8; 64] = [7; 64];
+        let wallet = wallet_with_signing_keys_on(
+            dash_sdk::SdkBuilder::new_mock()
+                .build()
+                .expect("a mock SDK"),
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
+        let wallet = wallet.identity();
+        let network = wallet.sdk.network;
 
         let asked = AtomicUsize::new(0);
         let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
             asked.fetch_add(1, Ordering::SeqCst);
-            Ok(Zeroizing::new(SEED))
+            Ok(Zeroizing::new(WALLET_SEED))
         };
-        let classical =
-            new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, before_post_quantum_keys())
-                .expect("keys")
-                .keys;
-        assert!(seed_verified_key_ids_from(
-            Some(&resolve),
-            NETWORK,
+        let classical = new_identity_keys(
+            &WALLET_SEED,
+            network,
             IDENTITY_INDEX,
-            classical.iter().map(|key| &key.key),
-            "test",
+            before_post_quantum_keys(),
         )
-        .is_empty());
+        .expect("keys")
+        .keys;
+        assert!(wallet
+            .seed_verified_key_ids_from(
+                Some(&resolve),
+                IDENTITY_INDEX,
+                classical.iter().map(|key| &key.key),
+                "test",
+            )
+            .await
+            .is_empty());
         assert_eq!(asked.load(Ordering::SeqCst), 0, "no key needs the seed");
 
-        let post_quantum = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, latest())
+        let post_quantum = new_identity_keys(&WALLET_SEED, network, IDENTITY_INDEX, latest())
             .expect("keys")
             .keys;
         assert_eq!(
-            seed_verified_key_ids_from(
-                Some(&resolve),
-                NETWORK,
-                IDENTITY_INDEX,
-                post_quantum.iter().map(|key| &key.key),
-                "test",
-            ),
+            wallet
+                .seed_verified_key_ids_from(
+                    Some(&resolve),
+                    IDENTITY_INDEX,
+                    post_quantum.iter().map(|key| &key.key),
+                    "test",
+                )
+                .await,
             key_ids(&post_quantum)
         );
         assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -954,22 +996,40 @@ mod tests {
         let unreadable = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
             Err(PlatformWalletError::KeyDerivation("locked".to_string()))
         };
-        assert!(seed_verified_key_ids_from(
-            Some(&unreadable),
-            NETWORK,
-            IDENTITY_INDEX,
-            post_quantum.iter().map(|key| &key.key),
-            "test",
-        )
-        .is_empty());
-        assert!(seed_verified_key_ids_from(
-            None,
-            NETWORK,
-            IDENTITY_INDEX,
-            post_quantum.iter().map(|key| &key.key),
-            "test",
-        )
-        .is_empty());
+        assert!(wallet
+            .seed_verified_key_ids_from(
+                Some(&unreadable),
+                IDENTITY_INDEX,
+                post_quantum.iter().map(|key| &key.key),
+                "test",
+            )
+            .await
+            .is_empty());
+        assert!(wallet
+            .seed_verified_key_ids_from(
+                None,
+                IDENTITY_INDEX,
+                post_quantum.iter().map(|key| &key.key),
+                "test",
+            )
+            .await
+            .is_empty());
+
+        // Keys another wallet's seed derived, checked against that very seed.
+        let foreign = new_identity_keys(&SEED, network, IDENTITY_INDEX, latest())
+            .expect("keys")
+            .keys;
+        let foreign_seed =
+            || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> { Ok(Zeroizing::new(SEED)) };
+        assert!(wallet
+            .seed_verified_key_ids_from(
+                Some(&foreign_seed),
+                IDENTITY_INDEX,
+                foreign.iter().map(|key| &key.key),
+                "test",
+            )
+            .await
+            .is_empty());
     }
 
     /// The keys come with the credits an asset lock funding them must hold: the estimate for

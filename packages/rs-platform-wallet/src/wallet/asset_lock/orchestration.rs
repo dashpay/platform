@@ -54,7 +54,6 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::AssetLockOperationContext;
 use crate::PaymentDelivery;
 
@@ -430,24 +429,26 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// The amount, in duffs, the tracked lock at `out_point` was built to lock, when resuming it
-    /// would put its Core transaction on the network for the first time: its row is still
-    /// `Built`, and its record does not already prove the transaction final (the local probe
-    /// [`Self::resume_asset_lock`] starts with, which never waits). `None` for every other lock:
-    /// one already broadcast, one the resume completes from its proof without a send, or one not
-    /// tracked.
+    /// would relay its Core transaction with no finality proof: its row still needs a send
+    /// ([`Self::status_needing_a_send`], `Built` or `Broadcast`, the rows
+    /// [`Self::resume_asset_lock`] sends from), and its record does not already prove the
+    /// transaction final (the local probe the resume starts with, which never waits). Whether an
+    /// earlier attempt sent it does not matter: a `Broadcast` row records an attempt, not a
+    /// delivery, and the resume relays it again. `None` when the record proves the lock final,
+    /// so the resume completes from that proof without a send, and for a lock that holds its
+    /// proof, is consumed or is not tracked.
     ///
-    /// For a funded flow that must hold a lock to an amount before it is sent: identity
-    /// registration refuses a resumed `Built` lock below what its keys need, which a lock
-    /// already out cannot be.
-    pub(crate) async fn built_lock_amount_a_resume_would_send(
+    /// For a funded flow that must hold a lock to an amount before this resume relays it:
+    /// identity registration refuses such a lock below what its keys need.
+    pub(crate) async fn amount_of_a_lock_a_resume_would_send(
         &self,
         out_point: &OutPoint,
     ) -> Option<u64> {
+        self.status_needing_a_send(out_point).await?;
         let amount = {
             let wm = self.wallet_manager.read().await;
             wm.get_wallet_info(&self.wallet_id)
                 .and_then(|info| info.tracked_asset_locks.get(out_point))
-                .filter(|lock| lock.status == AssetLockStatus::Built)
                 .map(|lock| lock.amount)
         }?;
         // One local record check, never a wait: the probe the resume itself starts with.
@@ -2110,12 +2111,13 @@ mod tests {
         }
     }
 
-    /// A resume puts a lock's Core transaction on the network for the first time only from a
-    /// `Built` row whose record does not already prove the transaction final, so only then is
-    /// its recorded amount given; a lock already broadcast or holding a proof gives none, and
-    /// neither does a `Built` row whose record holds the InstantSend lock.
+    /// A resume relays a lock's Core transaction with no finality proof from a `Built` or a
+    /// `Broadcast` row whose record does not already prove the transaction final, whether or not
+    /// an earlier attempt sent it, so then its recorded amount is given; a lock holding a proof,
+    /// consumed or recovered gives none, and neither does a `Built` or `Broadcast` row whose
+    /// record holds the InstantSend lock.
     #[tokio::test]
-    async fn should_give_the_amount_of_a_built_lock_only_while_a_resume_would_send_it() {
+    async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unproven() {
         use key_wallet::account::AccountType;
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::managed_account::transaction_record::TransactionDirection;
@@ -2123,7 +2125,7 @@ mod tests {
 
         for (status, expected) in [
             (AssetLockStatus::Built, Some(1_000_000)),
-            (AssetLockStatus::Broadcast, None),
+            (AssetLockStatus::Broadcast, Some(1_000_000)),
             (AssetLockStatus::InstantSendLocked, None),
             (AssetLockStatus::ChainLocked, None),
             (AssetLockStatus::RecoveredFromChain, None),
@@ -2136,53 +2138,55 @@ mod tests {
             .await;
             assert_eq!(
                 ctx.manager
-                    .built_lock_amount_a_resume_would_send(&ctx.out_point)
+                    .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
                     .await,
                 expected,
                 "{status:?}"
             );
         }
 
-        let ctx = instant_reconciliation_context().await;
-        {
-            let record = TransactionRecord::new(
-                ctx.transaction.clone(),
-                AccountType::Standard {
-                    index: ChildIndex::ZERO,
-                    standard_account_type: StandardAccountType::BIP44Account,
-                },
-                TransactionContext::InstantSend(dashcore::InstantLock::default()),
-                TransactionType::Standard,
-                TransactionDirection::Outgoing,
-                Vec::new(),
-                Vec::new(),
-                0,
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let ctx = instant_reconciliation_context().await;
+            {
+                let record = TransactionRecord::new(
+                    ctx.transaction.clone(),
+                    AccountType::Standard {
+                        index: ChildIndex::ZERO,
+                        standard_account_type: StandardAccountType::BIP44Account,
+                    },
+                    TransactionContext::InstantSend(dashcore::InstantLock::default()),
+                    TransactionType::Standard,
+                    TransactionDirection::Outgoing,
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                );
+                let mut wm = ctx.wallet_manager.write().await;
+                let info = wm
+                    .get_wallet_info_mut(&ctx.wallet_id)
+                    .expect("wallet must remain registered");
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&ChildIndex::ZERO)
+                    .expect("funded fixture has BIP44 account 0")
+                    .transactions_mut()
+                    .insert(ctx.out_point.txid, record);
+                let lock = info
+                    .tracked_asset_locks
+                    .get_mut(&ctx.out_point)
+                    .expect("the lock is tracked");
+                lock.status = status.clone();
+                lock.proof = None;
+            }
+            assert_eq!(
+                ctx.manager
+                    .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
+                    .await,
+                None,
+                "{status:?}: the record proves the lock final, so the resume sends nothing"
             );
-            let mut wm = ctx.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&ctx.wallet_id)
-                .expect("wallet must remain registered");
-            info.core_wallet
-                .accounts
-                .standard_bip44_accounts
-                .get_mut(&ChildIndex::ZERO)
-                .expect("funded fixture has BIP44 account 0")
-                .transactions_mut()
-                .insert(ctx.out_point.txid, record);
-            let lock = info
-                .tracked_asset_locks
-                .get_mut(&ctx.out_point)
-                .expect("the lock is tracked");
-            lock.status = AssetLockStatus::Built;
-            lock.proof = None;
         }
-        assert_eq!(
-            ctx.manager
-                .built_lock_amount_a_resume_would_send(&ctx.out_point)
-                .await,
-            None,
-            "the record proves the lock final: the resume sends nothing"
-        );
     }
 
     /// A resume may put its Core lock on the network only while its row still needs a send

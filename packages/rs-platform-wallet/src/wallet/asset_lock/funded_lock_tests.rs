@@ -11,7 +11,11 @@
 //! none, as the lock may already be spent.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
+use dash_spv::BroadcastResult;
 use dashcore::OutPoint;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -24,6 +28,7 @@ use dpp::ProtocolError;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use tokio::sync::Notify;
 
 use dash_sdk::platform::types::epoch::EpochQuery;
 use dash_sdk::platform::LimitQuery;
@@ -33,11 +38,13 @@ use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::version::LATEST_VERSION;
 
+use crate::broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel};
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::test_support::{
     fund_test_platform_wallet, test_platform_wallet_manager, test_platform_wallet_manager_on,
     test_pubkey, NoopTestPersister, WalletSigner, TEST_PLATFORM_WALLET_MNEMONIC,
 };
+use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::{classical_new_identity_keys, new_identity_keys};
@@ -168,8 +175,8 @@ async fn track_chain_locked_lock_at(
 
 /// Track a lock of `amount_duffs` of `funding_type` at `identity_index`, built from the wallet's
 /// own funding account so its credit-output path re-derives on resume, at `status`: holding a
-/// ChainLock proof, unless it is `Built`, which holds none and has no record proving it final.
-/// Returns its outpoint and its credit-output path.
+/// ChainLock proof, unless it is `Built` or `Broadcast`, which hold none and have no record
+/// proving them final. Returns its outpoint and its credit-output path.
 async fn track_lock_of(
     wallet: &PlatformWallet,
     signer: &WalletSigner,
@@ -184,11 +191,12 @@ async fn track_lock_of(
         .await
         .expect("build the asset lock");
     let out_point = OutPoint::new(transaction.txid(), 0);
-    let proof =
-        (status != AssetLockStatus::Built).then_some(AssetLockProof::Chain(ChainAssetLockProof {
+    let proof = (!matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast)).then_some(
+        AssetLockProof::Chain(ChainAssetLockProof {
             core_chain_locked_height: 42,
             out_point,
-        }));
+        }),
+    );
     let mut wm = wallet.wallet_manager().write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .expect("wallet registered")
@@ -702,6 +710,104 @@ async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_send
         tracked_status(&wallet, out_point).await,
         AssetLockStatus::Built,
         "the lock was not sent"
+    );
+}
+
+/// An SPV channel that is always ready and counts every send it is asked for, each refused
+/// before dispatch.
+#[derive(Default)]
+struct CountingSpvChannel {
+    sends: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl SpvChannel for CountingSpvChannel {
+    async fn broadcast_and_wait(
+        &self,
+        _transaction: &dashcore::Transaction,
+        _timeout: Option<Duration>,
+    ) -> Result<BroadcastResult, BroadcastError> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        Err(BroadcastError::Rejected {
+            reason: "counted, never sent".to_string(),
+        })
+    }
+
+    async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+        true
+    }
+}
+
+/// A resumed lock recorded `Broadcast` with no finality proof, as one is after an attempt whose
+/// outcome was unknown, is relayed again by the resume, and the first relay that gets through
+/// commits it: so it is held to what the keys need before that relay, as a `Built` one is. One
+/// a duff short is refused with its amount and the minimum, stays `Broadcast` and tracked, is
+/// named as held, and is not relayed. Nothing is signed.
+#[tokio::test]
+async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_relaying_it() {
+    let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
+    network_at_the_latest_protocol_version(&wallet).await;
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
+        .expect("the new identity's keys");
+    let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
+    let (out_point, _) = track_lock_of(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+        minimum_duffs - 1,
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    // The same wallet, its asset locks relayed through a channel that counts every send.
+    let channel = Arc::new(CountingSpvChannel::default());
+    let mut identity = wallet.identity().clone();
+    identity.asset_locks = Arc::new(AssetLockManager::new(
+        Arc::clone(&identity.sdk),
+        Arc::clone(&identity.wallet_manager),
+        identity.wallet_id,
+        Arc::new(Notify::new()),
+        Arc::new(SpvBroadcaster::from_channel(channel.clone())),
+        identity.persister.clone(),
+    ));
+
+    let identity_signer = RecordingKeylessSigner::default();
+    let error = identity
+        .register_identity_with_funding(
+            resume(out_point),
+            0,
+            keys.keys
+                .iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            &identity_signer,
+            &signer,
+            None,
+            None,
+        )
+        .await
+        .expect_err("a duff short");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityFundingBelowMinimum {
+                funding_duffs,
+                minimum_duffs: minimum,
+            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs
+        ),
+        "{error:?}"
+    );
+    assert_holds(&error, out_point);
+    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert_eq!(
+        channel.sends.load(Ordering::SeqCst),
+        0,
+        "the lock was not relayed"
+    );
+    assert_eq!(
+        tracked_status(&wallet, out_point).await,
+        AssetLockStatus::Broadcast
     );
 }
 

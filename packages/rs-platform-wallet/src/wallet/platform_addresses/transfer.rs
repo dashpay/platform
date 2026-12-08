@@ -1549,8 +1549,11 @@ pub(crate) fn select_identity_funding_inputs_within_limits(
         "The addresses needed to fund this identity make a registration of {} bytes, above \
          the limit of {}: {post_quantum} of its {} inputs are post-quantum addresses, whose \
          witnesses are several kilobytes each, beside the identity's keys and their proofs of \
-         possession, and no other choice of addresses covers the amount and fits. Consolidate \
-         funds onto fewer addresses, or fund the identity with a smaller amount.",
+         possession, and no other choice of addresses covers the amount and fits. The size is \
+         an estimate with each input's full witness: naming the inputs yourself (explicit \
+         inputs) takes addresses whose witnesses are smaller, for example ones whose public key \
+         Platform already stores. Consolidate funds onto fewer addresses, or fund the identity \
+         with a smaller amount.",
         too_large.actual_size_bytes(),
         too_large.max_size_bytes(),
         preferred.len(),

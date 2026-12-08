@@ -1134,8 +1134,9 @@ sealed class DashSdkError(
          * [minimumDuffs], which
          * `IdentityRegistration.newIdentityFundingMinimumCredits` gives ahead of
          * time. From `IdentityRegistration.resumeWithExistingAssetLock`, for a
-         * lock still built and never sent: refused before it was sent, and
-         * Rust names the lock as held ([heldAssetLock]). Both figures come
+         * lock the call would relay with no finality proof: the call withheld
+         * that relay, Rust names the lock as held ([heldAssetLock]), and an
+         * earlier send of it may still confirm. Both figures come
          * from the native message, the stable JSON
          * `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}`; a message that does
          * not decode maps to [Generic] with code 100.

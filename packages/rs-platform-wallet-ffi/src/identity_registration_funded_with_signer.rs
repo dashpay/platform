@@ -236,6 +236,15 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// can never be silently consumed into an unrelated local identity. Only the
 /// invitation reclaim flow passes `true`.
 ///
+/// Before this call relays a lock that has no finality proof (`Built`, or
+/// `Broadcast` after an attempt whose outcome was unknown), Rust checks the
+/// keys at the network's protocol version and the lock's recorded amount
+/// against what they need. A lock holding less is refused with
+/// `ErrorIdentityFundingBelowMinimum`, which means only that THIS call
+/// withheld a relay: the outpoint stays tracked (held, `LockHeld`), and an
+/// earlier send of the same lock may still confirm. A lock that already has
+/// its proof goes on without a relay and is never refused for its amount.
+///
 /// # Safety
 /// - `out_point` must be a valid, non-null pointer to an
 ///   `OutPointFFI` (32-byte raw txid + u32 vout). The caller retains

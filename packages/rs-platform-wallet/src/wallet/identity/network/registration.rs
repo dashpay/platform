@@ -78,11 +78,10 @@ use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::network::new_identity_keys::{
-    identity_funding_minimum, seed_verified_key_ids_from, IdentityKeySeedResolver,
+    identity_funding_minimum, IdentityKeySeedResolver,
 };
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
@@ -107,11 +106,13 @@ impl IdentityWallet {
     ///    identity create with these keys, submitted with the user fee
     ///    increase of `settings`, takes from it at the network's version
     ///    ([`PlatformWalletError::IdentityFundingBelowMinimum`], before
-    ///    anything is built). A resumed lock still `Built`, which the resume
-    ///    would send for the first time unless its record already proves it
-    ///    final, is refused the same way for its recorded amount, before it
-    ///    is sent, and stays held. Any other resumed lock is already out,
-    ///    and is not refused for its amount.
+    ///    anything is built). A resumed lock that this resume would relay with
+    ///    no finality proof (`Built` or `Broadcast`, its record not proving it
+    ///    final) has its keys checked and is refused the same way for its
+    ///    recorded amount, before it is relayed, whatever its recorded status;
+    ///    it stays tracked and held, and an earlier send may still confirm. A
+    ///    resumed lock with a proof goes on without a relay and is not refused
+    ///    for its amount.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Submit via
@@ -126,13 +127,15 @@ impl IdentityWallet {
     ///    bookkeeping failure is logged, not propagated. A secp256k1-family
     ///    key takes its breadcrumb by type. A key of another type the wallet
     ///    derives (`ML_DSA_65` among them) takes one only when `key_seed` is
-    ///    given and the key the wallet derives from that seed at
-    ///    `(identity_index, key_id)` is the registered key; `key_seed` is
-    ///    asked for once, after Platform accepted, and only when such a key is
-    ///    registered. Without it such a key signs from the copy the host
-    ///    stored, and takes its breadcrumb only once discovery or loading
-    ///    finds post-quantum identities (#6689): both find an identity by its
-    ///    secp256k1 master key's hash today, so neither finds this one.
+    ///    given, the seed it gives is this wallet's, and the key the wallet
+    ///    derives from that seed at `(identity_index, key_id)` is the
+    ///    registered key; `key_seed` is asked for once, after Platform
+    ///    accepted, and only when such a key is registered. A seed of another
+    ///    wallet counts as no seed. Without one such a key signs from the
+    ///    copy the host stored, and takes its breadcrumb only once discovery
+    ///    or loading finds post-quantum identities (#6689): both find an
+    ///    identity by its secp256k1 master key's hash today, so neither finds
+    ///    this one.
     /// 5. Remove the tracked asset lock (if any) — the credit output
     ///    has been consumed, so the entry is no longer needed.
     ///
@@ -197,50 +200,43 @@ impl IdentityWallet {
         }
 
         // Platform's admission rules for the keys at the protocol version the network proves
-        // now, before a lock is broadcast: a registration whose keys it refuses is charged to
-        // the lock. From protocol version 16 it refuses a lasting classical master key.
-        // - A new lock is checked here, before it is funded.
-        // - A resumed lock still recorded as `Built`, with no broadcast recorded, is checked
-        //   here too, as resolving it may broadcast it. `Built` does not prove the lock never
-        //   reached the network (recovery can find a proof for one), so the refusal names the
-        //   lock as held: it stays tracked for a resume.
-        // - A resumed lock already broadcast is checked below, inside the funded-lock phase,
-        //   where a refusal leaves the lock held as well.
-        // A lock about to be sent must also hold what the keys need at that version, with the
-        // fee increase the create is submitted with, which Drive applies to the processing
-        // before it checks that the lock can pay:
-        // - a new one is checked before it is built (`refuse_funding_below_the_keys_minimum`);
-        // - a resumed `Built` one is checked for its recorded amount when the resume would send
-        //   it, that is unless its record already proves it final, and a refusal leaves it held
-        //   (`refuse_a_lock_below_the_keys_minimum`).
-        // A lock already broadcast, or proved final, is out, and its amount is what it is.
+        // now, before a lock is relayed: a registration whose keys it refuses is charged to
+        // the lock. From protocol version 16 it refuses a lasting classical master key. A lock
+        // about to be relayed must also hold what the keys need at that version, with the fee
+        // increase the create is submitted with, which Drive applies to the processing before
+        // it checks that the lock can pay.
+        // - A new lock is checked for both before it is built
+        //   (`refuse_funding_below_the_keys_minimum`).
+        // - A resumed lock that this resume would relay with no finality proof (its row still
+        //   needs a send and its record does not prove it final) is checked for both, its
+        //   recorded amount included (`refuse_a_lock_below_the_keys_minimum`), before the
+        //   resume relays it, whatever its recorded status: a `Broadcast` row records an
+        //   attempt, not a delivery, and the first relay that gets through commits it. Neither
+        //   status proves the lock never reached the network, so a refusal names the lock as
+        //   held: it stays tracked, and an earlier send may still confirm.
+        // - A resumed lock the record proves final goes on without a relay; its keys are
+        //   checked below, inside the funded-lock phase, where a refusal leaves it held as well,
+        //   and its amount is what it is.
         let user_fee_increase = settings
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or(0);
         match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                let only_built = matches!(
-                    self.asset_locks.tracked_resume_metadata(out_point).await,
-                    Some((_, _, AssetLockStatus::Built, _))
-                );
-                if only_built {
+                if let Some(amount_duffs) = self
+                    .asset_locks
+                    .amount_of_a_lock_a_resume_would_send(out_point)
+                    .await
+                {
                     let checked = async {
                         let network_version =
                             refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values())
                                 .await?;
-                        if let Some(amount_duffs) = self
-                            .asset_locks
-                            .built_lock_amount_a_resume_would_send(out_point)
-                            .await
-                        {
-                            refuse_a_lock_below_the_keys_minimum(
-                                amount_duffs,
-                                keys_map.values(),
-                                network_version,
-                                user_fee_increase,
-                            )?;
-                        }
-                        Ok::<(), PlatformWalletError>(())
+                        refuse_a_lock_below_the_keys_minimum(
+                            amount_duffs,
+                            keys_map.values(),
+                            network_version,
+                            user_fee_increase,
+                        )
                     }
                     .await;
                     if let Err(error) = checked {
@@ -390,15 +386,17 @@ impl IdentityWallet {
         key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) {
         // The keys whose type takes no breadcrumb by itself are checked against
-        // the seed before the wallet manager is locked: reading the seed may
-        // call into the host, and deriving a post-quantum key is not free.
-        let seed_verified = seed_verified_key_ids_from(
-            key_seed,
-            self.sdk.network,
-            identity_index,
-            identity.public_keys().values(),
-            "register_identity_with_funding",
-        );
+        // the seed, once it is shown to be this wallet's, before the wallet
+        // manager is locked: reading the seed may call into the host, and
+        // deriving a post-quantum key is not free.
+        let seed_verified = self
+            .seed_verified_key_ids_from(
+                key_seed,
+                identity_index,
+                identity.public_keys().values(),
+                "register_identity_with_funding",
+            )
+            .await;
 
         // Step 4 (best-effort): bookkeeping — add to local
         // IdentityManager + record key derivation breadcrumbs.
@@ -517,8 +515,8 @@ fn refuse_funding_below_the_keys_minimum<'a>(
     }
 }
 
-/// Refuses a resumed lock of `amount_duffs` that the resume would send for the first time, when
-/// it holds less than an identity create that registers `keys`, submitted with
+/// Refuses a resumed lock of `amount_duffs` that the resume would relay with no finality proof,
+/// when it holds less than an identity create that registers `keys`, submitted with
 /// `user_fee_increase`, needs at the network's protocol version `network_version`
 /// ([`keys_minimum_duffs`]): as [`PlatformWalletError::IdentityFundingBelowMinimum`], marked as
 /// made before anything was dispatched. The caller classes it for the lock it holds.
@@ -996,6 +994,58 @@ mod tests {
         }
     }
 
+    /// A resolver mapped to the wrong wallet gives another wallet's seed, one that derives the
+    /// accepted identity's keys: it is not this wallet's, so it counts as no seed. The identity
+    /// is still recorded, and none of its keys takes a breadcrumb.
+    #[tokio::test]
+    async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
+        const IDENTITY_INDEX: u32 = 1;
+        const OTHER_WALLET_SEED: [u8; 64] = [0x33; 64];
+        let store = Arc::new(RecordingStore::default());
+        let wallet = wallet_with_signing_keys_on(
+            dash_sdk::SdkBuilder::new_mock().build().unwrap(),
+            store.clone(),
+        )
+        .await;
+        let wallet = wallet.identity();
+        let keys = new_identity_keys(
+            &OTHER_WALLET_SEED,
+            wallet.sdk.network,
+            IDENTITY_INDEX,
+            PlatformVersion::latest().protocol_version,
+        )
+        .expect("the new identity's keys")
+        .keys;
+        let identity = Identity::V0(IdentityV0 {
+            id: Identifier::from([0xB4; 32]),
+            public_keys: keys
+                .iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            balance: 0,
+            revision: 0,
+        });
+        let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+            Ok(Zeroizing::new(OTHER_WALLET_SEED))
+        };
+
+        wallet
+            .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
+            .await;
+
+        {
+            let wm = wallet.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&wallet.wallet_id).unwrap();
+            assert!(
+                info.identity_manager.identity(&identity.id()).is_some(),
+                "the accepted identity is recorded"
+            );
+        }
+        for key in &keys {
+            assert_eq!(stored_breadcrumb(&store, identity.id(), key.key.id()), None);
+        }
+    }
+
     /// A new lock is checked against the estimate for the keys it funds, at the network's
     /// version, rounded up to whole duffs: one duff below is refused, typed and before anything
     /// was dispatched; the minimum itself passes. A drain's floor is raised to the minimum, and a
@@ -1092,7 +1142,8 @@ mod tests {
     /// A user fee increase raises what a lock must hold, as Drive raises the processing before
     /// it checks the lock can pay: at 2,000 percent, the default minimum is refused before
     /// anything is funded, with the raised minimum, which itself passes; a drain's floor is
-    /// raised to it. A resumed `Built` lock is held to the same raised minimum.
+    /// raised to it. A resumed lock about to be relayed unproven is held to the same raised
+    /// minimum.
     #[test]
     fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
         use dpp::state_transition::identity_create_transition::IdentityCreateTransition;

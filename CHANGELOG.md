@@ -35,8 +35,8 @@
   only, as Drive does. `register_identity_with_funding` refuses a new lock
   below it, at the fee increase of its `PutSettings`, before anything is built
   (`PlatformWalletError::IdentityFundingBelowMinimum`, FFI code 100), and a
-  resumed lock still `Built` below it before the resume would send it, naming
-  the lock as held. The keys'
+  resumed lock below it that the resume would relay with no finality proof
+  (`Built` or `Broadcast`), before that relay, naming the lock as held. The keys'
   owner refuses a seed that is not the wallet's, and keys the SDK's pinned
   version cannot build (`IdentityKeysNeedNewerSdkVersion`, FFI code 75), and
   stores keys only while the wallet is the manager's

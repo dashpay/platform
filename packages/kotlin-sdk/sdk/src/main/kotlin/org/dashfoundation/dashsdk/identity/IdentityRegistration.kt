@@ -189,11 +189,16 @@ class IdentityRegistration internal constructor(
      * path). A user who resumes and wants DashPay capability adds those keys
      * afterward via the Add Identity Key flow.
      *
-     * A lock still built and never sent that holds less than [keys] need at
-     * the network's protocol version (a lock built before an upgrade brought
-     * larger keys) is refused before it is sent, with
-     * [DashSdkError.PlatformWallet.IdentityFundingBelowMinimum], the lock
-     * named as held. A lock already sent is never refused for its amount.
+     * Before this call relays a lock that has no finality proof (one still
+     * built, or one recorded as broadcast after an attempt whose outcome was
+     * unknown), Rust checks [keys] at the network's protocol version and the
+     * lock's recorded amount against what they need. A lock holding less (a
+     * lock built before an upgrade brought larger keys) is refused with
+     * [DashSdkError.PlatformWallet.IdentityFundingBelowMinimum]. The refusal
+     * means only that THIS call withheld a relay: the outpoint stays tracked,
+     * Rust names it as held, and an earlier send of the same lock may still
+     * confirm. A lock that already has its proof is never refused for its
+     * amount.
      */
     suspend fun resumeWithExistingAssetLock(
         walletHandle: Long,

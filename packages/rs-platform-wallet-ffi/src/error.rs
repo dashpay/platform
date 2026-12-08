@@ -1038,9 +1038,10 @@ pub enum PlatformWalletFFIResultCode {
     /// `NewIdentityKeysFFI::funding_minimum_credits` give ahead of time (at no
     /// fee increase). From
     /// `platform_wallet_resume_identity_with_existing_asset_lock_signer`, for a
-    /// lock still `Built` whose resume would send it for the first time:
-    /// refused before it was sent, the lock named as held. A lock already sent
-    /// is never refused for its amount.
+    /// lock the call would relay with no finality proof (`Built` or
+    /// `Broadcast`): this call withheld the relay, the lock stays tracked and
+    /// is named as held, and an earlier send of it may still confirm. A lock
+    /// with its proof is never refused for its amount.
     ///
     /// Message: a STABLE JSON detail object,
     /// `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}` (the lock's amount, the
