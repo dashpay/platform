@@ -1824,15 +1824,14 @@ fn should_hold_the_totals_of_a_condition_to_the_types_they_count() {
     accepted(&indexed);
 }
 
-/// `$actorId` is an operand of a permission condition alone: at protocol version 15 a
-/// `propertyConstraints` rule naming it is refused as it was before permissions existed, and
-/// the shipped parse reads it as no identifier.
+/// `$actorId` is an operand of a permission condition alone: at every shipped protocol version
+/// a `propertyConstraints` rule naming it is refused as it was before permissions existed, and
+/// the shipped parse reads it as no identifier, where it reads `$ownerId` as one.
 #[test]
-fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_version_15() {
+fn should_keep_refusing_the_actor_in_property_constraints_at_every_shipped_protocol_version() {
     use crate::data_contract::document_type::property_constraints::{
-        parse_property_constraint_condition, PropertyConstraint,
+        parse_property_constraint_condition, EqualityKind, PropertyConstraint,
     };
-    let pv15 = PlatformVersion::get(15).expect("protocol version 15");
     let mut contract = tasks();
     contract["config"] = json!({ "$formatVersion": "2" });
     for schema in contract["documentSchemas"]
@@ -1845,24 +1844,93 @@ fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_version_15
             .expect("a schema is an object")
             .remove("permissions");
     }
+    let mut plain = contract.clone();
+    plain["documentSchemas"]["task"]["propertyConstraints"] =
+        json!({ "assignedToOwner": { "equal": ["$ownerId", "assignee"] } });
     contract["documentSchemas"]["task"]["propertyConstraints"] =
         json!({ "assignedToActor": { "equal": ["$actorId", "assignee"] } });
-    let refusal = register_on(&contract, pv15)
-        .expect_err("protocol version 15 refuses $actorId")
-        .to_string();
-    assert!(
-        refusal.contains("path: /propertyConstraints/assignedToActor/equal/0"),
-        "{refusal}"
-    );
-    let condition = platform_value::platform_value!({ "equal": ["$actorId", "$old.$ownerId"] });
-    let shipped = parse_property_constraint_condition(&condition, "task", &|_| None, pv15);
-    assert!(
-        !matches!(
-            shipped,
-            Ok(PropertyConstraint::IdentifierCompareProperties { .. })
+    for protocol_version in [14, 15, 16] {
+        let platform_version = PlatformVersion::get(protocol_version).expect("a shipped version");
+        register_on(&plain, platform_version).unwrap_or_else(|error| {
+            panic!("protocol version {protocol_version}: the owner registers: {error}")
+        });
+        let refusal = register_on(&contract, platform_version)
+            .expect_err("$actorId is refused")
+            .to_string();
+        assert!(
+            refusal.contains("/propertyConstraints/assignedToActor/equal/0"),
+            "protocol version {protocol_version}: {refusal}"
+        );
+        // Handed the task's identifier property, the shipped parse compares the owner with it
+        // as an identifier, and reads the actor as no property of the type
+        let identifiers = |path: &str| (path == "assignee").then_some(EqualityKind::Identifier);
+        let owner = platform_value::platform_value!({ "equal": ["$ownerId", "assignee"] });
+        assert!(
+            matches!(
+                parse_property_constraint_condition(&owner, "task", &identifiers, platform_version),
+                Ok(PropertyConstraint::IdentifierCompareProperties { .. })
+            ),
+            "protocol version {protocol_version}: the shipped parse compares the owner"
+        );
+        let actor = platform_value::platform_value!({ "equal": ["$actorId", "assignee"] });
+        let shipped =
+            parse_property_constraint_condition(&actor, "task", &identifiers, platform_version);
+        assert!(
+            !matches!(
+                shipped,
+                Ok(PropertyConstraint::IdentifierCompareProperties { .. })
+            ),
+            "protocol version {protocol_version}: the shipped parse compares no actor: \
+             {shipped:?}"
+        );
+    }
+}
+
+/// A raw schema declaring `permissions` is refused at every shipped protocol version, each with
+/// the refusal it gave before the keyword existed, and the same contract without it registers.
+/// Transitions carry schemas at protocol versions 14 and 15, so the keyword reaches the shipped
+/// checks there.
+#[test]
+fn should_refuse_permissions_in_a_schema_at_every_shipped_protocol_version() {
+    let mut with_permissions = tasks();
+    with_permissions["config"] = json!({ "$formatVersion": "2" });
+    let mut plain = with_permissions.clone();
+    for schema in plain["documentSchemas"]
+        .as_object_mut()
+        .expect("schemas are an object")
+        .values_mut()
+    {
+        schema
+            .as_object_mut()
+            .expect("a schema is an object")
+            .remove("permissions");
+    }
+    for (protocol_version, refusal) in [
+        (
+            14,
+            "JsonSchemaError: additional properties are not allowed ([\"permissions\"] were unexpected)",
         ),
-        "the shipped parse compares no actor: {shipped:?}"
-    );
+        (
+            15,
+            "additional properties are not allowed ([\"permissions\"]",
+        ),
+        (
+            16,
+            "additional properties are not allowed ([\"permissions\"]",
+        ),
+    ] {
+        let platform_version = PlatformVersion::get(protocol_version).expect("a shipped version");
+        register_on(&plain, platform_version).unwrap_or_else(|error| {
+            panic!("protocol version {protocol_version}: the plain contract registers: {error}")
+        });
+        let refused = register_on(&with_permissions, platform_version)
+            .expect_err("permissions are refused")
+            .to_string();
+        assert!(
+            refused.contains(refusal),
+            "protocol version {protocol_version}: {refused}"
+        );
+    }
 }
 
 /// A transferable type of a contract that records no creator id has none to compare
