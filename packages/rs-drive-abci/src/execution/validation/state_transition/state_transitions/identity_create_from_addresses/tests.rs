@@ -12709,4 +12709,168 @@ mod tests {
             }
         }
     }
+
+    /// The estimate a wallet picks the input that pays an address-funded identity create by
+    /// (`IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), against the fee Drive
+    /// takes from that input.
+    mod fee_estimate_calibration {
+        use super::*;
+        use dpp::prelude::UserFeeIncrease;
+
+        /// The fee an identity create registering `roles` takes from its single input, at the
+        /// latest protocol version, with an output to a new address when `with_output`,
+        /// submitted with `user_fee_increase`, and the keys it registered.
+        async fn fee_taken_from_the_input(
+            roles: &[(Purpose, SecurityLevel, KeyType)],
+            with_output: bool,
+            user_fee_increase: UserFeeIncrease,
+        ) -> (Credits, Vec<IdentityPublicKey>) {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(PlatformConfig {
+                    testing_configs: PlatformTestConfig {
+                        disable_instant_lock_signature_verification: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let mut address_signer = TestAddressSigner::new();
+            let mut seed = [0u8; 32];
+            seed[0] = 21;
+            let address = address_signer.add_p2pkh(seed);
+            let input_amount = dash_to_credits!(1.0);
+            let initial_balance = input_amount + dash_to_credits!(0.1);
+            setup_address_with_balance(&mut platform, address, 0, initial_balance);
+
+            let mut rng = StdRng::seed_from_u64(9);
+            let mut identity_signer = SimpleSigner::default();
+            let mut public_keys = BTreeMap::new();
+            for (id, (purpose, security_level, key_type)) in (0u32..).zip(roles) {
+                let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+                    id,
+                    &mut rng,
+                    *purpose,
+                    *security_level,
+                    *key_type,
+                    None,
+                    platform_version,
+                )
+                .expect("expected a key");
+                identity_signer.add_identity_public_key(key.clone(), private_key);
+                public_keys.insert(id, key);
+            }
+            let identity: Identity = IdentityV0 {
+                id: [21u8; 32].into(),
+                revision: 0,
+                balance: 0,
+                public_keys,
+            }
+            .into();
+
+            let output = with_output.then(|| (create_p2pqkh_address(22), dash_to_credits!(0.1)));
+            let mut inputs = BTreeMap::new();
+            inputs.insert(address, (1 as AddressNonce, input_amount));
+            let transition = IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
+                &identity,
+                inputs,
+                output,
+                AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
+                    0,
+                )]),
+                &identity_signer,
+                &address_signer,
+                user_fee_increase,
+                platform_version,
+            )
+            .await
+            .expect("should create transition");
+
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition.serialize_to_bytes().expect("should serialize")],
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process state transition");
+            assert_matches!(
+                processing_result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{:?}",
+                processing_result.execution_results()
+            );
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("should commit");
+            let (_, remaining) = platform
+                .drive
+                .fetch_balance_and_nonce(&address, None, platform_version)
+                .expect("should fetch")
+                .expect("the input keeps its remaining balance");
+            (
+                initial_balance - input_amount - remaining,
+                identity.public_keys().values().cloned().collect(),
+            )
+        }
+
+        /// For one `ML_DSA_65` key and for the four of a new identity, with and without an
+        /// output, and for the four submitted with a user fee increase of 100 percent (which
+        /// Drive applies to the processing component only), the estimate is never below the fee
+        /// Drive takes from the paying input, and at most a quarter above it.
+        #[tokio::test]
+        async fn should_estimate_at_least_the_fee_taken_from_the_paying_input_and_at_most_a_quarter_more(
+        ) {
+            use KeyType::ML_DSA_65;
+            use Purpose::{AUTHENTICATION, TRANSFER};
+            use SecurityLevel::{CRITICAL, HIGH, MASTER};
+            let four = [
+                (AUTHENTICATION, MASTER, ML_DSA_65),
+                (AUTHENTICATION, HIGH, ML_DSA_65),
+                (AUTHENTICATION, CRITICAL, ML_DSA_65),
+                (TRANSFER, CRITICAL, ML_DSA_65),
+            ];
+            for (roles, with_output, user_fee_increase) in [
+                (&four[..1], false, 0),
+                (&four[..], false, 0),
+                (&four[..], true, 0),
+                (&four[..], false, 100),
+            ] {
+                let (taken, keys) =
+                    fee_taken_from_the_input(roles, with_output, user_fee_increase).await;
+                let estimate = IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
+                    &keys,
+                    1,
+                    with_output,
+                    user_fee_increase,
+                    PlatformVersion::latest(),
+                )
+                .expect("an estimate");
+                assert!(
+                    estimate >= taken,
+                    "{} keys, output {with_output}, fee increase {user_fee_increase}: the \
+                     estimate {estimate} is below the {taken} credits taken",
+                    roles.len()
+                );
+                assert!(
+                    estimate <= taken + taken / 4,
+                    "{} keys, output {with_output}, fee increase {user_fee_increase}: the \
+                     estimate {estimate} is more than a quarter above the {taken} credits taken",
+                    roles.len()
+                );
+            }
+        }
+    }
 }

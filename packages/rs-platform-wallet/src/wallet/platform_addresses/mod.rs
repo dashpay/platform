@@ -19,6 +19,8 @@ pub mod p2pqkh;
 pub(crate) mod provider;
 #[cfg(test)]
 mod registration_tests;
+#[cfg(test)]
+mod scan_model_tests;
 mod sync;
 mod transfer;
 mod wallet;

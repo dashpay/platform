@@ -254,6 +254,7 @@ jobs:
           cargo clippy \
             -p dpp-default-features-tests \
             --test untrusted_decoder \
+            --test role_shape \
             --locked \
             -- --no-deps -D warnings
           cargo clippy \
@@ -623,7 +624,7 @@ jobs:
           else
             RUN=(cargo test)
           fi
-          "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --locked
+          "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --test role_shape --locked
           # dpp as an SDK builds it: with `validation`, without the schema checks
           # of protocol versions 1 to 14 (`legacy-schema-validation`), which only
           # a node's crates turn on. A separate invocation, for the same reason.

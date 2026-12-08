@@ -622,6 +622,168 @@ mod tests {
         }
     }
 
+    /// Every form of §3.3 a condition reads a value through: refused unguarded, with where it
+    /// sits, and admitted once a `present` before it in an `allOf` guards it. A form left out of
+    /// the walk, or moved among those that read nothing, fails one of the two.
+    #[test]
+    fn should_refuse_an_unguarded_read_in_every_form_a_condition_reads() {
+        for (condition, path, at) in [
+            (
+                platform_value!({ "in": ["flag", [{ "const": "a" }, { "const": "b" }]] }),
+                "flag",
+                "in[0]",
+            ),
+            (
+                platform_value!({ "notIn": ["flag", [{ "const": "a" }, { "const": "b" }]] }),
+                "flag",
+                "notIn[0]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "add": ["strikes", 1] }, 3] }),
+                "strikes",
+                "lessThan[0].add[0]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "subtract": [10, "strikes"] }, 3] }),
+                "strikes",
+                "lessThan[0].subtract[1]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "multiply": ["strikes", 2] }, 3] }),
+                "strikes",
+                "lessThan[0].multiply[0]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "divide": ["strikes", 2] }, 3] }),
+                "strikes",
+                "lessThan[0].divide[0]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "modulo": ["strikes", 2] }, 1] }),
+                "strikes",
+                "lessThan[0].modulo[0]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "power": ["strikes", 2] }, 9] }),
+                "strikes",
+                "lessThan[0].power[0]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "min": [5, "strikes"] }, 3] }),
+                "strikes",
+                "lessThan[0].min[1]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "max": ["strikes", 0] }, 3] }),
+                "strikes",
+                "lessThan[0].max[0]",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "abs": "score" }, 3] }),
+                "score",
+                "lessThan[0].abs",
+            ),
+            (
+                platform_value!({ "greaterThan": [{ "length": "flag" }, 0] }),
+                "flag",
+                "greaterThan[0].length",
+            ),
+            (
+                platform_value!({ "greaterThan": [{ "byteLength": "flag" }, 0] }),
+                "flag",
+                "greaterThan[0].byteLength",
+            ),
+            (
+                platform_value!({ "equal": [{ "byteAt": ["flag", 0] }, 1] }),
+                "flag",
+                "equal[0].byteAt[0]",
+            ),
+            (
+                platform_value!({ "endsWith": ["flag", { "const": "x" }] }),
+                "flag",
+                "endsWith[0]",
+            ),
+            (
+                platform_value!({ "contains": ["flags", { "const": "x" }] }),
+                "flags",
+                "contains[0]",
+            ),
+            (
+                platform_value!({ "ifThen": [{ "lessThan": ["strikes", 3] }, { "equal": ["title", { "const": "x" }] }] }),
+                "strikes",
+                "ifThen[0].lessThan[0]",
+            ),
+        ] {
+            assert_eq!(
+                unguarded(condition.clone()),
+                Some((path.to_string(), at.to_string())),
+                "{condition:?}"
+            );
+            let guarded = platform_value!({ "allOf": [{ "present": path }, condition.clone()] });
+            assert_eq!(unguarded(guarded), None, "guarded: {condition:?}");
+        }
+    }
+
+    /// A guard holds inside the combinator or branch that places it, and nowhere else: a read
+    /// after the `allOf` holding the guard, beside the `ifThen` whose condition guards its own
+    /// branch, or in the branch an `absent` condition leaves to an absent value, is unguarded.
+    #[test]
+    fn should_not_carry_a_guard_out_of_the_combinator_that_holds_it() {
+        for (condition, path, at) in [
+            (
+                platform_value!({ "anyOf": [
+                    { "allOf": [{ "present": "strikes" }, { "lessThan": ["strikes", 3] }] },
+                    { "lessThan": ["strikes", 5] }
+                ] }),
+                "strikes",
+                "anyOf[1].lessThan[0]",
+            ),
+            (
+                platform_value!({ "allOf": [
+                    { "ifThen": [{ "present": "score" }, { "greaterThan": ["score", 1] }] },
+                    { "greaterThan": ["score", 0] }
+                ] }),
+                "score",
+                "allOf[1].greaterThan[0]",
+            ),
+            (
+                platform_value!({ "ifThen": [{ "absent": "score" }, { "greaterThan": ["score", 0] }] }),
+                "score",
+                "ifThen[1].greaterThan[0]",
+            ),
+        ] {
+            assert_eq!(
+                unguarded(condition.clone()),
+                Some((path.to_string(), at.to_string())),
+                "{condition:?}"
+            );
+        }
+    }
+
+    /// A condition or an operand of a form the walk does not know is refused, never taken as
+    /// reading nothing.
+    #[test]
+    fn should_refuse_a_condition_form_the_guard_check_does_not_read() {
+        for (condition, at) in [
+            (
+                platform_value!({ "matchesNothing": ["strikes", 1] }),
+                "matchesNothing",
+            ),
+            (
+                platform_value!({ "lessThan": [{ "newOperand": "strikes" }, 3] }),
+                "lessThan[0].newOperand",
+            ),
+        ] {
+            let (reason, found_at) =
+                unguarded(condition.clone()).expect("an unknown form is refused");
+            assert!(
+                reason.contains("which the guard check does not read"),
+                "{condition:?}: {reason}"
+            );
+            assert_eq!(found_at, at, "{condition:?}");
+        }
+    }
+
     #[test]
     fn should_place_the_unguarded_read_in_the_condition() {
         let (path, at) = unguarded(platform_value!({
