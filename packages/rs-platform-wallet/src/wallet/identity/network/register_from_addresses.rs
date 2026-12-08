@@ -13,11 +13,72 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 
+use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+use dpp::version::PlatformVersion;
+
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 
 use super::*;
+
+/// The inputs an address-funded identity registration spends
+/// ([`PlatformWallet::register_from_addresses`](crate::wallet::PlatformWallet::register_from_addresses)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentityFundingInputs {
+    /// These addresses, each giving the credits named. The first of them, the lowest address,
+    /// pays the fee from what it keeps, so the caller leaves it enough.
+    Explicit(BTreeMap<PlatformAddress, Credits>),
+    /// The wallet picks the inputs among the platform addresses of `account_index`: they give
+    /// the new identity `amount` credits (and the output, when there is one, its credits), and
+    /// the first of them keeps enough to pay the fee Drive takes from it, by the estimate for
+    /// the identity's keys at the network's protocol version.
+    Auto {
+        /// The platform-payment account whose addresses fund the identity.
+        account_index: u32,
+        /// The credits the new identity is created holding.
+        amount: Credits,
+    },
+}
+
+/// The fee, by the estimate (`IdentityCreateFromAddressesTransition::estimated_fee_for_keys`),
+/// of an address-funded identity create registering `keys` at the network's protocol version
+/// `network_version`, with an output when `has_output`, for each number of inputs a selection
+/// may have: what the first input must keep. Refused, as made before anything was dispatched,
+/// when it cannot be worked out.
+pub(crate) fn identity_funding_fee_for_inputs<'a>(
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    has_output: bool,
+    network_version: u32,
+) -> Result<impl Fn(usize) -> Credits, PlatformWalletError> {
+    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
+        PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network: network_version,
+            latest_supported: PlatformVersion::latest().protocol_version,
+        }
+        .before_dispatch()
+    })?;
+    let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
+    let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
+    let fees = (0..=max_inputs)
+        .map(|input_count| {
+            IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
+                keys.iter().copied(),
+                input_count,
+                has_output,
+                platform_version,
+            )
+        })
+        .collect::<Result<Vec<Credits>, _>>()
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "could not estimate the fee of the identity's registration: {e}"
+            ))
+            .before_dispatch()
+        })?;
+    // A selection of more inputs than a transition takes is refused by the selector's cap.
+    Ok(move |input_count: usize| fees.get(input_count).copied().unwrap_or(Credits::MAX))
+}
 
 // ---------------------------------------------------------------------------
 // Register identity from platform addresses

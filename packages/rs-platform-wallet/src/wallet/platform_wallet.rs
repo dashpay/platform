@@ -20,7 +20,10 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
-use super::identity::network::TopUpScope;
+use super::identity::network::{
+    identity_funding_fee_for_inputs, refuse_keys_the_network_refuses_now, IdentityFundingInputs,
+    TopUpScope,
+};
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
@@ -53,6 +56,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::AddressInfos;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
@@ -90,7 +94,6 @@ use {
     dpp::data_contract::accessors::v0::DataContractV0Getters,
     dpp::data_contract::TokenContractPosition,
     dpp::data_contracts::SystemDataContract,
-    dpp::identity::accessors::IdentityGettersV0,
     dpp::platform_value::BinaryData,
     dpp::serialization::PlatformDeserializableTrusted,
     dpp::shielded::builder::OrchardProver,
@@ -947,7 +950,7 @@ impl PlatformWallet {
     pub async fn register_from_addresses<IS, AS>(
         &self,
         identity: &Identity,
-        inputs: BTreeMap<PlatformAddress, Credits>,
+        inputs: IdentityFundingInputs,
         output: Option<(PlatformAddress, Credits)>,
         identity_index: u32,
         identity_signer: &IS,
@@ -958,6 +961,38 @@ impl PlatformWallet {
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
     {
+        let inputs = match inputs {
+            IdentityFundingInputs::Explicit(inputs) => inputs,
+            IdentityFundingInputs::Auto {
+                account_index,
+                amount,
+            } => {
+                // The fee is estimated at the version the keys are checked at; the
+                // registration checks them again before it signs.
+                let network_version =
+                    refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values())
+                        .await?;
+                let fee_for_inputs = identity_funding_fee_for_inputs(
+                    identity.public_keys().values(),
+                    output.is_some(),
+                    network_version,
+                )?;
+                let excluded: BTreeMap<PlatformAddress, Credits> = output.into_iter().collect();
+                let total = amount
+                    .checked_add(output.map_or(0, |(_, credits)| credits))
+                    .ok_or(PlatformWalletError::InputSumOverflow)?;
+                self.platform
+                    .auto_select_identity_funding_inputs(
+                        account_index,
+                        total,
+                        &excluded,
+                        fee_for_inputs,
+                        input_address_signer,
+                    )
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?
+            }
+        };
         // The optional refund-style `output` is credited on-chain via an
         // `AddBalanceToAddress` DELTA at the proof's block height. The
         // reconciled absolutes carry that height as their pin

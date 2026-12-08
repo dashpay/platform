@@ -70,7 +70,7 @@ use crate::error::*;
 use crate::identity_key_preview::IdentityKeyPreviewFFI;
 use crate::identity_registration_with_signer::IdentityRegistrationKeyDerivationsFFI;
 use crate::{check_ptr, unwrap_result_or_return};
-use platform_wallet::{classical_new_identity_keys, parse_mnemonic_any_language};
+use platform_wallet::{classical_new_identity_keys, parse_mnemonic_any_language, NewIdentityKey};
 use rs_sdk_ffi::{
     mnemonic_resolver_result, MnemonicResolverHandle, MNEMONIC_RESOLVER_BUFFER_CAPACITY,
 };
@@ -208,8 +208,9 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
     drop(mnemonic);
 
     let kw_network: Network = network.into();
-    // The wallet's classical set: its roles, paths and keys. The private
-    // keys are wiped when `keys` drops at the end of this function.
+    // The wallet's classical set: its roles, paths and keys. Each private
+    // key is wiped as soon as its persister callback returns, and the keys
+    // not reached are wiped when the loop ends.
     let keys = match classical_new_identity_keys(&seed, kw_network, identity_index, key_count) {
         Ok(keys) => keys,
         Err(e) => {
@@ -242,7 +243,7 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
         }
     };
 
-    for key in &keys {
+    for key in keys {
         let key_index = key.key.id();
         let pub_bytes: &[u8] = key.key.data().as_slice();
         let pub_hash: [u8; 20] = dashcore::hashes::hash160::Hash::hash(pub_bytes).to_byte_array();
@@ -273,10 +274,15 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
             security_level: key.key.security_level() as u8,
         };
         // The persister callback is contractually NOT allowed to retain
-        // the pointers past its return; the private key is wiped when
-        // `keys` drops.
+        // the pointers past its return, so the private key is wiped right
+        // after it: only the public row is kept.
         let persist_rc =
             (persister_vtable.persist_key)(persister.ctx as *const c_void, &args as *const _);
+        let NewIdentityKey {
+            key, private_key, ..
+        } = key;
+        drop(private_key);
+        let pub_bytes: &[u8] = key.data().as_slice();
 
         if persist_rc != PERSIST_KEY_SUCCESS {
             // Path CString hasn't been transferred to the row yet;
@@ -310,7 +316,6 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
             private_key_bytes: [0u8; 32],
         });
     }
-    drop(keys);
 
     // Hand the rows off as a heap allocation. Same memory layout
     // as `dash_sdk_derive_identity_keys_from_mnemonic` produces —

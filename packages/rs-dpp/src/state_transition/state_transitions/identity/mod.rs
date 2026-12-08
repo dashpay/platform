@@ -1,4 +1,5 @@
 mod common_fields;
+mod identity_create_fee_estimate;
 pub mod identity_create_from_addresses_transition;
 pub mod identity_create_transition;
 pub mod identity_credit_transfer_to_addresses_transition;

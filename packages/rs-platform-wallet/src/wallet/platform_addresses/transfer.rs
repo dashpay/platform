@@ -489,7 +489,62 @@ impl PlatformAddressWallet {
         explicit_version: Option<&PlatformVersion>,
     ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
         let total_output: Credits = saturating_sum_credits(outputs.values().copied());
+        let (candidates, p2pqkh_key_types, platform_version) = self
+            .auto_select_candidates(account_index, outputs, address_signer, explicit_version)
+            .await?;
+        select_auto_inputs_within_limits(
+            candidates,
+            outputs,
+            total_output,
+            fee_strategy,
+            &p2pqkh_key_types,
+            platform_version,
+        )
+    }
 
+    /// Inputs among the platform addresses of `account_index` that fund an address-funded
+    /// identity create giving the new identity `amount` credits, under `[DeductFromInput(0)]`:
+    /// they consume exactly `amount`, and the first of them (the lowest address) keeps at least
+    /// `fee_for_inputs(n)` of its balance for a selection of `n` inputs, the fee Drive takes from
+    /// it. `excluded` holds addresses that may not be inputs (the create's output).
+    ///
+    /// The candidates and their balances are those a transfer's automatic selection reads
+    /// ([`Self::auto_select_inputs`]): the account's addresses `address_signer` can sign for,
+    /// with their balances read from Platform. The selection is
+    /// [`select_identity_funding_inputs`]'s.
+    pub(crate) async fn auto_select_identity_funding_inputs<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        amount: Credits,
+        excluded: &BTreeMap<PlatformAddress, Credits>,
+        fee_for_inputs: impl Fn(usize) -> Credits,
+        address_signer: &S,
+    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+        let (candidates, _, platform_version) = self
+            .auto_select_candidates(account_index, excluded, address_signer, None)
+            .await?;
+        select_identity_funding_inputs(candidates, amount, fee_for_inputs, platform_version)
+    }
+
+    /// The candidates of automatic selection, largest balance first, each an address of
+    /// `account_index` `address_signer` can sign for and its balance as Platform proves it, with
+    /// the key type of each `P2pqkh` one among them and the protocol version the selection is
+    /// planned at. An address in `outputs` is no candidate. Refused with a typed diagnostic when
+    /// none is left for a reason the caller can act on ([`detect_no_selectable_inputs`]).
+    async fn auto_select_candidates<'v, S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        address_signer: &S,
+        explicit_version: Option<&'v PlatformVersion>,
+    ) -> Result<
+        (
+            AutoSelectCandidates,
+            BTreeMap<PlatformAddress, KeyType>,
+            &'v PlatformVersion,
+        ),
+        PlatformWalletError,
+    > {
         // Candidate SET only — every candidate's BALANCE is read fresh from the
         // chain below, NOT from the account cache. Sizing auto-selection from
         // the cache was a past transfer bug: a freshly-loaded wallet whose
@@ -596,14 +651,7 @@ impl PlatformAddressWallet {
             }
         }
 
-        select_auto_inputs_within_limits(
-            candidates,
-            outputs,
-            total_output,
-            fee_strategy,
-            &p2pqkh_key_types,
-            platform_version,
-        )
+        Ok((candidates, p2pqkh_key_types, platform_version))
     }
 
     /// Simulate the fee strategy to determine how much additional balance
@@ -1160,17 +1208,12 @@ where
 ///    target rather than producing a sub-minimum input.
 /// 5. Defensive invariant checks.
 fn select_inputs_deduct_from_input(
-    mut candidates: Vec<(PlatformAddress, Credits)>,
+    candidates: Vec<(PlatformAddress, Credits)>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
     total_output: Credits,
     fee_strategy: &[AddressFundsFeeStrategyStep],
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
-    // Defensive sort: the prefix-grow loop assumes balance-descending order so
-    // we pick the smallest covering prefix. Production callers pre-sort via
-    // `build_auto_select_candidates`; this keeps direct test / future callers
-    // from silently picking a worse prefix.
-    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     if !matches!(
         fee_strategy,
         [AddressFundsFeeStrategyStep::DeductFromInput(0)]
@@ -1183,8 +1226,41 @@ fn select_inputs_deduct_from_input(
                 .to_string(),
         ));
     }
-
     let output_count = outputs.len();
+    select_inputs_paying_the_fee_from_the_first_input(
+        candidates,
+        total_output,
+        |input_count| {
+            PlatformAddressWallet::estimate_fee_for_inputs(
+                input_count,
+                output_count,
+                fee_strategy,
+                outputs,
+                platform_version,
+            )
+        },
+        platform_version,
+    )
+}
+
+/// The selector of [`select_inputs_deduct_from_input`] for any transition whose fee comes out of
+/// its first input (the lowest address, the `BTreeMap` index 0) under `[DeductFromInput(0)]`:
+/// inputs among `candidates` that consume exactly `total_output` credits, the first keeping at
+/// least `fee_for_inputs(n)` of its balance for a selection of `n` inputs. A transfer prices the
+/// fee with the transfer's estimate; an address-funded identity create with the identity
+/// create's ([`select_identity_funding_inputs`]).
+pub(crate) fn select_inputs_paying_the_fee_from_the_first_input(
+    mut candidates: Vec<(PlatformAddress, Credits)>,
+    total_output: Credits,
+    fee_for_inputs: impl Fn(usize) -> Credits,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    // Defensive sort: the prefix-grow loop assumes balance-descending order so
+    // we pick the smallest covering prefix. Production callers pre-sort via
+    // `build_auto_select_candidates`; this keeps direct test / future callers
+    // from silently picking a worse prefix.
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
+
     let min_input_amount = platform_version
         .dpp
         .state_transitions
@@ -1210,13 +1286,7 @@ fn select_inputs_deduct_from_input(
         prefix.push((address, balance));
         accumulated = accumulated.saturating_add(balance);
 
-        let estimated_fee = PlatformAddressWallet::estimate_fee_for_inputs(
-            prefix.len(),
-            output_count,
-            fee_strategy,
-            outputs,
-            platform_version,
-        );
+        let estimated_fee = fee_for_inputs(prefix.len());
         last_estimated_fee = estimated_fee;
         let required = total_output.saturating_add(estimated_fee);
 
@@ -1302,13 +1372,7 @@ fn select_inputs_deduct_from_input(
     // recomputed fee_target_min still fits within the recomputed
     // fee_target_max, keep going; otherwise we genuinely lack headroom.
     let selected_input_count = selected.len() + 1; // + fee target
-    let estimated_fee = PlatformAddressWallet::estimate_fee_for_inputs(
-        selected_input_count,
-        output_count,
-        fee_strategy,
-        outputs,
-        platform_version,
-    );
+    let estimated_fee = fee_for_inputs(selected_input_count);
     let other_total: Credits = selected.values().copied().sum();
     let fee_target_consumed =
         std::cmp::max(min_input_amount, total_output.saturating_sub(other_total));
@@ -1349,6 +1413,56 @@ fn select_inputs_deduct_from_input(
     }
 
     Ok(selected)
+}
+
+/// Inputs among `candidates` (address and balance) that fund an address-funded identity create
+/// with `amount` credits, the fee coming out of the first input (the lowest address) under
+/// `[DeductFromInput(0)]`: it must keep at least `fee_for_inputs(n)` of its balance for a
+/// selection of `n` inputs, as Drive checks the fee against what the first input has left.
+///
+/// The selection is the one a transfer's selector makes
+/// ([`select_inputs_paying_the_fee_from_the_first_input`]): the largest balances, the lowest of
+/// their addresses paying. When that address cannot keep the fee, each candidate in turn is
+/// tried as the paying input, with only the addresses above it beside it, and the selection with
+/// the fewest inputs is taken: an address that sorts first and cannot pay is then left out. A
+/// selection holds at most `max_address_inputs` inputs. Refused with the first selection's
+/// refusal when none covers the amount and the fee.
+pub(crate) fn select_identity_funding_inputs(
+    candidates: AutoSelectCandidates,
+    amount: Credits,
+    fee_for_inputs: impl Fn(usize) -> Credits,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    let select = |candidates: AutoSelectCandidates| {
+        select_inputs_paying_the_fee_from_the_first_input(
+            candidates,
+            amount,
+            &fee_for_inputs,
+            platform_version,
+        )
+        .and_then(|selected| {
+            enforce_max_address_inputs(&selected, platform_version).map(|()| selected)
+        })
+    };
+    let refusal = match select(candidates.clone()) {
+        Ok(selected) => return Ok(selected),
+        Err(refusal) => refusal,
+    };
+    let mut best: Option<BTreeMap<PlatformAddress, Credits>> = None;
+    for (first, _) in &candidates {
+        let beside: AutoSelectCandidates = candidates
+            .iter()
+            .filter(|(address, _)| address >= first)
+            .copied()
+            .collect();
+        let Ok(selected) = select(beside) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|best| selected.len() < best.len()) {
+            best = Some(selected);
+        }
+    }
+    best.ok_or(refusal)
 }
 
 /// `[ReduceOutput(0)]` selector. Output 0 absorbs the fee at chain time, so
@@ -2759,6 +2873,129 @@ mod auto_select_tests {
             }
             other => panic!("expected AddressOperation, got {other:?}"),
         }
+    }
+}
+
+/// The selection of an address-funded identity create's inputs: the fee comes out of the first
+/// input, which must keep it.
+#[cfg(test)]
+mod identity_funding_selection_tests {
+    use super::*;
+    use dpp::version::LATEST_PLATFORM_VERSION;
+
+    const DASH: Credits = 100_000_000_000;
+
+    fn p2pkh(byte: u8) -> PlatformAddress {
+        PlatformAddress::P2pkh([byte; 20])
+    }
+
+    /// Asserts `selected` consumes `amount` and that its first input keeps `fee` of its
+    /// `balances` entry.
+    fn assert_first_input_pays(
+        selected: &BTreeMap<PlatformAddress, Credits>,
+        balances: &[(PlatformAddress, Credits)],
+        amount: Credits,
+        fee: Credits,
+    ) {
+        assert_eq!(selected.values().sum::<Credits>(), amount);
+        let (first, consumed) = selected.iter().next().expect("an input");
+        let balance = balances
+            .iter()
+            .find(|(address, _)| address == first)
+            .expect("a candidate")
+            .1;
+        assert!(
+            balance - consumed >= fee,
+            "the first input {first} keeps {} below the fee {fee}",
+            balance - consumed
+        );
+    }
+
+    /// The first input, the lowest address, which pays the fee, keeps at least the fee the
+    /// identity create's estimate gives for the number of inputs taken.
+    #[test]
+    fn should_keep_the_fee_on_the_first_input() {
+        let balances = vec![(p2pkh(1), DASH), (p2pkh(2), DASH)];
+        let fee_for_inputs = |inputs: usize| 30_000_000 + inputs as Credits * 500_000;
+        let amount = 3 * DASH / 2;
+        let selected = select_identity_funding_inputs(
+            balances.clone(),
+            amount,
+            fee_for_inputs,
+            LATEST_PLATFORM_VERSION,
+        )
+        .expect("a selection");
+        assert_eq!(selected.len(), 2);
+        assert_first_input_pays(&selected, &balances, amount, fee_for_inputs(2));
+    }
+
+    /// The address that sorts first cannot pay the fee; the selection leaves it out and the
+    /// address that can pays, rather than taking the addresses in their order.
+    #[test]
+    fn should_pick_an_input_that_can_pay_when_the_first_address_cannot() {
+        let fee = 30_000_000;
+        let balances = vec![(p2pkh(1), fee / 2), (p2pkh(2), 2 * DASH)];
+        let amount = DASH;
+        let selected = select_identity_funding_inputs(
+            balances.clone(),
+            amount,
+            |_| fee,
+            LATEST_PLATFORM_VERSION,
+        )
+        .expect("a selection");
+        assert!(!selected.contains_key(&p2pkh(1)), "{selected:?}");
+        assert_first_input_pays(&selected, &balances, amount, fee);
+    }
+
+    /// The largest balances, taken first, need an address that sorts first and cannot keep the
+    /// fee, so that selection fails; the selection with each candidate as the paying input is
+    /// then tried, and the one paid by an address that can keep the fee is taken.
+    #[test]
+    fn should_try_each_candidate_as_the_paying_input() {
+        let fee = 7 * DASH / 10;
+        let balances = vec![
+            (p2pkh(1), 3 * DASH / 5),
+            (p2pkh(2), 2 * DASH),
+            (p2pkh(3), 11 * DASH / 20),
+        ];
+        let amount = 3 * DASH / 2;
+        assert!(
+            select_inputs_paying_the_fee_from_the_first_input(
+                balances.clone(),
+                amount,
+                |_| fee,
+                LATEST_PLATFORM_VERSION,
+            )
+            .is_err(),
+            "the largest balances first leave the first input short"
+        );
+        let selected = select_identity_funding_inputs(
+            balances.clone(),
+            amount,
+            |_| fee,
+            LATEST_PLATFORM_VERSION,
+        )
+        .expect("a selection");
+        assert_eq!(selected.keys().next(), Some(&p2pkh(2)), "{selected:?}");
+        assert_first_input_pays(&selected, &balances, amount, fee);
+    }
+
+    /// When no address can keep the fee after the amount, the selection is refused before
+    /// anything is signed.
+    #[test]
+    fn should_refuse_when_no_input_can_keep_the_fee() {
+        let balances = vec![(p2pkh(1), DASH), (p2pkh(2), DASH)];
+        let error = select_identity_funding_inputs(
+            balances,
+            2 * DASH,
+            |_| 30_000_000,
+            LATEST_PLATFORM_VERSION,
+        )
+        .expect_err("nothing is left for the fee");
+        assert!(
+            matches!(error, PlatformWalletError::AddressOperation(_)),
+            "{error:?}"
+        );
     }
 }
 

@@ -1025,6 +1025,24 @@ pub enum PlatformWalletFFIResultCode {
     /// against (`dashpay/platform#4185`).
     NotFound = 98,
     ErrorUnknown = 99,
+
+    /// Maps `PlatformWalletError::IdentityFundingBelowMinimum`: an
+    /// asset-lock-funded identity registration
+    /// (`platform_wallet_register_identity_with_funding_signer`) was asked to
+    /// lock less than its keys need, by the wallet's estimate of what the
+    /// identity create takes from the lock at the network's protocol version.
+    /// Refused before a lock was built or funded, so nothing was sent; not
+    /// retryable as it is. The host shows the minimum and registers again with
+    /// at least that much; `platform_wallet_new_identity_funding_minimum` and
+    /// `NewIdentityKeysFFI::funding_minimum_credits` give it ahead of time.
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}` (the amount asked for, the
+    /// minimum, both in duffs).
+    ///
+    /// Numbered 100, after the 98 and 99 sentinels, because 27 to 97 are
+    /// held by merged or proposed codes (`ERROR_CODE_REGISTRY.md`).
+    ErrorIdentityFundingBelowMinimum = 100,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1485,6 +1503,17 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
             })
             .to_string(),
         )),
+        PlatformWalletError::IdentityFundingBelowMinimum {
+            funding_duffs,
+            minimum_duffs,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorIdentityFundingBelowMinimum,
+            serde_json::json!({
+                "fundingDuffs": funding_duffs,
+                "minimumDuffs": minimum_duffs,
+            })
+            .to_string(),
+        )),
         _ => None,
     }
 }
@@ -1698,9 +1727,18 @@ impl PlatformWalletFFIResult {
                 PlatformWalletFFIResultCode::ErrorStaleReservationToken
             }
             // Refused before the network, payment abandoned: the same code
-            // the lifecycle refusals elsewhere use.
-            PlatformWalletError::WalletRemovedBeforeSend(_) => {
+            // the lifecycle refusals elsewhere use. A new identity's keys
+            // refused because their wallet went away while the host stored
+            // them are the same lifecycle refusal.
+            PlatformWalletError::WalletRemovedBeforeSend(_)
+            | PlatformWalletError::WalletRemovedBeforeKeysStored(_) => {
                 PlatformWalletFFIResultCode::NotFound
+            }
+            // Keys the network admits that the SDK's pinned version cannot
+            // build: only the pin lifts it, as for the SDK's own pinned
+            // refusal.
+            PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
+                PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
             }
             // A coin selection that picked an input still held by an in-flight
             // broadcast dispatch. Typed on the Rust side (it carries the
@@ -2768,6 +2806,67 @@ mod tests {
             detail,
             serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
+    }
+
+    /// A funding amount below what a new identity's keys need crosses with its own code, the
+    /// amount and the minimum as a JSON detail object, as not sent and not retryable. Code 100
+    /// is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_an_identity_funding_below_its_minimum_as_json() {
+        let result: PlatformWalletFFIResult = PlatformWalletError::IdentityFundingBelowMinimum {
+            funding_duffs: 250_000,
+            minimum_duffs: 366_789,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorIdentityFundingBelowMinimum
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorIdentityFundingBelowMinimum as i32,
+            100
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        let detail: serde_json::Value = serde_json::from_str(&message).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"fundingDuffs": 250_000, "minimumDuffs": 366_789})
+        );
+    }
+
+    /// Keys the network admits that the SDK's pinned version cannot build cross as the SDK's
+    /// own pinned refusal (75); a wallet removed while a new identity's keys were stored as the
+    /// lifecycle refusal (`NotFound`). Both as not sent.
+    #[test]
+    fn should_map_the_new_identity_key_refusals_to_their_codes() {
+        for (error, code) in [
+            (
+                PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
+                    sdk_version: 15,
+                    network_version: 16,
+                    active_from: 16,
+                },
+                PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
+            ),
+            (
+                PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),
+                PlatformWalletFFIResultCode::NotFound,
+            ),
+        ] {
+            let result: PlatformWalletFFIResult = error.into();
+            assert_eq!(result.code, code);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+        }
     }
 
     /// The numeric value of `ErrorAssetLockInsufficientFunds` is ABI, mirrored

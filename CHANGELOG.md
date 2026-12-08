@@ -21,6 +21,25 @@
   `network` and is `async`; Kotlin's `RegistrationKeys` loses
   `BASE_KEY_COUNT`, `keyCount` and the list-of-public-keys
   `buildRegistrationRows`, replaced by `IdentityRegistration.newIdentityKeys`.
+- **platform-wallet (breaking):** a new identity's keys come with the credits
+  an asset lock funding them must hold: `new_identity_keys` and
+  `new_identity_keys_now` return `NewIdentityKeys` (`keys`, `network_version`,
+  `funding_minimum_credits`), and `new_identity_funding_minimum` /
+  `IdentityWallet::new_identity_funding_minimum_now` (C ABI
+  `platform_wallet_new_identity_funding_minimum`) give the figure before any
+  key is derived, with the DashPay pair the hosts add when asked. The estimate
+  is dpp's `IdentityCreateTransition::estimated_funding_for_keys` (and
+  `IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), an upper
+  bound for funding, not consensus. `register_identity_with_funding` refuses a
+  new lock below it before anything is built
+  (`PlatformWalletError::IdentityFundingBelowMinimum`, FFI code 100). The keys'
+  owner refuses a seed that is not the wallet's, and keys the SDK's pinned
+  version cannot build (`IdentityKeysNeedNewerSdkVersion`, FFI code 75), and
+  stores keys only while the wallet is the manager's
+  (`IdentityWallet::persist_new_identity_keys`). `NewIdentityKeysFFI` gains
+  `funding_minimum_credits`. `PlatformWallet::register_from_addresses` takes
+  `IdentityFundingInputs` (`Explicit` inputs or `Auto` selection whose first
+  input keeps the fee; C ABI `platform_wallet_register_identity_with_signer_auto`).
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform

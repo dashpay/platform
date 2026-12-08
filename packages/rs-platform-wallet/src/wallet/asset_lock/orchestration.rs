@@ -731,6 +731,9 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletNotFound(..)
         | E::AccountNotFound(..)
         | E::WalletRemovedBeforeSend(..)
+        | E::WalletRemovedBeforeKeysStored(..)
+        | E::IdentityKeysNeedNewerSdkVersion { .. }
+        | E::IdentityFundingBelowMinimum { .. }
         | E::PreparedPaymentAddressTaken(..)
         | E::WalletAlreadyExists(..)
         | E::IdentityAlreadyExists(..)

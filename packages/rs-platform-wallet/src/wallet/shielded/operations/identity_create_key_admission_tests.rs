@@ -116,8 +116,16 @@ async fn create(
     store: &Store,
     key: IdentityPublicKey,
 ) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], dashcore::Network::Testnet, 0).expect("keys");
     let in_creation = IdentityPublicKeyInCreation::from(&key);
+    create_with_pairs(sdk, store, vec![(key, in_creation)]).await
+}
+
+async fn create_with_pairs(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Store,
+    public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
+) -> Result<(Identifier, Identity), PlatformWalletError> {
+    let keys = OrchardKeySet::from_seed(&[0x42; 32], dashcore::Network::Testnet, 0).expect("keys");
     identity_create_from_shielded_pool(
         sdk,
         store,
@@ -126,7 +134,7 @@ async fn create(
         WALLET,
         &keys,
         0,
-        vec![(key, in_creation)],
+        public_keys,
         denomination(),
         PlatformAddress::P2pkh([0x11; 20]),
         &SimpleSigner::default(),
@@ -239,5 +247,60 @@ async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
             .len(),
         1,
         "the note is released"
+    );
+}
+
+/// The keys of a create are checked as one set at the boundary, before anything is reserved or
+/// the network asked: a key id used twice, which the map the admission check reads would hide,
+/// and a pair whose in-creation half (what the transition carries) is not the key the check
+/// judges, are refused, as made before anything was dispatched.
+#[tokio::test]
+async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is_reserved() {
+    let sdk = sdk_at_the_latest_protocol_version().await;
+    let store = store_with_a_note();
+    let master = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+    let other = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[4; 32]),
+    );
+
+    let duplicate = create_with_pairs(
+        &sdk,
+        &store,
+        vec![
+            (master.clone(), IdentityPublicKeyInCreation::from(&master)),
+            (other.clone(), IdentityPublicKeyInCreation::from(&other)),
+        ],
+    )
+    .await
+    .expect_err("key id 0 is used twice");
+    let mismatched = create_with_pairs(
+        &sdk,
+        &store,
+        vec![(master.clone(), IdentityPublicKeyInCreation::from(&other))],
+    )
+    .await
+    .expect_err("the pair's halves differ");
+
+    for (refused, what) in [(duplicate, "used twice"), (mismatched, "differ")] {
+        assert!(
+            matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+                if message.contains(what)),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+    assert_eq!(
+        store
+            .read()
+            .await
+            .get_unspent_notes(ID)
+            .expect("notes")
+            .len(),
+        1,
+        "nothing was reserved"
     );
 }
