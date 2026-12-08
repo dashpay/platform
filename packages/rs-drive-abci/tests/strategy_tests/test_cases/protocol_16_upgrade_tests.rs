@@ -7,6 +7,7 @@
 #[cfg(test)]
 mod tests {
     use crate::addresses_with_balance::AddressesWithBalance;
+    use crate::dpns_ops::dpns_preorder_and_domain_ops;
     use crate::execution::{continue_chain_for_strategy, run_chain_for_strategy};
     use crate::strategy::{
         ChainExecutionOutcome, ChainExecutionParameters, FailureStrategy, NetworkStrategy,
@@ -30,13 +31,17 @@ mod tests {
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, KeyType};
     use dpp::platform_value::{Identifier, Value};
+    use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+    use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+    use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+    use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
     use dpp::state_transition::{StateTransition, StateTransitionType};
     use dpp::tests::json_document::json_document_to_created_contract;
     use dpp::tokens::token_event::TokenEvent;
     use dpp::util::strings::convert_to_homograph_safe_chars;
     use dpp::version::{PlatformVersion, ProtocolVersion};
     use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
-    use drive::drive::address_funds::queries::ADDRESS_PUBLIC_KEYS_U8;
+    use drive::drive::address_funds::queries::{ADDRESS_PUBLIC_KEYS_U8, CLEAR_ADDRESS_POOL_U8};
     use drive::drive::prefunded_specialized_balances::PREFUNDED_BALANCES_FOR_TOKEN_ORDERS;
     use drive::drive::tokens::paths::TOKEN_ORDER_ESCROW_KEY;
     use drive::drive::votes::emergency_switch::paths::EMERGENCY_SWITCHES_TREE_KEY;
@@ -52,7 +57,6 @@ mod tests {
     use drive_abci::platform_types::platform::Platform;
     use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
     use drive_abci::rpc::core::MockCoreRPCLike;
-    use drive_abci::test::helpers::dpns::dpns_preorder_properties;
     use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use rand::prelude::StdRng;
     use rand::SeedableRng;
@@ -181,44 +185,25 @@ mod tests {
         salt: [u8; 32],
         platform_version: &PlatformVersion,
     ) -> (Operation, Operation) {
-        let normalized_label = convert_to_homograph_safe_chars(CONTESTED_LABEL);
-        let domain: BTreeMap<String, Value> = BTreeMap::from([
-            ("label".into(), CONTESTED_LABEL.into()),
-            ("normalizedLabel".into(), normalized_label.clone().into()),
-            ("parentDomainName".into(), "dash".into()),
-            ("normalizedParentDomainName".into(), "dash".into()),
-            ("preorderSalt".into(), salt.into()),
-            // Stated, so that the random fill of what is left open does not allow them: a
-            // name under `dash` may not
-            (
+        let (preorder, mut domain) = dpns_preorder_and_domain_ops(
+            dpns_contract,
+            owner_id,
+            CONTESTED_LABEL,
+            salt,
+            platform_version,
+        );
+        // Stated, so that the random fill of what is left open does not allow subdomains: a
+        // name under `dash` may not
+        if let DocumentAction::DocumentActionInsertSpecific(values, ..) = &mut domain.action {
+            values.insert(
                 "subdomainRules".into(),
                 BTreeMap::from([("allowSubdomains", Value::Bool(false))]).into(),
-            ),
-            (
-                "records".into(),
-                BTreeMap::from([("identity", Value::from(owner_id))]).into(),
-            ),
-        ]);
-        let preorder: BTreeMap<String, Value> =
-            dpns_preorder_properties(owner_id, &salt, &normalized_label, "dash", platform_version)
-                .into_iter()
-                .collect();
-        let op = |document_type: &str, values| {
-            once_per_block(OperationType::Document(DocumentOp {
-                contract: dpns_contract.clone(),
-                action: DocumentAction::DocumentActionInsertSpecific(
-                    values,
-                    Some(owner_id),
-                    DocumentFieldFillType::FillIfNotRequired,
-                    DocumentFieldFillSize::AnyDocumentFillSize,
-                ),
-                document_type: dpns_contract
-                    .document_type_for_name(document_type)
-                    .expect("expected the document type")
-                    .to_owned_document_type(),
-            }))
-        };
-        (op("preorder", preorder), op("domain", domain))
+            );
+        }
+        (
+            once_per_block(OperationType::Document(preorder)),
+            once_per_block(OperationType::Document(domain)),
+        )
     }
 
     fn once_per_block(op_type: OperationType) -> Operation {
@@ -296,6 +281,28 @@ mod tests {
             }
         }
         count
+    }
+
+    /// How many documents of the DPNS contract the blocks of `outcome` executed: a transition
+    /// a proposer leaves out of its block is in no result.
+    fn dpns_documents_executed(outcome: &ChainExecutionOutcome) -> usize {
+        outcome
+            .state_transition_results_per_block
+            .values()
+            .flatten()
+            .filter_map(|(transition, _)| match transition {
+                StateTransition::Batch(batch) => Some(batch),
+                _ => None,
+            })
+            .flat_map(|batch| batch.transitions_iter())
+            .filter(|batched| {
+                matches!(
+                    batched,
+                    BatchedTransitionRef::Document(document)
+                        if document.base().data_contract_id() == SystemDataContract::DPNS.id()
+                )
+            })
+            .count()
     }
 
     fn config() -> PlatformConfig {
@@ -584,6 +591,7 @@ mod tests {
         )
         .await;
         assert_every_transition_succeeded(&outcome, "preorder");
+        assert_eq!(dpns_documents_executed(&outcome), 2, "both preorders");
 
         // Block 3 reveals both preorders: the name is contested from here on
         let mut reveal = operations.clone();
@@ -598,6 +606,7 @@ mod tests {
         )
         .await;
         assert_every_transition_succeeded(&outcome, "reveal");
+        assert_eq!(dpns_documents_executed(&outcome), 2, "both domains");
 
         // The rest of epoch 0, masternodes voting on the name
         operations.push(vote_op(&fixture.dpns_contract, fixture.owner_id));
@@ -618,7 +627,17 @@ mod tests {
             StrategyRandomness::SeedEntropy(4),
         )
         .await;
-        assert_every_transition_succeeded(&outcome, "epoch 0");
+        let executed = assert_every_transition_succeeded(&outcome, "epoch 0");
+        // The contest exists, with the identity voted for among its contenders: a vote on
+        // anything else is refused
+        assert!(
+            executed
+                .get(&(StateTransitionType::MasternodeVote as u8))
+                .copied()
+                .unwrap_or_default()
+                >= 10,
+            "{executed:?}"
+        );
         let at = committed(outcome.abci_app.platform);
         assert_eq!(
             (
@@ -775,6 +794,57 @@ mod tests {
             );
             let drive = &outcome.abci_app.platform.drive;
             let before = state_by_hash(drive, version_15);
+            // The state the activation has to keep is there: the notes, the tokens minted
+            // to the identity that does not own their contract, and the funded addresses
+            let mut notes = 0;
+            let mut minted = 0;
+            let mut minted_token = None;
+            for operation in &operations {
+                match &operation.op_type {
+                    OperationType::Document(document_op) => {
+                        notes = hashes_under(
+                            drive,
+                            vec![
+                                vec![RootTree::DataContractDocuments as u8],
+                                document_op.contract.id().to_vec(),
+                                vec![1],
+                                document_op.document_type.name().as_bytes().to_vec(),
+                                vec![0],
+                            ],
+                            version_15,
+                        )
+                        .len();
+                    }
+                    OperationType::Token(token_op) => {
+                        let TokenEvent::Mint(_, recipient, _) = &token_op.action else {
+                            panic!("expected the token operation to mint");
+                        };
+                        minted_token = Some((token_op.token_id.to_buffer(), recipient.to_buffer()));
+                        minted = drive
+                            .fetch_identity_token_balance(
+                                token_op.token_id.to_buffer(),
+                                recipient.to_buffer(),
+                                None,
+                                version_15,
+                            )
+                            .expect("expected to fetch the token balance")
+                            .unwrap_or_default();
+                    }
+                    _ => {}
+                }
+            }
+            assert!(notes >= 100, "{notes} notes");
+            assert!(minted >= 100_000, "{minted} tokens minted");
+            let addresses = hashes_under(
+                drive,
+                vec![
+                    vec![RootTree::AddressBalances as u8],
+                    vec![CLEAR_ADDRESS_POOL_U8],
+                ],
+                version_15,
+            )
+            .len();
+            assert!(addresses >= 50, "{addresses} addresses");
             for (tree, key) in [
                 (&before.tokens, TOKEN_ORDER_ESCROW_KEY),
                 (
@@ -898,12 +968,19 @@ mod tests {
                     "contract {} must be rewritten",
                     hex::encode(id)
                 );
-                assert_eq!(
-                    parts_after.get([1].as_slice()),
-                    parts_before.get([1].as_slice()),
-                    "the documents of contract {} must be as they were",
-                    hex::encode(id)
-                );
+                // Everything else under the contract: its documents (key 1) and its version
+                // (key 2)
+                for (key, hash) in parts_before {
+                    if key.as_slice() != [0] {
+                        assert_eq!(
+                            parts_after.get(key),
+                            Some(hash),
+                            "what contract {} holds at key {} must be as it was",
+                            hex::encode(id),
+                            hex::encode(key)
+                        );
+                    }
+                }
                 let rewritten = drive
                     .fetch_contract(
                         id.as_slice().try_into().expect("expected a contract id"),
@@ -1032,6 +1109,17 @@ mod tests {
                 ),
                 (2, 16, 16)
             );
+            // Each of the ten blocks minted to the balance the activation kept
+            let (token_id, recipient) = minted_token.expect("expected the token operation");
+            assert_eq!(
+                outcome
+                    .abci_app
+                    .platform
+                    .drive
+                    .fetch_identity_token_balance(token_id, recipient, None, version_16)
+                    .expect("expected to fetch the token balance"),
+                Some(minted + 10 * 1000)
+            );
             let registered_at_16 = &outcome.identities[identities_at_activation..];
             assert_eq!(registered_at_16.len(), 10);
             for identity in registered_at_16 {
@@ -1042,14 +1130,11 @@ mod tests {
                     .fetch_full_identity(identity.id().to_buffer(), None, version_16)
                     .expect("expected to fetch the identity")
                     .expect("expected an identity registered at protocol version 16");
-                assert!(stored.public_keys().values().any(|key| !matches!(
-                    key.key_type(),
-                    KeyType::ECDSA_SECP256K1
-                        | KeyType::BLS12_381
-                        | KeyType::ECDSA_HASH160
-                        | KeyType::BIP13_SCRIPT_HASH
-                        | KeyType::EDDSA_25519_HASH160
-                )));
+                // The post-quantum type the chain gives the keys that sign at this version
+                assert!(stored
+                    .public_keys()
+                    .values()
+                    .any(|key| key.key_type() == KeyType::ML_DSA_65_HASH256));
             }
 
             // A node restarted after the activation holds the same state
