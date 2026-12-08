@@ -47,7 +47,8 @@ use std::collections::{BTreeMap, BTreeSet};
 ///
 /// Each of the contract's shared `roles` a document type's permission rules name adds the bytes
 /// its declaration encodes to, once for each document type naming it, however many of its rules
-/// do. A name no role is declared under adds nothing: registration refuses it.
+/// do; each role is measured once, the first time a type names it. A name no role is declared
+/// under adds nothing: registration refuses it.
 pub fn expanded_definitions_size(
     document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
     definitions: Option<&SchemaDefinitions>,
@@ -57,6 +58,8 @@ pub fn expanded_definitions_size(
         Some(SchemaDefinitions::V0(definitions)) => expanded_sizes(definitions)?,
         None => BTreeMap::new(),
     };
+    // The bytes of each role a type names, measured the first time one does
+    let mut role_sizes: BTreeMap<&str, u64> = BTreeMap::new();
     let mut total: u64 = 0;
     for DocumentTypeDefinition::V0(definition) in document_definitions.values() {
         total = total.saturating_add(encoded_size(definition)?);
@@ -66,8 +69,19 @@ pub fn expanded_definitions_size(
                 .flat_map(|(_, rule)| rule.roles.as_slice())
                 .filter_map(|subject| subject.strip_prefix(ROLE_PREFIX))
                 .collect();
-            for role in named.into_iter().filter_map(|name| roles.get(name)) {
-                total = total.saturating_add(encoded_size(role)?);
+            for (name, role) in named
+                .into_iter()
+                .filter_map(|name| roles.get_key_value(name))
+            {
+                let size = match role_sizes.get(name.as_str()) {
+                    Some(size) => *size,
+                    None => {
+                        let size = encoded_size(role)?;
+                        role_sizes.insert(name.as_str(), size);
+                        size
+                    }
+                };
+                total = total.saturating_add(size);
             }
         }
         // Without definitions a reference names none, and adds nothing
@@ -207,6 +221,52 @@ mod tests {
         bincode::encode_to_vec(value, PLATFORM_BINCODE_CONFIG)
             .expect("expected to encode")
             .len() as u64
+    }
+
+    /// Each role a type's rules name counts its encoded bytes once for that type, however many
+    /// of its rules name it, and once again for each other type naming it; a role no type names,
+    /// and a name no role is declared under, add nothing.
+    #[test]
+    fn should_count_each_named_role_once_per_naming_type() {
+        use crate::data_contract::config::role::ContractRole;
+        let role = |document_type: &str| {
+            platform_value::from_value::<ContractRole>(Value::from(json!({
+                "$formatVersion": "0",
+                "documentType": document_type,
+                "findBy": { "identityId": "$actorId" }
+            })))
+            .expect("the role reads")
+        };
+        let roles = BTreeMap::from([
+            ("member".to_string(), role("member")),
+            ("spare".to_string(), role("spareMembership")),
+        ]);
+        let naming = |rules: serde_json::Value| {
+            let mut schema =
+                object(json!({ "text": { "type": "string", "maxLength": 9, "position": 0 } }));
+            schema["permissions"] = rules;
+            document_type(schema)
+        };
+        let document_definitions = BTreeMap::from([
+            (
+                "board".to_string(),
+                naming(json!({
+                    "post": { "roles": "@member", "actions": ["create"], "fields": ["*"] },
+                    "remove": { "roles": ["@member", "$owner"], "actions": ["delete"] }
+                })),
+            ),
+            (
+                "notice".to_string(),
+                naming(json!({
+                    "post": { "roles": ["@member", "@undeclared"], "actions": ["create"], "fields": ["*"] }
+                })),
+            ),
+        ]);
+        let without_roles =
+            expanded_definitions_size(&document_definitions, None, None).expect("measures");
+        let with_roles =
+            expanded_definitions_size(&document_definitions, None, Some(&roles)).expect("measures");
+        assert_eq!(with_roles, without_roles + 2 * encoded(&roles["member"]));
     }
 
     fn document_type(schema: serde_json::Value) -> DocumentTypeDefinition {
