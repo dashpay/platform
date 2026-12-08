@@ -33,6 +33,7 @@ use async_trait::async_trait;
 use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
+use dpp::data_contract::full_validation_is_built_in;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -142,6 +143,32 @@ impl IdentityWallet {
         contract_signing_key(&identity, signer, security_levels, transition)
     }
 
+    /// The protocol version a new contract is built at, under full validation, before it is
+    /// signed.
+    ///
+    /// An SDK that has not heard from the network yet runs at the version it started with,
+    /// which can be one this build of dpp makes no full validation at (protocol versions 1 to
+    /// 14, [`full_validation_is_built_in`]) on a network that is past it. Building the
+    /// contract there would be refused as not supported, before the request that would have
+    /// taught the SDK the network's version. So where the build makes none at the SDK's
+    /// version, the network's is asked for first, by a proved request. The contract is then
+    /// built at whatever version the SDK holds, still under full validation: on a network
+    /// that really is at such a version the build is refused, and nothing unchecked is
+    /// signed.
+    ///
+    /// An update needs none of this: it fetches the contract it updates, with a proof, before
+    /// it builds anything.
+    async fn version_to_build_a_new_contract_at(&self) -> &'static PlatformVersion {
+        let version = self.sdk.version();
+        if full_validation_is_built_in(version) {
+            return version;
+        }
+        // The SDK keeps whatever the refresh verified, and logs why it verified nothing: the
+        // build that follows is refused at a version left as it was
+        let _refreshed = self.sdk.refresh_protocol_version().await;
+        self.sdk.version()
+    }
+
     /// Create a new data contract owned by `owner_identity_id` and
     /// broadcast it to Platform.
     ///
@@ -224,7 +251,7 @@ impl IdentityWallet {
         // config we build with the protocol's
         // `default_current_version` (which equals `min_version` here)
         // rather than a hardcoded "0".
-        let platform_version = self.sdk.version();
+        let platform_version = self.version_to_build_a_new_contract_at().await;
         let config_format_version = platform_version
             .dpp
             .contract_versions
@@ -1891,6 +1918,96 @@ mod tests {
             format!("{error:?}").contains("BroadcastStateTransitionRequest"),
             "{error:?}"
         );
+    }
+
+    /// A new contract is built under full validation, which a build of dpp without the schema
+    /// checks of protocol versions 1 to 14 makes at none of them
+    /// (`dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION`). An SDK that starts at such a version, on
+    /// a network past it, asks for the network's version before the contract is built: the
+    /// create goes as far as the broadcast, where it would have been refused as not supported
+    /// before anything was asked of the network. In a build with those checks the contract is
+    /// built at the version the SDK started with, as before, and nothing is asked first.
+    #[tokio::test]
+    async fn should_build_a_new_contract_at_the_network_s_version_where_its_own_is_not_validated() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
+        };
+        use crate::wallet::persister::NoPlatformPersistence;
+        use dash_sdk::platform::types::epoch::EpochQuery;
+        use dash_sdk::platform::LimitQuery;
+        use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
+        use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
+        use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+
+        let owner = Identifier::default();
+        let started_at = PlatformVersion::get(14).expect("protocol version 14");
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_initial_version(started_at)
+            .build()
+            .expect("mock sdk");
+        // The proved epoch queries a refresh of the protocol version sends, answered as a
+        // network at the latest protocol version signs them
+        let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+            index: 0,
+            first_block_time: 0,
+            first_block_height: 0,
+            first_core_block_height: 0,
+            fee_multiplier_permille: 0,
+            protocol_version: dpp::version::LATEST_VERSION,
+        });
+        sdk.mock()
+            .expect_fetch::<ExtendedEpochInfo, _>(
+                LimitQuery {
+                    query: EpochQuery::genesis(),
+                    limit: Some(1),
+                    start_info: None,
+                },
+                Some(epoch.clone()),
+            )
+            .await
+            .expect("expects the epoch probe");
+        sdk.mock()
+            .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+                LimitQuery {
+                    query: EpochQuery::ascending_from(0),
+                    limit: Some(2),
+                    start_info: None,
+                },
+                Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+            )
+            .await
+            .expect("expects the epoch refresh");
+        sdk.mock()
+            .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the nonce read");
+        let wallet =
+            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[]);
+
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        // Built, signed with the first key and sent: not refused while it was built
+        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+        let built_at = wallet.identity().sdk.version().protocol_version;
+        if dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION {
+            assert_eq!(built_at, started_at.protocol_version);
+        } else {
+            assert_eq!(built_at, dpp::version::LATEST_VERSION);
+        }
     }
 
     #[tokio::test]

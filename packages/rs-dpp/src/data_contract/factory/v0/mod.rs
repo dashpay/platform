@@ -14,7 +14,7 @@ use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 #[cfg(feature = "value-conversion")]
 use crate::data_contract::v0::DataContractV0;
 use crate::data_contract::{
-    full_validation_is_built_in, DataContract, INITIAL_DATA_CONTRACT_VERSION,
+    leaves_out_the_schema_checks_of, DataContract, INITIAL_DATA_CONTRACT_VERSION,
 };
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 #[cfg(feature = "state-transitions")]
@@ -110,10 +110,11 @@ impl DataContractFactoryV0 {
     }
 
     /// [`Self::create_with_id`] for a contract whose source is this crate's own, a system
-    /// contract: under full validation wherever this build makes it
-    /// ([`full_validation_is_built_in`]), which a node's always does, and without it where
-    /// the build cannot, so that a client still loads a system contract at protocol versions
-    /// 1 to 14.
+    /// contract: asked for full validation, as it always was, but where this build refuses
+    /// that as not supported ([`leaves_out_the_schema_checks_of`]: protocol versions 1 to 14
+    /// in a client's build), so that a client still loads a system contract there. A node's
+    /// build refuses it nowhere, and a build without `validation` reads a system contract
+    /// with the checks it has, as before.
     pub(crate) fn create_own_with_id(
         &self,
         data_contract_id: Identifier,
@@ -131,7 +132,7 @@ impl DataContractFactoryV0 {
             documents,
             config,
             definitions,
-            full_validation_is_built_in(platform_version),
+            !leaves_out_the_schema_checks_of(platform_version),
         )
     }
 

@@ -112,8 +112,8 @@ impl DataContractFactory {
     }
 
     /// [`Self::create_with_id`] for a contract whose source is this crate's own, a system
-    /// contract: under full validation wherever this build makes it, and without it where the
-    /// build cannot (`DataContractFactoryV0::create_own_with_id`).
+    /// contract: without full validation where this build refuses it as not supported
+    /// (`DataContractFactoryV0::create_own_with_id`).
     pub(crate) fn create_own_with_id(
         &self,
         data_contract_id: Identifier,

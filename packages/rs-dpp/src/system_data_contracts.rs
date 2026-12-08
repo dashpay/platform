@@ -99,8 +99,8 @@ impl ConfigurationForSystemContract for SystemDataContract {
 }
 
 /// Builds a system contract from its source, under its published id, with full validation
-/// wherever this build makes it (`DataContractFactory::create_own_with_id`): a node's always
-/// does.
+/// except where this build refuses that as not supported
+/// (`DataContractFactory::create_own_with_id`): a node's build refuses it nowhere.
 ///
 /// The contract is parsed under the published id rather than one derived from the owner and
 /// a nonce and renamed afterwards: the document types remember the contract id they belong

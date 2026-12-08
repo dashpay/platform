@@ -9,8 +9,12 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
 use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
-use dpp::data_contract::{DataContract, DataContractFactory};
+use dpp::data_contract::{full_validation_is_built_in, DataContract, DataContractFactory};
 use dpp::platform_value::{platform_value, Identifier, Value};
+use dpp::serialization::{
+    PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+    PlatformSerializableWithPlatformVersion,
+};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::{PlatformVersion, ProtocolVersion, LATEST_VERSION};
 use dpp::ProtocolError;
@@ -201,6 +205,58 @@ fn should_check_a_schema_under_full_validation_from_protocol_version_15() {
             "protocol version {protocol_version}: {:?}",
             refused.map(|contract| contract.id())
         );
+    }
+}
+
+/// What a caller that loads a contract it already trusts passes as `full_validation`: whether
+/// this build makes the full validation of a contract at a protocol version.
+#[test]
+fn should_say_which_protocol_versions_it_validates_a_contract_at() {
+    for protocol_version in 1..=LATEST_VERSION {
+        assert_eq!(
+            full_validation_is_built_in(version(protocol_version)),
+            protocol_version > LAST_JSON_SCHEMA_VERSION,
+            "protocol version {protocol_version}"
+        );
+    }
+}
+
+/// The bytes of a contract a node stored or answered with are reopened with the checks this
+/// build has: through protocol version 14 it has none for a contract's schemas, and reads the
+/// contract without validation, where the reader asked for full validation refuses it.
+#[test]
+fn should_reopen_a_stored_contract_at_every_protocol_version() {
+    for protocol_version in 1..=LATEST_VERSION {
+        let platform_version = version(protocol_version);
+        let contract = contract_at(note(), false, protocol_version)
+            .unwrap_or_else(|error| panic!("protocol version {protocol_version}: {error}"));
+        let bytes = contract
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .unwrap_or_else(|error| panic!("protocol version {protocol_version}: {error}"));
+
+        let reopened = DataContract::reopen_untrusted(&bytes, platform_version).map_err(Box::new);
+        assert!(
+            matches!(&reopened, Ok(reopened) if reopened.id() == contract.id()),
+            "protocol version {protocol_version}: {:?}",
+            reopened.map(|contract| contract.id())
+        );
+
+        let validated =
+            DataContract::versioned_deserialize_untrusted(&bytes, true, platform_version)
+                .map_err(Box::new);
+        if protocol_version <= LAST_JSON_SCHEMA_VERSION {
+            assert!(
+                is_not_supported(&validated),
+                "protocol version {protocol_version}: {:?}",
+                validated.map(|contract| contract.id())
+            );
+        } else {
+            assert!(
+                validated.is_ok(),
+                "protocol version {protocol_version}: {:?}",
+                validated.err()
+            );
+        }
     }
 }
 

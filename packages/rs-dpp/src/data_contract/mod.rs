@@ -86,16 +86,29 @@ type PropertyPath = String;
 pub const INITIAL_DATA_CONTRACT_VERSION: u32 = 1;
 
 /// Whether this build of dpp makes the full validation of a contract at `platform_version`,
-/// what `full_validation: true` asks of the constructors and decoders of a [`DataContract`].
+/// the rules of registration, which `full_validation: true` asks of the constructors and
+/// decoders of a [`DataContract`].
 ///
-/// It does not at protocol versions 1 to 14 in a build with `validation` and without
-/// `legacy-schema-validation`, as an SDK's is: full validation there holds a document type's
-/// schema to JSON Schema, which only a node builds, and asking for it returns
-/// `ProtocolError::NotSupported`. A caller that publishes a contract asks for full validation
-/// and takes that error. A caller that loads a contract it already trusts, one read from the
-/// network or from its own store, passes this as `full_validation`: the contract is checked
-/// wherever this build can check it, and loaded as it is where it cannot.
+/// It makes none without the `validation` feature. With it, it makes none at protocol
+/// versions 1 to 14 unless it also has `legacy-schema-validation`: full validation there
+/// holds a document type's schema to JSON Schema, which only a node builds, and asking a
+/// build without it returns `ProtocolError::NotSupported`
+/// ([`leaves_out_the_schema_checks_of`]). An SDK is built that way.
+///
+/// A caller that publishes a contract asks for full validation and takes that error. A
+/// caller that loads a contract it already trusts, one it stored itself, passes this as
+/// `full_validation`: the contract is checked wherever this build checks one, and loaded as
+/// it is where it does not. Bytes a node stored or answered with are reopened
+/// ([`DataContract::reopen_untrusted`]), which makes the same choice within bounds.
 pub fn full_validation_is_built_in(platform_version: &PlatformVersion) -> bool {
+    cfg!(feature = "validation") && !leaves_out_the_schema_checks_of(platform_version)
+}
+
+/// Whether this build refuses the full validation of a document type's schema at
+/// `platform_version` as not supported: a build with `validation` and without
+/// `legacy-schema-validation`, at a protocol version whose full validation holds a schema to
+/// JSON Schema (`check_document_type_schema` 0, protocol versions 1 to 14).
+pub(crate) fn leaves_out_the_schema_checks_of(platform_version: &PlatformVersion) -> bool {
     let holds_schemas_to_json_schema = platform_version
         .dpp
         .contract_versions
@@ -103,9 +116,9 @@ pub fn full_validation_is_built_in(platform_version: &PlatformVersion) -> bool {
         .schema
         .check_document_type_schema
         == 0;
-    cfg!(feature = "legacy-schema-validation")
-        || !cfg!(feature = "validation")
-        || !holds_schemas_to_json_schema
+    cfg!(feature = "validation")
+        && !cfg!(feature = "legacy-schema-validation")
+        && holds_schemas_to_json_schema
 }
 
 // Define static empty BTreeMaps and Vecs
@@ -508,15 +521,19 @@ fn build_untrusted_without_validation(
 }
 
 /// The contract [`DataContract::reopen_untrusted`] builds from `format`: under the rules of
-/// registration where this build has them for the format, and otherwise without validation,
-/// bounded. The one format a build can lack them for is format version 3, without the
-/// `validation` feature.
+/// registration where this build has them for the format at `platform_version`, and
+/// otherwise without validation, bounded. A build lacks them for format version 3 without the
+/// `validation` feature, and for a contract of JSON schemas at protocol versions 1 to 14 with
+/// `validation` and without `legacy-schema-validation`
+/// ([`leaves_out_the_schema_checks_of`]).
 fn reopen_untrusted_format(
     format: DataContractInSerializationFormat,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    let has_the_rules_of_registration =
-        cfg!(feature = "validation") || !matches!(format, DataContractInSerializationFormat::V3(_));
+    let has_the_rules_of_registration = match format {
+        DataContractInSerializationFormat::V3(_) => cfg!(feature = "validation"),
+        _ => !leaves_out_the_schema_checks_of(platform_version),
+    };
     if has_the_rules_of_registration {
         build_untrusted_under_registration_rules(format, platform_version)
     } else {
@@ -701,14 +718,19 @@ impl DataContract {
     ///   with the checks such a build has, as that reader reads it too, and a contract of
     ///   typed definitions (format version 3), for which such a build has none, is read
     ///   without validation, held to what a node stores before and while its document types
-    ///   are built, as that reader reads it when asked for no validation.
+    ///   are built, as that reader reads it when asked for no validation;
+    /// * in a build with `validation` and without `legacy-schema-validation`, as an SDK's is,
+    ///   a contract of JSON schemas is read without validation at protocol versions 1 to 14,
+    ///   the same way: the rules of registration hold a schema to JSON Schema there, which
+    ///   such a build leaves out.
     ///
-    /// So the two differ for one format in one build: a contract of typed definitions, in a
-    /// build without the rules of registration. [`versioned_deserialize_untrusted`] asked
-    /// for full validation refuses it there as not supported, and this reads it without
-    /// validation. A contract of JSON schemas is read the same by both, in every build. A
-    /// caller that must have a contract of definitions validated asks that reader, and a
-    /// caller that wants no validation of any format asks it for none.
+    /// So the two differ where a build lacks the rules of registration for the contract: one
+    /// of typed definitions without `validation`, and one of JSON schemas at protocol
+    /// versions 1 to 14 without `legacy-schema-validation`.
+    /// [`versioned_deserialize_untrusted`] asked for full validation refuses it there as not
+    /// supported, and this reads it without validation. Everywhere else both read a contract
+    /// the same. A caller that must have a contract validated asks that reader, and a caller
+    /// that wants no validation of any format asks it for none.
     ///
     /// Building a contract of typed definitions takes the `json-conversion` feature: without
     /// it one that declares a document type or `$defs` is refused as not supported, here as
