@@ -36,7 +36,7 @@ struct TokenMintActionView: View {
     @State private var mintToSelf: Bool = true
     @State private var recipient: RecipientSelection?
     @State private var isSubmitting: Bool = false
-    @State private var submitError: AlertMessage?
+    @State private var formAlert: AlertMessage?
     /// Generation counter so a late `MainActor.run` from a previous
     /// `submit()` Task can't write back to a re-entered view instance
     /// after the user pops + repushes mid-broadcast.
@@ -62,13 +62,19 @@ struct TokenMintActionView: View {
 
     @State private var poolState: PoolState = .loading
 
-    /// Message shown after a mint into the pool returns without a refusal;
-    /// dismissing it closes the form.
-    @State private var poolOutcome: AlertMessage?
-
+    /// The form's one alert. A refusal ("Mint failed") leaves the form open;
+    /// the outcome of a mint into the pool closes it on OK. One state and one
+    /// `.alert`: of two `.alert(item:)` on the same view only the last
+    /// presents.
     private struct AlertMessage: Identifiable {
         let id = UUID()
+        var title = "Mint failed"
         let message: String
+        var closesForm = false
+
+        static func poolOutcome(_ message: String) -> AlertMessage {
+            AlertMessage(title: "Mint to shielded pool", message: message, closesForm: true)
+        }
     }
 
     var body: some View {
@@ -213,18 +219,13 @@ struct TokenMintActionView: View {
         .navigationTitle("Mint")
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadPoolState() }
-        .alert(item: $poolOutcome) { msg in
+        .alert(item: $formAlert) { msg in
             Alert(
-                title: Text("Mint to shielded pool"),
+                title: Text(msg.title),
                 message: Text(msg.message),
-                dismissButton: .default(Text("OK")) { dismiss() }
-            )
-        }
-        .alert(item: $submitError) { msg in
-            Alert(
-                title: Text("Mint failed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
+                dismissButton: .default(Text("OK")) {
+                    if msg.closesForm { dismiss() }
+                }
             )
         }
         .onAppear {
@@ -365,7 +366,7 @@ struct TokenMintActionView: View {
             let amount = parsedAmount,
             amount > 0
         else {
-            submitError = .init(message: "Amount is invalid.")
+            formAlert = .init(message: "Amount is invalid.")
             return
         }
 
@@ -387,21 +388,21 @@ struct TokenMintActionView: View {
             }
         } else {
             guard let chosen = recipient else {
-                submitError = .init(message: "Pick a recipient or enable mint-to-self.")
+                formAlert = .init(message: "Pick a recipient or enable mint-to-self.")
                 return
             }
             recipientId = chosen.identityId
         }
 
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = .init(message: "Invalid token position.")
             return
         }
 
         let groupAction: GroupActionMode
         if let rawGroupPosition = inferredGroupPosition {
             guard let groupPosition = UInt16(exactly: rawGroupPosition) else {
-                submitError = .init(message: "Group position is out of range.")
+                formAlert = .init(message: "Group position is out of range.")
                 return
             }
             groupAction = .propose(position: groupPosition)
@@ -454,7 +455,7 @@ struct TokenMintActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = .init(message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }
@@ -468,15 +469,15 @@ struct TokenMintActionView: View {
     /// token balance changes, so nothing is persisted here.
     private func submitToPool() {
         guard let walletId = identity.wallet?.walletId else {
-            submitError = .init(message: "This identity is not linked to a loaded wallet.")
+            formAlert = .init(message: "This identity is not linked to a loaded wallet.")
             return
         }
         guard let amount = parsedAmount, amount > 0 else {
-            submitError = .init(message: "Amount is invalid.")
+            formAlert = .init(message: "Amount is invalid.")
             return
         }
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = .init(message: "Invalid token position.")
             return
         }
 
@@ -505,7 +506,7 @@ struct TokenMintActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.poolOutcome = .init(message: "Mint submitted. The tokens go to this wallet's shielded token pool; Wallet > Shielded Tokens shows them after a shielded sync.")
+                    self.formAlert = .poolOutcome("Mint submitted. The tokens go to this wallet's shielded token pool; Wallet > Shielded Tokens shows them after a shielded sync.")
                 }
             } catch let unconfirmed as PlatformWalletError
                 where SendViewModel.mayHaveGoneThrough(unconfirmed) {
@@ -515,7 +516,7 @@ struct TokenMintActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.poolOutcome = .init(message: "The mint may have gone through. Run a shielded sync and check Wallet > Shielded Tokens before minting again.\n\n\(unconfirmed.localizedDescription)")
+                    self.formAlert = .poolOutcome("The mint may have gone through. Run a shielded sync and check Wallet > Shielded Tokens before minting again.\n\n\(unconfirmed.localizedDescription)")
                 }
             } catch {
                 // Every other refusal, an identity that may not mint into the
@@ -523,7 +524,7 @@ struct TokenMintActionView: View {
                 // carries Rust's reason.
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = .init(message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }
