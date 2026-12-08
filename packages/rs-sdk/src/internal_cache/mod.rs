@@ -10,6 +10,7 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::hash::Hash;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use web_time::Instant;
@@ -43,6 +44,16 @@ const STALE_TIMESTAMP: u64 = 0;
 /// natively, and `performance.now()` on wasm32, where the standard one panics.
 const RESERVATION_SETTLE_TIME: Duration = Duration::from_secs(60);
 
+/// The id [`next_reservation_id`] gives out next.
+static NEXT_RESERVATION_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A [`NonceReservation`] id no other reservation of this process has, so an
+/// entry evicted and created again never names a reservation of the entry it
+/// replaced. Never `0`, which names none.
+fn next_reservation_id() -> u64 {
+    NEXT_RESERVATION_ID.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
 /// Cached nonce state for a single identity or identity-contract pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NonceCacheEntry {
@@ -53,10 +64,13 @@ pub(crate) struct NonceCacheEntry {
     /// When the cache last handed out a nonce Platform could accept; `None`
     /// if it never did.
     pub(crate) last_reservation: Option<Instant>,
-    /// How many nonces the cache handed out for this key: each reservation
-    /// raises it, so a [`NonceReservation`] that still matches it is the
-    /// newest.
-    pub(crate) handed_out: u64,
+    /// The id of the reservation of this key that may still be given back
+    /// ([`NonceReservation`]), `0` when none may. Each hand-out replaces it with
+    /// its own, and every reconciliation with Platform replaces it too: a
+    /// reconciliation may have moved the nonce Platform is known to hold, or
+    /// when the cache last handed out a usable nonce, which a release must not
+    /// undo.
+    pub(crate) releasable: u64,
 }
 
 /// One nonce the cache handed out for one transition, which a builder that
@@ -67,9 +81,9 @@ pub(crate) struct NonceCacheEntry {
 pub(crate) struct NonceReservation {
     /// The nonce handed out.
     pub(crate) nonce: IdentityNonce,
-    /// The entry's hand-out count once this nonce was handed out: a later
-    /// reservation raises it.
-    handed_out: u64,
+    /// Its id ([`next_reservation_id`]), which the entry names while this is
+    /// the newest reservation and nothing was reconciled since.
+    id: u64,
     /// When the cache last handed out a nonce Platform could accept before
     /// this one, which a release restores.
     previous_last_reservation: Option<Instant>,
@@ -104,8 +118,16 @@ pub(crate) struct IdentityContractPair {
 /// Platform accepts a nonce up to [`MAX_MISSING_IDENTITY_REVISIONS`] (24)
 /// above the one it has stored (see [`highest_accepted_nonce`]). Each nonce
 /// handed out is one above the last, and the cache is not told whether it was
-/// sent: a transition that fails before it is broadcast leaves its nonce
-/// unused for good. Nonces are served from the cache until the next one would
+/// sent. One exception: when the SDK's own build-and-sign step fails, before
+/// anything is broadcast, the SDK gives its nonce back
+/// ([`NonceCache::release_identity_nonce`],
+/// [`NonceCache::release_identity_contract_nonce`]) and the next builder is
+/// handed the same number, but only while it is the newest reservation of its
+/// key and the cache has not reconciled with Platform since. Every other
+/// nonce that does not reach Platform stays unused for good: one whose give-back
+/// came too late, one held by a cancelled builder, one whose send may have
+/// reached the network, and one handed out through the public readers.
+/// Nonces are served from the cache until the next one would
 /// leave the window; then the cache asks Platform. If Platform has not caught
 /// up, the cache starts again just above Platform's nonce, reusing the nonces
 /// Platform has not seen, but only once it has handed out no nonce inside the
@@ -413,11 +435,15 @@ impl NonceCache {
     /// neither counts as a hand-out nor holds off the reuse of nonces Platform
     /// has not seen ("Accepted window" on [`NonceCache`]).
     ///
-    /// A compare-and-set: when the cache handed out another nonce for `key`
-    /// since (a concurrent builder), or no longer holds `reservation`'s nonce
-    /// (it started again from Platform's, or evicted the entry), nothing
-    /// changes and the nonce stays unused, a gap Platform accepts and the
-    /// window's recovery covers. Returns whether the nonce was given back.
+    /// A compare-and-set on the reservation's id, which is unique for the
+    /// process: when the cache handed out another nonce for `key` since (a
+    /// concurrent builder), reconciled `key` with Platform since (which may
+    /// have learned that Platform holds the nonce, or moved when the cache
+    /// last handed out a usable one), evicted the entry (even if it created it
+    /// again), or no longer holds `reservation`'s nonce, nothing changes and
+    /// the nonce stays unused, a gap Platform accepts and the window's recovery
+    /// covers. A release never takes the cache's nonce below the one Platform
+    /// is known to hold. Returns whether the nonce was given back.
     ///
     /// Only for a nonce that never reached the network: one given back is
     /// handed out again, and a transition still holding it would collide.
@@ -430,13 +456,18 @@ impl NonceCache {
         let Some(entry) = cache_guard.peek_mut(&key) else {
             return false;
         };
-        if entry.handed_out != reservation.handed_out || entry.current_nonce != reservation.nonce {
+        if entry.releasable != reservation.id
+            || entry.current_nonce != reservation.nonce
+            || reservation.nonce <= entry.last_fetched_platform_nonce
+        {
             tracing::trace!(key = ?key, nonce = reservation.nonce, "nonce cache: a later reservation keeps the released nonce unused");
             return false;
         }
         // A bumped nonce is one above the base it was bumped from.
         entry.current_nonce = reservation.nonce.saturating_sub(1);
         entry.last_reservation = reservation.previous_last_reservation;
+        // Given back once.
+        entry.releasable = 0;
         tracing::trace!(key = ?key, nonce = reservation.nonce, "nonce cache: gave back an unused nonce");
         true
     }
@@ -495,11 +526,11 @@ impl NonceCache {
                         let insert_nonce = bump_nonce(entry.current_nonce)?;
                         let reservation = NonceReservation {
                             nonce: insert_nonce,
-                            handed_out: entry.handed_out.wrapping_add(1),
+                            id: next_reservation_id(),
                             previous_last_reservation: entry.last_reservation,
                         };
                         entry.current_nonce = insert_nonce;
-                        entry.handed_out = reservation.handed_out;
+                        entry.releasable = reservation.id;
                         // Inside the window, as `drifted` is false.
                         entry.last_reservation = Some(Instant::now());
                         // Do NOT update last_fetch_timestamp on cache-only bumps
@@ -532,7 +563,6 @@ impl NonceCache {
         let current_time_s = get_current_time_seconds()?;
         let mut cache_guard = cache.lock().await;
 
-        let handed_out = cache_guard.peek(&key).map_or(0, |entry| entry.handed_out);
         let (base_nonce, effective_platform_nonce, last_reservation) = match cache_guard.peek(&key)
         {
             Some(entry) if entry.current_nonce > platform_nonce => {
@@ -575,7 +605,7 @@ impl NonceCache {
         };
         let reservation = bump_first.then(|| NonceReservation {
             nonce: insert_nonce,
-            handed_out: handed_out.wrapping_add(1),
+            id: next_reservation_id(),
             previous_last_reservation: last_reservation,
         });
         // A nonce past the window does not hold off reuse: Platform refuses
@@ -593,7 +623,9 @@ impl NonceCache {
                 last_fetch_timestamp: current_time_s,
                 last_fetched_platform_nonce: effective_platform_nonce,
                 last_reservation,
-                handed_out: reservation.map_or(handed_out, |reservation| reservation.handed_out),
+                // This reconciliation ends what earlier reservations may give
+                // back.
+                releasable: reservation.map_or(0, |reservation| reservation.id),
             },
         );
         Ok((insert_nonce, reservation))
@@ -678,7 +710,7 @@ mod nonce_cache_tests {
                 last_fetched_platform_nonce: last_platform_nonce,
                 // Settled unless a test says otherwise.
                 last_reservation: None,
-                handed_out: 0,
+                releasable: 0,
             },
         );
         Mutex::new(map)
@@ -1619,5 +1651,48 @@ mod nonce_cache_tests {
         assert_eq!(last_reservation(&cache).await, Some(settled));
 
         assert_eq!(reserve(&cache, platform).await.nonce, platform + 1);
+    }
+
+    /// A reservation of an entry the cache evicted is not given back, even
+    /// once the entry is created again holding the same nonce: the new entry's
+    /// reservation stands, and the next builder is handed the nonce after it.
+    #[tokio::test]
+    async fn should_not_give_back_a_reservation_of_an_entry_evicted_and_created_again() {
+        let cache = seeded_cache(1, 5, now_s(), 5);
+        let evicted = reserve(&cache, 5).await;
+        cache.lock().await.pop(&1);
+        let again = reserve(&cache, 5).await;
+        assert_eq!(
+            (evicted.nonce, again.nonce),
+            (6, 6),
+            "Platform has not moved"
+        );
+
+        assert!(!NonceCache::release(&cache, 1u32, evicted).await);
+        assert_eq!(current_nonce(&cache).await, 6, "the new reservation stands");
+        assert_eq!(reserve(&cache, 5).await.nonce, 7);
+    }
+
+    /// A reconciliation with Platform while a reservation is out ends what it
+    /// may give back: here it learns that Platform holds the reserved nonce
+    /// (another session sent a transition with it), so giving it back would
+    /// hand out a nonce Platform refuses as already used.
+    #[tokio::test]
+    async fn should_not_give_back_a_nonce_once_the_cache_reconciled_with_platform() {
+        let cache = seeded_cache(1, 5, now_s(), 5);
+        let reservation = reserve(&cache, 5).await;
+        assert_eq!(reservation.nonce, 6);
+        cache
+            .lock()
+            .await
+            .peek_mut(&1)
+            .unwrap()
+            .last_fetch_timestamp = STALE_TIMESTAMP;
+        // A read without a bump, of the entry gone stale, reconciles.
+        assert_eq!(fetch(&cache, false, &PutSettings::default(), 6).await, 6);
+
+        assert!(!NonceCache::release(&cache, 1u32, reservation).await);
+        assert_eq!(current_nonce(&cache).await, 6);
+        assert_eq!(reserve(&cache, 6).await.nonce, 7);
     }
 }
