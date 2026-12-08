@@ -41,7 +41,9 @@ pub trait WithdrawFromIdentity {
     /// for the rate you will pass. It adds the Core fee for any version it is given, so do
     /// not use it for an earlier version. `sdk.version()` is not necessarily the network's
     /// active version: it can be the version the SDK was seeded or pinned with. To
-    /// withdraw a smaller amount, pass a lower `core_fee_per_byte`.
+    /// withdraw a smaller amount, pass a lower `core_fee_per_byte`. The platform-wallet
+    /// identity withdrawal and masternode claim APIs take no rate: they always pay the
+    /// default, so their minimum from version 14 is the default rate's.
     #[allow(clippy::too_many_arguments)]
     async fn withdraw<S: Signer<IdentityPublicKey> + Send>(
         &self,

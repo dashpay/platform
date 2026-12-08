@@ -292,10 +292,12 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
 }
 
 /**
- * App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`).
- * It must reach the SDK's default rate, which the picker starts at.
+ * App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`,
+ * 10,000: about 70× the default, well above any legitimate manual override).
+ * The protocol also caps the rate from version 14 (`max_core_fee_per_byte`,
+ * 6,765). It stays above the SDK's default rate, which the picker starts at.
  */
-private const val MAX_FEE_PER_BYTE = 144
+private const val MAX_FEE_PER_BYTE = 10_000
 
 /**
  * The non-zero Fibonacci fee rates up to [ceiling] — port of Swift's

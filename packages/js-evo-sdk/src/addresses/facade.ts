@@ -186,7 +186,7 @@ export class AddressesFacade {
    *
    * const result = await sdk.addresses.withdraw({
    *   inputs: [input],
-   *   coreFeePerByte: 1,
+   *   coreFeePerByte: 144, // a non-zero Fibonacci rate; 144 is the wallets' default
    *   pooling: PoolingWasm.Standard,
    *   outputScript: coreScript,
    *   signer

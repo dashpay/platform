@@ -148,7 +148,7 @@ class FfiSmokeTest {
      * withdrawal passes when its caller omits the rate.
      */
     @Test
-    fun defaultWithdrawalCoreFeePerByteBindsAndReadsTheRustDefault() {
+    fun shouldBindTheWithdrawalFeeRateGetterAndReadTheRustDefault() {
         assertEquals(144, WithdrawalFees.defaultCoreFeePerByte)
     }
 
