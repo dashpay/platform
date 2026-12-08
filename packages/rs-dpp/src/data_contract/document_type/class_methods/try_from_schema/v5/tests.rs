@@ -1398,6 +1398,30 @@ fn should_store_and_read_back_a_pre_permission_contract_unchanged() {
     }
 }
 
+/// The stored bytes of the club at the mock version, pinned when the permission model was
+/// introduced: length and SHA-256 of `serialize_to_storage_bytes`. They hold the config V3 with
+/// its roles and each document type's compiled form 1, so a reordered or added field of either
+/// changes them; read back without validation, as a node reads its state, they give the
+/// registered contract.
+#[test]
+fn should_read_a_stored_permission_contract_from_pinned_bytes() {
+    let contract = accepted(&club());
+    let bytes = contract
+        .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
+        .expect("the contract is stored");
+    assert_eq!(
+        (bytes.len(), hex::encode(hash_single(&bytes)).as_str()),
+        (
+            2657,
+            "4f19cbf1393ec4be9ea6fdb1ad6f3629159bd329840f5d13b928b793ea59500f"
+        ),
+        "stored bytes changed"
+    );
+    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5)
+        .expect("the stored contract reads back");
+    assert_eq!(read_back, contract);
+}
+
 /// The parser generation storing permissions and the compiled form holding them come together:
 /// a version admitting the key parses it and stores it.
 #[test]
