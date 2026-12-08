@@ -1,14 +1,17 @@
 //! What dpp's `validation` does in a build without `legacy-schema-validation`, as an SDK builds
 //! it: the schema checks of protocol versions 1 to 14, which held a schema and a document to
-//! JSON Schema, are left out. Such a build gives no verdict on a document at those versions,
-//! builds a contract there without those checks, and checks both as a node does from protocol
-//! version 15.
+//! JSON Schema, are left out. Such a build gives no verdict there, on a contract built under
+//! full validation or on a document, and says so with `ProtocolError::NotSupported` rather
+//! than pass what it did not check. It still loads a system contract at those versions, and
+//! checks a contract and a document as a node does from protocol version 15.
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
 use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use dpp::data_contract::{DataContract, DataContractFactory};
 use dpp::platform_value::{platform_value, Identifier, Value};
+use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::{PlatformVersion, ProtocolVersion, LATEST_VERSION};
 use dpp::ProtocolError;
 
@@ -21,14 +24,10 @@ const _: () = assert!(
      dpp-default-features-tests --features client-validation --test client_validation`"
 );
 
-/// The last protocol version that held a document to its type's schema as JSON Schema.
+/// The last protocol version that held a schema and a document to JSON Schema.
 const LAST_JSON_SCHEMA_VERSION: ProtocolVersion = 14;
 
 const NOTE: &str = "note";
-
-fn note_schemas(note: Value) -> Value {
-    platform_value!({ NOTE: note })
-}
 
 /// A document type every protocol version admits: one bounded string.
 fn note() -> Value {
@@ -42,16 +41,38 @@ fn note() -> Value {
     })
 }
 
-/// The contract of `schemas`, built under full validation at `protocol_version`.
+/// A schema the document meta-schema of every protocol version refuses, for a bound that is
+/// no number, and the document type parser reads without it.
+fn note_with_a_bound_no_schema_check_admits() -> Value {
+    let mut note = note();
+    note.set_value("minProperties", Value::Text("one".to_string()))
+        .expect("a schema is a map");
+    note
+}
+
+fn version(protocol_version: ProtocolVersion) -> &'static PlatformVersion {
+    PlatformVersion::get(protocol_version).expect("a protocol version")
+}
+
+/// The contract holding `note` as its one document type, built at `protocol_version` from
+/// the form a contract is carried in, under full validation or without it.
 fn contract_at(
-    schemas: Value,
+    note: Value,
+    full_validation: bool,
     protocol_version: ProtocolVersion,
 ) -> Result<DataContract, Box<ProtocolError>> {
-    let factory = DataContractFactory::new(protocol_version).map_err(Box::new)?;
-    factory
-        .create_with_value_config(Identifier::new([7; 32]), 1, schemas, None, None)
-        .map(|created| created.data_contract_owned())
-        .map_err(Box::new)
+    DataContract::from_value(
+        platform_value!({
+            "$formatVersion": "0",
+            "id": Identifier::new([7; 32]),
+            "ownerId": Identifier::new([8; 32]),
+            "version": 1u32,
+            "documentSchemas": { NOTE: note },
+        }),
+        full_validation,
+        version(protocol_version),
+    )
+    .map_err(Box::new)
 }
 
 fn check(
@@ -59,22 +80,43 @@ fn check(
     properties: Value,
     protocol_version: ProtocolVersion,
 ) -> Result<bool, Box<ProtocolError>> {
-    let platform_version = PlatformVersion::get(protocol_version).expect("a protocol version");
     contract
         .validate_document_properties(
             NOTE,
             properties,
             &DocumentSystemValues::default(),
-            platform_version,
+            version(protocol_version),
         )
         .map(|result| result.is_valid())
         .map_err(Box::new)
 }
 
+/// The id of the contract holding [`note`] that the contract factory builds at
+/// `protocol_version`: it builds under full validation.
+fn id_of_the_contract_the_factory_builds(
+    protocol_version: ProtocolVersion,
+) -> Result<Identifier, Box<ProtocolError>> {
+    let factory = DataContractFactory::new(protocol_version).map_err(Box::new)?;
+    factory
+        .create_with_value_config(
+            Identifier::new([8; 32]),
+            1,
+            platform_value!({ NOTE: note() }),
+            None,
+            None,
+        )
+        .map(|created| created.data_contract_owned().id())
+        .map_err(Box::new)
+}
+
+fn is_not_supported<T>(result: &Result<T, Box<ProtocolError>>) -> bool {
+    matches!(result, Err(error) if matches!(**error, ProtocolError::NotSupported(_)))
+}
+
 #[test]
 fn should_give_no_verdict_on_a_document_through_protocol_version_14() {
     for protocol_version in 1..=LAST_JSON_SCHEMA_VERSION {
-        let contract = contract_at(note_schemas(note()), protocol_version)
+        let contract = contract_at(note(), false, protocol_version)
             .unwrap_or_else(|error| panic!("protocol version {protocol_version}: {error}"));
         for properties in [
             platform_value!({ "message": "hello" }),
@@ -83,7 +125,7 @@ fn should_give_no_verdict_on_a_document_through_protocol_version_14() {
         ] {
             let verdict = check(&contract, properties, protocol_version);
             assert!(
-                matches!(&verdict, Err(error) if matches!(**error, ProtocolError::NotSupported(_))),
+                is_not_supported(&verdict),
                 "protocol version {protocol_version}: {verdict:?}"
             );
         }
@@ -93,7 +135,7 @@ fn should_give_no_verdict_on_a_document_through_protocol_version_14() {
 #[test]
 fn should_check_a_document_from_protocol_version_15() {
     for protocol_version in LAST_JSON_SCHEMA_VERSION + 1..=LATEST_VERSION {
-        let contract = contract_at(note_schemas(note()), protocol_version)
+        let contract = contract_at(note(), true, protocol_version)
             .unwrap_or_else(|error| panic!("protocol version {protocol_version}: {error}"));
         for (properties, valid) in [
             (platform_value!({ "message": "hello" }), true),
@@ -112,26 +154,30 @@ fn should_check_a_document_from_protocol_version_15() {
     }
 }
 
-/// A schema the document meta-schema of every protocol version refuses, for a bound that is
-/// no number, and the document type parser reads without it.
-fn note_with_a_bound_no_schema_check_admits() -> Value {
-    let mut note = note();
-    note.set_value("minProperties", Value::Text("one".to_string()))
-        .expect("a schema is a map");
-    note
-}
-
+/// Full validation is refused whatever the schema: a schema nothing checked is not handed
+/// back as checked. Without full validation the same schemas build, as a contract read from
+/// the network does.
 #[test]
-fn should_build_a_contract_without_the_json_schema_checks_through_protocol_version_14() {
+fn should_refuse_full_validation_of_a_contract_through_protocol_version_14() {
     for protocol_version in 1..=LAST_JSON_SCHEMA_VERSION {
-        let built = contract_at(
-            note_schemas(note_with_a_bound_no_schema_check_admits()),
-            protocol_version,
-        );
+        for schema in [note(), note_with_a_bound_no_schema_check_admits()] {
+            let checked = contract_at(schema.clone(), true, protocol_version);
+            assert!(
+                is_not_supported(&checked),
+                "protocol version {protocol_version}: {:?}",
+                checked.map(|contract| contract.id())
+            );
+            let unchecked = contract_at(schema, false, protocol_version);
+            assert!(
+                unchecked.is_ok(),
+                "protocol version {protocol_version}: {:?}",
+                unchecked.err()
+            );
+        }
+        let through_the_factory = id_of_the_contract_the_factory_builds(protocol_version);
         assert!(
-            built.is_ok(),
-            "protocol version {protocol_version}: {:?}",
-            built.err()
+            is_not_supported(&through_the_factory),
+            "protocol version {protocol_version}: {through_the_factory:?}"
         );
     }
 }
@@ -139,14 +185,37 @@ fn should_build_a_contract_without_the_json_schema_checks_through_protocol_versi
 #[test]
 fn should_check_a_schema_under_full_validation_from_protocol_version_15() {
     for protocol_version in LAST_JSON_SCHEMA_VERSION + 1..=LATEST_VERSION {
-        let built = contract_at(
-            note_schemas(note_with_a_bound_no_schema_check_admits()),
+        let admitted = contract_at(note(), true, protocol_version);
+        assert!(
+            admitted.is_ok(),
+            "protocol version {protocol_version}: {:?}",
+            admitted.err()
+        );
+        let refused = contract_at(
+            note_with_a_bound_no_schema_check_admits(),
+            true,
             protocol_version,
         );
         assert!(
-            matches!(&built, Err(error) if matches!(**error, ProtocolError::ConsensusError(_))),
+            matches!(&refused, Err(error) if matches!(**error, ProtocolError::ConsensusError(_))),
             "protocol version {protocol_version}: {:?}",
-            built.map(|contract| contract.id())
+            refused.map(|contract| contract.id())
         );
+    }
+}
+
+/// A system contract's source is dpp's own: a client loads one at every protocol version,
+/// without the full validation this build cannot make through protocol version 14.
+#[test]
+fn should_load_the_system_contracts_at_every_protocol_version() {
+    for protocol_version in 1..=LATEST_VERSION {
+        for system_contract in [SystemDataContract::DPNS, SystemDataContract::Dashpay] {
+            let loaded = load_system_data_contract(system_contract, version(protocol_version));
+            assert!(
+                loaded.is_ok(),
+                "{system_contract:?} at protocol version {protocol_version}: {:?}",
+                loaded.err()
+            );
+        }
     }
 }

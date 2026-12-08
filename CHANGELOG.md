@@ -2,6 +2,18 @@
 
 ### Changed
 
+- **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
+  held a document type's schema and its documents to JSON Schema, are behind
+  the new feature `legacy-schema-validation`. A node's features turn it on
+  (`abci`, and drive's `server`). A build with `validation` alone, as the SDKs
+  build dpp, gives no verdict at those versions: validating a document
+  (`validate_document`, `validate_document_properties`) and building a
+  contract under full validation (`full_validation: true`) each return
+  `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in`
+  as `full_validation`. `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a
+  dependent crate which build it got.
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform

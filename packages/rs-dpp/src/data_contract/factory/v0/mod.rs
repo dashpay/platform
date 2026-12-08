@@ -13,7 +13,9 @@ use crate::data_contract::serialized_version::v0::DataContractInSerializationFor
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 #[cfg(feature = "value-conversion")]
 use crate::data_contract::v0::DataContractV0;
-use crate::data_contract::{DataContract, INITIAL_DATA_CONTRACT_VERSION};
+use crate::data_contract::{
+    full_validation_is_built_in, DataContract, INITIAL_DATA_CONTRACT_VERSION,
+};
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
@@ -96,6 +98,54 @@ impl DataContractFactoryV0 {
         config: Option<DataContractConfig>,
         definitions: Option<Value>,
     ) -> Result<CreatedDataContract, ProtocolError> {
+        self.create_with_id_validating(
+            data_contract_id,
+            owner_id,
+            identity_nonce,
+            documents,
+            config,
+            definitions,
+            true,
+        )
+    }
+
+    /// [`Self::create_with_id`] for a contract whose source is this crate's own, a system
+    /// contract: under full validation wherever this build makes it
+    /// ([`full_validation_is_built_in`]), which a node's always does, and without it where
+    /// the build cannot, so that a client still loads a system contract at protocol versions
+    /// 1 to 14.
+    pub(crate) fn create_own_with_id(
+        &self,
+        data_contract_id: Identifier,
+        owner_id: Identifier,
+        identity_nonce: IdentityNonce,
+        documents: Value,
+        config: Option<DataContractConfig>,
+        definitions: Option<Value>,
+    ) -> Result<CreatedDataContract, ProtocolError> {
+        let platform_version = PlatformVersion::get(self.protocol_version)?;
+        self.create_with_id_validating(
+            data_contract_id,
+            owner_id,
+            identity_nonce,
+            documents,
+            config,
+            definitions,
+            full_validation_is_built_in(platform_version),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_with_id_validating(
+        &self,
+        data_contract_id: Identifier,
+        owner_id: Identifier,
+        identity_nonce: IdentityNonce,
+        documents: Value,
+        config: Option<DataContractConfig>,
+        definitions: Option<Value>,
+        full_validation: bool,
+    ) -> Result<CreatedDataContract, ProtocolError> {
         let platform_version = PlatformVersion::get(self.protocol_version)?;
 
         let defs = definitions
@@ -116,8 +166,12 @@ impl DataContractFactoryV0 {
             schema_defs: defs,
         });
 
-        let data_contract =
-            DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version)?;
+        let data_contract = DataContract::try_from_platform_versioned(
+            format,
+            full_validation,
+            &mut vec![],
+            platform_version,
+        )?;
 
         CreatedDataContract::from_contract_and_identity_nonce(
             data_contract,

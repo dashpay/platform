@@ -98,7 +98,9 @@ impl ConfigurationForSystemContract for SystemDataContract {
     }
 }
 
-/// Builds a system contract from its source, with full validation, under its published id.
+/// Builds a system contract from its source, under its published id, with full validation
+/// wherever this build makes it (`DataContractFactory::create_own_with_id`): a node's always
+/// does.
 ///
 /// The contract is parsed under the published id rather than one derived from the owner and
 /// a nonce and renamed afterwards: the document types remember the contract id they belong
@@ -120,7 +122,7 @@ fn create_data_contract(
         .source(platform_version)
         .map_err(|e| ProtocolError::Generic(e.to_string()))?;
 
-    let mut data_contract = factory.create_with_id(
+    let mut data_contract = factory.create_own_with_id(
         Identifier::from(id_bytes),
         Identifier::from(owner_id_bytes),
         0,

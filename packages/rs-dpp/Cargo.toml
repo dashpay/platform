@@ -261,8 +261,9 @@ validation = [
 ]
 # The schema checks of protocol versions 1 to 14, which held a document type's schema and its
 # documents to JSON Schema: what a node needs to decide and to replay the blocks of those
-# versions. A build with `validation` and without this one, as a client's is, refuses the full
-# validation of a schema and the validation of a document at those versions as not supported.
+# versions. A build with `validation` and without this one, as a client's is, gives no verdict
+# at those versions: building a contract under full validation and validating a document each
+# return `ProtocolError::NotSupported`. A system contract still loads, without full validation.
 legacy-schema-validation = ["validation"]
 # TODO: Tring to remove regexp
 create-contested-document = []

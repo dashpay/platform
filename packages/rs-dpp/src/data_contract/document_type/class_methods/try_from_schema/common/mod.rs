@@ -125,6 +125,8 @@ use crate::consensus::basic::UnsupportedFeatureError;
 use crate::consensus::ConsensusError;
 #[cfg(feature = "validation")]
 use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+use crate::data_contract::document_type::schema::legacy_schema_check_not_built;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::{
     validate_definition_max_depth, validate_max_depth, MaxDepthValidationResult,
@@ -408,7 +410,7 @@ fn account_for_depth_and_size(
 /// (`crate_reference`) to compare the two.
 ///
 /// A build without the `legacy-schema-validation` feature, as a client's is, holds none of
-/// it and makes no such check (below).
+/// it and refuses the check as not supported (below).
 #[cfg(feature = "legacy-schema-validation")]
 pub(super) fn validate_against_meta_schema_and_compile(
     root_schema: &Value,
@@ -437,12 +439,12 @@ pub(super) fn validate_against_meta_schema_and_compile(
 }
 
 /// [`validate_against_meta_schema_and_compile`] of a build without the
-/// `legacy-schema-validation` feature, as a client's is: no check is made, and the schema is
-/// taken as it is, as a build without `validation` takes it. Through protocol version 14 a
-/// schema is held to JSON Schema, which only a node builds (`legacy_schema`); the checks the
-/// parser makes of a schema still run. A system contract is always built under full
-/// validation (`DataContractFactory::create_with_id`), so refusing the check here would keep
-/// a client from loading one at those versions.
+/// `legacy-schema-validation` feature, as a client's is: the check is refused as not
+/// supported. Through protocol version 14 a schema is held to JSON Schema, which only a node
+/// builds (`legacy_schema`), and a caller that asked for full validation is not handed a
+/// schema nothing checked. A system contract, whose source is this crate's own, is built
+/// without full validation where it is not built in
+/// (`DataContractFactory::create_own_with_id`).
 #[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
 pub(super) fn validate_against_meta_schema_and_compile(
     _root_schema: &Value,
@@ -451,7 +453,9 @@ pub(super) fn validate_against_meta_schema_and_compile(
     _meta_schema_method_name: &str,
     _platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    Ok(())
+    Err(legacy_schema_check_not_built(
+        "the full validation of a document type's schema",
+    ))
 }
 
 /// Read the three document-history subscription flags, or return all-`false`

@@ -85,6 +85,29 @@ type PropertyPath = String;
 
 pub const INITIAL_DATA_CONTRACT_VERSION: u32 = 1;
 
+/// Whether this build of dpp makes the full validation of a contract at `platform_version`,
+/// what `full_validation: true` asks of the constructors and decoders of a [`DataContract`].
+///
+/// It does not at protocol versions 1 to 14 in a build with `validation` and without
+/// `legacy-schema-validation`, as an SDK's is: full validation there holds a document type's
+/// schema to JSON Schema, which only a node builds, and asking for it returns
+/// `ProtocolError::NotSupported`. A caller that publishes a contract asks for full validation
+/// and takes that error. A caller that loads a contract it already trusts, one read from the
+/// network or from its own store, passes this as `full_validation`: the contract is checked
+/// wherever this build can check it, and loaded as it is where it cannot.
+pub fn full_validation_is_built_in(platform_version: &PlatformVersion) -> bool {
+    let holds_schemas_to_json_schema = platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+        == 0;
+    cfg!(feature = "legacy-schema-validation")
+        || !cfg!(feature = "validation")
+        || !holds_schemas_to_json_schema
+}
+
 // Define static empty BTreeMaps and Vecs
 static EMPTY_GROUPS: Lazy<BTreeMap<GroupContractPosition, Group>> = Lazy::new(BTreeMap::new);
 static EMPTY_TOKENS: Lazy<BTreeMap<TokenContractPosition, TokenConfiguration>> =

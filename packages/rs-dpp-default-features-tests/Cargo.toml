@@ -42,5 +42,12 @@ test = false
 required-features = ["client-validation"]
 
 [features]
-# `factories` builds the contracts the tests check documents against
-client-validation = ["dpp/validation", "dpp/factories"]
+# `factories` builds a contract as an application does, and the two system contracts are
+# loaded as an SDK loads them
+client-validation = [
+  "dpp/validation",
+  "dpp/factories",
+  "dpp/system_contracts",
+  "dpp/dpns-contract",
+  "dpp/dashpay-contract",
+]
