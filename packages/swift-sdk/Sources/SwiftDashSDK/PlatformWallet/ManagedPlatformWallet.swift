@@ -4438,6 +4438,13 @@ extension ManagedPlatformWallet {
     /// Withdraw `amount` credits from `identityId` to `toAddress` (a
     /// network-aware Dash P2PKH address string) using the supplied
     /// `KeychainSigner` for the identity-state-transition signature.
+    ///
+    /// The Core fee rate is fixed at `WithdrawalFees.defaultCoreFeePerByte`
+    /// (144 duffs/byte); this method takes no rate. From protocol version 14
+    /// the Core fee is taken out of `amount`, so at that rate the minimum
+    /// withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
+    /// Nothing here checks the minimum: a smaller amount is signed and
+    /// broadcast, and the node refuses it.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,

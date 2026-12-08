@@ -45,14 +45,13 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::Fetch;
 use dpp::identity::core_script::CoreScript;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
-use dpp::state_transition::identity_credit_withdrawal_transition::{
-    IdentityCreditWithdrawalTransition, MIN_CORE_FEE_PER_BYTE,
-};
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::withdrawal::Pooling;
@@ -124,6 +123,9 @@ pub struct MasternodeWithdrawalRequest {
     pub owner_key_hash: Option<[u8; 20]>,
     /// Amount to withdraw, in credits. Must be ≥ Platform's minimum
     /// withdrawal and a whole number of duffs (multiple of 1000 credits).
+    /// The claim pays [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`] for Core; from
+    /// protocol version 14 that fee comes out of this amount, which raises
+    /// the minimum by the asset unlock transaction's Core fee.
     pub amount_credits: u64,
     /// Which wallet key signs.
     pub signing_key: MasternodeWithdrawalKey,
@@ -517,7 +519,7 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         output_script,
         amount_credits,
         Pooling::Never,
-        MIN_CORE_FEE_PER_BYTE,
+        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
         0,
         identity_signer,
         Some(&identity_key),

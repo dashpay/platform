@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
@@ -89,7 +90,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
         if (sourceAccountIndex == null) sourceAccountIndex = sourceAccounts.firstOrNull()?.first
     }
 
-    var coreFeePerByte by remember { mutableStateOf(1) }
+    var coreFeePerByte by remember { mutableStateOf(WithdrawalFees.defaultCoreFeePerByte) }
     var toAddress by rememberSaveable { mutableStateOf("") }
     var preflight by remember { mutableStateOf<ManagedPlatformWallet.WithdrawalPreflight?>(null) }
     var preflightReason by remember { mutableStateOf<String?>(null) }
@@ -194,7 +195,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 )
             }
 
-            FormSection(title = "Fee per byte") {
+            FormSection(title = "Core fee per byte: $coreFeePerByte duffs") {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -215,8 +216,14 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 when {
                     pf == null -> LabeledContent("Status", "Estimating…")
                     pf.canWithdraw -> {
-                        LabeledContent("Net withdrawable", formatCredits(pf.netWithdrawable))
-                        LabeledContent("Estimated fee", formatCredits(pf.estimatedFee))
+                        LabeledContent("Reserved for Core", formatCredits(pf.netWithdrawable))
+                        LabeledContent("Platform fee (estimated)", formatCredits(pf.estimatedFee))
+                        Text(
+                            "From protocol version 14 the Core fee at the rate above comes " +
+                                "out of the reserved amount, so the L1 payout is lower.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     else -> {
                         LabeledContent("Status", "Cannot withdraw from this account right now")
@@ -284,8 +291,13 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
-/** App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`). */
-private const val MAX_FEE_PER_BYTE = 89
+/**
+ * App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`,
+ * 10,000: about 70× the default, well above any legitimate manual override).
+ * The protocol also caps the rate from version 14 (`max_core_fee_per_byte`,
+ * 6,765). It stays above the SDK's default rate, which the picker starts at.
+ */
+private const val MAX_FEE_PER_BYTE = 10_000
 
 /**
  * The non-zero Fibonacci fee rates up to [ceiling] — port of Swift's
