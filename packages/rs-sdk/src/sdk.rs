@@ -22,6 +22,7 @@ use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
+use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
 use drive_proof_verifier::FromProof;
@@ -38,12 +39,14 @@ use rs_dapi_client::{
     transport::TransportRequest, DapiClient, DapiClientError, DapiRequestExecutor, ExecutionResult,
 };
 use std::fmt::Debug;
+use std::future::Future;
 #[cfg(feature = "mocks")]
 use std::num::NonZeroUsize;
 #[cfg(any(feature = "mocks", not(target_arch = "wasm32")))]
 use std::path::Path;
 #[cfg(feature = "mocks")]
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{atomic, Arc};
 #[cfg(feature = "mocks")]
@@ -1098,6 +1101,89 @@ impl Sdk {
         self.nonce_cache
             .get_identity_contract_nonce(self, identity_id, contract_id, bump_first, &settings)
             .await
+    }
+
+    /// Reserve the next identity nonce of `identity_id` (as
+    /// [`Sdk::get_identity_nonce`] with a bump does), build and sign one state
+    /// transition on it with `sign`, and give the nonce back when `sign`
+    /// fails. The one path an SDK builder takes an identity nonce by.
+    ///
+    /// `sign` ends at the signature: it returns the signed transition, which
+    /// the caller broadcasts afterwards, so when it fails nothing that holds
+    /// the nonce reached the network, and the cache may hand the nonce out
+    /// again. The give-back is a compare-and-set: it applies only while the
+    /// nonce is still the newest the cache handed out for `identity_id`, so a
+    /// later reservation of a concurrent builder is never rolled back; when it
+    /// is not, the nonce stays unused, a gap Platform accepts and the
+    /// cache's window recovery (see "Holding a nonce" on
+    /// [`Sdk::get_identity_nonce`]) covers. A future dropped while `sign` runs
+    /// gives nothing back: the nonce stays unused, as a failed send leaves it.
+    ///
+    /// The whole operation is boxed: it holds `sign`, which owns what the builder signs, beside
+    /// the nonce read, and every write of the SDK awaits it.
+    pub(crate) fn sign_with_identity_nonce<'a, F, Fut>(
+        &'a self,
+        identity_id: Identifier,
+        settings: Option<PutSettings>,
+        sign: F,
+    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    where
+        F: FnOnce(IdentityNonce) -> Fut + 'a,
+        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+    {
+        Box::pin(async move {
+            let reservation = self
+                .nonce_cache
+                .reserve_identity_nonce(self, identity_id, &settings.unwrap_or_default())
+                .await?;
+            match sign(reservation.nonce).await {
+                Ok(state_transition) => Ok(state_transition),
+                Err(error) => {
+                    self.nonce_cache
+                        .release_identity_nonce(identity_id, reservation)
+                        .await;
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    /// [`Sdk::sign_with_identity_nonce`] for an identity-contract nonce of
+    /// `identity_id` on `contract_id` (as [`Sdk::get_identity_contract_nonce`]
+    /// with a bump reserves it). The one path an SDK builder takes an
+    /// identity-contract nonce by.
+    pub(crate) fn sign_with_identity_contract_nonce<'a, F, Fut>(
+        &'a self,
+        identity_id: Identifier,
+        contract_id: Identifier,
+        settings: Option<PutSettings>,
+        sign: F,
+    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    where
+        F: FnOnce(IdentityNonce) -> Fut + 'a,
+        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+    {
+        // Boxed, as `sign_with_identity_nonce` is.
+        Box::pin(async move {
+            let reservation = self
+                .nonce_cache
+                .reserve_identity_contract_nonce(
+                    self,
+                    identity_id,
+                    contract_id,
+                    &settings.unwrap_or_default(),
+                )
+                .await?;
+            match sign(reservation.nonce).await {
+                Ok(state_transition) => Ok(state_transition),
+                Err(error) => {
+                    self.nonce_cache
+                        .release_identity_contract_nonce(identity_id, contract_id, reservation)
+                        .await;
+                    Err(error)
+                }
+            }
+        })
     }
 
     /// Marks identity nonce cache entries as stale so they are re-fetched from
@@ -3646,5 +3732,114 @@ pub(crate) mod test {
             "a failed refresh must leave the stored version untouched (no fallback)"
         );
         assert_eq!(sdk.protocol_version_number(), starting);
+    }
+}
+
+#[cfg(test)]
+mod nonce_give_back_tests {
+    use crate::error::Error;
+    use crate::SdkBuilder;
+    use dpp::prelude::Identifier;
+    use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+    use dpp::state_transition::StateTransition;
+    use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
+
+    fn signed() -> StateTransition {
+        StateTransition::IdentityCreditTransfer(
+            IdentityCreditTransferTransitionV0::default().into(),
+        )
+    }
+
+    /// A builder that fails to sign gives its nonce back: the next builder is
+    /// handed the same nonce. One that signs keeps it, whatever happens to the
+    /// transition after.
+    #[tokio::test]
+    async fn should_give_back_the_nonce_of_a_transition_that_failed_to_sign() {
+        let identity_id = Identifier::from([1; 32]);
+        let contract_id = Identifier::from([2; 32]);
+        let mut sdk = SdkBuilder::new_mock().build().expect("a mock SDK");
+        sdk.mock()
+            .expect_fetch(identity_id, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the identity nonce read");
+        sdk.mock()
+            .expect_fetch(
+                (identity_id, contract_id),
+                Some(IdentityContractNonceFetcher(7)),
+            )
+            .await
+            .expect("expects the identity contract nonce read");
+
+        let failed = sdk
+            .sign_with_identity_nonce(identity_id, None, |nonce| async move {
+                assert_eq!(nonce, 4);
+                Err::<StateTransition, _>(Error::Generic("the signer refused".to_string()))
+            })
+            .await;
+        assert!(failed.is_err());
+        sdk.sign_with_identity_nonce(identity_id, None, |nonce| async move {
+            assert_eq!(nonce, 4, "the nonce given back is handed out again");
+            Ok(signed())
+        })
+        .await
+        .expect("signed");
+        assert_eq!(
+            sdk.get_identity_nonce(identity_id, true, None)
+                .await
+                .unwrap(),
+            5,
+            "a signed transition keeps its nonce"
+        );
+
+        let failed = sdk
+            .sign_with_identity_contract_nonce(identity_id, contract_id, None, |nonce| async move {
+                assert_eq!(nonce, 8);
+                Err::<StateTransition, _>(Error::Generic("the signer refused".to_string()))
+            })
+            .await;
+        assert!(failed.is_err());
+        sdk.sign_with_identity_contract_nonce(identity_id, contract_id, None, |nonce| async move {
+            assert_eq!(nonce, 8, "the nonce given back is handed out again");
+            Ok(signed())
+        })
+        .await
+        .expect("signed");
+        assert_eq!(
+            sdk.get_identity_contract_nonce(identity_id, contract_id, true, None)
+                .await
+                .unwrap(),
+            9
+        );
+    }
+
+    /// A builder dropped while it signs gives nothing back: the nonce stays
+    /// unused, as a failed send leaves it, and the next builder is handed the
+    /// one after it.
+    #[tokio::test]
+    async fn should_give_back_nothing_when_a_builder_is_dropped_while_it_signs() {
+        let identity_id = Identifier::from([1; 32]);
+        let mut sdk = SdkBuilder::new_mock().build().expect("a mock SDK");
+        sdk.mock()
+            .expect_fetch(identity_id, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the identity nonce read");
+
+        let entered = tokio::sync::Notify::new();
+        {
+            let signing = sdk.sign_with_identity_nonce(identity_id, None, |_| async {
+                entered.notify_one();
+                std::future::pending::<Result<StateTransition, Error>>().await
+            });
+            tokio::select! {
+                _ = signing => unreachable!("the signer never answers"),
+                _ = entered.notified() => {}
+            }
+        }
+        assert_eq!(
+            sdk.get_identity_nonce(identity_id, true, None)
+                .await
+                .unwrap(),
+            5
+        );
     }
 }
