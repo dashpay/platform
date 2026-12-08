@@ -229,18 +229,19 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = {
+        // The identity is read again for each signing key below; this refuses one the wallet
+        // does not hold before anything is read from Platform.
+        {
             let wm = self.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
                 crate::error::PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
             })?;
-            info.identity_manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
+            if info.identity_manager.identity(identity_id).is_none() {
+                return Err(PlatformWalletError::IdentityNotFound(*identity_id));
+            }
+        }
 
         // One DPNS contract snapshot, the one the network stores now, decides both the key
         // and the documents it signs. Preparing also registers that contract with the SDK's
@@ -262,6 +263,22 @@ impl IdentityWallet {
         // and any eligible key of the identity reveals it.
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
+            // The identity as the wallet holds it when the key is chosen, so a key disabled
+            // while the host refused the previous one is not chosen. The lock is released
+            // before the signer is asked.
+            let identity = {
+                let wm = self.wallet_manager.read().await;
+                wm.get_wallet_info(&self.wallet_id)
+                    .ok_or_else(|| {
+                        PlatformWalletError::WalletNotFound(
+                            "Wallet info not found in wallet manager".to_string(),
+                        )
+                    })?
+                    .identity_manager
+                    .identity(identity_id)
+                    .map(|managed| managed.identity.clone())
+                    .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
+            };
             dpns_registration_signing_key(
                 &identity,
                 &attempts,
@@ -1112,5 +1129,87 @@ mod tests {
             .expect_err("the mock answers no broadcast");
 
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+    }
+
+    /// The next key is chosen from the identity as the wallet holds it then: key 2, disabled
+    /// while the host refused key 1 for the preorder, is not asked, and key 3 signs the one
+    /// preorder sent.
+    #[tokio::test]
+    async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
+        use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+        use dash_sdk::drive::query::{SelectProjection, WhereClause, WhereOperator};
+        use dash_sdk::platform::documents::document_query::DocumentQuery;
+        use dash_sdk::query_types::IdentityContractNonceFetcher;
+        use dashcore::hashes::sha256d;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contracts::SystemDataContract;
+        use dpp::platform_value::Value;
+        use dpp::system_data_contracts::load_system_data_contract;
+        use dpp::version::PlatformVersion;
+
+        let contract =
+            load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+                .expect("the DPNS contract loads");
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("the mock SDK builds");
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .expect("the DPNS fetch is expected");
+        let owner = Identifier::default();
+        let name_hash = Value::Bytes32(sha256d::Hash::hash(b"abc2025.dash").to_byte_array());
+        let dpns_id = contract.id();
+        let query = DocumentQuery {
+            select: SelectProjection::documents(),
+            data_contract: Arc::new(contract),
+            document_type_name: "preorder".to_string(),
+            where_clauses: vec![
+                WhereClause {
+                    field: "$ownerId".to_string(),
+                    operator: WhereOperator::Equal,
+                    value: Value::Identifier(owner.to_buffer()),
+                },
+                WhereClause {
+                    field: "nameHash".to_string(),
+                    operator: WhereOperator::Equal,
+                    value: name_hash,
+                },
+            ],
+            time_range_clauses: vec![],
+            integer_range_clauses: vec![],
+            sub_queries: vec![],
+            group_by: vec![],
+            having: vec![],
+            order_by_clauses: vec![],
+            limit: 1,
+            offset: None,
+            start: None,
+        };
+        sdk.mock()
+            .expect_fetch_many::<Identifier, dpp::document::Document, _, dash_sdk::query_types::Documents>(
+                query,
+                Some(dash_sdk::query_types::Documents::new()),
+            )
+            .await
+            .expect("the pending-preorder query is expected");
+        sdk.mock()
+            .expect_fetch((owner, dpns_id), Some(IdentityContractNonceFetcher(1)))
+            .await
+            .expect("the nonce read is expected");
+        let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk).await;
+
+        let error = wallet
+            .identity()
+            .register_name_with_external_signer(&owner, "abc2025", None, &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "expected the mock's refusal of the one broadcast, got {error:?}"
+        );
     }
 }
