@@ -50,7 +50,7 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::document_permissions::{
-    as_operand, club, dpns_like, forum, grants, versioned_role,
+    as_operand, club, dpns_like, forum, grants, marketplace, versioned_role,
 };
 use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
 use platform_version::version::PlatformVersion;
@@ -236,11 +236,13 @@ fn assert_executed(outcome: &Outcome, what: &str) {
     );
 }
 
-/// The worked examples of the forum, the public grants, the DPNS-like registry and the club.
-fn examples() -> [(&'static str, Value); 4] {
+/// The worked examples of the forum, the public grants, the collectible marketplace, the
+/// DPNS-like registry and the club.
+fn examples() -> [(&'static str, Value); 5] {
     [
         ("forum", forum()),
         ("grants", grants()),
+        ("marketplace", marketplace()),
         ("dpns", dpns_like()),
         ("club", club()),
     ]

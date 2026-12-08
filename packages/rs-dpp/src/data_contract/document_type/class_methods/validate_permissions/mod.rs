@@ -13,6 +13,7 @@ pub use role_leaves::{
 };
 
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
 use crate::data_contract::document_type::class_methods::try_from_schema::ContractDefinitions;
@@ -67,13 +68,43 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_document_
     }
 }
 
+/// The limits of the shared roles `config` declares that are judged before any is compiled,
+/// under full validation, versioned on `validate_permissions`: `None` refuses nothing, on
+/// versions that parse no permissions. A build runs it before it parses a document type, so a
+/// role past them is refused without being compiled.
+pub(in crate::data_contract) fn validate_declared_roles(
+    config: &DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .validate_permissions
+    {
+        None => Ok(()),
+        Some(0) => v0::contract::validate_declared_roles_v0(config, platform_version)
+            .map_err(consensus_or_protocol_data_contract_error),
+        // Only a mis-built table selects an unknown generation: an internal error
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "validate_declared_roles".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
 /// The contract-wide registration checks of document permissions, versioned on
 /// `validate_permissions`: `None` refuses nothing, on versions that parse no permissions.
 /// `data_contract_system_version` and `schema_defs` are the contract's own, which the role
-/// checks read its types by.
+/// checks read its types by; `roles` holds the shared roles the parse of its document types
+/// compiled, which the checks read and add to, so a role is compiled once.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::data_contract) fn validate_contract_permissions(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
+    roles: RoleCompilations,
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
@@ -91,6 +122,7 @@ pub(in crate::data_contract) fn validate_contract_permissions(
         Some(0) => v0::contract::validate_contract_permissions_v0(
             document_types,
             config,
+            roles,
             data_contract_id,
             data_contract_system_version,
             schema_defs,

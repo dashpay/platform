@@ -2,9 +2,10 @@ package org.dashfoundation.example.services
 
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.identity.ContractBounds
-import org.dashfoundation.dashsdk.identity.IdentityKeyPreview
 import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.NewIdentityKey
+import org.dashfoundation.dashsdk.identity.NewIdentityKeySet
 import org.dashfoundation.dashsdk.identity.RegistrationKeys
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.example.ui.identity.CreateIdentityFundingSource
@@ -15,149 +16,206 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Lifecycle + policy coverage for [DashpayKeyProvisioning] and the
- * funding-source DashPay-provisioning gate. Verifies the exact 6-key
- * (fresh) / 4-key (resume) row set, and that every derived private scalar is
- * scrubbed on both the success and the failure path.
+ * Lifecycle + placement coverage for [DashpayKeyProvisioning] and the
+ * funding-source DashPay-provisioning gate. The new identity's own keys are
+ * Rust's answer ([NewIdentityKeySet]): each private key is stored under its
+ * public key's hex and zeroed, each row is registered as it came, and the
+ * DashPay pair is derived and placed at the key ids after them.
  */
 class DashpayKeyProvisioningTest {
 
-    /** A derived preview at [keyId] with a non-zero private scalar. */
-    private fun preview(keyId: Int): IdentityKeyPreview = IdentityKeyPreview(
+    private val walletId = ByteArray(32) { 9 }
+
+    /** Rust's post-quantum answer for identity 5: [count] ML_DSA_65 keys. */
+    private fun postQuantumKeys(count: Int = 4): NewIdentityKeySet = NewIdentityKeySet(
         identityIndex = 5,
-        derivationPath = "m/9'/5'/$keyId'",
-        publicKey = ByteArray(33) { (keyId + 2).toByte() },
-        privateKey = ByteArray(32) { (keyId + 1).toByte() },
+        keys = (0 until count).map { keyId ->
+            NewIdentityKey(
+                keyId = keyId,
+                keyType = KeyType.ML_DSA_65,
+                // Arbitrary roles: whatever Rust gives is registered as it is.
+                purpose = if (keyId == 3) KeyPurpose.TRANSFER else KeyPurpose.AUTHENTICATION,
+                securityLevel = SecurityLevel.entries[keyId % SecurityLevel.entries.size],
+                publicKey = ByteArray(1952) { (keyId + 2).toByte() },
+                derivationPath = "m/9'/1'/5'/0'/5'/5'/$keyId'",
+                privateKey = ByteArray(32) { (keyId + 1).toByte() },
+            )
+        },
+        fundingMinimumCredits = 366_788_001L,
     )
 
-    @Test
-    fun `fresh funding provisions all six keys with DashPay bounds`() = runTest {
-        val previews = (0 until 6).map(::preview)
-        val walletId = ByteArray(32) { 9 }
-        data class StoredKey(val hex: String, val scalar: ByteArray, val owner: ByteArray)
+    /** A stored private key: its storage name, a copy of its bytes, its owner. */
+    private class StoredKey(val hex: String, val privateKey: ByteArray, val owner: ByteArray)
+
+    /** Records what it stores, copying each private key before the caller zeroes it. */
+    private class RecordingPersister : IdentityKeyPersistence.PrivateKeyPersister {
         val stored = mutableListOf<StoredKey>()
+        var failAt: Int? = null
+
+        override suspend fun persist(publicKeyHex: String, privateKey: ByteArray, ownerWalletId: ByteArray) {
+            if (stored.size == failAt) throw IllegalStateException("keystore down")
+            stored += StoredKey(publicKeyHex, privateKey.copyOf(), ownerWalletId.copyOf())
+        }
+    }
+
+    /** Derives a recognisable secp256k1 key at each slot and records the slots asked for. */
+    private class RecordingDeriver : IdentityKeyAdditionFlow.SlotKeyDeriver {
+        val asked = mutableListOf<Triple<Int, Int, KeyType>>()
+        val handedOut = mutableListOf<ByteArray>()
+
+        override suspend fun derive(identityIndex: Int, keyId: Int, keyType: KeyType): IdentityKeyAdditionFlow.DerivedKey {
+            asked += Triple(identityIndex, keyId, keyType)
+            val privateKey = ByteArray(32) { (keyId + 0x60).toByte() }
+            handedOut += privateKey
+            return IdentityKeyAdditionFlow.DerivedKey(
+                publicKeyData = ByteArray(33) { (keyId + 0x20).toByte() },
+                privateKey = privateKey,
+            )
+        }
+    }
+
+    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun `fresh funding stores Rust's keys and places the DashPay pair after them`() = runTest {
+        val keys = postQuantumKeys()
+        val ownRows = keys.registrationRows()
+        val privateKeys = keys.keys.map { it.privateKey }
+        val persister = RecordingPersister()
+        val deriver = RecordingDeriver()
+
         val keySet = DashpayKeyProvisioning.provision(
-            previews = previews,
+            keys = keys,
             includeDashPayKeys = true,
             walletId = walletId,
-            persister = { hex, privateKey, owner ->
-                stored += StoredKey(hex, privateKey.copyOf(), owner.copyOf())
-            },
+            persister = persister,
+            dashPayKeyDeriver = deriver,
         )
         val rows = keySet.rows
 
         assertEquals(5, keySet.identityIndex)
         assertEquals(6, rows.size)
-        assertEquals(listOf(0, 1, 2, 3, 4, 5), rows.map { it.keyId })
+        // Rust's rows are registered as they came: nothing is stamped.
+        assertEquals(ownRows, rows.take(4))
+        // The pair takes the two key ids after the own keys, derived as
+        // secp256k1 keys at those slots of the same identity.
+        assertEquals(
+            listOf(Triple(5, 4, KeyType.ECDSA_SECP256K1), Triple(5, 5, KeyType.ECDSA_SECP256K1)),
+            deriver.asked,
+        )
+        assertEquals(listOf(4, 5), rows.drop(4).map { it.keyId })
         assertEquals(KeyPurpose.ENCRYPTION, rows[4].purpose)
         assertEquals(KeyPurpose.DECRYPTION, rows[5].purpose)
-        assertEquals(SecurityLevel.MEDIUM, rows[4].securityLevel)
-        assertEquals(SecurityLevel.MEDIUM, rows[5].securityLevel)
-        assertEquals(KeyType.ECDSA_SECP256K1, rows[4].keyType)
-        assertEquals(KeyType.ECDSA_SECP256K1, rows[5].keyType)
-        assertFalse(rows[4].readOnly)
-        assertFalse(rows[5].readOnly)
-        val bounds = rows[4].contractBounds
-        assertTrue(bounds is ContractBounds.SingleContractDocumentType)
-        bounds as ContractBounds.SingleContractDocumentType
-        assertArrayEquals(RegistrationKeys.DASHPAY_CONTRACT_ID, bounds.contractId)
-        assertEquals(RegistrationKeys.DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE, bounds.documentTypeName)
-        assertEquals(bounds, rows[5].contractBounds)
-
-        // Every slot is persisted under its matching public bytes while the
-        // scalar is still non-zero, owner-scoped to this wallet, then scrubbed.
-        assertEquals(6, stored.size)
-        for ((keyId, p) in previews.withIndex()) {
-            assertEquals(p.publicKeyHex, stored[keyId].hex)
-            assertArrayEquals(ByteArray(32) { (keyId + 1).toByte() }, stored[keyId].scalar)
-            assertArrayEquals(walletId, stored[keyId].owner)
-            assertArrayEquals(p.publicKey, rows[keyId].pubkeyBytes)
-            assertArrayEquals(ByteArray(32), p.privateKey)
+        for (row in rows.drop(4)) {
+            assertEquals(SecurityLevel.MEDIUM, row.securityLevel)
+            assertEquals(KeyType.ECDSA_SECP256K1, row.keyType)
+            assertFalse(row.readOnly)
+            val bounds = row.contractBounds
+            assertTrue(bounds is ContractBounds.SingleContractDocumentType)
+            bounds as ContractBounds.SingleContractDocumentType
+            assertArrayEquals(RegistrationKeys.DASHPAY_CONTRACT_ID, bounds.contractId)
+            assertEquals(RegistrationKeys.DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE, bounds.documentTypeName)
         }
+        assertArrayEquals(ByteArray(33) { 0x24 }, rows[4].pubkeyBytes)
+        assertArrayEquals(ByteArray(33) { 0x25 }, rows[5].pubkeyBytes)
+
+        // Every key is stored under its public key's hex while its private
+        // key is still whole, owned by this wallet, then zeroed.
+        assertEquals(6, persister.stored.size)
+        for ((index, key) in keys.keys.withIndex()) {
+            assertEquals(key.publicKeyHex, persister.stored[index].hex)
+            assertArrayEquals(ByteArray(32) { (index + 1).toByte() }, persister.stored[index].privateKey)
+            assertArrayEquals(walletId, persister.stored[index].owner)
+        }
+        assertEquals(hex(rows[4].pubkeyBytes), persister.stored[4].hex)
+        assertEquals(hex(rows[5].pubkeyBytes), persister.stored[5].hex)
+        assertArrayEquals(ByteArray(32) { 0x64 }, persister.stored[4].privateKey)
+        assertArrayEquals(ByteArray(32) { 0x65 }, persister.stored[5].privateKey)
+        (privateKeys + deriver.handedOut).forEach { assertArrayEquals(ByteArray(32), it) }
     }
 
     @Test
-    fun `resume provisions only the base four keys`() = runTest {
-        val previews = (0 until 4).map(::preview)
+    fun `the DashPay pair follows however many keys Rust gave`() = runTest {
+        val deriver = RecordingDeriver()
+        val rows = DashpayKeyProvisioning.provision(
+            keys = postQuantumKeys(count = 5),
+            includeDashPayKeys = true,
+            walletId = walletId,
+            persister = RecordingPersister(),
+            dashPayKeyDeriver = deriver,
+        ).rows
+        assertEquals(listOf(5, 6), deriver.asked.map { it.second })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6), rows.map { it.keyId })
+    }
+
+    @Test
+    fun `resume and reclaim register Rust's keys only`() = runTest {
+        val keys = postQuantumKeys()
+        val ownRows = keys.registrationRows()
+        val deriver = RecordingDeriver()
+        val persister = RecordingPersister()
         val keySet = DashpayKeyProvisioning.provision(
-            previews = previews,
+            keys = keys,
             includeDashPayKeys = false,
-            walletId = ByteArray(32) { 9 },
-            persister = { _, _, _ -> },
+            walletId = walletId,
+            persister = persister,
+            dashPayKeyDeriver = deriver,
         )
-        val rows = keySet.rows
-        assertEquals(4, rows.size)
-        assertTrue(rows.none { it.contractBounds != null })
+        assertEquals(ownRows, keySet.rows)
+        assertTrue(keySet.rows.none { it.contractBounds != null })
+        assertTrue(deriver.asked.isEmpty())
+        assertEquals(4, persister.stored.size)
     }
 
     @Test
-    fun `a persist failure still scrubs every private scalar`() = runTest {
-        val previews = (0 until 6).map(::preview)
+    fun `a persist failure still zeroes every private key`() = runTest {
+        val keys = postQuantumKeys()
+        val privateKeys = keys.keys.map { it.privateKey }
+        val deriver = RecordingDeriver()
+        // Fail on the 3rd key: keys 0 and 1 stored, 2 refused, 3 never reached.
+        val persister = RecordingPersister().apply { failAt = 2 }
+
         val failure = runCatching {
-            DashpayKeyProvisioning.provision(
-                previews = previews,
-                includeDashPayKeys = true,
-                walletId = ByteArray(32) { 9 },
-                // Fail on the 3rd key — keys 0/1 persisted, 3/4/5 never reached.
-                persister = { _, _, _ ->
-                    if (persistCount++ == 2) throw IllegalStateException("keystore down")
-                },
-            )
+            DashpayKeyProvisioning.provision(keys, true, walletId, persister, deriver)
         }
+
         assertTrue(failure.exceptionOrNull() is IllegalStateException)
-        // No plaintext scalar may survive a partial failure.
-        for (p in previews) {
-            assertArrayEquals(ByteArray(32), p.privateKey)
-        }
-    }
-
-    private var persistCount = 0
-
-    @Test
-    fun `wrong preview count is rejected before any persist and still scrubs scalars`() = runTest {
-        var persisted = false
-        val previews = (0 until 5).map(::preview) // neither 4 nor 6
-        val failure = runCatching {
-            DashpayKeyProvisioning.provision(
-                previews = previews,
-                includeDashPayKeys = true,
-                walletId = ByteArray(32) { 9 },
-                persister = { _, _, _ -> persisted = true },
-            )
-        }
-        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
-        assertFalse(persisted)
-        // The count rejection is a wire-skew symptom fired right after
-        // derivation — no plaintext scalar may survive it.
-        for (p in previews) {
-            assertArrayEquals(ByteArray(32), p.privateKey)
-        }
+        privateKeys.forEach { assertArrayEquals(ByteArray(32), it) }
+        // Nothing past the failure: no DashPay key was derived.
+        assertTrue(deriver.asked.isEmpty())
     }
 
     @Test
-    fun `mixed identity slots are rejected before persist and all scalars are scrubbed`() = runTest {
-        var persisted = false
-        val previews = (0 until 4).map(::preview).toMutableList().also {
-            it[3] = IdentityKeyPreview(
-                identityIndex = 6,
-                derivationPath = it[3].derivationPath,
-                publicKey = it[3].publicKey,
-                privateKey = it[3].privateKey,
-            )
-        }
+    fun `a DashPay store failure zeroes the DashPay private key`() = runTest {
+        val deriver = RecordingDeriver()
+        // The four own keys are stored, the first DashPay key is refused.
+        val persister = RecordingPersister().apply { failAt = 4 }
 
         val failure = runCatching {
-            DashpayKeyProvisioning.provision(
-                previews = previews,
-                includeDashPayKeys = false,
-                walletId = ByteArray(32) { 9 },
-                persister = { _, _, _ -> persisted = true },
-            )
+            DashpayKeyProvisioning.provision(postQuantumKeys(), true, walletId, persister, deriver)
         }
 
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, deriver.handedOut.size)
+        assertArrayEquals(ByteArray(32), deriver.handedOut.single())
+    }
+
+    @Test
+    fun `an empty answer is refused before anything is stored`() = runTest {
+        val persister = RecordingPersister()
+        val deriver = RecordingDeriver()
+        val failure = runCatching {
+            DashpayKeyProvisioning.provision(
+                NewIdentityKeySet(identityIndex = 5, keys = emptyList(), fundingMinimumCredits = 0L),
+                true,
+                walletId,
+                persister,
+                deriver,
+            )
+        }
         assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
-        assertFalse(persisted)
-        previews.forEach { assertArrayEquals(ByteArray(32), it.privateKey) }
+        assertTrue(persister.stored.isEmpty())
+        assertTrue(deriver.asked.isEmpty())
     }
 
     @Test

@@ -2,6 +2,92 @@
 
 ### Changed
 
+- **platform-wallet (breaking):** a new identity registers the keys the
+  wallet decides from the network's proved protocol version: the SDK's four
+  ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)
+  where the network admits them, the classical secp256k1 set before
+  (`new_identity_keys`, `new_identity_keys_now`; C ABI
+  `platform_wallet_derive_and_persist_new_identity_keys` and
+  `platform_wallet_new_identity_keys`). The two sets order their middle keys
+  differently (post-quantum: 1 HIGH, 2 CRITICAL; classical: 1 CRITICAL,
+  2 HIGH). `IdentityWallet::register_identity_with_funding` gains a
+  `key_seed: Option<IdentityKeySeedResolver>` parameter before `settings`:
+  with it, a registered key the wallet derives outside the secp256k1 family is
+  checked against the seed after Platform accepts and stored with its
+  derivation breadcrumb; pass `None` to keep the previous behaviour. The
+  shielded-pool identity create now refuses keys the network does not admit
+  before it proves anything. Swift's
+  `prePersistIdentityKeysForRegistration(identityIndex:)` drops `keyCount` and
+  `network` and is `async`; Kotlin's `RegistrationKeys` loses
+  `BASE_KEY_COUNT`, `keyCount` and the list-of-public-keys
+  `buildRegistrationRows`, replaced by `IdentityRegistration.newIdentityKeys`.
+- **platform-wallet (breaking):** a new identity's keys come with the credits
+  an asset lock funding them must hold: `new_identity_keys` and
+  `new_identity_keys_now` return `NewIdentityKeys` (`keys`, `network_version`,
+  `funding_minimum_credits`), and `new_identity_funding_minimum` /
+  `IdentityWallet::new_identity_funding_minimum_now` (C ABI
+  `platform_wallet_new_identity_funding_minimum`) give the figure before any
+  key is derived, with the DashPay pair the hosts add when asked. The estimate
+  is dpp's `IdentityCreateTransition::estimated_funding_for_keys` (and
+  `IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), an upper
+  bound for funding, not consensus; both estimators take the user fee
+  increase the create is submitted with, which raises the processing part
+  only, as Drive does. `register_identity_with_funding` refuses a new lock
+  below it, at the fee increase of its `PutSettings`, before anything is built
+  (`PlatformWalletError::IdentityFundingBelowMinimum`, FFI code 100), and a
+  resumed lock below it that the resume would relay with no finality proof
+  (`Built` or `Broadcast`), before that relay, naming the lock as held. The keys'
+  owner refuses a seed that is not the wallet's, and keys the SDK's pinned
+  version cannot build (`IdentityKeysNeedNewerSdkVersion`, FFI code 75), and
+  stores keys only while the wallet is the manager's
+  (`IdentityWallet::persist_new_identity_keys`). `NewIdentityKeysFFI` gains
+  `funding_minimum_credits`. `PlatformWallet::register_from_addresses` takes
+  `IdentityFundingInputs` (`Explicit` inputs or `Auto` selection whose first
+  input keeps the fee at the settings' fee increase and whose signed create
+  fits `max_state_transition_size`, trading a post-quantum input for a smaller
+  one when that fits; C ABI `platform_wallet_register_identity_with_signer_auto`).
+  An `Auto` registration refuses, before it is sent, an address witness that
+  asks Platform to store its public key, which the reserved fee does not
+  cover. `classical_new_identity_keys` refuses a key count past the hardened
+  index range before deriving any key.
+  Swift adds `ManagedPlatformWallet.newIdentityFundingMinimumCredits` and
+  `registerIdentityFromAddresses(accountIndex:amountCredits:...)` and the
+  error case `identityFundingBelowMinimum`; Kotlin adds
+  `NewIdentityKeySet.fundingMinimumCredits`,
+  `IdentityRegistration.newIdentityFundingMinimumCredits`,
+  `registerFromAddressesAuto` and
+  `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum`. A Swift
+  `switch` over every `PlatformWalletError` needs the new arm.
+- **platform-wallet:** identity discovery (`IdentityWallet::discover`,
+  `discover_from_seed`, the startup scan) and `load_identity_by_index` /
+  `load_identity_by_index_from_seed` find an identity registered with a
+  post-quantum MASTER key, which every identity registered from protocol
+  version 16 has. An identity index is looked up by the MASTER key of each
+  type the SDK lists (`dash_sdk::platform::identity_keys::master_key_types`:
+  `ML_DSA_65`, the secp256k1 key of DIP-9's BIP32 path, `SLH_DSA_SHA2_128S`,
+  `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), five proved queries per index sent
+  together instead of one, and counts as empty only when every one of them
+  answered and none found an identity. A wallet made from an extended private
+  key has no seed and is still looked up by its secp256k1 key alone. Signatures
+  are unchanged. A new error from existing calls: `discover*` returns
+  `WalletNotFound` once its wallet was removed or re-created.
+- **platform-wallet:** `IdentityManager::add_identity` returns
+  `InvalidIdentityData`, with nothing changed, for an identity index of the
+  wallet that already holds another identity. It used to replace that identity
+  in the wallet while a lookup by its id then answered with the new one. A
+  wallet holds one identity at an index: a caller adding a different identity
+  chooses a free index. A registration Platform accepted at a held index is
+  logged and not added to the wallet.
+- **sdk, evo-sdk:** `find_identities_from_seed` (Evo SDK
+  `identities.findFromSeed`, wasm-sdk `findIdentitiesFromSeed`) looks each
+  identity index up by the same five MASTER key types, so it also returns an
+  identity a wallet registered before protocol version 16 with the secp256k1
+  key of DIP-9's BIP32 path, and no longer takes such an index for a free
+  one. `identitySignerFromSeed` holds no key for that identity. Identities
+  registered at one index with MASTER keys of different types are all
+  returned, under that index, and an identity that holds the looked-up key in
+  another role than AUTHENTICATION MASTER is not returned. Each index costs
+  five key pairs and five proved queries instead of one.
 - **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
   held a document type's schema and its documents to JSON Schema, are behind
   the new feature `legacy-schema-validation`. A node's features turn it on
@@ -26,9 +112,30 @@
   address tree again. A persister that keeps the larger value has to keep the
   value it is given, in the order the changesets were written. A cursor such a
   persister already holds ahead of its balance rows is not repaired by this:
-  open that wallet with the changed persister and run one `sync_balances` with
-  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
-  they are and a cursor that fits them.
+  open that wallet with the changed persister and run `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set, again if need be, until a result
+  has `scanned` set and a `new_sync_timestamp` above zero. A zero says that
+  the scan left an address unresolved, which `unresolved` does not list when
+  the address is a `P2pqkh` one. The scan writes the balances as they are and
+  a cursor that fits them. Both fields say what the scan found, not that your
+  persister kept the write: a pass whose write is refused logs that and
+  returns its result all the same.
+- **platform-wallet:** `sync_balances` covers a wallet's `P2pqkh` platform
+  addresses, on a store that keeps them (the SQLite store). The first pass
+  after every start of a wallet that holds such addresses scans the address
+  tree, whatever its configuration says, and so does the pass after an address
+  was derived, the wallet took a stored or replayed state later than the one
+  it held, or a reset. Loading or replaying what the wallet already holds does
+  not: set `AddressSyncConfig::force_full_scan` for a scan whatever the wallet
+  holds. The passes after it follow balance changes as before, and a wallet
+  without `P2pqkh` addresses syncs as it did. In a `P2pqkh` row a pass wrote
+  (`P2pqkhAddressEntry::funds`), `as_of_height` speaks for the balance and the
+  nonce is the one the pass started from: ask Platform for the nonce to spend
+  with. Nothing stored says that the `P2pqkh` balances fit
+  the stored cursor, so a wallet stored by an earlier development build needs
+  no repair of them: its first pass scans. A result's `new_sync_timestamp` can
+  be zero while its `unresolved` is empty: the address the scan could not
+  resolve was a `P2pqkh` one.
 
 - **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
   updated to `546138ac`, where the Core RPC client gives a masternode payout as
@@ -84,13 +191,31 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
-- **@dashevo/wasm-dpp2:** `DataContract.setConfig(config, platformVersion)`
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.setConfig(config, platformVersion)`
   rebuilds the contract's document types for the new config
   (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
   in what a document type does not declare), where it assigned the config
-  alone. A config that leaves `sizedIntegerTypes` out keeps the contract's
-  sizing, where it took the default (`true` from protocol version 9): pass
-  `sizedIntegerTypes: true` to turn sizing on. A contract read at protocol
+  alone. `config` names the fields to change: every field it leaves out keeps
+  the contract's value, where it took the default, so a part of a config can
+  be given as well as a whole one. Leaving `sizedIntegerTypes` out keeps the
+  contract's sizing (the default is `true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. The config keeps its
+  `$formatVersion` unless a field given needs a later one
+  (`sizedIntegerTypes: true` needs `"1"`, `moderation` needs `"2"`), where it
+  took the one the protocol version reads: from `"1"` a transferable or
+  tradeable document type has `$creatorId`, so a contract whose config is
+  `"0"` no longer gains it by an unrelated edit. A
+  `sizedIntegerTypes` that is not a boolean is refused at every protocol
+  version, where one before 9 passed over it. A field given as `undefined` is
+  a field left out, and `null` removes one that may be absent (`moderation`,
+  a bounded key requirement). Upgrading from 5.1: a caller that relied on a
+  field left out being reset now gives the default for it, and one that
+  relied on the `$formatVersion` being raised by any edit, to update a
+  contract whose `config.$formatVersion` is `"0"` on a network from protocol
+  version 12, calls `rebuildAt` with the network's protocol version first.
+  Read the value to tell: `"0"` is what protocol versions 1 to 8 give a
+  contract, and protocol versions 9 to 11 still registered one. A
+  contract read at protocol
   version 1 to 8 and edited at 9 or later
   becomes the contract a reader at that version builds. It throws, leaving the
   contract unchanged, when the schemas cannot be built under the config, when

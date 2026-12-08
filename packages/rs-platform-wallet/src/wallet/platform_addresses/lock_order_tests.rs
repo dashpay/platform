@@ -497,6 +497,7 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
         // Diagnostics: a blocking read, with no other lock held.
         "manager/accessors.rs",
         "wallet/platform_addresses/cursor_tests.rs",
+        "wallet/platform_addresses/scan_model_tests.rs",
         "wallet/platform_addresses/lock_order_tests.rs",
         "wallet/platform_addresses/p2pqkh/wallet_tests.rs",
         "wallet/platform_addresses/provider.rs",

@@ -795,8 +795,9 @@ fn should_expand_every_corpus_contract_to_far_less_than_the_cap() {
         else {
             panic!("{origin} is not held as definitions");
         };
-        let expanded = expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref())
-            .unwrap_or_else(|error| panic!("{origin} does not measure: {error}"));
+        let expanded =
+            expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref(), None)
+                .unwrap_or_else(|error| panic!("{origin} does not measure: {error}"));
         measured += 1;
         if expanded > largest.0 {
             largest = (expanded, origin);
