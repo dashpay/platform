@@ -5528,8 +5528,9 @@ mod tests {
         // 16 among them, held as its definitions
         let mut registered = Vec::new();
         for system_contract in SystemDataContract::ALL {
-            // A slot no contract is registered under does not load
-            if load_system_data_contract(system_contract, version_16).is_err() {
+            // The one slot no contract was ever registered under. Every other is required,
+            // whether or not its source loads here
+            if system_contract == SystemDataContract::FeatureFlags {
                 continue;
             }
             let fetched = in_one_block
