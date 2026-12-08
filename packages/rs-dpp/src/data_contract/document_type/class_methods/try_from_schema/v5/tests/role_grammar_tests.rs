@@ -1568,3 +1568,71 @@ fn should_refuse_too_many_roles_or_a_role_past_the_expression_limits_before_comp
         assert_eq!(compiles, 0, "{fragment}");
     }
 }
+
+/// Each document type naming a shared role is built with a copy of it, so the size a contract's
+/// document types expand to counts the bytes of each role a type names, once per type: a
+/// contract within the cap by its definitions alone but past it with the copies of its roles is
+/// refused before any document type is built, and by a mempool's check alike.
+#[test]
+fn should_refuse_a_contract_whose_types_copy_roles_past_the_expanded_size_cap_before_building_a_type(
+) {
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::config::v3::DataContractConfigGettersV3;
+    use crate::data_contract::document_type::definition::expanded_definitions_size;
+
+    let carried = as_definitions(&accepted(&club_with_boards(20)));
+    let document_definitions = carried
+        .document_definitions()
+        .expect("the contract carries definitions");
+    let without_roles =
+        expanded_definitions_size(document_definitions, carried.definitions(), None)
+            .expect("measures");
+    let with_roles = expanded_definitions_size(
+        document_definitions,
+        carried.definitions(),
+        carried.config().roles(),
+    )
+    .expect("measures");
+    let capped_at = |size: u64| {
+        let mut capped = TEST_PLATFORM_V5.clone();
+        capped.system_limits.max_expanded_definitions_size =
+            Some(u32::try_from(size).expect("the size fits"));
+        capped
+    };
+
+    // Within the cap by its definitions alone, past it with the copies of its roles
+    let capped = capped_at(without_roles);
+    let (built, compiles) = compiles_during(|| {
+        DataContract::try_from_platform_versioned(carried.clone(), true, &mut vec![], &capped)
+    });
+    match built {
+        Err(ProtocolError::ConsensusError(error)) => match error.as_ref() {
+            ConsensusError::BasicError(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(error),
+            ) => {
+                assert_eq!(error.expanded_size(), with_roles);
+                assert!(with_roles > without_roles);
+            }
+            error => panic!("expected the expanded size refusal: {error:?}"),
+        },
+        built => panic!("expected the expanded size refusal: {built:?}"),
+    }
+    assert_eq!(compiles, 0, "refused before any role is compiled");
+    assert!(
+        carried
+            .first_schema_depth_error_for_mempool(&capped)
+            .expect("the mempool check runs")
+            .is_some(),
+        "a mempool refuses it alike"
+    );
+
+    // At the size it expands to, it registers
+    DataContract::try_from_platform_versioned(
+        carried.clone(),
+        true,
+        &mut vec![],
+        &capped_at(with_roles),
+    )
+    .expect("the contract registers at the size it expands to");
+}

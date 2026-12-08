@@ -8,6 +8,7 @@ use crate::data_contract::config::moderation::{
     document_schema_grants_moderator_abilities, DocumentTypeModeratorAbilities,
 };
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 #[cfg(feature = "json-conversion")]
@@ -845,6 +846,7 @@ impl DataContractInSerializationFormat {
             if let Some(error) = first_expanded_definitions_size_error(
                 document_definitions,
                 self.definitions(),
+                self.config().roles(),
                 platform_version,
             )? {
                 return Ok(Some(error));

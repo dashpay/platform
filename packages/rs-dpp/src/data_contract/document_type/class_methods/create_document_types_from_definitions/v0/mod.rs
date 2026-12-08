@@ -3,6 +3,8 @@
 //! schemas with, taken by definitions.
 
 use crate::consensus::basic::data_contract::DocumentTypesAreMissingError;
+#[cfg(feature = "validation")]
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -63,12 +65,14 @@ impl DocumentType {
         }
 
         // Before anything of the definitions is built: what the document types are built from,
-        // every reference to a definition written out, is held to its cap
+        // every reference to a definition and every role a type names written out, is held to
+        // its cap
         #[cfg(feature = "validation")]
         if full_validation {
             if let Some(error) = first_expanded_definitions_size_error(
                 document_definitions,
                 definitions,
+                data_contact_config.roles(),
                 platform_version,
             )? {
                 return Err(ProtocolError::ConsensusError(Box::new(error)));
