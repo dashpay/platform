@@ -3842,4 +3842,78 @@ mod nonce_give_back_tests {
             5
         );
     }
+
+    /// Every SDK builder reserves its nonce through `sign_with_identity_nonce` or
+    /// `sign_with_identity_contract_nonce`, so a signing failure gives it back. Outside test
+    /// code, the crate reads the nonce cache directly only in these places, each for its
+    /// reason:
+    ///
+    /// * `sdk.rs`, twice: the public `Sdk::get_identity_nonce` and
+    ///   `Sdk::get_identity_contract_nonce`, for callers outside the SDK's builders, which the
+    ///   window recovery covers.
+    /// * `platform/transition/vote.rs`, twice: masternode votes, kept on their own path, which
+    ///   refreshes the nonce when a send fails.
+    ///
+    /// A builder added later that reads the cache directly fails this test: route it through
+    /// the helpers, or add it here with its reason.
+    #[test]
+    fn should_reserve_builder_nonces_only_through_the_signing_helpers() {
+        use std::collections::BTreeMap;
+        use std::path::{Path, PathBuf};
+
+        fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a source directory") {
+                let path = entry.expect("a directory entry").path();
+                if path.is_dir() {
+                    rust_files(&path, files);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&source, &mut files);
+        let mut readers = BTreeMap::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).expect("a source file");
+            // A file's inline test modules follow its code: it is read up to the first one.
+            let lines: Vec<&str> = text.lines().collect();
+            let test_module = lines.iter().enumerate().position(|(at, line)| {
+                let line = line.trim_start();
+                (line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test"))
+                    && lines[at + 1..]
+                        .iter()
+                        .map(|line| line.trim_start())
+                        .find(|line| !line.is_empty() && !line.starts_with("#["))
+                        .is_some_and(|line| {
+                            // An inline module: one declared here, kept in its own file, is
+                            // read as a file of its own.
+                            (line.starts_with("mod ")
+                                || line.starts_with("pub mod ")
+                                || line.starts_with("pub(crate) mod "))
+                                && line.ends_with('{')
+                        })
+            });
+            let code = lines[..test_module.unwrap_or(lines.len())].join("\n");
+            let calls = code.matches(".get_identity_nonce(").count()
+                + code.matches(".get_identity_contract_nonce(").count();
+            if calls > 0 {
+                let relative = file
+                    .strip_prefix(&source)
+                    .expect("under src")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                readers.insert(relative, calls);
+            }
+        }
+        assert_eq!(
+            readers,
+            BTreeMap::from([
+                ("platform/transition/vote.rs".to_string(), 2),
+                ("sdk.rs".to_string(), 2),
+            ])
+        );
+    }
 }

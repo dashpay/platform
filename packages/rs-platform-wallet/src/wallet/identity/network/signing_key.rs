@@ -110,11 +110,11 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
     /// `submit` is the result at once, and `select` failing before anything was signed ends
     /// the operation as it always did.
     ///
-    /// A `submit` that reserves its own identity nonce before it signs, as the SDK's write
-    /// calls do, leaves that nonce unused for each key passed over: the SDK's nonce cache
-    /// does not take a reservation back. Platform accepts the gap, as it did for the one
-    /// nonce a failed signature already cost. An operation that reads its nonce itself
-    /// passes the same one to every attempt.
+    /// A `submit` that reserves its identity nonce through the SDK's write calls gets the same
+    /// nonce in the next attempt: the SDK gives a reservation back when its own signing fails
+    /// before anything was sent, unless a later reservation was made meanwhile, which leaves
+    /// a gap Platform accepts. An operation that reads its nonce itself passes the same one to
+    /// every attempt.
     pub(crate) async fn sign_with_a_usable_key<T, E, Select, Selected, Submit, Submitted>(
         &self,
         select: Select,
