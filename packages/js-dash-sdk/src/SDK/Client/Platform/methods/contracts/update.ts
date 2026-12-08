@@ -5,8 +5,10 @@ import { signStateTransition } from '../../signStateTransition';
 /**
  * Update a contract on the platform
  *
- * A contract built at another protocol version than the network's must be rebuilt at the
- * network's first: `dataContract.rebuildAt(await client.platform.getNetworkProtocolVersion())`.
+ * Rebuild a contract built at another protocol version than the network's before sending it:
+ * `dataContract.rebuildAt(await client.platform.getNetworkProtocolVersion())`. It may
+ * otherwise hold document types the network builds otherwise, and then refuse proofs the
+ * network gives, such as the sum of a summed property.
  * A network from protocol version 12 does not register a config whose `$formatVersion` is
  * `"0"`, and the transition is refused before signing with an error that names `rebuildAt`.
  *

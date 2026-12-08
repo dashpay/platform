@@ -289,15 +289,6 @@ impl DataContractNotWholeError {
         }
     }
 
-    /// The same refusal, of a contract about to be registered on a network at the protocol
-    /// version.
-    pub fn into_registration_refusal(self) -> Self {
-        Self {
-            for_registration: true,
-            ..self
-        }
-    }
-
     /// The protocol version the contract is not whole at.
     pub fn protocol_version(&self) -> u32 {
         self.protocol_version
