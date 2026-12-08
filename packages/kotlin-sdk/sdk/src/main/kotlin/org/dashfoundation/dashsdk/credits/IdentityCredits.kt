@@ -568,17 +568,20 @@ class IdentityCredits internal constructor(
      * ([IdentityLookupFailed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed]),
      * and a store that does not keep identity recipients.
      *
-     * The outpoint the native call reports, not the error, tells a failure
-     * that sent nothing from one that may have (a failed lookup and a failed
-     * Platform submit can share a code). [onAssetLockBuilt] receives the
-     * outpoint of the lock this call built, once the native call returns
-     * and before its balance is returned or its error thrown. It is not
-     * called when native reports no lock (an all-zero outpoint): nothing was
-     * built, or the lock was built but its row could not be stored and it
-     * was removed, with its inputs released, before anything was sent
+     * [onAssetLockBuilt] receives the outpoint of the lock this call built,
+     * once the native call returns and before its balance is returned or its
+     * error thrown, so the host can resume or reconcile that lock. It is a
+     * recovery aid, not proof of what was paid: whether a failure is safe to
+     * retry is the error's to say ([DashSdkError.delivery] and
+     * [DashSdkError.isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]),
+     * whether or not the callback ran. It is not called when native reports
+     * no lock (an all-zero outpoint): nothing was built, or the lock was
+     * built but its row could not be stored and it was removed, with its
+     * inputs released, before anything was sent
      * ([AssetLockAbandonedBeforeSend][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend], code 93).
-     * Either way nothing
-     * was paid, and a failure without the callback is safe to retry.
+     * A failure carrying Rust's handback class (the outpoint or the result
+     * could not be read, under heap pressure) may follow a completed payment:
+     * reconcile it, never fund another, even though no callback ran.
      *
      * After it is called, a failure may leave the lock tracked, recording
      * [identityId]: never retry with a new lock; resume that outpoint's
@@ -627,11 +630,14 @@ class IdentityCredits internal constructor(
             "maxFeeDuffs must be non-negative, got $maxFeeDuffs"
         }
         val outOutpoint = ByteArray(OUTPOINT_SIZE)
-        // The native call's outcome is kept apart from the callback's: the
-        // payment may already have happened, so the callback must not
-        // replace it.
-        val outcome = runCatching {
-            mapNativeErrors {
+        // The native call's outcome is kept apart from the callback's, in
+        // locals that allocate nothing (a primitive balance and the thrown
+        // error as is): the payment may already have happened, so neither
+        // the callback nor a failed allocation may replace it.
+        var balance = 0L
+        var nativeFailure: Throwable? = null
+        try {
+            balance = mapNativeErrors {
                 native.topUpExternalIdentityFromCore(
                     walletHandle,
                     identityId,
@@ -642,6 +648,8 @@ class IdentityCredits internal constructor(
                     outOutpoint,
                 )
             }
+        } catch (e: Throwable) {
+            nativeFailure = e
         }
         if (outOutpoint.any { it != 0.toByte() }) {
             // A lock was built, so its outpoint must reach the caller: a
@@ -652,23 +660,19 @@ class IdentityCredits internal constructor(
                     AssetLockBuiltOutPoint.fromRawBytes(outOutpoint)
                 }
             } catch (e: Throwable) {
-                outcome.exceptionOrNull()?.let { failure ->
-                    failure.addSuppressed(e)
-                    throw failure
-                }
-                throw e
+                throw nativeFailure?.withBestEffortSuppressed(e) ?: e
             }
             try {
                 onAssetLockBuilt(built)
             } catch (e: Throwable) {
-                outcome.exceptionOrNull()?.let { failure ->
-                    failure.addSuppressed(e)
-                    throw failure
-                }
-                throw handback("the asset lock built callback", e)
+                throw nativeFailure?.withBestEffortSuppressed(e)
+                    ?: handback("the asset lock built callback", e)
             }
         }
-        outcome.getOrThrow()
+        nativeFailure?.let { throw it }
+        // Boxed inside the handback guard, so a failed allocation of the
+        // returned value carries Rust's class too.
+        readingPaidOutput("the top-up balance", handback) { balance }
     }
 
     /**
@@ -769,4 +773,20 @@ class IdentityCredits internal constructor(
             )
         }
     }
+}
+
+/**
+ * This failure, with [secondary] attached as suppressed where that is safe:
+ * never on a shared prepared error ([DashSdkError.isPrepared], whose
+ * diagnostics would leak into later calls), and never at the cost of this
+ * failure, which is returned even if attaching it fails.
+ */
+private fun Throwable.withBestEffortSuppressed(secondary: Throwable): Throwable {
+    if (this is DashSdkError && DashSdkError.isPrepared(this)) return this
+    try {
+        addSuppressed(secondary)
+    } catch (_: Throwable) {
+        // The primary failure matters; the diagnostic does not.
+    }
+    return this
 }
