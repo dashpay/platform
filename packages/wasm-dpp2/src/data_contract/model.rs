@@ -67,7 +67,7 @@ use dpp::platform_value::{Value, ValueMap};
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
-use js_sys::{Array, Object, Reflect, Symbol};
+use js_sys::{Object, Reflect, Symbol};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -426,32 +426,29 @@ pub fn tokens_configuration_from_js_value(
     Ok(result)
 }
 
-/// `record` without its own entries whose value is `undefined`, as a copy. Only a plain
-/// record is copied, an object whose prototype is `Object.prototype` or none and that has
-/// no iterator: any other value, an array or a `Map` among them, is returned as it is, for
-/// its reader to take or refuse as it always did.
+/// The config patch `record` as its reader takes it: a copy of a record without the entries
+/// whose value is `undefined`, which are fields the caller did not give.
+///
+/// A record is what the patch reader reads as one: any object that cannot be iterated,
+/// whatever its prototype, so a plain record, an instance of a class and a record made in
+/// another realm are all copied. An object that can be iterated, an array or a `Map` among
+/// them, is refused here: the reader takes it as a list, which is no patch. A value that is
+/// no object is returned as it is, for the reader to refuse.
 ///
 /// The copy takes each enumerable own entry named by a string as an own data property, so
-/// an entry named `__proto__` is an entry and not the copy's prototype. Every JavaScript
-/// operation used can fail without unwinding through Rust: a failure is returned as an
-/// error, and the contract the caller holds stays usable.
+/// an entry named `__proto__` is an entry and not the copy's prototype. Every read of the
+/// caller's object is one that can fail without unwinding through Rust: a failure is
+/// returned as an error, and the contract the caller holds stays usable. The reader is then
+/// given the copy, whose own entries are plain data.
 fn without_undefined_entries(record: JsValue) -> WasmDppResult<JsValue> {
     let unreadable = |_: JsValue| WasmDppError::invalid_argument("the config cannot be read");
-    if !record.is_object() || Array::is_array(&record) {
+    if !record.is_object() {
         return Ok(record);
     }
-    let prototype: JsValue = Reflect::get_prototype_of(&record)
-        .map_err(unreadable)?
-        .into();
-    let plain: JsValue = Reflect::get_prototype_of(&Object::new())
-        .map_err(unreadable)?
-        .into();
-    if !prototype.is_null() && !Object::is(&prototype, &plain) {
-        return Ok(record);
-    }
-    // A record that can be iterated is read through its iterator, not its entries
     if Reflect::has(&record, &Symbol::iterator().into()).map_err(unreadable)? {
-        return Ok(record);
+        return Err(WasmDppError::invalid_argument(
+            "the config must be a record of settings, not a list or a map",
+        ));
     }
     let given = Object::new();
     for key in Reflect::own_keys(&record).map_err(unreadable)?.iter() {

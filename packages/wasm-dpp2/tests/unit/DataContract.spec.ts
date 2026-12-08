@@ -299,6 +299,25 @@ describe('DataContract', () => {
       dataContract.setConfig({ canBeDeleted: true, moderation: options.moderation }, platformVersion);
       expect(dataContract.config).to.deep.equal({ ...moderated, canBeDeleted: true });
 
+      // A record is one whatever its prototype: an instance of a class, a record with a
+      // prototype of its own or with none. An unset field of each is a field left out
+      class Settings {
+        readonly = true;
+
+        moderation: object | undefined = undefined;
+      }
+      const inheriting = Object.assign(Object.create({ inherited: true }), {
+        readonly: false, moderation: undefined,
+      });
+      const bare = Object.assign(Object.create(null), { readonly: true, moderation: undefined });
+      [new Settings(), inheriting, bare].forEach((record) => {
+        dataContract.setConfig(record, platformVersion);
+        expect(dataContract.config).to.deep.equal({
+          ...moderated, canBeDeleted: true, readonly: record.readonly,
+        });
+      });
+      dataContract.setConfig({ readonly: false }, platformVersion);
+
       // An explicit null removes it
       dataContract.setConfig({ moderation: null }, platformVersion);
       expect(dataContract.config.moderation ?? null).to.equal(null);
@@ -310,9 +329,10 @@ describe('DataContract', () => {
       const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
       const configBefore = dataContract.config;
 
-      // Not records: they are read as they always were, and refused
+      // Not records: what can be iterated is a list to the reader, and is refused
       [[['canBeDeleted', true]], new Map([['canBeDeleted', true]])].forEach((notARecord) => {
-        expect(() => dataContract.setConfig(notARecord as never, platformVersion)).to.throw();
+        expect(() => dataContract.setConfig(notARecord as never, platformVersion))
+          .to.throw(/must be a record of settings/);
         expect(dataContract.config).to.deep.equal(configBefore);
       });
 
@@ -331,13 +351,38 @@ describe('DataContract', () => {
       dataContract.setConfig({ readonly: false }, platformVersion);
       expect(dataContract.config).to.deep.equal(configBefore);
 
-      // A record with an iterator of its own is read through it, as it always was, and refused
+      // A record with an iterator of its own is a list to the reader too, and refused
       const iterable = {
         canBeDeleted: true,
         * [Symbol.iterator]() { yield ['canBeDeleted', true]; },
       };
-      expect(() => dataContract.setConfig(iterable as never, platformVersion)).to.throw();
+      expect(() => dataContract.setConfig(iterable as never, platformVersion))
+        .to.throw(/must be a record of settings/);
       expect(dataContract.config).to.deep.equal(configBefore);
+
+      // An object that cannot be asked is an error, after which the contract still answers:
+      // a proxy that has been revoked, and one that says once that it can be iterated and
+      // throws when asked again
+      const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+      revoke();
+      let asked = 0;
+      const askedOnce = new Proxy({}, {
+        has(target, key) {
+          if (key !== Symbol.iterator) {
+            return key in target;
+          }
+          asked += 1;
+          if (asked > 1) {
+            throw new Error('asked again');
+          }
+          return true;
+        },
+      });
+      [revoked, askedOnce].forEach((unreadable) => {
+        expect(() => dataContract.setConfig(unreadable as never, platformVersion)).to.throw();
+        expect(dataContract.config).to.deep.equal(configBefore);
+      });
+      expect(asked).to.equal(1);
 
       // A field that the getter of an earlier one removes is a field left out
       const removing: Record<string, unknown> = {};
