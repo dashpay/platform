@@ -363,6 +363,20 @@ fn should_take_fields_exactly_for_create_and_replace() {
         ),
         "no $ name",
     );
+    // Shapes the schema check admits and the parser refuses: no field, a dotted path, an empty
+    // name
+    refused(
+        &award_with_rule(json!({ "roles": "@board", "actions": ["replace"], "fields": [] })),
+        "fields must list a property, or [\"*\"]",
+    );
+    for field in ["decision.note", ""] {
+        refused(
+            &award_with_rule(
+                json!({ "roles": "@board", "actions": ["replace"], "fields": [field] }),
+            ),
+            &format!("fields lists \"{field}\", but a field is a top-level property"),
+        );
+    }
     accepted(&award_with_rule(
         json!({ "roles": "@board", "actions": ["replace"], "fields": ["publicReason"] }),
     ));
@@ -1929,17 +1943,131 @@ fn should_read_a_required_transfer_time_without_a_guard() {
     );
 }
 
-/// A condition is held to the node limit of a `propertyConstraints` rule.
+/// A condition is held to the node limit of a `propertyConstraints` rule: at the limit it
+/// registers, one node past it is refused.
 #[test]
 fn should_hold_a_condition_to_the_node_limit() {
     let max_nodes = TEST_PLATFORM_V5.system_limits.max_property_constraint_nodes;
-    let titles: Vec<Value> = (0..=max_nodes)
-        .map(|index| json!({ "notEqual": ["title", { "const": format!("t{index}") }] }))
-        .collect();
+    // An `allOf` of `count` comparisons, each a node of its own and two of its operands
+    let with_titles = |count: u16| {
+        let titles: Vec<Value> = (0..count)
+            .map(|index| json!({ "notEqual": ["title", { "const": format!("t{index}") }] }))
+            .collect();
+        let mut contract = tasks();
+        contract["documentSchemas"]["task"]["permissions"]["ownerDeletes"]["when"] =
+            json!({ "allOf": titles });
+        contract
+    };
+    refused(&with_titles(max_nodes + 1), "nodes, above the maximum of");
+    let at_limit = (max_nodes - 1) / NODES_PER_COMPARISON;
+    accepted(&with_titles(at_limit));
+    refused(
+        &with_titles(at_limit + 1),
+        &format!(
+            "has {} nodes, above the maximum of {max_nodes}",
+            1 + (at_limit + 1) * NODES_PER_COMPARISON
+        ),
+    );
+}
+
+/// The nodes a comparison of a property with a constant counts: itself and its two operands.
+const NODES_PER_COMPARISON: u16 = 3;
+
+/// The totals the conditions of a type's rules read are held, as distinct totals, to
+/// `max_property_constraint_aggregates`: at the limit the type registers, one past it is refused.
+#[test]
+fn should_hold_the_totals_of_a_types_conditions_to_the_aggregate_limit() {
+    let max_aggregates = TEST_PLATFORM_V5
+        .system_limits
+        .max_property_constraint_aggregates;
+    let counting =
+        |totals: u16| {
+            let mut contract = grants();
+            let award = &mut contract["documentSchemas"]["award"];
+            award["properties"]["tier"] =
+                json!({ "type": "integer", "minimum": 0, "maximum": 99, "position": 4 });
+            award["indices"] = json!([
+                { "name": "byTier", "properties": [{ "tier": "asc" }], "countable": "countable" }
+            ]);
+            let mut conditions = vec![json!({ "equal": ["decision", { "const": "awarded" }] })];
+            conditions.extend((0..totals).map(
+                |tier| json!({ "lessThan": [{ "countOf": ["award", { "tier": tier }] }, 100] }),
+            ));
+            award["permissions"]["boardPublishes"]["when"] = json!({ "allOf": conditions });
+            contract
+        };
+    accepted(&counting(max_aggregates));
+    refused(
+        &counting(max_aggregates + 1),
+        &format!(
+            "reads {} distinct countOf and sumOf totals in its conditions, above the maximum of \
+             {max_aggregates}",
+            max_aggregates + 1
+        ),
+    );
+}
+
+/// A `when` repeating one of its conditions is refused, naming both places.
+#[test]
+fn should_refuse_a_condition_repeated_inside_a_when() {
+    let title = json!({ "notEqual": ["title", { "const": "x" }] });
     let mut contract = tasks();
     contract["documentSchemas"]["task"]["permissions"]["ownerDeletes"]["when"] =
-        json!({ "allOf": titles });
-    refused(&contract, "nodes, above the maximum of");
+        json!({ "allOf": [title.clone(), title] });
+    refused(
+        &contract,
+        "when at allOf[1] repeats the condition at allOf[0]",
+    );
+}
+
+/// A condition nested past the parse's depth bound, `MAX_PROPERTY_CONSTRAINT_PARSE_DEPTH`, is
+/// refused there, before it is read deeper or its nodes are counted.
+#[test]
+fn should_refuse_a_condition_nested_past_the_parse_depth() {
+    use crate::data_contract::document_type::property_constraints::MAX_PROPERTY_CONSTRAINT_PARSE_DEPTH;
+    // Each level a `not` holding an `anyOf`: two levels of the parse
+    let mut when = json!({ "notEqual": ["title", { "const": "x" }] });
+    for level in 0..=MAX_PROPERTY_CONSTRAINT_PARSE_DEPTH / 2 {
+        when = json!({ "not": { "anyOf": [when, { "equal": ["title", { "const": format!("t{level}") }] }] } });
+    }
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["ownerDeletes"]["when"] = when;
+    refused(
+        &contract,
+        &format!("nests deeper than {MAX_PROPERTY_CONSTRAINT_PARSE_DEPTH} levels"),
+    );
+}
+
+/// The leaves of the roles a type's rules name count against the type's reference budget,
+/// `max_references_per_document`, with the type's own references: at the budget the type
+/// registers, one past it is refused.
+#[test]
+fn should_count_the_leaves_of_named_roles_against_the_reference_budget() {
+    // The club's event names two roles of one leaf each; a reference of its own makes three
+    let with_references = |count: usize| {
+        let mut contract = club();
+        for index in 0..count {
+            contract["documentSchemas"]["event"]["properties"][format!("ref{index}")] = json!({
+                "type": "identifier",
+                "position": 2 + index,
+                "refersTo": { "type": "deletableDocument", "documentType": "admin" }
+            });
+        }
+        contract
+    };
+    let mut budget = TEST_PLATFORM_V5.clone();
+    budget.system_limits.max_references_per_document = 3;
+    register_on(&with_references(1), &budget).expect("two role leaves and a reference fit 3");
+    let refusal = register_on(&with_references(2), &budget)
+        .expect_err("two role leaves and two references are past 3")
+        .to_string();
+    assert!(
+        refusal.contains(
+            "names roles of 2 leaves, which with the type's references read up to 4 documents \
+             per action, above the maximum of 3"
+        ),
+        "{refusal}"
+    );
 }
 
 /// A commitment naming the contract's own id is a commitment within it, judged as one that
