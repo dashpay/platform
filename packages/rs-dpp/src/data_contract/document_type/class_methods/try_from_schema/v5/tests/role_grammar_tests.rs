@@ -1569,6 +1569,43 @@ fn should_refuse_too_many_roles_or_a_role_past_the_expression_limits_before_comp
     }
 }
 
+/// A lookup leaf finds the acting identity's own membership: its `findBy` names `"$actorId"`
+/// exactly once, as the source of one key. Without it the leaf would hold for whoever writes
+/// whenever the acted-on document names an existing member; twice, it reads one identity for
+/// two keys. The actor named only in `where` is no `findBy` source.
+#[test]
+fn should_refuse_a_lookup_role_leaf_not_naming_the_actor_exactly_once() {
+    accepted(&tasks());
+    for (find_by, where_entries, times) in [
+        (json!({ "teamId": "teamId" }), None, 0),
+        (
+            json!({ "teamId": "$actorId", "memberId": "$actorId" }),
+            None,
+            2,
+        ),
+        (
+            json!({ "teamId": "teamId" }),
+            Some(json!({ "$ownerId": "$actorId" })),
+            0,
+        ),
+    ] {
+        let mut contract = tasks();
+        let role = &mut contract["config"]["roles"]["teamMember"];
+        role["findBy"] = find_by;
+        if let Some(where_entries) = where_entries {
+            role["where"] = where_entries;
+        }
+        refused_as_structure(
+            &contract,
+            &format!(
+                "document type \"task\" names the role \"@teamMember\", which finds by \
+                 \"$actorId\" {times} times: a role's findBy names the acting identity exactly \
+                 once"
+            ),
+        );
+    }
+}
+
 /// Each document type naming a shared role is built with a copy of it, so the size a contract's
 /// document types expand to counts the bytes of each role a type names, once per type: a
 /// contract within the cap by its definitions alone but past it with the copies of its roles is
