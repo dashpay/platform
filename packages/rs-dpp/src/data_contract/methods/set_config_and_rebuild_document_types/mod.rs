@@ -2,7 +2,6 @@
 //! from it again, in one step that does both or neither.
 
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
-use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::DocumentTypeDefinition;
 use crate::data_contract::document_type::HeldSchemaDefs;
@@ -77,10 +76,17 @@ impl DataContract {
     ///   ([`DataContractConfig::loses_sized_integer_types_at`], as a contract transition
     ///   refuses it).
     ///
+    /// The contract is left holding `config` in the generation `platform_version` writes a
+    /// config in: one of a later generation is lowered to it, which loses nothing once the
+    /// two refusals above have passed, so the contract's bytes read back as the contract. A
+    /// config of an earlier generation is kept as it is.
+    ///
     /// Success means the config and the document types agree, not that every draft the
     /// contract holds reads back: a reader also refuses what is not the config's to decide,
     /// such as a property `requiredSince` a contract version later than the contract's own.
-    /// Finish such an edit (bump the version) before saving the contract.
+    /// Finish such an edit (bump the version) before saving the contract, and before an edit
+    /// that upgrades the contract's structure, which reads it as a reader does and so refuses
+    /// it as one.
     ///
     /// Not a consensus path: a node builds a contract from the bytes it is given, never
     /// through this.
@@ -94,6 +100,9 @@ impl DataContract {
         if config.loses_sized_integer_types_at(platform_version) {
             return Err(sized_integer_types_lost_error(platform_version));
         }
+        // Held in the generation the contract's bytes are written with, nothing lost: the
+        // refusals above are the two things lowering a config drops
+        let config = config.config_valid_for_platform_version(platform_version);
         let built_from_definitions = self.is_built_from_definitions();
         let rebuilt = match &*self {
             contract if upgraded => upgraded_holding(contract, config, platform_version)?,
@@ -106,70 +115,46 @@ impl DataContract {
         Ok(())
     }
 
-    /// [`Self::set_config_and_rebuild_document_types`] with the config in its value form, as a
-    /// binding is given it, read at `platform_version` ([`DataContractConfig::from_value`]).
+    /// [`Self::set_config_and_rebuild_document_types`] with a config made of the contract's
+    /// own and `patch`, a map in the config's value form, as a binding is given it, of the
+    /// fields to change ([`DataContractConfig::patched_with`]): each field `patch` gives
+    /// replaces the contract's, and every other keeps its value. A whole config given back is
+    /// a patch that names every field.
     ///
-    /// A config that leaves `sizedIntegerTypes` out (or gives it as null) keeps the contract's
-    /// own, `false` for a config version 0, which has no such field. The documents of a
-    /// contract are written at the widths its integer properties have, so an edit changes them
-    /// only where it says so: read with the default of the config version `platform_version`
-    /// reads, `true` from protocol version 9, a config version 0 set back as the contract gave
-    /// it would size every integer property.
+    /// Nothing changes that `patch` does not name:
     ///
-    /// Reading it at a protocol version before 9 reads config version 0, which has no
-    /// `sizedIntegerTypes` and passes over the key: a `sizedIntegerTypes: true`, requested or
-    /// the contract's own, would be dropped while the rest of the config is set. It is refused
-    /// instead, as the edit refuses a config that sizes integer properties there
-    /// ([`DataContractConfig::sized_integer_types_lost_at`]), and the contract is left as it
-    /// was.
-    pub fn set_config_from_value_and_rebuild_document_types(
-        &mut self,
-        mut config: Value,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), ProtocolError> {
-        self.is_upgraded_at(platform_version)?;
-        if config
-            .get_optional_value(SIZED_INTEGER_TYPES_KEY)?
-            .is_none()
-        {
-            config.set_value(
-                SIZED_INTEGER_TYPES_KEY,
-                Value::Bool(self.config().sized_integer_types()),
-            )?;
-        }
-        let requests_sized_integer_types = matches!(
-            config.get_optional_bool(SIZED_INTEGER_TYPES_KEY),
-            Ok(Some(true))
-        );
-        if DataContractConfig::sized_integer_types_lost_at(
-            requests_sized_integer_types,
-            platform_version,
-        ) {
-            return Err(sized_integer_types_lost_error(platform_version));
-        }
-        let config = DataContractConfig::from_value(config, platform_version)?;
-        self.set_config_and_rebuild_document_types(config, platform_version)
-    }
-
-    /// [`Self::set_config_from_value_and_rebuild_document_types`] with a config made of the
-    /// contract's own and `patch`, a map in the config's value form of the fields to change:
-    /// each field `patch` gives replaces the contract's, and every other keeps its value.
+    /// * a patch that leaves `sizedIntegerTypes` out, or gives it as null, leaves the
+    ///   contract's integer properties as they are. The documents of a contract are written
+    ///   at the widths its integer properties have, so only an explicit `true` or `false`
+    ///   changes them;
+    /// * the config keeps its generation unless a field of the result needs a later one
+    ///   (`sizedIntegerTypes: true` needs generation 1, a moderation declaration 2, roles 3).
+    ///   The generation is not only a container: from generation 1 a transferable or
+    ///   tradeable document type has `$creatorId` and documents leave their first format. So
+    ///   a contract with a generation 0 config keeps it through an unrelated edit, at any
+    ///   protocol version. A generation `platform_version` does not write is lowered to the
+    ///   one it writes, which holds every value of it.
     ///
-    /// The contract's config is taken in its value form. A patch that leaves sizing out leaves
-    /// the contract's integer properties as they are, as a config that leaves it out does
-    /// ([`Self::set_config_from_value_and_rebuild_document_types`]). A result that sizes
-    /// integer properties where `platform_version` cannot hold it is refused, whether `patch`
-    /// asked for it or the contract held it. On an error the contract is left as it was.
+    /// An edit therefore does not prepare a contract for a network. A node from protocol
+    /// version 12 refuses a contract update whose config is of generation 0. What tells is
+    /// the generation the config holds ([`DataContractConfig::version`]), not when the
+    /// contract was registered: generation 0 is what protocol versions 1 to 8 give a contract,
+    /// and protocol versions 9 to 11 still registered one. To update such a contract, rebuild
+    /// it for the network's protocol version first (`DataContract::rebuild_at`, `rebuildAt`
+    /// in JavaScript), which raises the config to the generation that network registers,
+    /// every value kept, and rebuilds the document types with it; then edit and update.
+    ///
+    /// A result `platform_version` cannot hold is refused, whether `patch` asked for it or
+    /// the contract held it: `sizedIntegerTypes: true` before protocol version 9, a moderation
+    /// declaration before 14. On an error the contract is left as it was.
     pub fn patch_config_and_rebuild_document_types(
         &mut self,
         patch: Value,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
-        let mut config = platform_value::to_value(self.config())?;
-        for (field, value) in patch.into_map()? {
-            config.set_value(field.to_str()?, value)?;
-        }
-        self.set_config_from_value_and_rebuild_document_types(config, platform_version)
+        self.is_upgraded_at(platform_version)?;
+        let config = self.config().patched_with(patch)?;
+        self.set_config_and_rebuild_document_types(config, platform_version)
     }
 
     /// Whether an edit of the contract at `platform_version` upgrades it to the structure that
@@ -210,10 +195,6 @@ impl DataContract {
             && (!self.document_types().is_empty() || self.definitions().is_some())
     }
 }
-
-/// The key a config's value form declares `sizedIntegerTypes` under: config versions 1 and 2
-/// read it (their fields are camel case), and version 0 passes over it.
-const SIZED_INTEGER_TYPES_KEY: &str = "sizedIntegerTypes";
 
 /// The refusal of a config that sizes integer properties at `platform_version`, whose config
 /// has no `sizedIntegerTypes` ([`DataContractConfig::sized_integer_types_lost_at`]).

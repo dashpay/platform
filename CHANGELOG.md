@@ -26,6 +26,36 @@
   from a contract of protocol version 16 shows the names, so a client that
   switches on `"integer"` to find integer fields has to take the eight names
   too. Protocol version 15 and below are unchanged, and refuse the names.
+- **platform-wallet:** identity discovery (`IdentityWallet::discover`,
+  `discover_from_seed`, the startup scan) and `load_identity_by_index` /
+  `load_identity_by_index_from_seed` find an identity registered with a
+  post-quantum MASTER key, which every identity registered from protocol
+  version 16 has. An identity index is looked up by the MASTER key of each
+  type the SDK lists (`dash_sdk::platform::identity_keys::master_key_types`:
+  `ML_DSA_65`, the secp256k1 key of DIP-9's BIP32 path, `SLH_DSA_SHA2_128S`,
+  `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), five proved queries per index sent
+  together instead of one, and counts as empty only when every one of them
+  answered and none found an identity. A wallet made from an extended private
+  key has no seed and is still looked up by its secp256k1 key alone. Signatures
+  are unchanged. A new error from existing calls: `discover*` returns
+  `WalletNotFound` once its wallet was removed or re-created.
+- **platform-wallet:** `IdentityManager::add_identity` returns
+  `InvalidIdentityData`, with nothing changed, for an identity index of the
+  wallet that already holds another identity. It used to replace that identity
+  in the wallet while a lookup by its id then answered with the new one. A
+  wallet holds one identity at an index: a caller adding a different identity
+  chooses a free index. A registration Platform accepted at a held index is
+  logged and not added to the wallet.
+- **sdk, evo-sdk:** `find_identities_from_seed` (Evo SDK
+  `identities.findFromSeed`, wasm-sdk `findIdentitiesFromSeed`) looks each
+  identity index up by the same five MASTER key types, so it also returns an
+  identity a wallet registered before protocol version 16 with the secp256k1
+  key of DIP-9's BIP32 path, and no longer takes such an index for a free
+  one. `identitySignerFromSeed` holds no key for that identity. Identities
+  registered at one index with MASTER keys of different types are all
+  returned, under that index, and an identity that holds the looked-up key in
+  another role than AUTHENTICATION MASTER is not returned. Each index costs
+  five key pairs and five proved queries instead of one.
 - **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
   held a document type's schema and its documents to JSON Schema, are behind
   the new feature `legacy-schema-validation`. A node's features turn it on
@@ -108,13 +138,31 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
-- **@dashevo/wasm-dpp2:** `DataContract.setConfig(config, platformVersion)`
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.setConfig(config, platformVersion)`
   rebuilds the contract's document types for the new config
   (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
   in what a document type does not declare), where it assigned the config
-  alone. A config that leaves `sizedIntegerTypes` out keeps the contract's
-  sizing, where it took the default (`true` from protocol version 9): pass
-  `sizedIntegerTypes: true` to turn sizing on. A contract read at protocol
+  alone. `config` names the fields to change: every field it leaves out keeps
+  the contract's value, where it took the default, so a part of a config can
+  be given as well as a whole one. Leaving `sizedIntegerTypes` out keeps the
+  contract's sizing (the default is `true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. The config keeps its
+  `$formatVersion` unless a field given needs a later one
+  (`sizedIntegerTypes: true` needs `"1"`, `moderation` needs `"2"`), where it
+  took the one the protocol version reads: from `"1"` a transferable or
+  tradeable document type has `$creatorId`, so a contract whose config is
+  `"0"` no longer gains it by an unrelated edit. A
+  `sizedIntegerTypes` that is not a boolean is refused at every protocol
+  version, where one before 9 passed over it. A field given as `undefined` is
+  a field left out, and `null` removes one that may be absent (`moderation`,
+  a bounded key requirement). Upgrading from 5.1: a caller that relied on a
+  field left out being reset now gives the default for it, and one that
+  relied on the `$formatVersion` being raised by any edit, to update a
+  contract whose `config.$formatVersion` is `"0"` on a network from protocol
+  version 12, calls `rebuildAt` with the network's protocol version first.
+  Read the value to tell: `"0"` is what protocol versions 1 to 8 give a
+  contract, and protocol versions 9 to 11 still registered one. A
+  contract read at protocol
   version 1 to 8 and edited at 9 or later
   becomes the contract a reader at that version builds. It throws, leaving the
   contract unchanged, when the schemas cannot be built under the config, when

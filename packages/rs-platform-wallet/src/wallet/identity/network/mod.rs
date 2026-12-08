@@ -62,6 +62,7 @@ mod key_admission;
 mod key_limits;
 mod key_selection;
 mod loading;
+mod master_key_lookup;
 mod multiple_choice_proposal;
 mod register_from_addresses;
 mod registration;
@@ -183,12 +184,6 @@ pub use state_transition_summary::{
     BatchedTransitionSummary, BatchedTransitionTarget, DataContractSummary, StateTransitionSummary,
     StateTransitionSummaryKind,
 };
-
-// Helpers declared on `identity_handle.rs` that siblings reach
-// through `use super::*;`. Sibling-only — re-exporting here just
-// avoids each sibling having to spell out `identity_handle::` on
-// every call site.
-pub(super) use identity_handle::derive_identity_auth_key_hash;
 
 /// Process-wide cached DashPay data contract.
 ///
