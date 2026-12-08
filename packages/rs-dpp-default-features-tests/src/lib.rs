@@ -11,3 +11,11 @@
 //! ```text
 //! cargo test -p dpp-default-features-tests --test untrusted_decoder --test role_shape
 //! ```
+//!
+//! An SDK builds dpp with `validation` and without `legacy-schema-validation`, the schema checks
+//! of protocol versions 1 to 14 that only a node needs. What dpp does in that build is tested
+//! by `tests/client_validation.rs`, behind this crate's `client-validation` feature, alone too:
+//!
+//! ```text
+//! cargo test -p dpp-default-features-tests --features client-validation --test client_validation
+//! ```

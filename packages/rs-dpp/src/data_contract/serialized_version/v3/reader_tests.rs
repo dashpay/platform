@@ -714,11 +714,15 @@ fn registered(
 }
 
 /// `contract` as an update at the latest protocol version carries it, in format version 3, and
-/// as it is built from that.
+/// as it is built from that. Written by the writer of that format, which the conversion for a
+/// transition delegates to: the conversion also refuses, for a client, a config generation a
+/// network does not register, which many contracts of the corpus hold and which is not what
+/// is judged here.
 fn through_definitions(contract: &DataContract) -> Result<DataContract, ProtocolError> {
     let latest = PlatformVersion::latest();
-    let format =
-        DataContractInSerializationFormat::try_from_data_contract_for_transition(contract, latest)?;
+    let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+        contract, latest,
+    )?;
     assert!(matches!(format, DataContractInSerializationFormat::V3(_)));
     DataContract::try_from_platform_versioned(format, true, &mut vec![], latest)
 }
