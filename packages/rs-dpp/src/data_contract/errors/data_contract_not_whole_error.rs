@@ -22,6 +22,16 @@ pub enum DataContractPartNotWhole {
     Roles,
     /// Another part of the config, its generation included.
     Config,
+    /// The generation of the config: a network at the protocol version registers no config
+    /// below `minimum`, and the contract holds one of generation `held`. A generation 0 config,
+    /// of a contract built at protocol version 1 to 8, is not registered from protocol
+    /// version 12.
+    ConfigGeneration {
+        /// The generation of the config the contract holds.
+        held: u16,
+        /// The lowest generation the protocol version registers.
+        minimum: u16,
+    },
     /// The contract structure: `held` is the structure the contract is held in, `read` the one
     /// the protocol version reads contracts into.
     StructureVersion {
@@ -186,6 +196,11 @@ impl fmt::Display for DataContractPartNotWhole {
             }
             DataContractPartNotWhole::Roles => write!(f, "does not hold its roles"),
             DataContractPartNotWhole::Config => write!(f, "holds another config"),
+            DataContractPartNotWhole::ConfigGeneration { held, minimum } => write!(
+                f,
+                "does not register a config of generation {held}: the lowest generation it \
+                 registers is {minimum}"
+            ),
             DataContractPartNotWhole::StructureVersion { held, read } => write!(
                 f,
                 "holds it in contract structure version {read}, where it is held in structure \
@@ -215,17 +230,45 @@ impl fmt::Display for DataContractPartNotWhole {
 /// or rebuild it at this one first (`DataContract::rebuild_at`), which gives the contract a
 /// reader there holds and refuses what that version cannot hold at all.
 ///
+/// The same error refuses a contract a client is about to register or update on a network at
+/// the protocol version ([`Self::for_registration`]): a node there would build another
+/// contract than the one held, or would refuse it. Then there is one way out, the rebuild,
+/// since the network decides the version.
+///
 /// A client's error, never a consensus error: a node builds a contract from the bytes it is
 /// given.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
-#[error(
-    "the data contract is not whole at protocol version {protocol_version}: a reader of its \
-     bytes there {part}. Write it at a protocol version that carries it whole, or rebuild it at \
-     protocol version {protocol_version} first (`rebuild_at`, `rebuildAt` in JavaScript)"
-)]
 pub struct DataContractNotWholeError {
     protocol_version: u32,
     part: DataContractPartNotWhole,
+    for_registration: bool,
+}
+
+impl fmt::Display for DataContractNotWholeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            protocol_version,
+            part,
+            for_registration,
+        } = self;
+        if *for_registration {
+            write!(
+                f,
+                "the data contract cannot be registered as it is held on a network at protocol \
+                 version {protocol_version}: a node there {part}. Rebuild the contract at \
+                 protocol version {protocol_version} first (`rebuild_at`, `rebuildAt` in \
+                 JavaScript), then build the transition from the rebuilt contract"
+            )
+        } else {
+            write!(
+                f,
+                "the data contract is not whole at protocol version {protocol_version}: a \
+                 reader of its bytes there {part}. Write it at a protocol version that carries \
+                 it whole, or rebuild it at protocol version {protocol_version} first \
+                 (`rebuild_at`, `rebuildAt` in JavaScript)"
+            )
+        }
+    }
 }
 
 impl DataContractNotWholeError {
@@ -234,6 +277,17 @@ impl DataContractNotWholeError {
         Self {
             protocol_version,
             part,
+            for_registration: false,
+        }
+    }
+
+    /// A contract a network at `protocol_version` would not register as it is held, in
+    /// `part`.
+    pub fn for_registration(protocol_version: u32, part: DataContractPartNotWhole) -> Self {
+        Self {
+            protocol_version,
+            part,
+            for_registration: true,
         }
     }
 
@@ -245,5 +299,11 @@ impl DataContractNotWholeError {
     /// The part a reader at that version does not hold as the contract holds it.
     pub fn part(&self) -> &DataContractPartNotWhole {
         &self.part
+    }
+
+    /// Whether the contract was refused on its way to a network, in a create or update
+    /// transition, and not on a write.
+    pub fn is_for_registration(&self) -> bool {
+        self.for_registration
     }
 }

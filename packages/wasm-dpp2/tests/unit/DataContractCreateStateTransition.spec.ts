@@ -11,21 +11,6 @@ before(async () => {
 });
 
 /**
- * A contract as a transition of `platformVersion` carries it. The mock contracts say
- * `"type": "integer"`, as the protocol versions below 16 read it. From protocol version 16 a
- * contract names the type each integer property is stored as, and a transition built from one
- * that does not is refused: `namingIntegerTypes` names them as the contract stores them.
- */
-function writtenFor(
-  dataContract: InstanceType<typeof wasm.DataContract>,
-  platformVersion: InstanceType<typeof wasm.PlatformVersion> = PlatformVersion.latest(),
-): InstanceType<typeof wasm.DataContract> {
-  return platformVersion.version >= 16
-    ? dataContract.namingIntegerTypes(platformVersion)
-    : dataContract;
-}
-
-/**
  * A value of a schema with the two things set aside that a contract built from typed
  * definitions writes differently from one read from schemas: the order of an object's keys,
  * which it writes in the order of the grammar, and how an integer is held, which it writes as
@@ -61,6 +46,36 @@ function declarations(dataContract: InstanceType<typeof wasm.DataContract>) {
   return declared(dataContract.schemas);
 }
 
+/**
+ * A contract as a transition of `platformVersion` carries it. The mock contracts say
+ * `"type": "integer"`, as the protocol versions below 16 read it. From protocol version 16 a
+ * contract names the type each integer property is stored as, and a transition built from one
+ * that does not is refused: `namingIntegerTypes` names them as the contract stores them.
+ */
+function writtenFor(
+  dataContract: InstanceType<typeof wasm.DataContract>,
+  platformVersion: InstanceType<typeof wasm.PlatformVersion> = PlatformVersion.latest(),
+): InstanceType<typeof wasm.DataContract> {
+  return platformVersion.version >= 16
+    ? dataContract.namingIntegerTypes(platformVersion)
+    : dataContract;
+}
+
+/**
+ * The mock contract as a client holds it for a network at `protocolVersion`, the latest
+ * unless given: read at protocol version 1, the version its JSON is of, rebuilt at the
+ * network's, as a contract must be before a transition for that network is built from it,
+ * and written for it (`writtenFor`).
+ */
+function contractFor(protocolVersion?: number) {
+  const platformVersion = protocolVersion === undefined
+    ? PlatformVersion.latest()
+    : new PlatformVersion(protocolVersion);
+  const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+  dataContract.rebuildAt(platformVersion);
+  return writtenFor(dataContract, platformVersion);
+}
+
 describe('DataContractCreateTransition', () => {
   describe('constructor()', () => {
     it('should create transition from data contract', () => {
@@ -70,6 +85,33 @@ describe('DataContractCreateTransition', () => {
 
       expect(dataContractTransition).to.be.an.instanceof(wasm.DataContractCreateTransition);
       expect(dataContract).to.be.an.instanceof(wasm.DataContract);
+    });
+
+    it('should refuse a contract whose config the network does not register and take it once rebuilt', () => {
+      const latest = PlatformVersion.latest();
+      // Read at protocol version 1: a config whose `$formatVersion` is "0"
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+
+      let thrown: { name?: string, kind?: number, message?: string } | undefined;
+      try {
+        new wasm.DataContractCreateTransition(dataContract, BigInt(1), latest);
+      } catch (error) {
+        thrown = error as typeof thrown;
+      }
+      expect(thrown?.name).to.equal('DataContractNotWhole');
+      expect(thrown?.kind).to.equal(wasm.WasmDppErrorKind.DataContractNotWhole);
+      expect(thrown?.message).to.equal(
+        'the data contract cannot be registered as it is held on a network at protocol version '
+        + `${latest.version}: a node there does not register a config of generation 0: the lowest `
+        + 'generation it registers is 1. Rebuild the contract at protocol version '
+        + `${latest.version} first (\`rebuild_at\`, \`rebuildAt\` in JavaScript), then build the `
+        + 'transition from the rebuilt contract',
+      );
+
+      dataContract.rebuildAt(latest);
+
+      const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), latest);
+      expect(transition.toJSON().dataContract.$formatVersion).to.equal('3');
     });
   });
 
@@ -207,6 +249,8 @@ describe('DataContractCreateTransition', () => {
 
       const bytes = fromHexString(dataContractBytes);
       const newDataContract = wasm.DataContract.fromBytes(bytes, false, new PlatformVersion(1));
+      // Read at protocol version 1 and set for a network at the latest
+      newDataContract.rebuildAt(PlatformVersion.latest());
 
       dataContractTransition.setDataContract(newDataContract);
 
@@ -315,13 +359,9 @@ describe('DataContractCreateTransition', () => {
     }
 
     it('should write plain data at protocol version 1 and at the latest version', () => {
-      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
       for (const [version, format] of [[1, '0'], [PlatformVersion.latest().version, '3']] as const) {
-        const transition = new wasm.DataContractCreateTransition(
-          writtenFor(dataContract, new PlatformVersion(version)),
-          BigInt(1),
-          new PlatformVersion(version),
-        );
+        const dataContract = contractFor(version);
+        const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(version));
         const obj = transition.toObject();
         expect(obj.dataContract.$formatVersion).to.equal(format);
         assertPlainCarriedContract(obj.dataContract);
@@ -332,11 +372,7 @@ describe('DataContractCreateTransition', () => {
       const latest = PlatformVersion.latest();
       const dataContract = wasm.DataContract.fromJSON(withGroupAndToken, false, latest);
       for (const version of [15, latest.version]) {
-        const transition = new wasm.DataContractCreateTransition(
-          writtenFor(dataContract, new PlatformVersion(version)),
-          BigInt(1),
-          new PlatformVersion(version),
-        );
+        const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(version));
         const { dataContract: carried } = transition.toObject();
         assertPlainCarriedContract(carried);
         expect(carried.createdAt).to.be.a('bigint');
@@ -360,13 +396,9 @@ describe('DataContractCreateTransition', () => {
     // What `fromObject()` reads may leave out what its reader defaults or takes as absent: the
     // config of the carried contract, and its shared definitions, given as `null`
     it('should read a carried contract without a config or with null definitions', () => {
-      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
       for (const version of [1, PlatformVersion.latest().version]) {
-        const transition = new wasm.DataContractCreateTransition(
-          writtenFor(dataContract, new PlatformVersion(version)),
-          BigInt(1),
-          new PlatformVersion(version),
-        );
+        const dataContract = contractFor(version);
+        const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(version));
         const written = transition.toObject();
 
         const { config: omitted, ...withoutConfig } = written.dataContract;
@@ -387,13 +419,9 @@ describe('DataContractCreateTransition', () => {
 
     // The nonce is written and read under `identityNonce`, as the declaration says
     it('should read the nonce edited under its declared key', () => {
-      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
       for (const version of [1, PlatformVersion.latest().version]) {
-        const transition = new wasm.DataContractCreateTransition(
-          writtenFor(dataContract, new PlatformVersion(version)),
-          BigInt(1),
-          new PlatformVersion(version),
-        );
+        const dataContract = contractFor(version);
+        const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(version));
         const written = transition.toObject();
 
         const edited: wasm.DataContractCreateTransitionObjectInput = { ...written, identityNonce: BigInt(42) };
@@ -405,13 +433,9 @@ describe('DataContractCreateTransition', () => {
     });
 
     it('should read an input built from its declaration alone', () => {
-      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
       for (const [version, format] of [[1, '0'], [PlatformVersion.latest().version, '1']] as const) {
-        const transition = new wasm.DataContractCreateTransition(
-          writtenFor(dataContract, new PlatformVersion(version)),
-          BigInt(1),
-          new PlatformVersion(version),
-        );
+        const dataContract = contractFor(version);
+        const transition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(version));
         const { dataContract: carried } = transition.toObject();
 
         // Every top-level field is given here, none spread from a written object

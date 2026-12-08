@@ -61,7 +61,10 @@ impl DataContract {
     /// document types were compiled from another config or other `$defs` than the ones it
     /// holds ([`DataContractV0Setters::set_config`],
     /// [`DataContractSchemaMethodsV0::set_document_schemas`]). Each of these is refused here
-    /// with a [`DataContractNotWholeError`] naming the part a reader would hold otherwise.
+    /// with a [`DataContractNotWholeError`] naming the part a reader would hold otherwise,
+    /// where a copy of the contract shows the difference: one confined to the schema
+    /// registration kept on a type through protocol version 14 is no part of the contract
+    /// (below), and is not a refusal.
     ///
     /// What is compared is the contract a reader holds, not a list of what a format lacks, so
     /// nothing is added here when a format or a parser changes. Two things are not held

@@ -133,8 +133,12 @@
   `toBase64`, `toObject` and `toJSON` refuse a contract that is not whole at
   the `platformVersion` they write at, where they lowered it to what that
   version carries and said nothing. A contract is whole at a version when its
-  bytes written there read back there as the same contract, its document types
-  included. Before protocol version 9 the format has no tokens, groups,
+  bytes written there read back there, as `fromBytes(bytes, false,
+  platformVersion)` reads them, as a copy of the contract, its document types
+  included. (Through protocol version 14 a contract built with full validation
+  checks documents with the schema as it was compiled then until it is copied;
+  the bytes are those of a copy.) Before protocol version 9 the format has no
+  tokens, groups,
   keywords or description and the config no `sizedIntegerTypes`; moderation
   needs protocol version 14; and an earlier version's parser builds another
   document type from a keyword it does not read. The error has
@@ -162,6 +166,18 @@
   `DataContract::serialize_whole_to_bytes`, `ensure_whole_at`, `hash_whole`
   and `rebuild_at` return. A `match` on `ProtocolError` without a wildcard
   arm needs an arm for it. No node returns it.
+- **dpp (Rust), @dashevo/wasm-dpp2, wasm-sdk, @dashevo/wasm-dpp, dash
+  (breaking):** a contract create or update transition is refused before it is
+  signed when the contract's config is of a generation the network's protocol
+  version does not register: a config whose `$formatVersion` is `"0"` from
+  protocol version 12, which a node there refuses once the transition is sent.
+  `DataContractInSerializationFormat::try_from_data_contract_for_transition`,
+  which every transition builder goes through, returns
+  `DataContractNotWholeError`, and its message names the generation and the
+  way out: rebuild the contract at the network's version first
+  (`DataContract::rebuild_at`, `rebuildAt` in JavaScript), which raises the
+  config and keeps every value. The legacy `@dashevo/wasm-dpp` `DataContract`
+  gains `rebuildAt(protocolVersion)` for it.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 
