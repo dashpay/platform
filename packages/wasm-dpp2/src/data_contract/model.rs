@@ -65,10 +65,7 @@ use dpp::platform_value::string_encoding::Encoding::{Base64, Hex};
 use dpp::platform_value::string_encoding::{decode, encode};
 use dpp::platform_value::{Value, ValueMap};
 use dpp::prelude::{Identifier, IdentityNonce};
-use dpp::serialization::{
-    PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
-    PlatformSerializableWithPlatformVersion,
-};
+use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
 use js_sys::{Object, Reflect};
 use serde::Deserialize;
@@ -627,6 +624,19 @@ impl DataContractWasm {
         Self::from_bytes_internal(bytes, full_validation, platform_version.into())
     }
 
+    /// The contract's bytes at `platformVersion`, refused unless the contract is whole there:
+    /// read back at that version they are this contract, its document types included. Throws
+    /// an error of kind `DataContractNotWhole`, naming the part, where the version cannot
+    /// carry something the contract declares (tokens, groups, keywords, a description or
+    /// `sizedIntegerTypes` before protocol version 9, moderation before 14) or builds other
+    /// document types from it. Write at a version that carries the contract whole, or call
+    /// `rebuildAt` first. `toHex`, `toBase64`, `toObject` and `toJSON` refuse the same.
+    ///
+    /// The check is of the bytes. `toObject` and `toJSON` refuse a contract that is not
+    /// whole and then give what it declares as a JavaScript value, which is not read back:
+    /// JavaScript lists integer-like keys in ascending order and has one number type, so a
+    /// schema can come back from an object with members in another order or a bound of
+    /// another integer type. To save a contract and reopen it as itself, use the bytes.
     #[wasm_bindgen(js_name = "toBytes")]
     pub fn to_bytes(
         &self,
@@ -663,6 +673,7 @@ impl DataContractWasm {
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<DataContractObjectJs> {
         let pv: PlatformVersion = platform_version.try_into()?;
+        self.0.ensure_whole_at(&pv)?;
         // Honor the caller-supplied platform version (see `to_json`).
         let format: DataContractInSerializationFormat =
             self.0.clone().try_into_platform_versioned(&pv)?;
@@ -770,6 +781,22 @@ impl DataContractWasm {
     #[wasm_bindgen(setter = "version")]
     pub fn set_version(&mut self, version: &js_sys::Number) -> WasmDppResult<()> {
         self.0.set_version(try_to_u32(version, "version")?);
+        Ok(())
+    }
+
+    /// Makes this the contract a reader at `platformVersion` builds from what it declares:
+    /// the step that takes a contract to another protocol version before it is written there
+    /// or registered on a network at that version. A config of the first generation is raised
+    /// to the lowest one that version registers, every value kept and integer properties left
+    /// as they are. Throws an error of kind `DataContractNotWhole`, leaving the contract as it
+    /// was, where that version cannot hold something the contract declares.
+    #[wasm_bindgen(js_name = "rebuildAt")]
+    pub fn rebuild_at(
+        &mut self,
+        #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
+    ) -> WasmDppResult<()> {
+        let platform_version: PlatformVersion = platform_version.try_into()?;
+        self.0.rebuild_at(&platform_version)?;
         Ok(())
     }
 
@@ -908,6 +935,7 @@ impl DataContractWasm {
         platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<DataContractJSONJs> {
         let pv: PlatformVersion = platform_version.try_into()?;
+        self.0.ensure_whole_at(&pv)?;
         // Honor the caller-supplied platform version: route through the
         // versioned serialization format so the wire shape (V0 vs V1) is
         // controlled by the caller, not by global thread-local state used by
@@ -1409,9 +1437,7 @@ impl DataContractWasm {
     fn to_bytes_internal(&self, platform_version: JsValue) -> WasmDppResult<Vec<u8>> {
         let platform_version = PlatformVersionWasm::try_from(platform_version)?;
 
-        let rs_data_contract: DataContract = self.0.clone();
-
-        Ok(rs_data_contract.serialize_to_bytes_with_platform_version(&platform_version.into())?)
+        Ok(self.0.serialize_whole_to_bytes(&platform_version.into())?)
     }
 }
 

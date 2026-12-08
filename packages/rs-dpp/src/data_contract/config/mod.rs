@@ -134,21 +134,7 @@ impl DataContractConfig {
                 v3.moderation = moderation;
                 return DataContractConfig::V3(v3);
             }
-            DataContractConfig::V0(v0) => DataContractConfigV1 {
-                can_be_deleted: v0.can_be_deleted,
-                readonly: v0.readonly,
-                keeps_history: v0.keeps_history,
-                documents_keep_history_contract_default: v0.documents_keep_history_contract_default,
-                documents_mutable_contract_default: v0.documents_mutable_contract_default,
-                documents_can_be_deleted_contract_default: v0
-                    .documents_can_be_deleted_contract_default,
-                requires_identity_encryption_bounded_key: v0
-                    .requires_identity_encryption_bounded_key,
-                requires_identity_decryption_bounded_key: v0
-                    .requires_identity_decryption_bounded_key,
-                sized_integer_types: false,
-            }
-            .into(),
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0).into(),
             DataContractConfig::V1(v1) => v1.into(),
             DataContractConfig::V2(v2) => v2,
         };
@@ -317,6 +303,46 @@ impl DataContractConfig {
         platform_value::from_value(config).map_err(ProtocolError::ValueError)
     }
 
+    /// The config in the lowest generation `platform_version` registers
+    /// (`config.min_version`), every value kept: a generation 0 config, which has no
+    /// `sizedIntegerTypes`, becomes generation 1 with it off, so integer properties stay
+    /// 64-bit integers. Any other config is at or above every minimum and is returned as it
+    /// is.
+    ///
+    /// The generation is more than a container: from generation 1 a transferable or tradeable
+    /// document type has `$creatorId`, and documents are no longer written in their first
+    /// format. So this is a client's explicit step ([`DataContract::rebuild_at`]), which
+    /// rebuilds the document types with it, and never something a conversion does on the way
+    /// out.
+    ///
+    /// [`DataContract::rebuild_at`]: crate::data_contract::DataContract::rebuild_at
+    pub(in crate::data_contract) fn raised_to_minimum_at(
+        self,
+        platform_version: &PlatformVersion,
+    ) -> DataContractConfig {
+        match self {
+            DataContractConfig::V0(v0)
+                if platform_version.dpp.contract_versions.config.min_version >= 1 =>
+            {
+                DataContractConfig::V1(v1_keeping_integers_unsized(v0))
+            }
+            config => config,
+        }
+    }
+
+    /// The config's values in the newest generation, for comparing what two configs of
+    /// different generations declare: a generation that lacks a field holds what the field is
+    /// when absent (`sizedIntegerTypes` off, no moderation, no roles).
+    pub(in crate::data_contract) fn values_in_newest_generation(self) -> DataContractConfigV3 {
+        let v1 = match self {
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0),
+            DataContractConfig::V1(v1) => v1,
+            DataContractConfig::V2(v2) => return v2.into(),
+            DataContractConfig::V3(v3) => return v3,
+        };
+        DataContractConfigV2::from(v1).into()
+    }
+
     /// A config version below 3 has no `roles` key and would parse a value around one,
     /// dropping it. Refused instead, like lowering a config declaring roles.
     fn refuse_roles_the_version_can_not_parse(
@@ -480,6 +506,22 @@ impl DataContractConfig {
                 received: version,
             }),
         }
+    }
+}
+
+/// A generation 0 config in generation 1, every value kept and `sizedIntegerTypes` off:
+/// generation 0 has no such field, and its integer properties are 64-bit integers.
+fn v1_keeping_integers_unsized(v0: DataContractConfigV0) -> DataContractConfigV1 {
+    DataContractConfigV1 {
+        can_be_deleted: v0.can_be_deleted,
+        readonly: v0.readonly,
+        keeps_history: v0.keeps_history,
+        documents_keep_history_contract_default: v0.documents_keep_history_contract_default,
+        documents_mutable_contract_default: v0.documents_mutable_contract_default,
+        documents_can_be_deleted_contract_default: v0.documents_can_be_deleted_contract_default,
+        requires_identity_encryption_bounded_key: v0.requires_identity_encryption_bounded_key,
+        requires_identity_decryption_bounded_key: v0.requires_identity_decryption_bounded_key,
+        sized_integer_types: false,
     }
 }
 
