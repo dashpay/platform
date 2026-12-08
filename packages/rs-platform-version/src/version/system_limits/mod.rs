@@ -346,8 +346,9 @@ pub struct SystemLimits {
     /// `withdrawal_transactions_per_block_limit`. It has to exceed that limit by at least as
     /// many withdrawals as can never fit at once, or they would hide the ones behind them for
     /// good. The daily limit is never below what one withdrawal may reserve
-    /// (`daily_withdrawal_limit` 3), so only the Core-anchored limit can stay below a
-    /// withdrawal. Such a withdrawal is larger than `core_credit_pool_unlock_limit_percent` of
+    /// (`daily_withdrawal_limit` 3; on a chain younger than a day it is the flat limit of
+    /// version 1, and a withdrawal above that waits only for the first day-old total), so
+    /// only the Core-anchored limit can stay below a withdrawal. Such a withdrawal is larger than `core_credit_pool_unlock_limit_percent` of
     /// Core's credit pool, which backs every queued withdrawal, so fewer than 100 divided by
     /// the percent of them exist at once (6 at 15%). A withdrawal that does not fit only what
     /// is left of a window can fill the rest of what is read; it fits when the window has

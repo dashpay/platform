@@ -572,7 +572,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       the daily limit of a day in which nothing else was pooled. The daily limit of a Platform
 ///       holding less than about 26,667 Dash rises to that floor with it, from 15% of its credits
 ///       and at least 500 Dash; the Core-anchored limit still holds such a Platform to what Core's
-///       credit pool may give up.
+///       credit pool may give up. The floor applies once the total credits of a day ago are
+///       recorded. On a chain younger than a day the daily limit is the flat 2000 Dash of
+///       version 1 plus the credits that came in since, as under version 2, so a withdrawal that
+///       reserves more than that stays queued until the first day-old total exists.
 ///     - The Core-anchored limit of protocol version 14 (v14 note 74) is unchanged: the pool may
 ///       drop by 15% of its window start balance, at least 1500 Dash. Its floor cannot follow the
 ///       largest withdrawal, because Core's own is 2000 Dash, so a withdrawal can now be larger

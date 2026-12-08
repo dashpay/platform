@@ -18,7 +18,9 @@ mod v0;
 ///
 /// # Errors
 ///
-/// `ProtocolError::UnknownVersionMismatch` when the method version is unknown.
+/// `ProtocolError::UnknownVersionMismatch` when the method version is unknown. From `Some(0)`
+/// also the error of `asset_unlock_core_fee_duffs`, the owner of the fee, for a version
+/// without a Core fee cap.
 pub fn max_withdrawal_amount_with_core_fee(
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
@@ -29,10 +31,7 @@ pub fn max_withdrawal_amount_with_core_fee(
         .max_withdrawal_amount_with_core_fee
     {
         None => Ok(platform_version.system_limits.max_withdrawal_amount),
-        Some(0) => Ok(v0::max_withdrawal_amount_with_core_fee_v0(
-            core_fee_per_byte,
-            platform_version,
-        )),
+        Some(0) => v0::max_withdrawal_amount_with_core_fee_v0(core_fee_per_byte, platform_version),
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "max_withdrawal_amount_with_core_fee".to_string(),
             known_versions: vec![0],
