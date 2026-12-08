@@ -9,6 +9,7 @@ use crate::data_contract::config::v0::{
 };
 use crate::data_contract::config::v1::{DataContractConfigGettersV1, DataContractConfigSettersV1};
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::DocumentPropertyType;
@@ -663,8 +664,7 @@ fn should_refuse_a_config_value_requesting_sized_integer_types_the_version_drops
 
     let mut contract = of_version_8.clone();
     assert!(refused_saying(
-        contract
-            .set_config_from_value_and_rebuild_document_types(requesting(Some(true)), version_8),
+        contract.patch_config_and_rebuild_document_types(requesting(Some(true)), version_8),
         "sizedIntegerTypes"
     ));
     assert_eq!(contract, of_version_8);
@@ -672,10 +672,7 @@ fn should_refuse_a_config_value_requesting_sized_integer_types_the_version_drops
     for sized_integer_types in [None, Some(false)] {
         let mut contract = of_version_8.clone();
         contract
-            .set_config_from_value_and_rebuild_document_types(
-                requesting(sized_integer_types),
-                version_8,
-            )
+            .patch_config_and_rebuild_document_types(requesting(sized_integer_types), version_8)
             .expect("expected a config that does not size integers to be set");
         assert!(contract.config().can_be_deleted());
         assert!(!contract.config().sized_integer_types());
@@ -687,10 +684,7 @@ fn should_refuse_a_config_value_requesting_sized_integer_types_the_version_drops
 
     let mut contract = contract_of_schemas_under(config_sizing_integers(false), counter_note());
     contract
-        .set_config_from_value_and_rebuild_document_types(
-            requesting(Some(true)),
-            PlatformVersion::latest(),
-        )
+        .patch_config_and_rebuild_document_types(requesting(Some(true)), PlatformVersion::latest())
         .expect("expected the request to be set where the config has the field");
     assert!(contract.config().can_be_deleted());
     assert!(contract.config().sized_integer_types());
@@ -721,10 +715,7 @@ fn should_keep_the_sizing_of_integer_properties_a_config_value_leaves_out() {
             );
 
             contract
-                .set_config_from_value_and_rebuild_document_types(
-                    Value::from(config),
-                    platform_version,
-                )
+                .patch_config_and_rebuild_document_types(Value::from(config), platform_version)
                 .expect("expected the config to be set");
 
             assert!(contract.config().can_be_deleted());
@@ -735,11 +726,12 @@ fn should_keep_the_sizing_of_integer_properties_a_config_value_leaves_out() {
     }
 }
 
-/// A config version 0 has no `sizedIntegerTypes`, so its value form, as a binding gives it,
-/// does not carry the key. Set back unchanged at the latest protocol version, it becomes the
-/// config version that version reads and the contract's integer properties stay 64-bit.
+/// A config of generation 0 has no `sizedIntegerTypes`, so its value form, as a binding gives
+/// it, does not carry the key. Given back unchanged at the latest protocol version, nothing
+/// changes: the config keeps its generation, and with it the contract's document types and
+/// the format of its documents.
 #[test]
-fn should_keep_integer_properties_unsized_setting_a_version_0_config_back() {
+fn should_change_nothing_when_a_generation_0_config_is_given_back() {
     let platform_version = PlatformVersion::latest();
     let mut contract = contract_of_schemas_at(
         DataContractConfig::V0(DataContractConfigV0::default()),
@@ -747,6 +739,7 @@ fn should_keep_integer_properties_unsized_setting_a_version_0_config_back() {
         None,
         platform_version,
     );
+    let before = contract.clone();
     let own_config = contract
         .config()
         .to_object()
@@ -754,16 +747,224 @@ fn should_keep_integer_properties_unsized_setting_a_version_0_config_back() {
     assert_eq!(own_config.get_optional_value("sizedIntegerTypes"), Ok(None));
 
     contract
-        .set_config_from_value_and_rebuild_document_types(own_config, platform_version)
+        .patch_config_and_rebuild_document_types(own_config, platform_version)
         .expect("expected the config to be set");
 
-    assert!(!matches!(contract.config(), DataContractConfig::V0(_)));
-    assert!(!contract.config().sized_integer_types());
-    assert_eq!(
-        property_type(&contract, "note", "count"),
-        DocumentPropertyType::I64
-    );
+    assert_eq!(contract, before);
     assert_eq!(contract, read_back(&contract, platform_version));
+}
+
+/// A config keeps its generation through a patch unless a field of the result needs a later
+/// one: `sizedIntegerTypes: true` generation 1, a moderation declaration generation 2. A
+/// patch that names neither leaves a generation 0 config one, at any protocol version.
+#[test]
+fn should_keep_the_generation_of_a_config_unless_a_field_needs_a_later_one() {
+    let platform_version = PlatformVersion::latest();
+    let generation_0 = || {
+        contract_of_schemas_at(
+            DataContractConfig::V0(DataContractConfigV0::default()),
+            counter_note(),
+            None,
+            platform_version,
+        )
+    };
+    let moderation = platform_value::to_value(ContractModerationConfig {
+        banlist: true,
+        suspensions: false,
+        moderators: Default::default(),
+        warnings: false,
+    })
+    .expect("expected the moderation declaration's value form");
+    let declaring_moderation =
+        Value::Map(vec![(Value::Text("moderation".to_string()), moderation)]);
+    for (patch, generation, sized_integer_types) in [
+        (Value::from(json!({ "keepsHistory": true })), 0, false),
+        (Value::from(json!({ "sizedIntegerTypes": false })), 0, false),
+        (Value::from(json!({ "sizedIntegerTypes": true })), 1, true),
+        (declaring_moderation, 2, false),
+        (Value::from(json!({ "moderation": null })), 0, false),
+        // The generation follows what the config declares, not a tag in the patch
+        (
+            Value::from(json!({ "$formatVersion": "2", "readonly": true })),
+            0,
+            false,
+        ),
+    ] {
+        let mut contract = generation_0();
+        contract
+            .patch_config_and_rebuild_document_types(patch.clone(), platform_version)
+            .unwrap_or_else(|error| panic!("expected the patch {patch} to be set: {error}"));
+
+        assert_eq!(contract.config().version(), generation, "{patch}");
+        assert_eq!(
+            contract.config().sized_integer_types(),
+            sized_integer_types,
+            "{patch}"
+        );
+        assert_eq!(
+            property_type(&contract, "note", "count"),
+            if sized_integer_types {
+                DocumentPropertyType::U8
+            } else {
+                DocumentPropertyType::I64
+            },
+            "{patch}"
+        );
+        assert_eq!(contract, read_back(&contract, platform_version), "{patch}");
+    }
+}
+
+/// Roles need generation 3, which no protocol version admits yet, so the patch is read on
+/// the config alone, where what a protocol version admits is not judged: a patch declaring a
+/// role takes a generation 0 config to generation 3, holding the role and every value it
+/// had, and reads back from its value form as itself. An empty map of roles declares none,
+/// and leaves the generation where it was.
+#[test]
+fn should_take_a_config_to_generation_3_for_a_role_and_not_for_an_empty_map_of_roles() {
+    let generation_0 = DataContractConfig::V0(DataContractConfigV0 {
+        keeps_history: true,
+        ..Default::default()
+    });
+    let a_role = json!({
+        "member": {
+            "$formatVersion": "0",
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" },
+        },
+    });
+
+    let with_a_role = generation_0
+        .patched_with(Value::from(json!({ "roles": a_role })))
+        .expect("expected the role to be set");
+    assert_eq!(with_a_role.version(), 3);
+    assert_eq!(
+        with_a_role.roles().map(|roles| roles.len()),
+        Some(1),
+        "the role is held"
+    );
+    assert!(with_a_role.keeps_history());
+    assert!(!with_a_role.sized_integer_types());
+    assert_eq!(
+        platform_value::from_value::<DataContractConfig>(
+            platform_value::to_value(&with_a_role).expect("expected the config's value form")
+        )
+        .expect("expected the config to read back"),
+        with_a_role
+    );
+
+    for no_roles in [json!({ "roles": {} }), json!({ "roles": null })] {
+        let patched = generation_0
+            .patched_with(Value::from(no_roles.clone()))
+            .unwrap_or_else(|error| panic!("expected {no_roles} to be set: {error}"));
+        assert_eq!(patched, generation_0, "{no_roles}");
+
+        // Given to a config that holds a role, either removes it
+        let cleared = with_a_role
+            .patched_with(Value::from(no_roles.clone()))
+            .unwrap_or_else(|error| panic!("expected {no_roles} to clear the roles: {error}"));
+        assert_eq!(cleared.version(), 3, "{no_roles}");
+        assert_eq!(
+            cleared.roles().map(|roles| roles.len()),
+            Some(0),
+            "{no_roles}"
+        );
+    }
+}
+
+/// A whole config given back with one field changed keeps every other value, the ones the
+/// config's default differs from included: `keepsHistory`, a contract default and the
+/// moderation declaration all survive.
+#[test]
+fn should_keep_every_value_a_whole_config_given_back_does_not_change() {
+    let platform_version = PlatformVersion::latest();
+    let mut config =
+        config_sizing_integers(false).with_moderation(Some(ContractModerationConfig {
+            banlist: true,
+            suspensions: false,
+            moderators: Default::default(),
+            warnings: false,
+        }));
+    config.set_keeps_history(true);
+    config.set_documents_mutable_contract_default(false);
+    let mut contract = contract_of_schemas_under(config.clone(), counter_note());
+
+    // Only the field to change
+    let mut patched = contract.clone();
+    patched
+        .patch_config_and_rebuild_document_types(
+            Value::from(json!({ "canBeDeleted": true })),
+            platform_version,
+        )
+        .expect("expected the patch to be set");
+    // The contract's whole config with that field changed
+    let mut whole = contract
+        .config()
+        .to_object()
+        .expect("expected the config's value form");
+    whole
+        .set_value("canBeDeleted", Value::Bool(true))
+        .expect("expected a map");
+    contract
+        .patch_config_and_rebuild_document_types(whole, platform_version)
+        .expect("expected the config to be set");
+
+    let mut expected = config;
+    expected.set_can_be_deleted(true);
+    assert_eq!(contract.config(), &expected);
+    assert_eq!(patched, contract);
+}
+
+/// A value of the wrong type for `sizedIntegerTypes` is refused whatever the generation: a
+/// generation 0 config has no such field and its reader passes over the key, so the edit
+/// would otherwise set the rest of the patch and say nothing of it.
+#[test]
+fn should_refuse_a_sized_integer_types_that_is_not_a_boolean_at_every_protocol_version() {
+    for protocol_version in [1, 8, 9, PlatformVersion::latest().protocol_version] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the protocol version");
+        let mut contract = contract_of_schemas_at(
+            DataContractConfig::default_for_version(platform_version)
+                .expect("expected the default config"),
+            counter_note(),
+            None,
+            platform_version,
+        );
+        let before = contract.clone();
+
+        contract
+            .patch_config_and_rebuild_document_types(
+                Value::from(json!({ "sizedIntegerTypes": "yes", "keepsHistory": true })),
+                platform_version,
+            )
+            .expect_err("expected a text for a boolean to be refused");
+        assert_eq!(contract, before, "protocol version {protocol_version}");
+    }
+}
+
+/// A typed config of a generation the protocol version does not write is held in the one it
+/// writes, which holds every value of it, so the contract reads back as itself: an
+/// unmoderated generation 2 config set at protocol version 13 is held as generation 1.
+#[test]
+fn should_hold_a_config_in_the_generation_the_protocol_version_writes() {
+    let version_13 = PlatformVersion::get(13).expect("expected protocol version 13");
+    let mut contract = contract_of_schemas_at(
+        DataContractConfig::default_for_version(version_13).expect("expected the default config"),
+        counter_note(),
+        None,
+        version_13,
+    );
+    let mut generation_2 = config_sizing_integers(true);
+    generation_2.set_keeps_history(true);
+    assert_eq!(generation_2.version(), 2);
+
+    contract
+        .set_config_and_rebuild_document_types(generation_2, version_13)
+        .expect("expected the config to be set");
+
+    assert_eq!(contract.config().version(), 1);
+    assert!(contract.config().keeps_history());
+    assert!(contract.config().sized_integer_types());
+    assert_eq!(contract, read_back(&contract, version_13));
 }
 
 /// A patch changes the fields it gives and keeps every other: one of `keepsHistory` leaves an
