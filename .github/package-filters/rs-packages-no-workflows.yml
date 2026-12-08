@@ -192,6 +192,8 @@ rs-sdk-ffi: &sdk_ffi
 wasm-sdk:
   - packages/wasm-sdk/src/**
   - packages/wasm-sdk/Cargo.toml
+  # Signed-response vectors its tests embed (include_str!).
+  - packages/wasm-sdk/tests/fixtures/**
   - *sdk
 
 platform-wallet: &platform_wallet

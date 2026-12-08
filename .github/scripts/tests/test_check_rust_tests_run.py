@@ -121,7 +121,7 @@ class CheckRustTestsRunTest(unittest.TestCase):
             self.assertFalse(check.has_tests(root / "outer", [root / "outer/inner"]))
             self.assertTrue(check.has_tests(root / "outer"))
 
-    def test_should_find_the_files_a_crate_embeds_from_outside_it(self):
+    def test_should_find_the_files_a_crate_embeds_inside_and_outside_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             crate(root, "packages/first", "first", textwrap.dedent(
@@ -138,7 +138,11 @@ class CheckRustTestsRunTest(unittest.TestCase):
             ))
             self.assertEqual(
                 check.embedded_files(root / "packages/first"),
-                sorted([str(root / "packages/shared/fixtures/a.json"), str(root / "packages/shared/fixtures") + "/"]),
+                sorted([
+                    str(root / "packages/shared/fixtures/a.json"),
+                    str(root / "packages/shared/fixtures") + "/",
+                    str(root / "packages/first/src/own.txt"),
+                ]),
             )
 
     def test_should_match_paths_against_filter_patterns_but_not_anchors(self):
@@ -167,7 +171,8 @@ class CheckRustTestsRunTest(unittest.TestCase):
             workflow = WORKFLOW.replace("-p fourth", "-p narrow -p fourth")
             workspace(root, [
                 ("packages/first", "first", 'const A: &str = include_str!("../../other/a.json");\n#[test]\nfn a() {}\n'),
-                ("packages/narrow", "narrow", "#[test]\nfn a() {}\n"),
+                ("packages/narrow", "narrow",
+                 'const V: &str = include_str!("../tests/fixtures/v.json");\n#[test]\nfn a() {}\n'),
             ], workflow=workflow)
             write(root / "packages/narrow/build.rs", "fn main() {}\n")
             write(root / "packages/narrow/benches/b.rs", "fn main() {}\n")
@@ -175,7 +180,10 @@ class CheckRustTestsRunTest(unittest.TestCase):
             self.assertEqual(missing, [])
             self.assertEqual(
                 untriggered,
-                {"first": ["packages/other/a.json"], "narrow": ["packages/narrow/build.rs"]},
+                {
+                    "first": ["packages/other/a.json"],
+                    "narrow": ["packages/narrow/build.rs", "packages/narrow/tests/fixtures/v.json"],
+                },
             )
 
 

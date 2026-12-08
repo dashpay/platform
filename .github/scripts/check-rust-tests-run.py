@@ -11,9 +11,9 @@ test command in those workflows names.
 Naming the crate is not enough: tests.yml starts the Rust jobs only when a
 changed file matches a pattern in FILTER. So the check also fails for a
 tested crate's source file or manifest that no pattern matches, and for a
-file outside the crate that its sources embed (`include_str!`,
-`include_bytes!`, such as the Kotlin declarations the JNI tests compare) that
-no pattern matches.
+file its sources embed (`include_str!`, `include_bytes!`), inside the crate
+or not, that no pattern matches: a test fixture, or the Kotlin declarations
+the JNI tests compare.
 
 A test command is a `cargo test`, `cargo nextest run` or `cargo llvm-cov`
 call, or a call through the `RUN` array tests-rs-workspace.yml builds from
@@ -171,7 +171,7 @@ def has_tests(directory, nested=()):
 
 
 def embedded_files(directory, nested=()):
-    """Return the files outside a crate that its sources embed.
+    """Return the files a crate's sources embed, inside the crate or not.
 
     A path built by `concat!` is known up to its first literal; one ending in
     `/` stands for the files of that directory.
@@ -182,8 +182,7 @@ def embedded_files(directory, nested=()):
         for manifest_relative, literal in INCLUDE.findall(rust_code(path)):
             base = directory if manifest_relative else path.parent
             target = Path(os.path.normpath(base / literal.lstrip("/" if manifest_relative else "")))
-            if directory not in target.parents:
-                found.add(str(target) + ("/" if literal.endswith("/") else ""))
+            found.add(str(target) + ("/" if literal.endswith("/") else ""))
     return sorted(found)
 
 

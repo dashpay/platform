@@ -292,6 +292,11 @@ jobs:
             case "$f" in
               packages/rs-platform-wallet/*|packages/rs-platform-wallet-ffi/*|packages/rs-platform-wallet-storage/*)
                 has_wallet=true ;;
+              packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/ContractModeration/*)
+                # rs-sdk-ffi's tests embed this fixture (its entry in
+                # rs-packages-no-workflows.yml), and the wallet fast path
+                # does not test rs-sdk-ffi.
+                non_wallet=true ;;
               packages/swift-sdk/*)
                 # Swift sources are not part of the Rust workspace and cannot
                 # affect `cargo test`, so they don't force the full suite.
