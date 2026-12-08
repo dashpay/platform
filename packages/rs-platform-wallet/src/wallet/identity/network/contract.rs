@@ -43,10 +43,11 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
-use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
+use dpp::version::{PlatformVersion, TryFromPlatformVersioned, PLATFORM_VERSIONS};
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
 
+use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_contract::{
     ensure_private_document_entries_fit, PutContract,
@@ -151,22 +152,37 @@ impl IdentityWallet {
     /// 14, [`full_validation_is_built_in`]) on a network that is past it. Building the
     /// contract there would be refused as not supported, before the request that would have
     /// taught the SDK the network's version. So where the build makes none at the SDK's
-    /// version, the network's is asked for first, by a proved request. The contract is then
-    /// built at whatever version the SDK holds, still under full validation: on a network
-    /// that really is at such a version the build is refused, and nothing unchecked is
+    /// version, the first version it makes one at is required of the network through the
+    /// SDK's protocol gate, which asks with a proved request and raises the SDK's version
+    /// from the answer. It refuses with `ProtocolVersionNotActive`: on a network that really
+    /// is below that version, and when the request fails, with its failure as the cause, so a
+    /// failed request is told apart from a network that is below. The contract is then built
+    /// at the SDK's version, under full validation as before, and nothing unchecked is
     /// signed.
     ///
     /// An update needs none of this: it fetches the contract it updates, with a proof, before
     /// it builds anything.
-    async fn version_to_build_a_new_contract_at(&self) -> &'static PlatformVersion {
+    async fn version_to_build_a_new_contract_at(
+        &self,
+    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
         let version = self.sdk.version();
         if full_validation_is_built_in(version) {
-            return version;
+            return Ok(version);
         }
-        // The SDK keeps whatever the refresh verified, and logs why it verified nothing: the
-        // build that follows is refused at a version left as it was
-        let _refreshed = self.sdk.refresh_protocol_version().await;
-        self.sdk.version()
+        let Some(validated_from) = PLATFORM_VERSIONS.iter().find(|later| {
+            later.protocol_version > version.protocol_version && full_validation_is_built_in(later)
+        }) else {
+            // No version this build validates a contract at: the build refuses it
+            return Ok(version);
+        };
+        self.sdk
+            .ensure_protocol_requirement(ProtocolRequirement {
+                protocol_version: validated_from.protocol_version,
+                method: "broadcast_state_transition",
+                feature: Some("a data contract validated before it is signed"),
+            })
+            .await?;
+        Ok(self.sdk.version())
     }
 
     /// Create a new data contract owned by `owner_identity_id` and
@@ -251,7 +267,7 @@ impl IdentityWallet {
         // config we build with the protocol's
         // `default_current_version` (which equals `min_version` here)
         // rather than a hardcoded "0".
-        let platform_version = self.version_to_build_a_new_contract_at().await;
+        let platform_version = self.version_to_build_a_new_contract_at().await?;
         let config_format_version = platform_version
             .dpp
             .contract_versions
@@ -2007,6 +2023,56 @@ mod tests {
             assert_eq!(built_at, started_at.protocol_version);
         } else {
             assert_eq!(built_at, dpp::version::LATEST_VERSION);
+        }
+    }
+
+    /// Where the network's version cannot be learned (here the mock answers no epoch query),
+    /// a new contract that needs it is refused with the SDK's `ProtocolVersionNotActive`, not
+    /// with a contract-build error: nothing is built or signed, and the caller can tell a
+    /// failed request from a contract that does not validate. In a build with the schema
+    /// checks of protocol versions 1 to 14 nothing is asked first, and the create goes on.
+    #[tokio::test]
+    async fn should_refuse_a_new_contract_as_not_active_when_the_network_s_version_is_not_learned()
+    {
+        use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        let owner = Identifier::default();
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_initial_version(PlatformVersion::get(14).expect("protocol version 14"))
+            .build()
+            .expect("mock sdk");
+        let wallet =
+            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[]);
+
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers nothing");
+
+        let not_active = matches!(
+            &error,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required, .. })
+                if *required > 14
+        );
+        assert_eq!(
+            not_active,
+            !dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION,
+            "{error:?}"
+        );
+        if not_active {
+            assert!(signer.asked().is_empty(), "{error:?}");
         }
     }
 

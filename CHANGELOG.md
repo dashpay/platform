@@ -10,10 +10,10 @@
   (`validate_document`, `validate_document_properties`) and building a
   contract under full validation (`full_validation: true`) each return
   `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
-  `legacy-schema-validation` to keep both. To load a contract already trusted,
-  pass the new `dpp::data_contract::full_validation_is_built_in` as
-  `full_validation`, or reopen its bytes with `DataContract::reopen_untrusted`,
-  which reads it without validation where the build has none.
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`. `DataContract::reopen_untrusted` refuses a contract of
+  JSON schemas at those versions in that build, as not supported.
   `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
   build it got.
 - **platform-wallet (breaking for a persister of your own):** the platform
