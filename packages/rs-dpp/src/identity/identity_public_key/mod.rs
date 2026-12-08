@@ -245,7 +245,10 @@ pub fn ecdsa_secp256k1_point_matches_key_data(
     key_data: &[u8],
 ) -> bool {
     match key_data.len() {
-        33 => compressed_point.as_slice() == key_data,
+        33 => {
+            compressed_point.as_slice() == key_data
+                && EcdsaPublicKey::from_bytes(compressed_point).is_ok()
+        }
         65 => EcdsaPublicKey::from_bytes(compressed_point)
             .is_ok_and(|point| point.to_uncompressed().as_slice() == key_data),
         _ => false,
@@ -899,6 +902,7 @@ mod random_tests {
 #[cfg(all(test, feature = "state-transition-signing"))]
 mod sign_with_private_key_tests {
     use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use crate::identity::identity_public_key::ecdsa_secp256k1_point_matches_key_data;
     use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
     use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use crate::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -1071,6 +1075,34 @@ mod sign_with_private_key_tests {
                 Ok(false)
             ));
         }
+    }
+
+    /// The public point matcher matches a valid point in either encoding, and nothing for a
+    /// `compressed_point` that is no point, even key data equal to it byte for byte.
+    #[test]
+    fn should_match_key_data_only_to_a_valid_point() {
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+
+        let point = EcdsaSecretKey::from_bytes(&[9u8; 32])
+            .expect("expected a valid scalar")
+            .public_key();
+        let compressed = point.to_compressed();
+        assert!(ecdsa_secp256k1_point_matches_key_data(
+            &compressed,
+            &compressed
+        ));
+        assert!(ecdsa_secp256k1_point_matches_key_data(
+            &compressed,
+            &point.to_uncompressed()
+        ));
+
+        let no_point = [0u8; 33];
+        assert!(!ecdsa_secp256k1_point_matches_key_data(
+            &no_point, &no_point
+        ));
+        assert!(!ecdsa_secp256k1_point_matches_key_data(
+            &no_point, &[0u8; 65]
+        ));
     }
 
     /// A key type that does not sign with a private key is refused before the private key is
