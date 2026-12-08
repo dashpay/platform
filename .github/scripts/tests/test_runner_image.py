@@ -262,17 +262,19 @@ class SelectorTests(unittest.TestCase):
         self.responses[STATUS_PATH] = [good]
         self.assertEqual(self.select(event, wait_seconds=600)["image_changed"], "true")
 
-    def test_should_stop_a_rerun_of_a_run_started_before_a_base_change(self):
-        # The rerun keeps its `opened` event on the old base; the live pull
-        # request is now on a supported base, and no candidate was built.
+    def test_should_not_wait_on_a_rerun_of_a_run_started_before_a_base_change(self):
+        # The rerun keeps its `opened` event on the old base while the live
+        # pull request is on a supported one. No push followed the base
+        # change, so no new candidate is coming: use a published one or stop.
         good = FIXTURE["statuses"][0]
         event = {"action": "opened", "pull_request": dict(copy.deepcopy(self.pr), base={"ref": "feat/parent"})}
         self.responses[STATUS_PATH] = [dict(good, state="pending")]
         with patch.object(runner.time, "monotonic", return_value=0), \
              patch.object(runner.time, "sleep", side_effect=AssertionError("must not wait")):
-            with self.assertRaisesRegex(ValueError, "base changed to v5.2-dev since this run started"):
+            with self.assertRaisesRegex(ValueError, "a base change builds none"):
                 self.select(event, wait_seconds=600)
-        self.assertEqual(self.status_calls(), [])
+        self.responses[STATUS_PATH] = [good]
+        self.assertEqual(self.select(event, wait_seconds=600)["image_changed"], "true")
 
     def test_should_keep_candidate_bases_equal_to_the_publisher_branches(self):
         workflow = (ROOT / ".github/workflows/runner-image-candidate.yml").read_text()

@@ -180,20 +180,17 @@ def select(manifest, kind, output, wait_seconds, arch=None, validation=False):
             require(fingerprint(expected) == fingerprint(manifest),
                     "Merge-tree requirements differ from PR head; rebase before building a candidate")
             base = pr["base"]["ref"]
-            # A rerun of a run started before a base change keeps its old event:
-            # the run the base change started replaces it, and waiting here for
-            # a candidate that neither event built would last two hours.
-            require(requested.get("base", {}).get("ref") == base,
-                    f"The pull request's base changed to {base} since this run started; "
-                    "the run started by that change replaces this one.")
             require(publishes_candidates_for(base),
                     f"Runner image candidates are built only for pull requests into "
                     f"{', '.join(CANDIDATE_BASES)}; this one targets {base}. Move the change to "
                     ".github/runner-requirements.json into a pull request on one of those bases.")
-            # The publisher runs on a push, not on a base change: a run started
-            # by a retarget (`edited`) uses a candidate already published for
-            # this head, or stops at once.
-            retargeted = event.get("action") == "edited"
+            # The publisher runs on a push, not on a base change. A run started
+            # by a retarget (`edited`), or a rerun of a run started before one
+            # (its event still names the old base; the Kotlin and npm
+            # workflows start no run on a retarget), uses a candidate already
+            # published for this head, or stops at once instead of waiting two
+            # hours for one that neither event built.
+            retargeted = event.get("action") == "edited" or requested.get("base", {}).get("ref") != base
             deadline = time.monotonic() + wait_seconds
             context = f"Runner image candidate / PR {pr['number']}"
             while True:
