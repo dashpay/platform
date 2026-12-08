@@ -1653,6 +1653,21 @@ pub enum PlatformWalletError {
         reason: String,
     },
 
+    /// The token's configuration does not let the identity mint into the
+    /// token's shielded pool by itself: its manual minting rule names someone
+    /// else or a group, or the token mints to a fixed destination only. Both
+    /// are read from the token's verified configuration with the protocol's
+    /// own rule, so the identity is not charged for a mint Platform would
+    /// refuse. Refused before anything was reserved or proved.
+    #[error(
+        "Identity {identity_id} cannot mint token {token_id} into its shielded pool: {reason}"
+    )]
+    TokenMintToPoolNotPermitted {
+        token_id: Identifier,
+        identity_id: Identifier,
+        reason: &'static str,
+    },
+
     /// The account's spendable notes in the token's shielded pool do not
     /// cover the amount, both in the token's smallest unit. Notes a spend in
     /// flight holds are not counted. Refused before anything was reserved.
@@ -2025,6 +2040,7 @@ impl PlatformWalletError {
             | Self::ShieldedProtocolVersionMismatch { .. }
             | Self::TokenShieldedPoolDisabled { .. }
             | Self::TokenConfigurationUnavailable { .. }
+            | Self::TokenMintToPoolNotPermitted { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
             | Self::ShieldedOperationInProgress => NotSent,
@@ -2360,6 +2376,7 @@ impl PlatformWalletError {
                 | Self::ShieldedTooManyNotes { .. }
                 | Self::ShieldedProtocolVersionMismatch { .. }
                 | Self::TokenShieldedPoolDisabled { .. }
+                | Self::TokenMintToPoolNotPermitted { .. }
                 | Self::TokenShieldedInsufficientBalance { .. }
                 | Self::TransactionBuild(_)
                 | Self::StaleReservation
@@ -3506,7 +3523,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 136;
+    const VARIANT_COUNT: usize = 137;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3651,6 +3668,7 @@ mod payment_delivery_tests {
             E::NoUsableSigningKey { .. } => 133,
             E::AssetLockFeeAboveCeiling { .. } => 134,
             E::PlatformAddressStateBusy => 135,
+            E::TokenMintToPoolNotPermitted { .. } => 136,
         }
     }
 
@@ -4200,6 +4218,14 @@ mod payment_delivery_tests {
                 E::TokenConfigurationUnavailable {
                     token_id: id(),
                     reason: s(),
+                },
+                NotSent,
+            ),
+            (
+                E::TokenMintToPoolNotPermitted {
+                    token_id: id(),
+                    identity_id: id(),
+                    reason: "its manual minting rule does not authorize this identity alone",
                 },
                 NotSent,
             ),
