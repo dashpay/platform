@@ -72,6 +72,8 @@ fn should_keep_the_cursor_of_the_last_pass_as_it_was_given() {
     drop(persister);
     let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopens");
     assert_eq!(loaded(&reopened, &wallet), (1250, 0, 0));
+    // The store closes before its directory is removed.
+    drop(reopened);
     drop(tmp);
 }
 
@@ -110,6 +112,8 @@ fn should_leave_the_parts_of_the_cursor_a_changeset_does_not_carry() {
         )
         .expect("a scan is owed");
     assert_eq!(loaded(&persister, &wallet), (1101, 0, 1100));
+    // The store closes before its directory is removed.
+    drop(persister);
 }
 
 /// A store that buffers what it is given merges the changesets in the order they arrived, so
@@ -133,4 +137,6 @@ fn should_write_the_last_cursor_of_a_buffer_at_the_flush() {
     persister.flush(wallet).expect("the buffer is written");
 
     assert_eq!(loaded(&persister, &wallet), (1250, 0, 0));
+    // The store closes before its directory is removed.
+    drop(persister);
 }

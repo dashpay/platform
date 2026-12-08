@@ -1536,24 +1536,6 @@ impl Merge for ContactChangeSet {
 // Platform Addresses
 // ---------------------------------------------------------------------------
 
-/// Changes to the Platform address store.
-///
-/// A map from [`PlatformAddress`] (P2PKH or P2SH) to the full
-/// [`AddressFunds`] snapshot (balance in credits + anti-replay nonce).
-/// Last-write-wins on merge.
-///
-/// Addresses are never removed — they are deterministically derived
-/// from the HD seed. A drained address simply has balance 0 (nonce
-/// preserved so subsequent top-ups don't replay).
-///
-/// Also carries the sync cursor (`sync_height`, `sync_timestamp`,
-/// `last_known_recent_block`). Without it the provider would start fresh
-/// after every restart and force a full rescan instead of a delta
-/// catch-up. The cursor is the wallet's own: every wallet has its own
-/// provider, and its passes move only its cursor. A persister keeps one
-/// cursor per wallet id, with that wallet's balance rows; one cursor
-/// shared by the wallets of a network would let one wallet's pass move
-/// another's past changes it has not fetched.
 /// One updated platform payment address inside a
 /// [`PlatformAddressChangeSet`]. Carries full routing context —
 /// wallet id + DIP-17 account index + derivation index + P2PKH — so
@@ -1573,6 +1555,38 @@ pub struct PlatformAddressBalanceEntry {
     pub funds: AddressFunds,
 }
 
+/// Changes to a wallet's platform address state: balance rows of its
+/// `P2pkh` addresses, rows of its `P2pqkh` addresses, and its sync cursor.
+///
+/// Addresses are never removed: they are derived from the HD seed. A
+/// drained address has balance 0.
+///
+/// The sync cursor (`sync_height`, `sync_timestamp`,
+/// `last_known_recent_block`) is what lets a restarted wallet catch up
+/// from where it was, without a full scan. It is the wallet's own: every
+/// wallet has its own provider, and its passes move only its cursor. A
+/// persister keeps one cursor per wallet id, with that wallet's balance
+/// rows; one cursor shared by the wallets of a network would let one
+/// wallet's pass move another's past changes it has not fetched.
+///
+/// # What a store does with the cursor
+///
+/// Each part is an update of its own: a part that is `Some` replaces the
+/// stored one, also when it is lower or zero, and a part that is `None`
+/// leaves it. Only a changeset with all three `None` carries no cursor.
+/// A store does not keep the larger of what it holds and what arrives.
+///
+/// Changesets reach a store in the order they were written, each on top
+/// of the rows and the cursor the ones before it left. The wallet writes
+/// them in that order. A host that hands a store an older changeset again
+/// puts an older cursor over a newer one: its lower height only has the
+/// next pass fetch more, but its timestamp replaces a newer zero, and the
+/// scan that zero asked for is not made.
+///
+/// The wallet's own writes carry the whole cursor, with a height above
+/// zero, or none of it. That is also all the FFI persister can hand a
+/// host: its callback takes three numbers, a missing part as zero, and is
+/// not called when all three are zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {
@@ -1589,15 +1603,15 @@ pub struct PlatformAddressChangeSet {
     #[cfg_attr(feature = "serde", serde(default))]
     pub p2pqkh_addresses: Vec<P2pqkhAddressEntry>,
     /// The height the next sync pass catches up from. `None` means "no
-    /// change": the changeset carries no cursor.
+    /// change" of this part.
     ///
     /// This and the two fields below are the sync cursor, one fact in
     /// three parts. A sync pass writes all three or none, each as the SDK
-    /// returned it, zeros included, and a store keeps what it is given: it
-    /// does not keep the larger of what it holds and what arrives. A
-    /// cursor that goes back only has the next pass fetch more than it
-    /// needs. A cursor a store kept ahead of the balance rows written
-    /// with it skips the changes in between.
+    /// returned it, zeros included, and a store keeps what it is given
+    /// (see the type's docs). The cursor of a later pass can be lower:
+    /// that only has the next pass fetch more than it needs. A cursor a
+    /// store kept ahead of the balance rows written with it skips the
+    /// changes in between.
     pub sync_height: Option<u64>,
     /// The block time of the pass's last tree scan or catch-up, in Unix
     /// seconds, and `Some(0)` when the next pass has to scan the tree
