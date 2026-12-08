@@ -857,14 +857,18 @@ fn should_take_a_config_to_generation_3_for_a_role_and_not_for_an_empty_map_of_r
             .patched_with(Value::from(no_roles.clone()))
             .unwrap_or_else(|error| panic!("expected {no_roles} to be set: {error}"));
         assert_eq!(patched, generation_0, "{no_roles}");
-    }
 
-    // Given to a config that holds a role, an empty map removes it
-    let cleared = with_a_role
-        .patched_with(Value::from(json!({ "roles": {} })))
-        .expect("expected the roles to be cleared");
-    assert_eq!(cleared.version(), 3);
-    assert_eq!(cleared.roles().map(|roles| roles.len()), Some(0));
+        // Given to a config that holds a role, either removes it
+        let cleared = with_a_role
+            .patched_with(Value::from(no_roles.clone()))
+            .unwrap_or_else(|error| panic!("expected {no_roles} to clear the roles: {error}"));
+        assert_eq!(cleared.version(), 3, "{no_roles}");
+        assert_eq!(
+            cleared.roles().map(|roles| roles.len()),
+            Some(0),
+            "{no_roles}"
+        );
+    }
 }
 
 /// A whole config given back with one field changed keeps every other value, the ones the

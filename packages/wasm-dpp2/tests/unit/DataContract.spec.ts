@@ -305,6 +305,33 @@ describe('DataContract', () => {
       expect(dataContract.config.canBeDeleted).to.equal(true);
     });
 
+    it('should refuse an array or a Map of settings, and leave the contract usable after a refusal', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const configBefore = dataContract.config;
+
+      // Not records: they are read as they always were, and refused
+      [[['canBeDeleted', true]], new Map([['canBeDeleted', true]])].forEach((notARecord) => {
+        expect(() => dataContract.setConfig(notARecord as never, platformVersion)).to.throw();
+        expect(dataContract.config).to.deep.equal(configBefore);
+      });
+
+      // An entry named `__proto__` is an entry of the patch, which the config passes over
+      const withProtoEntry = JSON.parse('{ "__proto__": { "canBeDeleted": true }, "readonly": true }');
+      dataContract.setConfig(withProtoEntry, platformVersion);
+      expect(dataContract.config).to.deep.equal({ ...configBefore, readonly: true });
+
+      // A field whose getter throws is an error, after which the contract still answers
+      const throwing = Object.defineProperty({}, 'canBeDeleted', {
+        enumerable: true,
+        get() { throw new Error('unreadable'); },
+      });
+      expect(() => dataContract.setConfig(throwing, platformVersion)).to.throw();
+      expect(dataContract.config).to.deep.equal({ ...configBefore, readonly: true });
+      dataContract.setConfig({ readonly: false }, platformVersion);
+      expect(dataContract.config).to.deep.equal(configBefore);
+    });
+
     it('should keep the generation of a config given back, and raise it only for a field that needs it', () => {
       // A contract registered at protocol version 1 to 8 holds a config of generation 0. Its
       // document types and the format of its documents follow that generation, so an edit

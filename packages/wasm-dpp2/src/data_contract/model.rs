@@ -67,7 +67,7 @@ use dpp::platform_value::{Value, ValueMap};
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
-use js_sys::{Object, Reflect};
+use js_sys::{Array, Object, Reflect};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -228,8 +228,11 @@ export interface CarriedDefinitionsDataContractJSON {
  */
 export interface DataContractConfig {
     /**
-     * The config's generation, as `DataContract.config` gives it: `"0"` for a contract
-     * registered at protocol version 1 to 8, `"1"` from protocol version 9, `"2"` from 14.
+     * The config's generation, as `DataContract.config` gives it. A contract is given
+     * `"0"` by protocol versions 1 to 8, `"1"` from protocol version 9 and `"2"` from 14 by
+     * default, but an earlier generation is kept where it is still registered, so read the
+     * value and do not infer it from when the contract was registered. A network from
+     * protocol version 12 does not take a `"0"` in an update: call `rebuildAt` first.
      * Not needed in a config given to the constructor or to `setConfig`, which passes it
      * over: the generation follows what the config declares.
      */
@@ -257,12 +260,24 @@ export interface DataContractConfig {
 
 /**
  * The fields of a contract's config to change, as `DataContract.setConfig` takes them.
- * A field left out, or `undefined`, keeps the contract's value. `null` removes a field
- * that may be absent (`moderation`, a bounded key requirement); for `sizedIntegerTypes`,
- * `null` keeps the contract's value, as leaving it out does.
+ * A field left out, or `undefined`, keeps the contract's value. `null` is taken by the
+ * fields that may be absent: it removes `moderation` or a bounded key requirement, and for
+ * `sizedIntegerTypes` it keeps the contract's value, as leaving it out does. A flag that is
+ * always present does not take `null`.
  */
 export type DataContractConfigPatch = {
-    [Field in keyof DataContractConfig]?: DataContractConfig[Field] | null;
+    [Field in Exclude<
+        keyof DataContractConfig,
+        | "requiresIdentityEncryptionBoundedKey"
+        | "requiresIdentityDecryptionBoundedKey"
+        | "sizedIntegerTypes"
+        | "moderation"
+    >]?: DataContractConfig[Field] | undefined;
+} & {
+    requiresIdentityEncryptionBoundedKey?: number | null | undefined;
+    requiresIdentityDecryptionBoundedKey?: number | null | undefined;
+    sizedIntegerTypes?: boolean | null | undefined;
+    moderation?: ContractModerationConfig | null | undefined;
 };
 
 /**
@@ -411,21 +426,57 @@ pub fn tokens_configuration_from_js_value(
     Ok(result)
 }
 
-/// `object` without its own entries whose value is `undefined`, as a copy. A value that is not
-/// an object is returned as it is, for its reader to refuse.
-fn without_undefined_entries(object: JsValue) -> WasmDppResult<JsValue> {
-    if !object.is_object() {
-        return Ok(object);
+/// `record` without its own entries whose value is `undefined`, as a copy. Only a plain
+/// record is copied, an object whose prototype is `Object.prototype` or none: any other
+/// value, an array or a `Map` among them, is returned as it is, for its reader to take or
+/// refuse as it always did.
+///
+/// The copy takes each enumerable own entry named by a string as an own data property, so
+/// an entry named `__proto__` is an entry and not the copy's prototype. Every JavaScript
+/// operation used can fail without unwinding through Rust: a failure is returned as an
+/// error, and the contract the caller holds stays usable.
+fn without_undefined_entries(record: JsValue) -> WasmDppResult<JsValue> {
+    let unreadable = |_: JsValue| WasmDppError::invalid_argument("the config cannot be read");
+    if !record.is_object() || Array::is_array(&record) {
+        return Ok(record);
     }
-    let given = Object::assign(&Object::new(), object.unchecked_ref::<Object>());
-    for key in Object::keys(&given).iter() {
-        let value = Reflect::get(&given, &key)
-            .map_err(|_| WasmDppError::invalid_argument("the config has an unreadable field"))?;
-        if value.is_undefined() {
-            Reflect::delete_property(&given, &key).map_err(|_| {
-                WasmDppError::invalid_argument("the config has a field that cannot be left out")
-            })?;
+    let prototype: JsValue = Reflect::get_prototype_of(&record)
+        .map_err(unreadable)?
+        .into();
+    let plain: JsValue = Reflect::get_prototype_of(&Object::new())
+        .map_err(unreadable)?
+        .into();
+    if !prototype.is_null() && !Object::is(&prototype, &plain) {
+        return Ok(record);
+    }
+    let given = Object::new();
+    for key in Reflect::own_keys(&record).map_err(unreadable)?.iter() {
+        if !key.is_string() {
+            continue;
         }
+        let descriptor =
+            Reflect::get_own_property_descriptor(record.unchecked_ref::<Object>(), &key)
+                .map_err(unreadable)?;
+        let enumerable = Reflect::get(&descriptor, &JsValue::from_str("enumerable"))
+            .map_err(unreadable)?
+            .is_truthy();
+        if !enumerable {
+            continue;
+        }
+        let value = Reflect::get(&record, &key).map_err(unreadable)?;
+        if value.is_undefined() {
+            continue;
+        }
+        let entry = Object::new();
+        for (attribute, set) in [
+            ("value", value),
+            ("enumerable", JsValue::TRUE),
+            ("writable", JsValue::TRUE),
+            ("configurable", JsValue::TRUE),
+        ] {
+            Reflect::set(&entry, &JsValue::from_str(attribute), &set).map_err(unreadable)?;
+        }
+        Reflect::define_property(&given, &key, &entry).map_err(unreadable)?;
     }
     Ok(given.into())
 }
@@ -809,9 +860,10 @@ impl DataContractWasm {
     /// unless a field given needs a later one. Throws, leaving the contract as it was, where
     /// the document types do not build under the result or `platformVersion` cannot hold it.
     ///
-    /// An edit does not prepare a contract for a network: one registered at protocol version
-    /// 1 to 8 keeps its `$formatVersion` `"0"`, which a network from protocol version 12 does
-    /// not take in an update. Call `rebuildAt` with the network's protocol version first.
+    /// An edit does not prepare a contract for a network: a config whose `$formatVersion` is
+    /// `"0"` keeps it, and a network from protocol version 12 does not take one in an update.
+    /// Read `config.$formatVersion` to tell, not when the contract was registered, and call
+    /// `rebuildAt` with the network's protocol version first.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,

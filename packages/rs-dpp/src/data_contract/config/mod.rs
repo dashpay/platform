@@ -248,7 +248,8 @@ impl DataContractConfig {
     ///   the generation follows what the config declares.
     /// * A null clears a field that may be absent (the moderation declaration, a bounded key
     ///   requirement, the roles), and so does an empty map of roles, which declares none: it
-    ///   does not take the config to generation 3.
+    ///   does not take the config to generation 3, and in a generation 3 config either leaves
+    ///   an empty map of roles.
     /// * A value of the wrong type for its field is refused, `sizedIntegerTypes` included
     ///   whatever the generation.
     ///
@@ -294,10 +295,16 @@ impl DataContractConfig {
             0
         };
         let generation = self.version().max(needed);
-        if generation < 3 {
-            // No roles are declared: an empty map given for them is no key of a generation
-            // that has none, whose reader refuses the key
-            config.set_value(property::ROLES, Value::Null)?;
+        if !declares_roles {
+            // No roles are declared, by a null or by an empty map. A generation below 3 has
+            // no such key and its reader refuses one that is not null; the reader of
+            // generation 3 takes a map
+            let no_roles = if generation < 3 {
+                Value::Null
+            } else {
+                Value::Map(Vec::new())
+            };
+            config.set_value(property::ROLES, no_roles)?;
         }
         config.set_value(FORMAT_VERSION, Value::Text(generation.to_string()))?;
         platform_value::from_value(config).map_err(ProtocolError::ValueError)

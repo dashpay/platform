@@ -46,16 +46,18 @@
   `$formatVersion` unless a field given needs a later one
   (`sizedIntegerTypes: true` needs `"1"`, `moderation` needs `"2"`), where it
   took the one the protocol version reads: from `"1"` a transferable or
-  tradeable document type has `$creatorId`, so a contract registered at
-  protocol version 1 to 8 no longer gains it by an unrelated edit. A
+  tradeable document type has `$creatorId`, so a contract whose config is
+  `"0"` no longer gains it by an unrelated edit. A
   `sizedIntegerTypes` that is not a boolean is refused at every protocol
   version, where one before 9 passed over it. A field given as `undefined` is
   a field left out, and `null` removes one that may be absent (`moderation`,
   a bounded key requirement). Upgrading from 5.1: a caller that relied on a
   field left out being reset now gives the default for it, and one that
   relied on the `$formatVersion` being raised by any edit, to update a
-  contract registered at protocol version 1 to 8 on a network from protocol
-  version 12, calls `rebuildAt` with the network's protocol version first. A
+  contract whose `config.$formatVersion` is `"0"` on a network from protocol
+  version 12, calls `rebuildAt` with the network's protocol version first.
+  Read the value to tell: `"0"` is what protocol versions 1 to 8 give a
+  contract, and protocol versions 9 to 11 still registered one. A
   contract read at protocol
   version 1 to 8 and edited at 9 or later
   becomes the contract a reader at that version builds. It throws, leaving the
