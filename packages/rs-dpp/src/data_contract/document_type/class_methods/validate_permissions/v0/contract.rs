@@ -185,6 +185,7 @@ fn declared_expression_depth(declaration: &Reference) -> usize {
 /// Generation 0 of the contract-wide permission checks: the roles `config` declares, compiled;
 /// the totals the `when` of each rule reads, as a rule of the type reads them; then the roles
 /// and rules across the contract ([`validate_roles_and_rules`]).
+#[allow(clippy::too_many_arguments)]
 pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn validate_contract_permissions_v0(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
