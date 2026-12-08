@@ -2077,4 +2077,38 @@ mod tests {
             "expected the mock's refusal of the one broadcast, got {error:?}"
         );
     }
+
+    /// The next key is chosen only from the wallet generation the write started on: the wallet,
+    /// removed and imported again while the host refused key 1, supplies no key, so key 2 is
+    /// never asked and nothing is sent. Every moderation and the fee claim choose through the
+    /// same helper.
+    #[tokio::test]
+    async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_refused() {
+        use super::super::signing_key::tests::wallet_and_signer_replacing_the_wallet;
+
+        let contract = owned_contract();
+        let contract_id = contract.id();
+        let sdk = moderation_sdk(contract_id, Some(contract)).await;
+        let (wallet, signer) = wallet_and_signer_replacing_the_wallet(sdk).await;
+
+        let error = wallet
+            .identity()
+            .moderate_contract_user_with_signer(
+                &owner(),
+                &contract_id,
+                &id(2),
+                ContractUserModerationKind::Ban,
+                None,
+                ContractModerationReason::from_text("spam"),
+                &signer,
+            )
+            .await
+            .expect_err("the wallet was imported again");
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1], "{error:?}");
+        assert!(
+            !format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "nothing is sent: {error:?}"
+        );
+    }
 }

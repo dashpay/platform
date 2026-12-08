@@ -172,22 +172,21 @@ impl IdentityWallet {
         ))
     }
 
-    /// The signing identity `identity_id` this wallet holds, cloned out of the wallet manager
-    /// so the lock is released before anything is signed.
+    /// The signing identity `identity_id` this wallet holds, as this handle's wallet generation
+    /// holds it now, cloned out of the wallet manager so the lock is released before anything
+    /// is signed.
     ///
     /// # Errors
-    /// [`PlatformWalletError::IdentityNotFound`] when this wallet holds no signing identity
-    /// `identity_id` (an observed one does not count).
+    /// * [`PlatformWalletError::WalletNotFound`] when the wallet was removed, or removed and
+    ///   created again, since this handle was taken;
+    /// * [`PlatformWalletError::IdentityNotFound`] when this wallet holds no signing identity
+    ///   `identity_id` (an observed one does not count).
     pub(super) async fn wallet_signing_identity(
         &self,
         identity_id: &Identifier,
     ) -> Result<Identity, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-            PlatformWalletError::WalletNotFound(
-                "Wallet info not found in wallet manager".to_string(),
-            )
-        })?;
+        let info = self.current_wallet_info(&wm)?;
         info.identity_manager
             .wallet_identity(&self.wallet_id, identity_id)
             .map(|managed| managed.identity.clone())
@@ -235,14 +234,7 @@ impl IdentityWallet {
                     // The identity as this handle's wallet generation holds it now: a wallet
                     // removed and imported again while the host signed supplies no key. The
                     // lock is released before the signer is asked.
-                    let identity = {
-                        let wm = self.wallet_manager.read().await;
-                        self.current_wallet_info(&wm)?
-                            .identity_manager
-                            .wallet_identity(&self.wallet_id, identity_id)
-                            .map(|managed| managed.identity.clone())
-                            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-                    };
+                    let identity = self.wallet_signing_identity(identity_id).await?;
                     let key_id = signing_key_for_moderation(&identity, attempts)?;
                     let key = identity
                         .public_keys()
