@@ -168,6 +168,7 @@
     "platform_wallet_manager_shielded_token_spend_preview": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_shield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "platform_wallet_manager_shielded_token_purchase_to_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
+    "platform_wallet_manager_shielded_token_mint_to_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "dashpay_profile_payment_address_from_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "dashpay_profile_payment_address_to_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
@@ -5572,6 +5573,126 @@
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
           "id": "should_refuse_null_pointers_of_a_purchase_to_pool",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_deposit",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "shielded.token_mint_to_pool_from_identity",
+      "title": "Mint a token straight into the token's shielded pool, signed and paid for by an identity",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_token_mint_to_pool_from_identity"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTokenMintToPoolFromIdentity wraps the FFI entry point and passes the amount and the optional public note to Rust as given. The platform-wallet operation (wallet/shielded/token_pool_identity.rs) shares every step with the token shield from an identity (shielded.token_shield_from_identity): the network's protocol version, the token's shielded pool and the wallet's watch of it, the record of an earlier deposit, the identity's AUTHENTICATION key at CRITICAL level, the credits for the batch fee floor and the request for a shielded sync. It differs in two places. Before the pool is watched or anything is proved it reads the token's verified configuration with the protocol's own rule (ChangeControlRules::can_make_change for a single identity, and mintingAllowChoosingDestination) and refuses, as not sent, an identity that may not mint into the pool by itself: Platform charges the identity for a mint it refuses in a block. And the result proof it reads is the token pool's total balance, which shows the pool and not that this mint executed. The token's maximum supply and a paused token are Platform's to refuse; like every refusal after the broadcast they reach the host as ShieldedSpendUnconfirmed. Group mints into a pool are not supported: nothing is proposed or co-signed, and a token whose minting rule needs a group is refused locally. The deposit record (table shielded_token_pool_deposits) is the one the token shield uses, with no new kind. No Shielded Activity row is written. SwiftExampleApp offers it as the Shielded pool destination of Mint (TokenMintActionView, TEST_PLAN SH-31), only when Rust reports the token has a pool and the mint neither takes a group action nor goes to a fixed destination. Partial because the unknown-outcome path, the refusals Platform makes after the broadcast and the restart of a pending deposit record have no device, simulator or network run; that the deposit record outlives a store Clear and goes with the wallet is covered by a Rust unit test, with no host restart test."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for platform_wallet_manager_shielded_token_mint_to_pool_from_identity. Port PlatformWalletManager.shieldedTokenMintToPoolFromIdentity from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedSync.swift and the Shielded pool destination of the SwiftExampleApp TokenMintActionView, reusing its tokenMint.* accessibility identifiers as testTags. The export takes the identity signer handle the other identity-signed token transitions use, an optional NUL-terminated public note and no mnemonic resolver, and returns nothing on success; the deposit record lives in the shielded store's own SQLite file, so there is no Room change."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-31",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTokenMintToPoolGuardTests.swift",
+          "id": "testDataContractIdNot32BytesThrowsInvalidParameter",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ShieldedTokenMintToPoolGuardTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_let_only_an_identity_the_minting_rule_authorizes_alone_mint_into_the_pool",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_a_mint_into_the_pool_of_a_token_with_a_fixed_mint_destination",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_a_mint_the_identity_may_not_make_before_watching_or_proving",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_hold_an_authorized_mint_to_the_fee_floor_alone",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_record_a_mint_by_its_note_commitment_while_its_outcome_is_unknown",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_take_only_the_pool_of_the_minted_token_as_a_mint_proof",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_a_deposit_before_token_pools_are_active",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/manager/shielded_token_purchase.rs",
+          "id": "should_request_a_sync_for_a_shield_a_scan_can_settle",
+          "command": "cargo test -p platform-wallet --features shielded --lib shielded_token_purchase",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
+          "id": "should_refuse_null_pointers_of_a_mint_to_pool",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_deposit",
           "covers_restart": false
         }

@@ -8,6 +8,7 @@ const { default: loadWasmDpp } = require('../../..');
 let {
   DashPlatformProtocol, DataContract, ValidationResult,
   DataContractFactory, DataContractCreateTransition, DataContractUpdateTransition,
+  getLatestProtocolVersion,
 } = require('../../..');
 
 describe('DataContractFacade', () => {
@@ -20,7 +21,7 @@ describe('DataContractFacade', () => {
   before(async () => {
     ({
       DashPlatformProtocol, DataContract, ValidationResult, DataContractFactory,
-      DataContractCreateTransition, DataContractUpdateTransition,
+      DataContractCreateTransition, DataContractUpdateTransition, getLatestProtocolVersion,
     } = await loadWasmDpp());
   });
 
@@ -94,6 +95,27 @@ describe('DataContractFacade', () => {
       expect(result).to.be.an.instanceOf(DataContractCreateTransition);
 
       expect(result.toObject()).to.deep.equal(stateTransition.toObject());
+    });
+
+    it('should throw an Error naming rebuildAt for a config the network does not register', () => {
+      const latest = getLatestProtocolVersion();
+      const networkDpp = new DashPlatformProtocol(
+        { generate: () => crypto.randomBytes(32) },
+        latest,
+      );
+
+      // Built at protocol version 1: a config whose `$formatVersion` is "0"
+      expect(dataContract.getConfig().$formatVersion).to.equal('0');
+      expect(() => networkDpp.dataContract.createDataContractCreateTransition(dataContract))
+        .to.throw(Error, /does not register a config of generation 0.*rebuildAt/);
+      expect(() => networkDpp.dataContract
+        .createDataContractUpdateTransition(dataContract, BigInt(1)))
+        .to.throw(Error, /does not register a config of generation 0.*rebuildAt/);
+
+      dataContract.rebuildAt(latest);
+
+      expect(networkDpp.dataContract.createDataContractCreateTransition(dataContract))
+        .to.be.an.instanceOf(DataContractCreateTransition);
     });
   });
 
