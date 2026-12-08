@@ -16,6 +16,7 @@ use crate::error::promote_address_nonce_error_or_sdk;
 use crate::wallet::PlatformAddressWallet;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
+use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 
@@ -94,6 +95,9 @@ impl PlatformAddressWallet {
     /// [`PlatformAddress`]es; the wallet struct carries no key material
     /// itself (see the type-level docs on
     /// [`PlatformAddressWallet`]).
+    ///
+    /// A `core_fee_per_byte` of 0 pays [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`],
+    /// as in rs-sdk-ffi and the preflights; any other rate is submitted as given.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
@@ -105,6 +109,7 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
         // Validate that the output script is a supported type (P2PKH or P2SH).
         if !output_script.is_p2pkh() && !output_script.is_p2sh() {
             return Err(PlatformWalletError::AddressOperation(
@@ -352,6 +357,9 @@ impl PlatformAddressWallet {
         core_fee_per_byte: u32,
         platform_version: &PlatformVersion,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
+        // The same rate `withdraw` submits for this input, so a preflight at 0
+        // plans what the withdrawal at 0 pays.
+        let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
         // Candidate SET only — balances are read fresh from the chain below,
         // NOT from the account cache. Drops the wallet-manager read lock before
         // the network fetch so a concurrent sync/reconcile isn't blocked behind
@@ -496,6 +504,19 @@ where
 /// when no input can absorb the fee while respecting the per-input minimum, the
 /// net falls below the minimum withdrawal amount, there are too many inputs, or
 /// the net exceeds the maximum withdrawal amount.
+/// The Core fee rate a Platform address withdrawal pays for the rate its caller
+/// gave: 0 means [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`], as it does in
+/// rs-sdk-ffi, so a host that passes 0 for "the default" plans and submits the
+/// same rate on every layer. Any other rate is kept, valid or not: the protocol
+/// judges it.
+fn core_fee_per_byte_or_default(core_fee_per_byte: u32) -> u32 {
+    if core_fee_per_byte == 0 {
+        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+    } else {
+        core_fee_per_byte
+    }
+}
+
 /// The minimum net withdrawal the protocol version accepts at `core_fee_per_byte`.
 ///
 /// From the version whose address withdrawal structure rules are fee-capped, the Core fee of
@@ -1246,6 +1267,18 @@ mod tests {
             min_withdrawal_amount_for(MIN_CORE_FEE_PER_BYTE, v14)
         );
         assert!(min_withdrawal_amount_for(0, v14) > v14.system_limits.min_withdrawal_amount);
+    }
+
+    /// 0 means the default rate, as in rs-sdk-ffi: `withdraw` and the planner
+    /// both resolve it, so a preflight and a withdrawal at 0 agree on 144.
+    #[test]
+    fn should_pay_the_default_core_fee_rate_for_a_rate_of_zero() {
+        assert_eq!(
+            core_fee_per_byte_or_default(0),
+            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+        );
+        assert_eq!(core_fee_per_byte_or_default(1), 1);
+        assert_eq!(core_fee_per_byte_or_default(4), 4);
     }
 
     #[test]
