@@ -10,10 +10,25 @@
   (`validate_document`, `validate_document_properties`) and building a
   contract under full validation (`full_validation: true`) each return
   `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
-  `legacy-schema-validation` to keep both, or, to load a contract already
-  trusted, pass the new `dpp::data_contract::full_validation_is_built_in`
-  as `full_validation`. `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a
-  dependent crate which build it got.
+  `legacy-schema-validation` to keep both. To load a contract already trusted,
+  pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`, or reopen its bytes with `DataContract::reopen_untrusted`,
+  which reads it without validation where the build has none.
+  `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
+  build it got.
+- **platform-wallet (breaking for a persister of your own):** the platform
+  address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
+  `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
+  that is `Some` replaces the stored one, also when it is lower or zero; a part
+  that is `None` leaves it. `Merge` and the SQLite store kept the larger of each
+  part before, and a sync pass left a zero part out; a pass now writes all
+  three, and `sync_timestamp: Some(0)` says that the next pass has to scan the
+  address tree again. A persister that keeps the larger value has to keep the
+  value it is given, in the order the changesets were written. A cursor such a
+  persister already holds ahead of its balance rows is not repaired by this:
+  open that wallet with the changed persister and run one `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
+  they are and a cursor that fits them.
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
