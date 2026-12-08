@@ -73,7 +73,8 @@ use {
     },
     super::shielded::tips::PreparedTipAccount,
     super::shielded::token_pool_identity::{
-        token_direct_purchase_to_pool_from_identity, token_shield_from_identity, TokenPoolDepositor,
+        token_direct_purchase_to_pool_from_identity, token_mint_to_pool_from_identity,
+        token_shield_from_identity, TokenPoolDepositor,
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
@@ -3095,6 +3096,88 @@ impl PlatformWallet {
             &signing_key,
             token_count,
             total_agreed_price,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
+    /// Mint `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` straight into the token's shielded pool
+    /// (`TokenTransition::MintToPool`): one note to `shielded_account`'s
+    /// default Orchard address. The tokens are new supply, so no balance of
+    /// the identity changes. `identity_id` must be an identity this wallet
+    /// manages; `signer` signs with its AUTHENTICATION key at CRITICAL level,
+    /// as its other token transitions do, and the identity pays the fee in
+    /// credits. No seed is needed: the note is addressed with the account's
+    /// viewing keys.
+    ///
+    /// The identity mints by itself. A token whose verified configuration
+    /// does not let it (a manual minting rule that names someone else or a
+    /// group, a fixed mint destination) is refused before anything is proved
+    /// with [`PlatformWalletError::TokenMintToPoolNotPermitted`]; no group
+    /// mint into a pool is proposed or co-signed here. `public_note` is
+    /// passed on as given. The token's maximum supply and a paused token are
+    /// Platform's to refuse, after the broadcast.
+    ///
+    /// Returns once the result proof shows the token's pool. That proof does
+    /// not show the mint executed, so the note appears once a shielded sync
+    /// finds it; the manager's
+    /// [`ShieldedTokenPurchaser::mint_to_pool_from_identity`](crate::manager::shielded_token_purchase::ShieldedTokenPurchaser::mint_to_pool_from_identity)
+    /// requests that sync. A mint whose outcome is unknown
+    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]), a refusal by
+    /// Platform after the broadcast included, is settled as a shield is
+    /// ([`Self::shielded_token_shield_from_identity`]): by the next deposit
+    /// of the same identity into the same pool, built on the same nonce or
+    /// refused with [`PlatformWalletError::ShieldedIdentityDebitPending`]
+    /// until a sync has looked for the first. Once a sync has found the
+    /// note, the next call is a new mint of `amount`.
+    ///
+    /// Refused as not sent, admitted and single-flight as
+    /// [`Self::shielded_token_shield_from_identity`] is.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_mint_to_pool_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        public_note: Option<String>,
+        signer: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let (_admission, _shield_guard) =
+            self.admit_single_flight_shielded_spend(coordinator).await?;
+        let (keys, signing_key) = self
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::MintToPool,
+                signer,
+            )
+            .await?;
+        token_mint_to_pool_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolDepositor {
+                wallet_id: self.wallet_id,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keys,
+            &signing_key,
+            amount,
+            public_note,
             signer,
             &prover,
         )

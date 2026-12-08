@@ -79,6 +79,10 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "registry"]
 dpp = { path = "../rs-dpp", default-features = false, features = [
   "client",
   "validation",
+  # The tests build contracts under full validation at protocol versions 13 and 14, which
+  # only a build with the schema checks of those versions makes. The SDK itself is built
+  # without them.
+  "legacy-schema-validation",
   "random-documents",
   "dashpay-contract",
 ] }
