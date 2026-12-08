@@ -66,27 +66,30 @@ use std::os::raw::c_char;
 /// # Field invariants
 ///
 /// - `wallet_id_bytes` always points at 32 readable bytes.
-/// - `derivation_path_cstr` is a NUL-terminated UTF-8 string of
-///   the canonical DIP-9 form
-///   (`"m/9'/coin'/5'/0'/0'/identity_index'/key_index'"`).
-/// - `public_key_bytes` / `public_key_len` carry the raw
-///   compressed secp256k1 pubkey (currently always 33 bytes;
-///   the explicit length is defensive against future key types).
-/// - `public_key_hash_bytes` always points at 20 readable bytes
-///   (the HASH160 of the compressed pubkey, computed once on the
-///   Rust side via [`crate::utils::platform_wallet_hash160`] so
-///   Swift doesn't have to recompute it for the Keychain
-///   metadata).
-/// - `private_key_bytes` always points at 32 readable bytes
-///   (the raw ECDSA scalar). Treat as sensitive — copy into the
-///   Keychain immediately and let the local reference drop.
+/// - `derivation_path_cstr` is a NUL-terminated UTF-8 string, the
+///   path the wallet derives the key at for its type: DIP-9's ECDSA
+///   identity path `"m/9'/coin'/5'/0'/0'/identity_index'/key_index'"`
+///   for an `ECDSA_SECP256K1` key, the hardened tree's
+///   `"m/9'/coin'/5'/0'/5'/identity_index'/key_index'"` for an
+///   `ML_DSA_65` key.
+/// - `public_key_bytes` / `public_key_len` carry the key's data as
+///   the identity registers it: 33 bytes for a compressed secp256k1
+///   key, 1,952 bytes for an `ML_DSA_65` key. Read `public_key_len`.
+/// - `public_key_hash_bytes` always points at 20 readable bytes:
+///   dpp's hash of the key, the HASH160 of the compressed key for a
+///   secp256k1 key, computed once on the Rust side so Swift doesn't
+///   have to recompute it for the Keychain metadata.
+/// - `private_key_bytes` always points at 32 readable bytes: the
+///   private key in the form dpp signs with, the secp256k1 scalar of
+///   an `ECDSA_SECP256K1` key or the seed of an `ML_DSA_65` key pair.
+///   Rust refuses a key of another size before the callback rather
+///   than cut it. Treat as sensitive — copy into the Keychain
+///   immediately and let the local reference drop.
 /// - `key_type` / `purpose` / `security_level` are the DPP
 ///   discriminant bytes (see
-///   `dpp::identity::{KeyType, Purpose, SecurityLevel}`). For the
-///   identity-registration flow this is always
-///   `(ECDSA_SECP256K1=0, AUTHENTICATION=0, MASTER=0 | HIGH=2)` —
-///   the MASTER-vs-HIGH choice belongs in Rust where DPP's enum
-///   discriminants live, not Swift.
+///   `dpp::identity::{KeyType, Purpose, SecurityLevel}`), decided in
+///   Rust: `key_type` is `0` (`ECDSA_SECP256K1`) or `5`
+///   (`ML_DSA_65`). Swift writes what it is told.
 #[repr(C)]
 pub struct PersistKeyArgs {
     pub wallet_id_bytes: *const u8,
