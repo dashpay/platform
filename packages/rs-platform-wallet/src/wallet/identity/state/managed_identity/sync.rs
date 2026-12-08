@@ -76,12 +76,18 @@ impl ManagedIdentity {
         let (balance, block_time) = self.balance_snapshot_for_persistence();
         // Durable only once no other flush of the wallet's records can have
         // dropped the snapshot (`WalletPersister::store_durably`). A store
-        // that failed keeps its own error; anything after it is reported as
-        // the flush failure was before, and the snapshot stays queued.
+        // that failed keeps its own error, and so does the commit of a store
+        // made in one step where the store is the commit, which no flush
+        // follows: both keep the backend's kind. Anything else is reported
+        // as the flush failure was before. The snapshot stays queued.
+        let store_is_the_commit = persister.store_commits_inline();
         persister
             .store_durably(self.snapshot_changeset().into())
             .map_err(|not_durable| match not_durable {
                 NotDurable::Store(_) => persister.classify_not_durable(not_durable),
+                NotDurable::Flush(_) if store_is_the_commit => {
+                    persister.classify_not_durable(not_durable)
+                }
                 NotDurable::Flush(_) | NotDurable::Lost | NotDurable::OtherFlushUnsettled => {
                     PlatformWalletError::Persistence(not_durable.to_string())
                 }
