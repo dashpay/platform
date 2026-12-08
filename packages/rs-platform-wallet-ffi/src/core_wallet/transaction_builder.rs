@@ -788,6 +788,10 @@ pub unsafe extern "C" fn core_wallet_tx_builder_use_only_added_inputs(
 /// sums every funding account the wallet has — CoinJoin included — and so
 /// reports money a build then refuses.
 ///
+/// Only final coins count, those confirmed in a block or InstantSend-locked,
+/// because only they fund a build. A coin still waiting for either, the
+/// wallet's own change in the mempool included, is left out until it is final.
+///
 /// Reservations are not subtracted; see `CoreWallet::pooled_spendable_balance`.
 ///
 /// `core_wallet` is the handle `platform_wallet_get_core` returns — the same
@@ -824,6 +828,8 @@ pub unsafe extern "C" fn core_wallet_pooled_spendable_balance(
 /// prices the fee off the inputs that spending everything would take, at
 /// `fee_rate_sat_per_kb` — pass 0 to use `core_wallet_default_fee_rate_sat_per_kb`,
 /// or pass the same rate the host sets on its builders.
+///
+/// Only final coins are priced in, as in `core_wallet_pooled_spendable_balance`.
 ///
 /// `core_wallet` is the core-wallet handle, as for
 /// `core_wallet_pooled_spendable_balance`.
@@ -944,6 +950,11 @@ pub unsafe extern "C" fn core_wallet_tx_builder_set_special_payload(
 /// are selected from the account's own UTXO set (the same ones
 /// `platform_wallet_account_utxos` returns). An outpoint not owned by the
 /// account is an error
+///
+/// A chosen coin that is not final when the transaction is finalized, neither
+/// confirmed nor InstantSend-locked, is not spent. If the remaining inputs do
+/// not cover the build and the waiting ones would, finalization returns
+/// `ErrorCoreInsufficientFunds` with a "Core funds awaiting finality" message.
 ///
 /// An `account_index` of 2^31 or above fails with `ErrorInvalidParameter`,
 /// because it cannot name an account.

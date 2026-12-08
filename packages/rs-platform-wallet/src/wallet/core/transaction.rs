@@ -44,6 +44,9 @@ enum FundingContext<'a> {
 }
 
 fn map_builder_error(error: BuilderError, context: FundingContext<'_>) -> PlatformWalletError {
+    if let Some(awaiting) = funds_awaiting_finality(&error) {
+        return awaiting;
+    }
     let funds = match error {
         BuilderError::InsufficientFunds {
             available,
@@ -74,6 +77,27 @@ fn map_builder_error(error: BuilderError, context: FundingContext<'_>) -> Platfo
         };
     }
     PlatformWalletError::TransactionBuild(error.to_string())
+}
+
+/// The typed error for a build that only coins not final yet would fund, or
+/// `None` for any other builder error.
+///
+/// key-wallet reports it when a build restricted to final inputs falls short
+/// and the same build over every coin would succeed. It is not a shortfall:
+/// the coins exist and the build can succeed once they are final.
+pub(crate) fn funds_awaiting_finality(error: &BuilderError) -> Option<PlatformWalletError> {
+    match error {
+        BuilderError::FundsAwaitingFinality { waiting } => {
+            Some(PlatformWalletError::CoreFundsAwaitingFinality { waiting: *waiting })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a coin is final: confirmed in a block or InstantSend-locked. Only
+/// such coins fund a build, so only they count as spendable.
+fn is_final(utxo: &Utxo) -> bool {
+    utxo.is_confirmed || utxo.is_instantlocked
 }
 
 /// key-wallet's `FeeRate::calculate_fee`, with the multiplication checked.
@@ -424,6 +448,11 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// Missing sources are skipped, as in a pooled build: a wallet without a
     /// BIP32 account or without DashPay contacts still has a spendable balance.
     ///
+    /// Only final coins count, those confirmed in a block or InstantSend-locked,
+    /// because only they fund a build. A coin still waiting for either, the
+    /// wallet's own change in the mempool included, is left out until it is
+    /// final, so this can be lower than the wallet's confirmed balance.
+    ///
     /// **Gross, not net of fee** — the sum a build may draw on, which is what an
     /// "available balance" line should show. A build needs `amount + fee`, so
     /// this is NOT the number to put behind a max/"send all" control: use
@@ -467,6 +496,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             total += managed
                 .spendable_utxos(height)
                 .iter()
+                .filter(|utxo| is_final(utxo))
                 .map(|utxo| utxo.value())
                 .sum::<u64>();
         }
@@ -500,6 +530,8 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// capped at its largest that many: one transaction cannot carry the rest,
     /// so offering their value would name an amount no build could reach. Money
     /// beyond the cap is not lost, only unreachable in a single send.
+    ///
+    /// Only final coins are priced in, as in [`Self::pooled_spendable_balance`].
     ///
     /// One limit is still NOT modelled, and it can only make the real ceiling
     /// lower, never higher: reservations held by another in-flight build (see
@@ -543,6 +575,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 managed
                     .spendable_utxos(height)
                     .iter()
+                    .filter(|utxo| is_final(utxo))
                     .map(|utxo| utxo.value())
                     .filter(|value| *value > input_cost),
             );
@@ -602,6 +635,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     /// Consume a configured builder, atomically fund and reserve its selected
     /// inputs, then sign without holding the wallet-manager lock.
+    ///
+    /// Only final coins are selected, those confirmed in a block or
+    /// InstantSend-locked; a coin seeded on the builder that is not final is
+    /// left out as well. When the build falls short and the coins still
+    /// waiting would cover it, the error is
+    /// [`CoreFundsAwaitingFinality`](PlatformWalletError::CoreFundsAwaitingFinality)
+    /// and not an insufficient-funds one.
     ///
     /// The builder keeps its own fee rate. Start it from
     /// [`core_transaction_builder`](super::fee::core_transaction_builder) to pay
@@ -682,7 +722,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             // later abandon or rejected broadcast releases *only* the inputs
             // this build still owns, even if a TTL sweep re-reserved them under
             // a new token meanwhile.
-            let mut builder = builder.set_current_height(height);
+            // Final inputs are required here as well as in
+            // `core_transaction_builder`, so a builder the caller made some
+            // other way spends only final coins too.
+            let mut builder = builder.set_current_height(height).require_final_inputs();
             // Accounts that took on this build's reservation bookkeeping, in
             // funding order — i.e. the ones a failure path must release. Under
             // `reservation_only` nothing is offered to selection at all; without
@@ -2286,5 +2329,304 @@ mod tests {
             "largest-first takes the collateral"
         );
         core.abandon_transaction(&finalized).await;
+    }
+
+    const BIP44: [AccountTypePreference; 1] = [AccountTypePreference::BIP44];
+
+    /// A BIP44 wallet holding one final coin per value in `outputs`.
+    async fn core_with_coins(outputs: &[u64]) -> (CoreWallet<AlwaysOkBroadcaster>, WalletSigner) {
+        let (manager, wallet_id, generation, signer) =
+            funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        (
+            CoreWallet::new(
+                sdk,
+                manager,
+                wallet_id,
+                Arc::new(AlwaysOkBroadcaster),
+                generation,
+            ),
+            signer,
+        )
+    }
+
+    /// Sets the finality of the BIP44 coin worth `value` and returns the coin
+    /// as the wallet then holds it: still in the mempool (`false, false`) or
+    /// InstantSend-locked there (`false, true`).
+    async fn set_coin_finality<B: TransactionBroadcaster>(
+        core: &CoreWallet<B>,
+        value: u64,
+        is_confirmed: bool,
+        is_instantlocked: bool,
+    ) -> key_wallet::Utxo {
+        let mut manager = core.wallet_manager.write().await;
+        let info = manager
+            .get_wallet_info_mut(&core.wallet_id())
+            .expect("wallet present in manager");
+        let account = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .expect("bip44 account");
+        let utxo = account
+            .utxos
+            .values_mut()
+            .find(|utxo| utxo.value() == value)
+            .expect("a coin of that value");
+        utxo.is_confirmed = is_confirmed;
+        utxo.is_instantlocked = is_instantlocked;
+        utxo.clone()
+    }
+
+    fn payment(tag: u8, amount: u64) -> TransactionBuilder {
+        core_transaction_builder().add_output(
+            &DashAddress::dummy(Network::Testnet, usize::from(tag)),
+            amount,
+        )
+    }
+
+    /// A coin the network has neither confirmed nor InstantSend-locked is not
+    /// offered to selection.
+    #[tokio::test]
+    async fn should_not_spend_a_coin_that_is_not_final() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        let waiting = set_coin_finality(&core, 900_000, false, false).await;
+
+        let finalized = core
+            .finalize_transaction(payment(100, 300_000), &BIP44, 0, &signer)
+            .await
+            .expect("the final coin covers the payment");
+        let inputs: Vec<_> = finalized
+            .transaction()
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect();
+        assert_eq!(inputs.len(), 1, "one coin covers the payment");
+        assert_ne!(
+            inputs[0], waiting.outpoint,
+            "the coin that is not final must not be spent"
+        );
+        core.abandon_transaction(&finalized).await;
+    }
+
+    /// A payment the final coins cannot cover, and the waiting ones would, is
+    /// refused as waiting and not as a shortfall, from one source and from the
+    /// pooled sources alike.
+    #[tokio::test]
+    async fn should_report_funds_awaiting_finality_when_waiting_coins_would_cover_the_payment() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+
+        let single = core
+            .finalize_transaction(payment(101, 1_000_000), &BIP44, 0, &signer)
+            .await
+            .expect_err("the final coin alone cannot cover the payment");
+        assert!(
+            matches!(
+                single,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
+            ),
+            "expected the waiting coin to be named, got {single:?}"
+        );
+
+        let pooled = core
+            .finalize_transaction(
+                payment(102, 1_000_000),
+                &crate::SEND_FUNDING_SOURCES,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("the final coin alone cannot cover the pooled payment");
+        assert!(
+            matches!(
+                pooled,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
+            ),
+            "expected the waiting coin to be named, got {pooled:?}"
+        );
+    }
+
+    /// A payment no coin of the wallet could cover stays a shortfall: waiting
+    /// would not help.
+    #[tokio::test]
+    async fn should_keep_insufficient_funds_when_waiting_coins_would_not_cover_the_payment() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+
+        let err = core
+            .finalize_transaction(payment(103, 5_000_000), &BIP44, 0, &signer)
+            .await
+            .expect_err("no coin of the wallet covers the payment");
+        assert!(
+            matches!(err, PlatformWalletError::CoreInsufficientFunds { .. }),
+            "expected a funding shortfall, got {err:?}"
+        );
+    }
+
+    /// The refused payment builds once the network InstantSend-locks the
+    /// waiting coin; a block is not needed.
+    #[tokio::test]
+    async fn should_spend_the_coin_once_it_is_instant_locked() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+
+        let err = core
+            .finalize_transaction(payment(104, 1_000_000), &BIP44, 0, &signer)
+            .await
+            .expect_err("the coin is not final yet");
+        assert!(
+            matches!(err, PlatformWalletError::CoreFundsAwaitingFinality { .. }),
+            "expected a waiting refusal, got {err:?}"
+        );
+
+        set_coin_finality(&core, 900_000, false, true).await;
+        let finalized = core
+            .finalize_transaction(payment(104, 1_000_000), &BIP44, 0, &signer)
+            .await
+            .expect("an InstantSend-locked coin is final");
+        assert_eq!(
+            finalized.transaction().input.len(),
+            2,
+            "the payment needs both coins"
+        );
+        core.abandon_transaction(&finalized).await;
+    }
+
+    /// The trial that tells waiting from short reserves nothing: after the
+    /// refusal the final coin still funds a payment it covers.
+    #[tokio::test]
+    async fn should_build_again_after_an_awaiting_finality_refusal() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+
+        let err = core
+            .finalize_transaction(payment(105, 1_000_000), &BIP44, 0, &signer)
+            .await
+            .expect_err("the final coin alone cannot cover the payment");
+        assert!(
+            matches!(err, PlatformWalletError::CoreFundsAwaitingFinality { .. }),
+            "expected a waiting refusal, got {err:?}"
+        );
+
+        let finalized = core
+            .finalize_transaction(payment(106, 300_000), &BIP44, 0, &signer)
+            .await
+            .expect("the refusal must leave the final coin unreserved");
+        core.abandon_transaction(&finalized).await;
+    }
+
+    /// The balance a host gates amount entry on counts the coins a build
+    /// selects from, so a coin that is not final is left out of it and of the
+    /// maximum, and counted again once it is InstantSend-locked.
+    #[tokio::test]
+    async fn should_count_only_final_coins_in_the_pooled_balance_and_max_sendable() {
+        let (core, _signer) = core_with_coins(&[900_000, 600_000]).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+
+        assert_eq!(
+            core.pooled_spendable_balance(&BIP44, 0)
+                .await
+                .expect("balance"),
+            600_000,
+            "only the final coin is spendable"
+        );
+        let max = core
+            .pooled_max_sendable(&BIP44, 0, None)
+            .await
+            .expect("max sendable");
+        assert!(
+            max > 0 && max < 600_000,
+            "the maximum is the final coin less its fee, got {max}"
+        );
+
+        set_coin_finality(&core, 900_000, false, true).await;
+        assert_eq!(
+            core.pooled_spendable_balance(&BIP44, 0)
+                .await
+                .expect("balance"),
+            1_500_000,
+            "an InstantSend-locked coin is spendable"
+        );
+        let max_with_locked = core
+            .pooled_max_sendable(&BIP44, 0, None)
+            .await
+            .expect("max sendable");
+        assert!(
+            max_with_locked > 600_000 && max_with_locked < 1_500_000,
+            "the maximum is both coins less their fee, got {max_with_locked}"
+        );
+    }
+
+    /// Coin control: a coin the caller chose by hand is not spent before it is
+    /// final either, and the refusal says the chosen coin is waiting.
+    #[tokio::test]
+    async fn should_report_awaiting_finality_for_a_seeded_coin_that_is_not_final() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        let seeded = set_coin_finality(&core, 900_000, false, false).await;
+
+        let err = core
+            .finalize_transaction_with_options(
+                payment(107, 500_000).add_inputs([seeded]),
+                &BIP44,
+                0,
+                &signer,
+                true,
+            )
+            .await
+            .expect_err("the only chosen coin is not final");
+        assert!(
+            matches!(
+                err,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
+            ),
+            "expected the chosen coin to be named as waiting, got {err:?}"
+        );
+
+        let seeded = set_coin_finality(&core, 900_000, false, true).await;
+        let finalized = core
+            .finalize_transaction_with_options(
+                payment(107, 500_000).add_inputs([seeded.clone()]),
+                &BIP44,
+                0,
+                &signer,
+                true,
+            )
+            .await
+            .expect("the chosen coin is final once InstantSend-locked");
+        assert_eq!(
+            finalized.transaction().input[0].previous_output,
+            seeded.outpoint
+        );
+        core.abandon_transaction(&finalized).await;
+    }
+
+    /// A builder that did not come from `core_transaction_builder` is held to
+    /// final coins by the finalizer.
+    #[tokio::test]
+    async fn should_require_final_inputs_for_a_builder_made_outside_the_wallet() {
+        let (core, signer) = core_with_coins(&[900_000]).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the case under test is a builder the wallet did not create"
+        )]
+        let builder = TransactionBuilder::new()
+            .set_fee_rate(core_fee_rate())
+            .add_output(&DashAddress::dummy(Network::Testnet, 108), 300_000);
+        let err = core
+            .finalize_transaction(builder, &BIP44, 0, &signer)
+            .await
+            .expect_err("the only coin is not final");
+        assert!(
+            matches!(
+                err,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
+            ),
+            "expected a waiting refusal, got {err:?}"
+        );
     }
 }

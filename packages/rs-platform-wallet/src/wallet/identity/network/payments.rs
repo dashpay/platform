@@ -21,7 +21,7 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
-use crate::wallet::core::WalletGeneration;
+use crate::wallet::core::{funds_awaiting_finality, WalletGeneration};
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::reservations::release_reservation_after_rejected_broadcast;
@@ -1834,7 +1834,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     // restore-from-seed can perform, hiding it from
                     // sent-payment reconstruction.
                     release_unsent_contact_address(info, &key, &payment_address);
-                    return Err(PlatformWalletError::TransactionBuild(e.to_string()));
+                    // Coins that are not final yet would have funded it: say
+                    // so, as `finalize_transaction` does, so the host shows
+                    // "wait" and not a build failure.
+                    return Err(funds_awaiting_finality(&e)
+                        .unwrap_or_else(|| PlatformWalletError::TransactionBuild(e.to_string())));
                 }
             };
 
@@ -14139,6 +14143,67 @@ mod tests {
             entry.amount_duffs, amount,
             "recorded payment amount is the send amount"
         );
+    }
+
+    /// A contact payment builds outside `finalize_transaction`, and spends
+    /// only final coins as well: over a coin that is neither confirmed nor
+    /// InstantSend-locked it is refused as waiting, and it is sent once the
+    /// coin is locked.
+    #[tokio::test]
+    async fn should_report_funds_awaiting_finality_for_a_contact_payment_over_waiting_coins() {
+        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
+
+        let (manager, _persister, wallet_id, owner_id, contact_id) =
+            register_sender_and_external_account().await;
+        let funded = 500_000u64;
+        fund_bip44_account_0(&manager, wallet_id, 0xF1, funded).await;
+
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let iw = with_accepting_broadcaster(wallet.identity());
+        let wallet_manager = Arc::clone(&iw.wallet_manager);
+        let set_finality = |is_confirmed: bool, is_instantlocked: bool| {
+            let wallet_manager = Arc::clone(&wallet_manager);
+            async move {
+                let mut wm = wallet_manager.write().await;
+                let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+                let account = info
+                    .core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&ChildIndex::ZERO)
+                    .expect("BIP-44 managed account 0");
+                for utxo in account.utxos.values_mut() {
+                    utxo.is_confirmed = is_confirmed;
+                    utxo.is_instantlocked = is_instantlocked;
+                }
+            }
+        };
+
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid mnemonic")
+            .to_seed("");
+        let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+        let signer = SeedSigner::new(*seed, Network::Testnet);
+
+        set_finality(false, false).await;
+        let err = iw
+            .dashpay()
+            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
+            .await
+            .expect_err("the only coin is not final");
+        assert!(
+            matches!(
+                err,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting } if waiting == funded
+            ),
+            "expected a waiting refusal naming the coin, got {err:?}"
+        );
+
+        set_finality(false, true).await;
+        iw.dashpay()
+            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
+            .await
+            .expect("an InstantSend-locked coin funds the payment");
     }
 
     /// The control case: when the change clears the dust threshold the
