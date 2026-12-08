@@ -48,7 +48,11 @@ function readHeight(value, field) {
  * @return {PqSchedule}
  */
 export function readPqSchedule(pqStatus) {
-  if (typeof pqStatus !== 'object' || pqStatus === null || typeof pqStatus.active !== 'boolean') {
+  if (typeof pqStatus !== 'object' || pqStatus === null || Array.isArray(pqStatus)) {
+    throw new CorePqError('Core answered protx pq_status with an unexpected result');
+  }
+
+  if (typeof pqStatus.active !== 'boolean') {
     throw new CorePqError('Core answered protx pq_status with an unexpected active');
   }
 

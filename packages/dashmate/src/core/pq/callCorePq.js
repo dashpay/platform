@@ -17,12 +17,13 @@ function escapeRegExp(text) {
  * @param {string} text
  * @param {Array<*>} args
  * @return {string} the text with every argument removed, in any letter case:
- *   a key in hex is the same key in either
+ *   a key in hex is the same key in either. Each is also removed without the
+ *   whitespace around it, which Core can drop before it quotes a value.
  */
 function removeArguments(text, args) {
-  return args
-    .map((arg) => String(arg))
-    .filter((arg) => arg.length > 0)
+  return [...new Set(args.flatMap((arg) => [String(arg), String(arg).trim()]))]
+    // Whitespace alone carries no secret, and removing it would mangle the text
+    .filter((arg) => arg.trim().length > 0)
     // Longest first, so an argument that contains another is removed whole
     .sort((a, b) => b.length - a.length)
     .reduce(

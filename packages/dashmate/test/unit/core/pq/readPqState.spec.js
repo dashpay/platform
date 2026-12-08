@@ -139,6 +139,9 @@ describe('readPqState', () => {
         'has a pqOperatorKey that is not an object': masternodeStatus('ok'),
         'has no missing flag': masternodeStatus({ configuredKeyId: OPERATOR_KEY_ID }),
         'has an identifier that is not hex': masternodeStatus({ configuredKeyId: 'not hex', missing: false }),
+        'has an identifier of an odd number of hex digits': masternodeStatus({
+          configuredKeyId: `${OPERATOR_KEY_ID}a`, missing: false,
+        }),
         'has a negative height': masternodeStatus({
           registeredKeyId: OPERATOR_KEY_ID, requiredFromHeight: -1, missing: true,
         }),
@@ -230,6 +233,8 @@ describe('readPqState', () => {
       const malformed = {
         'is not an object': undefined,
         'has pq that is not an object': { pq: [] },
+        'has pq that is null': { pq: null },
+        'has a BLS24-509 public key of an odd number of hex digits': { pq: { pubKeyOperatorBls24: `${BLS24_PUBLIC_KEY}a` } },
         'has an operator key id that is not hex': { pq: { operatorKeyId: 42 } },
         'has a BLS24-509 public key that is not hex': { pq: { pubKeyOperatorBls24: 'xyz' } },
         'has a fractional operator key height': { pq: { operatorKeyHeight: 1.5 } },

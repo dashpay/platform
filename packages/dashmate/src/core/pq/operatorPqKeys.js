@@ -10,20 +10,19 @@ const CORE_ROLE_NAMES = {
   [PQ_OPERATOR_ROLES.OPERATOR_BLS24]: 'operatorBls24',
 };
 
-const HEX = /^[0-9a-f]+$/i;
+// Whole bytes in hex
+const HEX = /^(?:[0-9a-f]{2})+$/i;
 
 /**
  * @param {string} role - one of PQ_OPERATOR_ROLES
  * @return {string}
  */
 function getCoreRoleName(role) {
-  const name = CORE_ROLE_NAMES[role];
-
-  if (!name) {
+  if (!Object.hasOwn(CORE_ROLE_NAMES, role)) {
     throw new TypeError(`Unknown operator key role: ${role}`);
   }
 
-  return name;
+  return CORE_ROLE_NAMES[role];
 }
 
 /**

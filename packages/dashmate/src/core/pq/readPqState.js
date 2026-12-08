@@ -1,6 +1,7 @@
 import CorePqError from './CorePqError.js';
 
-const HEX = /^[0-9a-f]+$/i;
+// Whole bytes in hex
+const HEX = /^(?:[0-9a-f]{2})+$/i;
 
 /**
  * @param {Object} object
@@ -80,7 +81,7 @@ export function readPqChainState(entryState) {
     throw new CorePqError(`Core answered ${source} with an unexpected state`);
   }
 
-  const pq = entryState.pq ?? {};
+  const pq = entryState.pq === undefined ? {} : entryState.pq;
 
   if (!isObject(pq)) {
     throw new CorePqError(`Core answered ${source} with an unexpected pq`);

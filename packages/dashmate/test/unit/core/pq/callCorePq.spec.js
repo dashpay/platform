@@ -98,4 +98,45 @@ describe('callCorePq', () => {
     expect(error.code).to.be.null();
     expect(error.message).to.equal('failed: Dash JSON-RPC: HTTP 500: bad request ***');
   });
+
+  // A seed read from a file or a prompt can carry whitespace that Core drops
+  // before it quotes the value
+  it('should remove an argument Core quotes without its surrounding whitespace', async () => {
+    rpcClient.callWithParams.rejects(coreError(`seed must be hexadecimal string (not '${seed}')`, -8));
+
+    const error = await callCorePq(rpcClient, 'bls24', 'fromseed', [` ${seed}\n`], 'failed')
+      .catch((e) => e);
+
+    expect(error.message).to.equal("failed: Core error -8: seed must be hexadecimal string (not '***')");
+  });
+
+  it('should remove an argument that holds pattern characters as written, and nothing else', async () => {
+    rpcClient.callWithParams.rejects(coreError('got a.b*c(d) and aXbbc(d)', -8));
+
+    const error = await callCorePq(rpcClient, 'protx', 'pq_keygen', ['a.b*c(d)'], 'failed')
+      .catch((e) => e);
+
+    expect(error.message).to.equal('failed: Core error -8: got *** and aXbbc(d)');
+  });
+
+  it('should leave the message as it is for an empty argument', async () => {
+    rpcClient.callWithParams.rejects(coreError('role must be one of owner, voting, operator', -8));
+
+    const error = await callCorePq(rpcClient, 'protx', 'pq_keygen', ['', '  '], 'failed')
+      .catch((e) => e);
+
+    expect(error.message).to.equal('failed: Core error -8: role must be one of owner, voting, operator');
+  });
+
+  // A failure to connect carries a system error code, not one of Core's
+  it('should report no Core error code for a code that is not a number', async () => {
+    rpcClient.callWithParams.rejects(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9998'), {
+      code: 'ECONNREFUSED',
+    }));
+
+    const error = await callCorePq(rpcClient, 'protx', 'pq_status', [], 'failed').catch((e) => e);
+
+    expect(error.code).to.be.null();
+    expect(error.message).to.equal('failed: connect ECONNREFUSED 127.0.0.1:9998');
+  });
 });

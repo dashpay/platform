@@ -128,11 +128,21 @@ describe('probePqSupport', () => {
       'has a fractional activation height': pqStatus({ activationHeight: 900.5 }),
       'has a negative selection height other than -1': pqStatus({ selectionHeight: -2 }),
       'has a deadline height that is a string': pqStatus({ deadlineHeight: '1900' }),
+      'is an array with the fields of an answer': Object.assign([], pqStatus()),
     };
 
     Object.entries(malformed).forEach(([description, answer]) => {
       it(`should refuse an answer that ${description}`, () => {
         expect(() => readPqSchedule(answer)).to.throw(CorePqError);
+      });
+    });
+
+    [null, 'ok', []].forEach((answer) => {
+      it(`should say the answer ${JSON.stringify(answer)} is not an object`, () => {
+        expect(() => readPqSchedule(answer)).to.throw(
+          CorePqError,
+          'Core answered protx pq_status with an unexpected result',
+        );
       });
     });
   });

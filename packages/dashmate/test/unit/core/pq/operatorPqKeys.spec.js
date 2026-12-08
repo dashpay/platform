@@ -89,11 +89,25 @@ describe('operatorPqKeys', () => {
       expect(error.message).to.equal('Core answered protx pq_keygen with an unexpected seed');
     });
 
-    it('should refuse a role that is not one of the operator\'s keys', async () => {
-      const error = await generateOperatorPqKey(rpcClient, 'owner').catch((e) => e);
+    ['owner', 'toString', '__proto__'].forEach((role) => {
+      it(`should refuse a role ${role} that is not one of the operator's keys`, async () => {
+        const error = await generateOperatorPqKey(rpcClient, role).catch((e) => e);
 
-      expect(error).to.be.an.instanceOf(TypeError);
-      expect(rpcClient.callWithParams).to.not.have.been.called();
+        expect(error).to.be.an.instanceOf(TypeError);
+        expect(rpcClient.callWithParams).to.not.have.been.called();
+      });
+    });
+
+    // Every key, identifier and proof is whole bytes
+    it('should refuse hex of an odd length', async () => {
+      rpcClient.callWithParams.resolves({
+        result: { seed: SEED, publicKey: ML_DSA_PUBLIC_KEY, keyId: `${KEY_ID}a` },
+      });
+
+      const error = await generateOperatorPqKey(rpcClient, PQ_OPERATOR_ROLES.OPERATOR).catch((e) => e);
+
+      expect(error).to.be.an.instanceOf(CorePqError);
+      expect(error.message).to.equal('Core answered protx pq_keygen with an unexpected keyId');
     });
   });
 

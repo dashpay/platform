@@ -161,7 +161,12 @@ function getRole(stored, {
  * @param {PqNodeState|null} input.node - the lattice key the running Core
  *   holds, from {@link readPqNodeState}; null when not known
  * @param {boolean|null} input.operatorBls24Held - whether Core holds the
- *   stored BLS24-509 key; null when not known
+ *   stored BLS24-509 key. A caller that acts on the state, such as setup,
+ *   passes a boolean: true when Core was restarted after the key was last
+ *   written or logged its public key since it started, false otherwise, so
+ *   that a restart is advised for it. A caller that only reports, such as
+ *   status or doctor, passes null when it cannot tell; then no restart is
+ *   advised for that key and no handover is allowed.
  * @return {PqKeyState}
  */
 export default function getPqKeyState({
