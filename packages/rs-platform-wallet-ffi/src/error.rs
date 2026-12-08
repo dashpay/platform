@@ -6,6 +6,7 @@ use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
     handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
 };
+use rs_sdk_ffi::MnemonicResolveError;
 use std::ffi::{CStr, CString};
 use std::fmt::Display;
 use std::os::raw::c_char;
@@ -2043,6 +2044,27 @@ impl From<dashcore::consensus::encode::Error> for PlatformWalletFFIResult {
             PlatformWalletFFIResultCode::ErrorDeserialization,
             error.to_string(),
         )
+    }
+}
+
+impl From<MnemonicResolveError> for PlatformWalletFFIResult {
+    fn from(error: MnemonicResolveError) -> Self {
+        let code = match error {
+            MnemonicResolveError::InvalidMnemonicUtf8
+            | MnemonicResolveError::InvalidPassphraseUtf8 => {
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion
+            }
+            MnemonicResolveError::MnemonicNotFound
+            | MnemonicResolveError::MnemonicBufferTooSmall
+            | MnemonicResolveError::MnemonicResolverFailed(_)
+            | MnemonicResolveError::InvalidMnemonicLength(_)
+            | MnemonicResolveError::PassphraseBufferTooSmall
+            | MnemonicResolveError::PassphraseResolverFailed(_)
+            | MnemonicResolveError::InvalidPassphraseLength(_) => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
+        };
+        Self::err(code, error.to_string())
     }
 }
 

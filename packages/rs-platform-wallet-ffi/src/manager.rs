@@ -32,6 +32,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PlatformWalletPersistence;
 use platform_wallet::{claim_spv_quorum_lease, PlatformWalletManager};
 use platform_wallet::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
+use rs_sdk_ffi::PASSPHRASE_RESOLVER_BUFFER_CAPACITY;
 use std::os::raw::c_void;
 use std::sync::Arc;
 
@@ -666,11 +667,14 @@ unsafe fn create_wallet_from_seed_impl(
 
 /// Shared body for the mnemonic-based wallet-creation exports.
 ///
-/// `birth_height_override` is threaded verbatim into
+/// `passphrase` is the wallet's BIP-39 passphrase, null for none; the exports
+/// without one pass null. `birth_height_override` is threaded verbatim into
 /// `create_wallet_from_mnemonic`; the no-override export passes `None`.
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_wallet_from_mnemonic_impl(
     manager_handle: Handle,
     mnemonic: *const std::os::raw::c_char,
+    passphrase: *const std::os::raw::c_char,
     network: FFINetwork,
     account_options: u32,
     birth_height_override: Option<u32>,
@@ -682,6 +686,24 @@ unsafe fn create_wallet_from_mnemonic_impl(
     check_ptr!(out_wallet_id);
 
     let mnemonic_str = unwrap_result_or_return!(std::ffi::CStr::from_ptr(mnemonic).to_str());
+    // Borrowed from the caller's buffer: the passphrase is never copied here.
+    let passphrase_str = if passphrase.is_null() {
+        ""
+    } else {
+        unwrap_result_or_return!(std::ffi::CStr::from_ptr(passphrase).to_str())
+    };
+    // The wallet signs through a mnemonic resolver, whose passphrase buffer
+    // holds this many bytes with the trailing NUL. A wallet created with a
+    // longer passphrase could never derive a key again.
+    if passphrase_str.len() >= PASSPHRASE_RESOLVER_BUFFER_CAPACITY {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!(
+                "BIP-39 passphrase must be shorter than \
+                 {PASSPHRASE_RESOLVER_BUFFER_CAPACITY} bytes"
+            ),
+        );
+    }
 
     let network: Network = network.into();
 
@@ -695,7 +717,7 @@ unsafe fn create_wallet_from_mnemonic_impl(
         PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
             runtime().block_on(manager.create_wallet_from_mnemonic(
                 mnemonic_str,
-                "",
+                passphrase_str,
                 network,
                 accounts,
                 birth_height_override,
@@ -792,6 +814,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic(
     create_wallet_from_mnemonic_impl(
         manager_handle,
         mnemonic,
+        std::ptr::null(),
         network,
         account_options,
         None,
@@ -825,6 +848,53 @@ pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic_wit
     create_wallet_from_mnemonic_impl(
         manager_handle,
         mnemonic,
+        std::ptr::null(),
+        network,
+        account_options,
+        birth_height_override_opt(has_birth_height_override, birth_height_override),
+        out_wallet_handle,
+        out_wallet_id,
+    )
+}
+
+/// Create a wallet from a BIP39 mnemonic phrase and an optional BIP-39
+/// passphrase (the "25th word"), with an optional birth-height override.
+///
+/// `passphrase` is a NUL-terminated UTF-8 string, taken as the user typed it
+/// (BIP-39's NFKD normalization is applied while deriving). Null or empty
+/// creates the wallet
+/// [`platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height`]
+/// creates, with the same wallet id. Any other value creates a different
+/// wallet with a different id. The passphrase is not stored: the host keeps it
+/// and returns it from the passphrase callback of the mnemonic resolver it
+/// builds with `dash_sdk_mnemonic_resolver_create_with_passphrase`, or the
+/// wallet cannot sign.
+///
+/// A passphrase of `PASSPHRASE_RESOLVER_BUFFER_CAPACITY` bytes or more is
+/// refused with `ErrorInvalidParameter`: no resolver could return it.
+///
+/// `has_birth_height_override` and `birth_height_override` are as in
+/// [`platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height`].
+///
+/// On success, `out_wallet_handle` is set to a `PlatformWallet` handle and
+/// `out_wallet_id` is filled with the 32-byte wallet ID.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+    manager_handle: Handle,
+    mnemonic: *const std::os::raw::c_char,
+    passphrase: *const std::os::raw::c_char,
+    network: FFINetwork,
+    account_options: u32,
+    has_birth_height_override: bool,
+    birth_height_override: u32,
+    out_wallet_handle: *mut Handle,
+    out_wallet_id: *mut [u8; 32],
+) -> PlatformWalletFFIResult {
+    create_wallet_from_mnemonic_impl(
+        manager_handle,
+        mnemonic,
+        passphrase,
         network,
         account_options,
         birth_height_override_opt(has_birth_height_override, birth_height_override),
@@ -2896,6 +2966,7 @@ mod big_stack_polling_tests {
     use crate::test_fixtures::mock_manager_with;
     use crate::wallet::platform_wallet_destroy;
     use crate::wallet_restore_types::WalletRestoreEntryFFI;
+    use platform_wallet::wallet_id_for_mnemonic;
     use std::ffi::CString;
     use std::os::raw::c_char;
     use std::sync::{Arc, Mutex, PoisonError};
@@ -3091,6 +3162,90 @@ mod big_stack_polling_tests {
             &mut wallet_id,
         );
         (result, wallet_handle, wallet_id)
+    }
+
+    /// The result of creating a wallet from [`TEST_MNEMONIC`] and `passphrase`
+    /// (`None` passes a null pointer) through the passphrase export, with the
+    /// wallet's handle and id.
+    unsafe fn create_from_mnemonic_with_passphrase(
+        handle: Handle,
+        passphrase: Option<&str>,
+    ) -> (PlatformWalletFFIResult, Handle, [u8; 32]) {
+        let mnemonic = CString::new(TEST_MNEMONIC).expect("no interior NUL");
+        let passphrase = passphrase.map(|p| CString::new(p).expect("no interior NUL"));
+        let mut wallet_handle: Handle = 0;
+        let mut wallet_id = [0u8; 32];
+        let result = platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+            handle,
+            mnemonic.as_ptr(),
+            passphrase.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            FFINetwork::Testnet,
+            1,
+            false,
+            0,
+            &mut wallet_handle,
+            &mut wallet_id,
+        );
+        (result, wallet_handle, wallet_id)
+    }
+
+    /// The id of the wallet the passphrase export creates in a manager of
+    /// its own.
+    fn wallet_id_created_with_passphrase(passphrase: Option<&str>) -> [u8; 32] {
+        let mut manager = ProbedManager::new();
+        let (result, wallet_handle, wallet_id) =
+            unsafe { create_from_mnemonic_with_passphrase(manager.handle, passphrase) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        manager.wallets.push(wallet_handle);
+        wallet_id
+    }
+
+    #[test]
+    fn should_create_the_same_wallet_without_a_passphrase_as_the_export_without_one() {
+        let without_passphrase = ProbedManager::new().create_wallet();
+        assert_eq!(
+            without_passphrase,
+            wallet_id_for_mnemonic(TEST_MNEMONIC, "", Network::Testnet).expect("id")
+        );
+        assert_eq!(wallet_id_created_with_passphrase(None), without_passphrase);
+        assert_eq!(
+            wallet_id_created_with_passphrase(Some("")),
+            without_passphrase
+        );
+    }
+
+    #[test]
+    fn should_create_the_wallet_of_the_mnemonic_and_its_passphrase() {
+        let with_passphrase = wallet_id_created_with_passphrase(Some("TREZOR"));
+        assert_eq!(
+            with_passphrase,
+            wallet_id_for_mnemonic(TEST_MNEMONIC, "TREZOR", Network::Testnet).expect("id")
+        );
+        assert_ne!(
+            with_passphrase,
+            wallet_id_for_mnemonic(TEST_MNEMONIC, "", Network::Testnet).expect("id")
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_passphrase_no_resolver_could_return() {
+        let manager = ProbedManager::new();
+        let longest = "a".repeat(PASSPHRASE_RESOLVER_BUFFER_CAPACITY - 1);
+        let too_long = "a".repeat(PASSPHRASE_RESOLVER_BUFFER_CAPACITY);
+
+        let (result, wallet_handle, wallet_id) =
+            unsafe { create_from_mnemonic_with_passphrase(manager.handle, Some(&too_long)) };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert_eq!(wallet_handle, 0);
+        assert_eq!(wallet_id, [0u8; 32]);
+
+        assert_eq!(
+            wallet_id_created_with_passphrase(Some(&longest)),
+            wallet_id_for_mnemonic(TEST_MNEMONIC, &longest, Network::Testnet).expect("id")
+        );
     }
 
     #[test]
