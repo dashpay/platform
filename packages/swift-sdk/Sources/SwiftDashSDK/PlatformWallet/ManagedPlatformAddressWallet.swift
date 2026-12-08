@@ -780,8 +780,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// address fails fast with a typed error before any signing.
     ///
     /// `coreFeePerByte` is the Core L1 fee rate (duffs/byte) of the
-    /// eventual L1 payout transaction; it defaults to
-    /// `WithdrawalFees.defaultCoreFeePerByte`. That Core fee is separate from
+    /// eventual L1 payout transaction: a non-zero Fibonacci rate, usually
+    /// `WithdrawalFees.defaultCoreFeePerByte`. It has no default, as in
+    /// `preflightWithdrawal(...)`, so pass the rate the preflight checked.
+    /// That Core fee is separate from
     /// the Platform transition fee and, from protocol version 14, comes out
     /// of the withdrawn amount.
     ///
@@ -797,7 +799,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     public func withdraw(
         accountIndex: UInt32,
         coreAddress: String,
-        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte,
+        coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
         let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -876,7 +878,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         accountIndex: UInt32,
         coreAddress: String,
         amountCredits: UInt64,
-        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte,
+        coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
         let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -958,7 +960,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         accountIndex: UInt32,
         coreAddress: String,
         inputs: [WithdrawalInput],
-        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte,
+        coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
         let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
