@@ -300,21 +300,24 @@ impl IdentityWallet {
         {
             return Ok(DocumentEraseOutcome::NotSubmitted { reason, before });
         }
-        let identity = {
-            let manager = self.wallet_manager.read().await;
-            let info = manager
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            info.identity_manager
-                .identity(submitting_identity_id)
-                .map(|managed| managed.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(
-                    *submitting_identity_id,
-                ))?
+        // Each key is chosen from the identity as the wallet holds it then, so a key disabled
+        // while the host refused the previous one is not chosen. Signer callbacks may re-enter
+        // the wallet; the manager lock is released before the signer is asked.
+        let select_key = || async {
+            let identity = {
+                let manager = self.wallet_manager.read().await;
+                let info = manager.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+                    PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+                })?;
+                info.identity_manager
+                    .identity(submitting_identity_id)
+                    .map(|managed| managed.identity.clone())
+                    .ok_or(PlatformWalletError::IdentityNotFound(
+                        *submitting_identity_id,
+                    ))?
+            };
+            select_erase_key(&identity, &document_type, *contract_id, signer)
         };
-        // Signer callbacks may re-enter the wallet; the manager lock is released.
-        let select_key =
-            || async { select_erase_key(&identity, &document_type, *contract_id, signer) };
         let (contract, submit) = (&contract, &submit);
         signer
             .sign_with_a_usable_key_after(select_key().await?, select_key, |key| async move {
@@ -1537,5 +1540,60 @@ mod tests {
             .expect_err("the mock answers no broadcast");
 
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+    }
+
+    /// The next key is chosen from the identity as the wallet holds it then: key 2, disabled
+    /// while the host refused key 1, is not asked, and key 3 signs the one erase submitted.
+    #[tokio::test]
+    async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
+        use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+        use dash_sdk::query_types::IdentityContractNonceFetcher;
+
+        let contract = contract();
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(
+                history_query(&contract, DocumentHistoryFilter::StartAtTime(0)),
+                Some(history(
+                    DocumentHistoryState::Erasing,
+                    Identifier::from([9; 32]),
+                    false,
+                )),
+            )
+            .await
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(
+                (Identifier::default(), contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk).await;
+
+        let error = wallet
+            .identity()
+            .erase_document_and_observe_with_signer(
+                &Identifier::default(),
+                &contract.id(),
+                "note",
+                &Identifier::from([2; 32]),
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "expected the mock's refusal of the one broadcast, got {error:?}"
+        );
     }
 }
