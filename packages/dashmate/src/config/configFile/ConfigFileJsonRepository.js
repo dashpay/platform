@@ -393,16 +393,18 @@ export default class ConfigFileJsonRepository {
    * Every acquire adds a lease level that needs a matching release. Locked
    * repository operations reuse the held lease without adding another level.
    *
+   * @param {Object} [options]
+   * @param {boolean} [options.wait=true] Wait for another configuration writer
    * @returns {void}
    */
-  acquire() {
+  acquire(options) {
     if (this.#heldRelease !== null) {
       this.#leaseDepth += 1;
       return;
     }
 
     this.#compromised = false;
-    const release = this.#acquireLock();
+    const release = this.#acquireLock(options);
 
     // A caller holds this across long work - a certificate issuance, a node
     // setup - and saves at the end. Refusing only at that save would let the
@@ -620,9 +622,11 @@ export default class ConfigFileJsonRepository {
    * contended attempt would surface a spurious error for a lock that is only
    * held for a rename.
    *
+   * @param {Object} [options]
+   * @param {boolean} [options.wait=true]
    * @returns {function} release
    */
-  #acquireLock() {
+  #acquireLock({ wait = true } = {}) {
     const deadline = Date.now() + this.lockAcquireTimeoutMs;
 
     for (;;) {
@@ -644,6 +648,10 @@ export default class ConfigFileJsonRepository {
       } catch (e) {
         if (e.code !== 'ELOCKED') {
           throw e;
+        }
+
+        if (!wait) {
+          throw new ConfigurationLockLostError('Another process is holding the configuration lock. Try again later.');
         }
 
         if (Date.now() >= deadline) {

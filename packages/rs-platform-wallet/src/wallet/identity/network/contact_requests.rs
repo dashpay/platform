@@ -1,6 +1,11 @@
 //! DashPay contact request lifecycle: send, sync, accept, reject.
 
-use super::signing_key::AvailableSigningKey;
+use super::document::document_signing_key;
+use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
+use super::signing_key::SigningAttempts;
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -9,7 +14,6 @@ use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::KeyType;
-use dpp::identity::SecurityLevel;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
@@ -17,12 +21,14 @@ use super::contacts::{ExternalAccountRegistration, RegisterExternalError};
 use super::sdk_writer::SendContactRequestParams;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
+use crate::changeset::{ContactChangeSet, SentContactRequestKey};
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
+use crate::wallet::identity::types::dashpay::profile::validated_shielded_address;
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -48,8 +54,12 @@ use dpp::document::Document;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
 use dpp::state_transition::StateTransition;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use std::collections::BTreeMap;
+
+/// The `contactRequest` property that carries the sender's shielded payment
+/// address for the contact, encrypted to the recipient.
+const ENCRYPTED_SHIELDED_ADDRESS: &str = "encryptedShieldedAddress";
 
 // ---------------------------------------------------------------------------
 // Deferred-crypto drain provider
@@ -97,7 +107,7 @@ pub trait ContactCryptoProvider {
     async fn ecdh_shared_secret(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-        peer: &dpp::secp256k1::PublicKey,
+        peer: &secp256k1::PublicKey,
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError>;
 
     /// Export the raw **auto-accept private key** at `path` (DIP-15 QR
@@ -111,7 +121,7 @@ pub trait ContactCryptoProvider {
     async fn export_auto_accept_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<dpp::secp256k1::SecretKey, PlatformWalletError>;
+    ) -> Result<EcdsaSecretKey, PlatformWalletError>;
 
     /// Export the raw **invitation-funding private key** at `path` (DIP-13
     /// sub-feature `3'`) — the second deliberate raw-key export (alongside
@@ -132,7 +142,7 @@ pub trait ContactCryptoProvider {
     async fn export_invitation_private_key(
         &self,
         _path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<dpp::secp256k1::SecretKey, PlatformWalletError> {
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
         Err(PlatformWalletError::InvalidIdentityData(
             "invitation private-key export is not supported by this crypto provider".to_string(),
         ))
@@ -375,14 +385,14 @@ impl ContactCryptoProvider for SeedCryptoProvider {
     async fn ecdh_shared_secret(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-        peer: &dpp::secp256k1::PublicKey,
+        peer: &secp256k1::PublicKey,
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
         let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!("test ecdh derive: {e}"))
         })?;
         Ok(zeroize::Zeroizing::new(
             platform_encryption::derive_shared_key_ecdh(
-                &dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
+                &secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
                     .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?,
                 peer,
             ),
@@ -392,22 +402,22 @@ impl ContactCryptoProvider for SeedCryptoProvider {
     async fn export_auto_accept_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<dpp::secp256k1::SecretKey, PlatformWalletError> {
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
         let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!("test export auto-accept: {e}"))
         })?;
-        dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
+        EcdsaSecretKey::from_bytes(&xprv.private_key.to_bytes())
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
 
     async fn export_invitation_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<dpp::secp256k1::SecretKey, PlatformWalletError> {
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
         let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!("test export invitation: {e}"))
         })?;
-        dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
+        EcdsaSecretKey::from_bytes(&xprv.private_key.to_bytes())
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
 
@@ -579,12 +589,12 @@ impl SeedCryptoProvider {
     fn secret_key_at(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<dpp::secp256k1::SecretKey, PlatformWalletError> {
+    ) -> Result<secp256k1::SecretKey, PlatformWalletError> {
         let xprv = self
             .wallet
             .derive_extended_private_key(path)
             .map_err(|e| PlatformWalletError::InvalidIdentityData(format!("test derive: {e}")))?;
-        dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
+        secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
 }
@@ -612,12 +622,18 @@ impl SeedCryptoProvider {
             PRIVATE_DATA_CHILD
         };
         let path = root_path.clone().extend([
-            ChildNumber::from_hardened_idx(feature).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo feature: {e}"))
-            })?,
-            ChildNumber::from_hardened_idx(derivation_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo index: {e}"))
-            })?,
+            ChildIndex::new(feature)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "test contactInfo feature: {e}"
+                    ))
+                })?,
+            ChildIndex::new(derivation_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!("test contactInfo index: {e}"))
+                })?,
         ]);
         let xprv = self
             .wallet
@@ -647,7 +663,7 @@ pub enum AutoAcceptProofSource {
     /// QR (`dapk`), binding it to the accountReference this send computes.
     SignWithKey {
         /// The auto-accept private key handed out in the QR.
-        secret_key: dpp::secp256k1::SecretKey,
+        secret_key: EcdsaSecretKey,
         /// The proof's expiry (the key blob's timestamp / derivation index).
         expiry: u32,
     },
@@ -836,7 +852,7 @@ pub(super) struct PreparedContactRequest {
     pub(super) sender_enc_path: key_wallet::bip32::DerivationPath,
     pub(super) recipient_identity: Identity,
     pub(super) recipient_key_index: u32,
-    pub(super) recipient_enc_pubkey: dpp::secp256k1::PublicKey,
+    pub(super) recipient_enc_pubkey: secp256k1::PublicKey,
     pub(super) account_index: u32,
     /// Our receiving (friendship) xpub for the pair.
     pub(super) contact_xpub_ext: key_wallet::bip32::ExtendedPubKey,
@@ -1088,21 +1104,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         if store_read && !managed.dashpay().private_contact_requests_read() {
             return Err(PlatformWalletError::PrivateContactStoreNotRead(*sender));
         }
+        // An earlier public request to the pair blocks this one: its outcome
+        // is the earlier send's, and this request is refused before anything
+        // is signed (`NotSent`, not retryable until that one settles).
         if managed
             .dashpay()
             .public_contact_request_unconfirmed(recipient)
         {
-            return Err(PlatformWalletError::PublicContactRequestUnconfirmed(
-                *recipient,
-            ));
+            return Err(
+                PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
+            );
         }
         private_pair_refusal(managed, &self.persister, sender, recipient)?;
         // One public send per pair: a second, built from the same tracked
         // requests, would sign a request of its own while the first may
         // still execute.
-        let attempt = managed.claim_public_contact_request(*recipient).ok_or(
-            PlatformWalletError::PublicContactRequestUnconfirmed(*recipient),
-        )?;
+        let attempt = managed
+            .claim_public_contact_request(*recipient)
+            .ok_or_else(|| {
+                PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch()
+            })?;
         Ok(Some(PublicContactClaim {
             wallet_manager: Arc::clone(&self.wallet_manager),
             wallet_id: self.wallet_id,
@@ -1112,6 +1133,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             attempt,
             held: true,
         }))
+    }
+
+    /// `identity_id`'s identity as the wallet holds it now. A send that tries the next
+    /// signing key when the signer reports one unavailable reads it again for each key it
+    /// chooses, so a key disabled or added while the host was signing is judged as it stands.
+    /// Only this handle's wallet generation supplies it: a wallet removed, or removed and
+    /// created again, while the host signed supplies no key, and the send ends as refused
+    /// before anything was sent ([`PlatformWalletError::WalletRemovedBeforeSend`]), as its
+    /// other generation checks report it. The wallet manager lock is released before the
+    /// signer is asked.
+    pub(super) async fn sender_identity_now(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<Identity, PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        self.current_wallet_info(&wm)
+            .map_err(|_| PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id)))?
+            .identity_manager
+            .managed_identity(identity_id)
+            .map(|managed| managed.identity.clone())
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
 
     /// The body of [`Self::send_contact_request_with_external_signer`], once
@@ -1211,26 +1253,40 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await?;
 
-        // 5. Build the signing key reference for document signing.
-        let identity_public_key = sender_identity
-            // Contact-request send writes a document state transition,
-            // which DPP requires to be signed by a HIGH-or-stricter
-            // authentication key. MASTER is rejected on document writes.
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-                &[KeyType::ECDSA_SECP256K1],
-                false,
+        // 5. Choose the document signing key by the DashPay contract the
+        //    SDK builds the request against: one snapshot decides both the
+        //    key and the document it signs.
+        let prepared = self
+            .sdk
+            .prepare_contact_request(shielded_address.as_ref().map(|derived| derived.address))
+            .await
+            // Only reads: nothing is signed or sent before the key is chosen.
+            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        // A key the signer reports unavailable when asked to sign is passed
+        // over and the next eligible key signs (`SigningAttempts`, the
+        // innermost signer, below), chosen from the identity as the wallet
+        // holds it then. The first key is chosen here, so an identity with
+        // none refuses before the ECDH below.
+        let attempts = SigningAttempts::new(signer);
+        let select_signing_key = || async {
+            let identity = self.sender_identity_now(sender_identity_id).await?;
+            contact_request_signing_key(
+                &identity,
+                &attempts,
+                prepared.contact_request_document_type(),
             )?
             .cloned()
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "Sender identity has no HIGH or CRITICAL authentication key \
-                     (required for document state transitions)"
-                        .to_string(),
-                )
-            })?;
+            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+                identity_id: *sender_identity_id,
+                purposes: vec![Purpose::AUTHENTICATION],
+                security_levels: prepared
+                    .signing_security_level_requirement()
+                    .document_signing_levels(),
+                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                transition: "a contactRequest document transition".to_string(),
+            })
+        };
+        let first_signing_key = select_signing_key().await?;
 
         // 6. Client-side ECDH via the signer: the shared secret is derived in
         //    the signer (scalar at `sender_enc_path`) against the recipient's
@@ -1251,33 +1307,47 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    lifecycle gate once the signature returns and keeps it, to the end
         //    of this call, through the broadcast right after and the
         //    bookkeeping below.
-        let gated = GatedSigner {
-            signer,
-            wallet: self,
-            gate: std::sync::Mutex::new(SigningGate::Unsigned),
-        };
-        let signed = self
-            .sdk_writer
-            .sign_contact_request(SendContactRequestParams {
-                sender_identity: sender_identity.clone(),
-                recipient_identity,
-                sender_key_index,
-                recipient_key_index,
-                account_reference,
-                account_label,
-                auto_accept_proof,
-                shielded_address: shielded_address.as_ref().map(|derived| derived.address),
-                shared_secret,
-                expected_recipient_pubkey: recipient_enc_pubkey,
-                xpub_bytes,
-                signing_public_key: identity_public_key,
-                signer: &gated as &(dyn Signer<IdentityPublicKey> + Send + Sync),
-            })
-            .await
-            .map_err(|error| match gated.removed() {
-                true => PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id)),
-                false => error,
-            })?;
+        //
+        //    `SigningAttempts` is the innermost signer, so a signature the host
+        //    refuses takes no gate; signing and broadcasting are separate
+        //    steps, so nothing was sent with a key passed over. Each attempt
+        //    signs the same request.
+        let gated = GatedSigner::new(&attempts, self);
+        let signed = attempts
+            .sign_with_a_usable_key_after(
+                first_signing_key,
+                select_signing_key,
+                |signing_public_key| {
+                    let params = SendContactRequestParams {
+                        prepared: prepared.clone(),
+                        sender_identity: sender_identity.clone(),
+                        recipient_identity: recipient_identity.clone(),
+                        sender_key_index,
+                        recipient_key_index,
+                        account_reference,
+                        account_label: account_label.clone(),
+                        auto_accept_proof: auto_accept_proof.clone(),
+                        shared_secret: shared_secret.clone(),
+                        expected_recipient_pubkey: recipient_enc_pubkey,
+                        xpub_bytes: xpub_bytes.clone(),
+                        signing_public_key,
+                        signer: &gated as &(dyn Signer<IdentityPublicKey> + Send + Sync),
+                    };
+                    let gated = &gated;
+                    async move {
+                        self.sdk_writer
+                            .sign_contact_request(params)
+                            .await
+                            .map_err(|error| match gated.removed() {
+                                true => PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                                    self.wallet_id,
+                                )),
+                                false => error,
+                            })
+                    }
+                },
+            )
+            .await?;
 
         // 8. Broadcast the signed bytes, keeping what every dispatch proved,
         //    by the rule shielded spends use (`broadcast_tracking_delivery`):
@@ -1312,7 +1382,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .await;
         let confirmed = match delivery {
             BroadcastDelivery::NeverDelivered(error) => {
-                return Err(PlatformWalletError::Sdk(error))
+                return Err(PlatformWalletError::Sdk(error).before_dispatch())
             }
             BroadcastDelivery::MaybeDelivered(error) if carries_consensus_rejection(&error) => {
                 Err(error)
@@ -1384,6 +1454,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_request.encrypted_account_label = document
             .properties()
             .get("encryptedAccountLabel")
+            .and_then(|v: &Value| v.to_binary_bytes().ok());
+        // And its optional `encryptedShieldedAddress`, for the same reason: a
+        // tracked row is never refreshed from the sweep, so what is not
+        // copied here stays missing.
+        contact_request.encrypted_shielded_address = document
+            .properties()
+            .get(ENCRYPTED_SHIELDED_ADDRESS)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
 
         // Register our receiving (friendship) account from the xpub the signer
@@ -2073,7 +2150,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         "Recipient identity has no key at index {recipient_key_index}"
                     ))
                 })?;
-            dpp::secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
+            secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Recipient encryption public key is invalid: {e}"
                 ))
@@ -2530,7 +2607,7 @@ pub(super) fn tear_down_stale_external_accounts(
 ) {
     use key_wallet::account::account_collection::DashpayAccountKey;
     let key_for = |contact_id: &Identifier| DashpayAccountKey {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: identity_id.to_buffer(),
         friend_identity_id: contact_id.to_buffer(),
     };
@@ -2637,6 +2714,27 @@ fn select_recipient_key_index(recipient_identity: &Identity) -> Result<u32, Plat
                 .to_string(),
         )
     })
+}
+
+/// The key that signs an outgoing document of the `contactRequest` type `contact_request`: an
+/// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting the level that type
+/// requires whose bounds cover creating a `contactRequest`. MASTER is rejected on document
+/// writes. Both come from the
+/// [`PreparedContactRequest`](dash_sdk::platform::dashpay::PreparedContactRequest) the key
+/// will sign, so the key is judged by the contract the document is built against.
+fn contact_request_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    contact_request: DocumentTypeRef<'_>,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    document_signing_key(
+        identity,
+        signer,
+        contact_request.security_level_requirement(),
+        SigningScope::DocumentCreate {
+            document_type: contact_request,
+        },
+    )
 }
 
 /// Select our OWN ECDH root key: the first **enabled** `ECDSA_SECP256K1`
@@ -3131,6 +3229,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let encrypted_account_label = props
             .get("encryptedAccountLabel")
             .and_then(|v: &Value| v.to_binary_bytes().ok());
+        // Optional `encryptedShieldedAddress` (DashPay v3): the sender's
+        // shielded payment address for this contact. Kept as it stands; it is
+        // opened where the contact's account is built
+        // (`store_contact_shielded_address`).
+        let encrypted_shielded_address = props
+            .get(ENCRYPTED_SHIELDED_ADDRESS)
+            .and_then(|v: &Value| v.to_binary_bytes().ok());
 
         match (
             sender_key_index,
@@ -3151,6 +3256,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 );
                 request.auto_accept_proof = auto_accept_proof;
                 request.encrypted_account_label = encrypted_account_label;
+                request.encrypted_shielded_address = encrypted_shielded_address;
                 Some(request)
             }
             _ => {
@@ -3301,7 +3407,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut out = Vec::new();
         for contact_id in managed.dashpay().sent_contact_requests().keys() {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: identity_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -3319,7 +3425,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         for (contact_id, contact) in managed.dashpay().established_contacts() {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: identity_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -3677,20 +3783,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     // Build the friendship path in Rust; the provider derives
                     // our receiving xpub at it via the Keychain signer.
                     let account_type = key_wallet::account::AccountType::DashpayReceivingFunds {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         user_identity_id: entry.owner_identity_id.to_buffer(),
                         friend_identity_id: entry.contact_id.to_buffer(),
                     };
-                    let path = match account_type.derivation_path(self.sdk.network) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            tracing::warn!(
-                                owner = %entry.owner_identity_id, contact = %entry.contact_id,
-                                error = %e, "drain: receiving path build failed; leaving queued"
-                            );
-                            continue;
-                        }
-                    };
+                    let path = account_type.derivation_path(self.sdk.network);
                     // Bounded: the derive is the last step before this entry
                     // commits anything, so abandoning it changes no state.
                     let Some(xpub) = bounded(deadline, provider.receiving_xpub(&path)).await else {
@@ -3897,25 +3994,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         .public_keys()
                         .get(contact_encryption_key_index)
                     {
-                        Some(k) => {
-                            match dpp::secp256k1::PublicKey::from_slice(k.data().as_slice()) {
-                                Ok(pk) => pk,
-                                Err(e) => {
-                                    tracing::warn!(
-                                        owner = %entry.owner_identity_id, contact = %entry.contact_id,
-                                        error = %e,
-                                        "drain: contact encryption key invalid; marking channel broken"
-                                    );
-                                    self.mark_contact_channel_broken(
-                                        &entry.owner_identity_id,
-                                        &entry.contact_id,
-                                    )
-                                    .await;
-                                    cleared.push(entry.key());
-                                    continue;
-                                }
+                        Some(k) => match secp256k1::PublicKey::from_slice(k.data().as_slice()) {
+                            Ok(pk) => pk,
+                            Err(e) => {
+                                tracing::warn!(
+                                    owner = %entry.owner_identity_id, contact = %entry.contact_id,
+                                    error = %e,
+                                    "drain: contact encryption key invalid; marking channel broken"
+                                );
+                                self.mark_contact_channel_broken(
+                                    &entry.owner_identity_id,
+                                    &entry.contact_id,
+                                )
+                                .await;
+                                cleared.push(entry.key());
+                                continue;
                             }
-                        }
+                        },
                         None => {
                             // Left queued, not broken: the contact's identity
                             // can gain this key later, exactly as ours can, and
@@ -4012,6 +4107,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                                     &entry.owner_identity_id,
                                     &entry.contact_id,
                                     encrypted_public_key,
+                                )
+                                .await;
+                                // The shielded address their request carries,
+                                // only here: this is where `shared` has just
+                                // opened the request's xpub, which is what
+                                // says it is the right key.
+                                self.store_contact_shielded_address(
+                                    &entry.owner_identity_id,
+                                    &entry.contact_id,
+                                    encrypted_public_key,
+                                    &shared,
                                 )
                                 .await;
                             }
@@ -4443,7 +4549,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }
             };
             let valid = verify_auto_accept_proof_with_pubkey(
-                &pubkey.into(),
+                &pubkey,
                 proof,
                 &request.sender_id,
                 &owner,
@@ -4843,6 +4949,226 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             tracing::error!("Failed to persist account-label changeset: {}", e);
         }
     }
+
+    /// Open the `encryptedShieldedAddress` of the contact's incoming request
+    /// with the ECDH shared key and store the address on the established
+    /// contact's `contact_shielded_address`.
+    ///
+    /// Called only where the same `shared_key` has just opened the request's
+    /// `encryptedPublicKey` to a well-formed key and the account was built
+    /// from it, which is what tells a right key from a wrong one: AES-CBC
+    /// does not. `built_from_ciphertext` is that `encryptedPublicKey`. The
+    /// registration ran under another guard, so a rotation may have replaced
+    /// the request since: the address is set, or cleared, only while the
+    /// contact's live request still carries `built_from_ciphertext`, as
+    /// [`Self::note_external_account_registered`] stamps its marker. A
+    /// replaced request is left to its own account build.
+    ///
+    /// What the wallet takes is decided by
+    /// [`contact_request_shielded_address`], and an address of this wallet's
+    /// own bound shielded accounts is refused as well. Anything refused leaves
+    /// the contact without an address and never fails the caller: a reader
+    /// that cannot use the value ignores it, the contact request stands.
+    ///
+    /// Only the **incoming** request is a source; the outgoing one carries the
+    /// address this wallet gave. Persisted through an `established` changeset
+    /// entry before the in-memory contact takes it, so memory never holds an
+    /// address the store refused. The caller must hold no wallet-manager
+    /// guard.
+    pub(crate) async fn store_contact_shielded_address(
+        &self,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+        built_from_ciphertext: &[u8],
+        shared_key: &[u8; 32],
+    ) {
+        let Some(ContactShieldedAddressRead {
+            field: ciphertext,
+            address,
+        }) = self
+            .read_contact_shielded_address(
+                identity_id,
+                contact_id,
+                built_from_ciphertext,
+                shared_key,
+            )
+            .await
+        else {
+            return;
+        };
+
+        let mut wm = self.wallet_manager.write().await;
+        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+            return;
+        };
+        let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
+            return;
+        };
+        let Some(contact) = managed.established_contact_mut(contact_id) else {
+            return;
+        };
+        // The lock was released above: still the request the account was
+        // built from, with the field that was read.
+        if contact.incoming_request.encrypted_public_key != built_from_ciphertext
+            || contact.incoming_request.encrypted_shielded_address != ciphertext
+        {
+            return;
+        }
+        // Idempotent — skip the changeset write when nothing changed.
+        if contact.contact_shielded_address == address {
+            return;
+        }
+        let mut updated = contact.clone();
+        updated.contact_shielded_address = address;
+
+        let mut cs = ContactChangeSet::default();
+        cs.established.insert(
+            SentContactRequestKey {
+                owner_id: *identity_id,
+                recipient_id: *contact_id,
+            },
+            updated.clone(),
+        );
+        if let Err(e) = self.persister.store(cs.into()) {
+            tracing::error!(
+                "Failed to persist contact shielded-address changeset: {}",
+                e
+            );
+            return;
+        }
+        *contact = updated;
+    }
+
+    /// Read what the contact's live incoming request gives as its shielded
+    /// address: the `encryptedShieldedAddress` field as it stands and the
+    /// address this wallet takes from it, if any. `None` when there is no
+    /// such contact on this wallet generation, or its live request no longer
+    /// carries `built_from_ciphertext`.
+    ///
+    /// Takes and releases its own guards, so the caller compares the field
+    /// returned with the live one again under the guard it writes with. The
+    /// caller must hold no wallet-manager guard.
+    pub(crate) async fn read_contact_shielded_address(
+        &self,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+        built_from_ciphertext: &[u8],
+        shared_key: &[u8; 32],
+    ) -> Option<ContactShieldedAddressRead> {
+        // The request's ciphertext and the profile address this wallet knows
+        // the contact by, copied out so nothing below waits under the lock.
+        let (ciphertext, profile_address) = {
+            let wm = self.wallet_manager.read().await;
+            let Ok(info) = self.current_wallet_info(&wm) else {
+                return None;
+            };
+            let managed = info.identity_manager.managed_identity(identity_id)?;
+            let contact = managed.dashpay().established_contacts().get(contact_id)?;
+            if contact.incoming_request.encrypted_public_key != built_from_ciphertext {
+                return None;
+            }
+            // A sender this wallet tracks as an identity keeps its profile on
+            // its own record; any other sender's is in the contact cache. A
+            // tracked record not yet synced holds no profile, and the cache
+            // may still hold the one read before the sender was tracked. The
+            // profile is chosen first: a synced one without an address is the
+            // newer word, and the cache is not asked.
+            let profile_address = info
+                .identity_manager
+                .managed_identity(contact_id)
+                .and_then(|sender| sender.dashpay().profile.as_ref())
+                .or_else(|| {
+                    managed
+                        .dashpay()
+                        .contact_profiles
+                        .get(contact_id)
+                        .and_then(|entry| entry.profile.as_ref())
+                })
+                .and_then(|profile| profile.shielded_address.clone());
+            (
+                contact.incoming_request.encrypted_shielded_address.clone(),
+                profile_address,
+            )
+        };
+
+        let mut address = ciphertext.as_deref().and_then(|field| {
+            contact_request_shielded_address(shared_key, field, profile_address.as_deref())
+        });
+        if let Some(candidate) = address {
+            if self.is_own_shielded_address(&candidate).await {
+                tracing::debug!(
+                    owner = %identity_id, contact = %contact_id,
+                    "The contact request's shielded address is this wallet's own; leaving it unset"
+                );
+                address = None;
+            }
+        }
+
+        Some(ContactShieldedAddressRead {
+            field: ciphertext,
+            address,
+        })
+    }
+
+    /// Whether `address` belongs to one of this wallet's bound shielded
+    /// accounts. A build without the `shielded` feature holds no such account.
+    async fn is_own_shielded_address(&self, address: &[u8; 43]) -> bool {
+        #[cfg(feature = "shielded")]
+        {
+            self.contact_shielded_addresses
+                .is_own_address(address)
+                .await
+        }
+        #[cfg(not(feature = "shielded"))]
+        {
+            let _ = address;
+            false
+        }
+    }
+}
+
+/// What [`DashPayView::read_contact_shielded_address`] read from a
+/// contact's live incoming request.
+pub(crate) struct ContactShieldedAddressRead {
+    /// The request's `encryptedShieldedAddress` when it was read.
+    pub(crate) field: Option<Vec<u8>>,
+    /// The address the wallet takes from it, `None` when it takes none.
+    pub(crate) address: Option<[u8; 43]>,
+}
+
+/// The shielded payment address a contact request's `encryptedShieldedAddress`
+/// gives its recipient, or `None` when the wallet does not take it.
+///
+/// `shared_key` is the request's ECDH shared key, and the caller has seen it
+/// open the request's `encryptedPublicKey`. `sender_profile_address` is the
+/// `shieldedAddress` of the sender's DashPay profile as this wallet last read
+/// it, if it has one.
+///
+/// Refused:
+/// - a field in an encoding this wallet does not read (any length but the 64
+///   bytes written today, the 80 the contract keeps for a later one included);
+/// - a field that does not decrypt to 43 bytes, or whose 43 bytes are not an
+///   Orchard address;
+/// - the sender's profile address: a request carries an address of the
+///   contact's own, and the profile one is public and meant for tips.
+fn contact_request_shielded_address(
+    shared_key: &[u8; 32],
+    field: &[u8],
+    sender_profile_address: Option<&[u8]>,
+) -> Option<[u8; 43]> {
+    let decrypted = match platform_encryption::decrypt_shielded_address(shared_key, field) {
+        Ok(decrypted) => decrypted,
+        Err(e) => {
+            tracing::debug!(error = %e, "Could not read a contact request's shielded address");
+            return None;
+        }
+    };
+    let address = validated_shielded_address(&decrypted)?;
+    if sender_profile_address == Some(address.as_slice()) {
+        tracing::debug!("A contact request carries its sender's profile shielded address");
+        return None;
+    }
+    Some(address)
 }
 
 /// Contact accounts to build after releasing the sync sweep's write guard.
@@ -5208,7 +5534,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         "Contact identity has no key at index {contact_encryption_key_index}"
                     ))
                 })?;
-            dpp::secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
+            secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Contact encryption public key is invalid: {e}"
                 ))
@@ -5250,13 +5576,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 contact_encrypted_xpub,
             )
             .await;
+            // The shielded address their request carries, only here: this is
+            // where `shared` has just opened the request's xpub, which is what
+            // says it is the right key. Never fails the accept.
+            self.store_contact_shielded_address(
+                our_identity_id,
+                contact_id,
+                contact_encrypted_xpub,
+                &shared,
+            )
+            .await;
         }
 
         // Surface the contact's account label from the same ECDH shared key
         // (best-effort, cosmetic — a label failure never fails the accept).
         self.store_contact_account_label(our_identity_id, contact_id, &shared)
             .await;
-
         Ok(())
     }
 
@@ -5271,18 +5606,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         account_index: u32,
         crypto: &C,
     ) -> Result<key_wallet::bip32::ExtendedPubKey, PlatformWalletError> {
+        let account_index = ChildIndex::new(account_index).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to build DashPay derivation path: {e}"
+            ))
+        })?;
         let account_type = key_wallet::account::AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_id.to_buffer(),
         };
-        let path = account_type
-            .derivation_path(self.sdk.network)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to build DashPay derivation path: {e}"
-                ))
-            })?;
+        let path = account_type.derivation_path(self.sdk.network);
         crypto.receiving_xpub(&path).await
     }
 }
@@ -7111,6 +7445,151 @@ mod sweep_tests {
         );
     }
 
+    /// The sweep parser keeps a document's `encryptedShieldedAddress` as it
+    /// stands, so the account build has something to open; a document without
+    /// one parses to a request without one.
+    #[test]
+    fn should_carry_the_encrypted_shielded_address_of_a_contact_request_document() {
+        use dpp::document::{Document, DocumentV0};
+        use dpp::platform_value::Value;
+        use std::collections::BTreeMap;
+
+        let sender = Identifier::from([2u8; 32]);
+        let recipient = Identifier::from([1u8; 32]);
+        let document = |shielded: Option<Vec<u8>>| {
+            let mut properties = BTreeMap::new();
+            properties.insert("senderKeyIndex".to_string(), Value::U32(0));
+            properties.insert("recipientKeyIndex".to_string(), Value::U32(0));
+            properties.insert("accountReference".to_string(), Value::U32(5));
+            properties.insert(
+                "encryptedPublicKey".to_string(),
+                Value::Bytes(vec![1u8; 96]),
+            );
+            if let Some(shielded) = shielded {
+                properties.insert(
+                    "encryptedShieldedAddress".to_string(),
+                    Value::Bytes(shielded),
+                );
+            }
+            Document::V0(DocumentV0 {
+                contract_version: None,
+                id: Identifier::from([9u8; 32]),
+                owner_id: sender,
+                properties,
+                revision: None,
+                created_at: Some(123),
+                updated_at: None,
+                transferred_at: None,
+                created_at_block_height: None,
+                updated_at_block_height: None,
+                transferred_at_block_height: None,
+                created_at_core_block_height: Some(456),
+                updated_at_core_block_height: None,
+                transferred_at_core_block_height: None,
+                creator_id: None,
+                moderated_at: None,
+                moderated_by: None,
+            })
+        };
+        let parse = |doc: &Document| {
+            DashPayView::<SpvBroadcaster>::parse_contact_request_doc(doc, sender, recipient)
+                .expect("a complete contactRequest doc must parse")
+        };
+
+        let field = vec![0x3cu8; 64];
+        assert_eq!(
+            parse(&document(Some(field.clone()))).encrypted_shielded_address,
+            Some(field)
+        );
+        assert_eq!(parse(&document(None)).encrypted_shielded_address, None);
+    }
+
+    /// A valid raw Orchard address, for the tests of what a contact request's
+    /// `encryptedShieldedAddress` gives.
+    fn orchard_address(seed: u8) -> [u8; 43] {
+        use orchard::keys::{FullViewingKey, Scope, SpendingKey};
+
+        let spending_key = SpendingKey::from_bytes([seed; 32]).expect("a valid spending key");
+        FullViewingKey::from(&spending_key)
+            .address_at(0u32, Scope::External)
+            .to_raw_address_bytes()
+    }
+
+    #[test]
+    fn should_read_the_shielded_address_a_contact_request_carries() {
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+
+        assert_eq!(
+            contact_request_shielded_address(&shared, &field, None),
+            Some(address)
+        );
+        // Another address on the sender's profile does not stand in the way.
+        assert_eq!(
+            contact_request_shielded_address(&shared, &field, Some(&orchard_address(8))),
+            Some(address)
+        );
+    }
+
+    #[test]
+    fn should_not_take_a_shielded_address_in_an_encoding_it_does_not_read() {
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+
+        // The 80 bytes the contract keeps for a later encoding.
+        let mut later = field.to_vec();
+        later.extend_from_slice(&[0u8; 16]);
+        assert_eq!(
+            contact_request_shielded_address(&shared, &later, None),
+            None
+        );
+        assert_eq!(
+            contact_request_shielded_address(&shared, &field[..48], None),
+            None
+        );
+        assert_eq!(contact_request_shielded_address(&shared, &[], None), None);
+    }
+
+    #[test]
+    fn should_not_take_a_shielded_address_opened_with_another_key() {
+        let address = orchard_address(7);
+        let field =
+            platform_encryption::encrypt_shielded_address(&[0x55; 32], &[0x11; 16], &address);
+
+        assert_eq!(
+            contact_request_shielded_address(&[0x56; 32], &field, None),
+            None
+        );
+    }
+
+    #[test]
+    fn should_not_take_43_bytes_that_are_not_a_shielded_address() {
+        let shared = [0x55u8; 32];
+        let not_an_address = [0xffu8; 43];
+        assert_eq!(validated_shielded_address(&not_an_address), None);
+        let field =
+            platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &not_an_address);
+
+        assert_eq!(
+            contact_request_shielded_address(&shared, &field, None),
+            None
+        );
+    }
+
+    #[test]
+    fn should_not_take_the_senders_profile_address_from_a_contact_request() {
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+
+        assert_eq!(
+            contact_request_shielded_address(&shared, &field, Some(&address)),
+            None
+        );
+    }
+
     /// The public sent-requests query and the sync sweep read the same
     /// `contactRequest` documents, so they must accept the same byte
     /// encodings. A document query can yield a byte field as an array of
@@ -7564,7 +8043,7 @@ mod contact_info_provider_tests {
     /// the resident `derive_shared_key_ecdh` at the same path.
     #[tokio::test]
     async fn ecdh_shared_secret_returns_zeroizing_matching_resident_derivation() {
-        use dpp::secp256k1::{PublicKey, SecretKey};
+        use secp256k1::{PublicKey, SecretKey};
 
         let seed = Mnemonic::from_phrase(PHRASE)
             .expect("valid mnemonic")
@@ -8191,7 +8670,7 @@ mod receiving_restore_tests {
             }
             if has_external {
                 let account_type = AccountType::DashpayExternalAccount {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 };
@@ -8295,7 +8774,7 @@ mod receiving_restore_tests {
             .accounts
             .dashpay_receival_accounts
             .contains_key(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             }));
@@ -8376,5 +8855,57 @@ mod pending_enqueue_tests {
         super::super::pending_crypto_tests::remove_owner(&iw, &owner).await;
         iw.dashpay().enqueue_pending_auto_accepts(&owner).await;
         assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod contact_request_key_tests {
+    use super::super::key_selection::tests::{bound_key, identity, key};
+    use super::super::signing_key::tests::KeyFilter;
+    use super::*;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::data_contracts::SystemDataContract;
+    use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+    use dpp::identity::SecurityLevel;
+    use dpp::system_data_contracts::load_system_data_contract;
+
+    #[test]
+    fn should_sign_a_contact_request_with_a_key_bound_to_contact_requests_or_unbound() {
+        let dashpay = SystemDataContract::Dashpay.id();
+        let bound_to = |id, document_type_name: &str| {
+            bound_key(
+                id,
+                SecurityLevel::CRITICAL,
+                Some(ContractBounds::SingleContractDocumentType {
+                    id: dashpay,
+                    document_type_name: document_type_name.to_string(),
+                }),
+            )
+        };
+        let contract = load_system_data_contract(
+            SystemDataContract::Dashpay,
+            dpp::version::PlatformVersion::latest(),
+        )
+        .expect("bundled DashPay contract");
+        let contact_request = contract
+            .document_type_for_name("contactRequest")
+            .expect("the contactRequest type");
+        let pick = |identity: &Identity| {
+            contact_request_signing_key(identity, &KeyFilter(|_| true), contact_request)
+                .unwrap()
+                .map(|key| key.id())
+        };
+        assert_eq!(
+            pick(&identity(vec![
+                bound_to(1, "contactInfo"),
+                key(2, SecurityLevel::HIGH)
+            ])),
+            Some(2),
+            "a key bound to contactInfo cannot sign a contact request"
+        );
+        assert_eq!(
+            pick(&identity(vec![bound_to(1, "contactRequest")])),
+            Some(1)
+        );
     }
 }

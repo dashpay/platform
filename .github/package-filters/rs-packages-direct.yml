@@ -172,8 +172,14 @@ rs-unified-sdk-jni:
 wasm-drive-verify:
   - packages/wasm-drive-verify/**
 
+dpp-default-features-tests:
+  - packages/rs-dpp-default-features-tests/**
+
 check-features:
   - packages/check-features/**
+
+sdk-address-scan-tests:
+  - packages/rs-sdk-address-scan-tests/**
 
 dash-platform-balance-checker:
   - packages/dash-platform-balance-checker/**

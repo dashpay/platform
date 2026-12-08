@@ -1,13 +1,18 @@
 //! Withdraw credits from an identity.
 
+use std::future::ready;
+
 use async_trait::async_trait;
 use dashcore::Address as DashAddress;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::ConsensusError;
+use dpp::identity::core_script::CoreScript;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
+use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 use dpp::ProtocolError;
 
 use dpp::identity::signer::Signer;
@@ -21,7 +26,12 @@ use dash_sdk::platform::transition::withdraw_from_identity::{
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::signing_key::credit_signing_key;
+use super::key_selection::{
+    check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
+};
+use super::signing_key::{
+    credit_signing_key, wallet_credit_signing_key, SigningAttempts, CREDIT_SIGNING_LEVELS,
+};
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs`/`transfer.rs` for the same
@@ -97,29 +107,46 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
 
-        let (new_balance, metadata) = identity
-            .withdraw_with_metadata(
-                &self.sdk,
-                Some(to_address.clone()),
-                amount,
-                None, // core_fee_per_byte
-                Some(credit_signing_key(&identity, None, signer, true)?),
-                SignerRef(signer),
-                settings,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let identity = &identity;
+        let (new_balance, metadata) = signer
+            .sign_with_a_usable_key(
+                || {
+                    // Platform refuses an OWNER key for a withdrawal to a chosen address.
+                    ready(
+                        wallet_credit_signing_key(identity, signer, "a credit withdrawal").cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .withdraw_with_metadata(
+                            &self.sdk,
+                            Some(to_address.clone()),
+                            amount,
+                            None, // core_fee_per_byte
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                        .map_err(|e| {
+                            // A balance refusal stays typed (FFI code 39) so the host can
+                            // word it; a structured key-unavailable signer failure is
+                            // preserved so the FFI boundary can still restore code 31;
+                            // only other failures get stringified into
+                            // `InvalidIdentityData`.
+                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to withdraw credits: {}",
+                                    e
+                                ))
+                            })
+                        })
+                },
             )
-            .await
-            .map_err(|e| {
-                // A balance refusal stays typed (FFI code 39) so the host can
-                // word it; a structured key-unavailable signer failure is
-                // preserved so the FFI boundary can still restore code 31;
-                // only other failures get stringified into `InvalidIdentityData`.
-                crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to withdraw credits: {}",
-                        e
-                    ))
-                })
-            })?;
+            .await?;
 
         {
             let mut wm = self.wallet_manager.write().await;
@@ -180,20 +207,65 @@ impl IdentityWallet {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<u64, dash_sdk::Error> {
-        let signing_key =
-            credit_signing_key(identity, signing_withdrawal_key_to_use, &signer, true)?;
-        identity
-            .withdraw(
-                &self.sdk,
-                to_address,
-                amount,
-                Some(1), // core_fee_per_byte
-                Some(signing_key),
-                signer,
-                settings,
+        check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
+
+        // Automatic selection considers OWNER only for the identity's payout address.
+        let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
+        // A key the wallet chose itself and the signer reports unavailable when asked to
+        // sign is passed over, and the next eligible key signs: nothing was sent with the
+        // first. A key the caller named is never replaced.
+        let signer = &SigningAttempts::new(&signer);
+        let to_address = &to_address;
+        signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(
+                        credit_signing_key(
+                            identity,
+                            signing_withdrawal_key_to_use,
+                            signer,
+                            allow_owner,
+                        )
+                        .cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .withdraw(
+                            &self.sdk,
+                            to_address.clone(),
+                            amount,
+                            Some(1), // core_fee_per_byte
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                },
             )
             .await
     }
+}
+
+/// Refuse an explicit OWNER key with a destination before expiry or signer availability.
+pub(crate) fn check_withdrawal_destination(
+    to_address: Option<&DashAddress>,
+    signing_key: Option<&IdentityPublicKey>,
+) -> Result<(), dash_sdk::Error> {
+    if let Some((address, key)) = to_address.zip(signing_key) {
+        check_signing_key_eligibility(
+            key,
+            &[Purpose::TRANSFER, Purpose::OWNER],
+            &CREDIT_SIGNING_LEVELS,
+            &PLATFORM_SIGNING_KEY_TYPES,
+            SigningScope::NonBatch,
+        )?;
+        // Drive rejects the output script before expiry and signer availability.
+        let output_script = CoreScript::new(address.script_pubkey());
+        validate_withdrawal_output_script(key, Some(&output_script))
+            .map_err(ConsensusError::from)?;
+    }
+    Ok(())
 }
 
 /// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity

@@ -866,7 +866,9 @@ struct TransitionDetailView: View {
         switch keyType {
         case .ecdsaSecp256k1, .ecdsaHash160:
           break
-        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160:
+        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65,
+          .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256, .ecdsaP384,
+          .mlDsa65EcdsaP384, .mlDsa44:
           throw SDKError.invalidParameter(
             "Key type \(keyTypeStr) is not supported by this flow; "
               + "use ECDSA_SECP256K1 or ECDSA_HASH160"
@@ -1257,9 +1259,12 @@ struct TransitionDetailView: View {
         documentId: documentId,
         signer: signer
       )
-    } catch PlatformWalletError.transactionBroadcastUnconfirmed(_) {
+    } catch let error where PaymentFailure.holdsSubmission(after: error) {
+      // Keep Rust's class on the rethrow, as it came (none stays none):
+      // the class, not this case, is what holds the erase.
       throw PlatformWalletError.transactionBroadcastUnconfirmed(
-        "Erase outcome unknown; do not resubmit automatically; read history first."
+        "Erase outcome unknown; do not resubmit automatically; read history first.",
+        payment: PaymentFailure.paymentClass(of: error)
       )
     }
     var result: [String: Any] = ["message": describeDocumentEraseOutcome(outcome)]

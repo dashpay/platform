@@ -700,7 +700,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
             "SINGLE ENTRY VALIDATION {mode:?}/{dry_run}: {}",
             hex::encode(hash_single(snapshot.as_bytes()))
         );
-        assert_eq!(hex::encode(hash_single(snapshot.as_bytes())), "e39016f87e5fed71d449834829da17ec283b1aaffcc6eb0460564e04ef5f4112",
+        assert_eq!(hex::encode(hash_single(snapshot.as_bytes())), "6762c961d9ebe20d958ed3c1fb4849e3e4e7e745a56843032136f98c414611db",
             "single-entry actions, errors, billed context and lowered operations must retain their characterization");
     }
     let before = pool_notes_count(&pool.platform, pool.token_id);
@@ -748,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "05d68f67572e2110ce101c5a662bdb094abc1ae6cf50d6082e4ccc722a5da69e"
+        "1c7af88c2756c369027fa85f2f93f0f40c61eabd424144f26107d112e46deb26"
     );
     assert_eq!(
         pool.platform
@@ -2196,16 +2196,28 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
             .into_high_level_drive_operations(&BlockInfo::default().epoch, version)
             .unwrap();
         // This non-history fixture cannot erase documents and sums nothing. Its inactive
-        // lifecycle flag, the sum width of its type and index levels, and the protocol version
-        // its cached contract was parsed under are incidental Debug output; keep actions,
-        // charges and operations in the original pin.
+        // lifecycle flag, the sum width of its type and index levels, the absent permission
+        // rules of its types and the protocol version its cached contract was parsed under are
+        // incidental Debug output; keep actions, charges and operations in the original pin.
+        // Only an absent value is stripped, so a type with permission rules still moves it.
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
         )
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
-        .replace(&parsed_under_debug_field(version), "");
+        .replace(", permissions: None", "")
+        // A document type built from a schema holds no typed definition
+        .replace(", definition: None", "")
+        .replace(&parsed_under_debug_field(version), "")
+        // A document type prints the name of its validator alone, whatever it has built. The
+        // pin was taken when it printed the validator it held, here one not yet built: that
+        // text is put back, so the pin holds every action, charge and operation as before.
+        .replace(
+            "json_schema_validator: StatelessJsonSchemaLazyValidator",
+            "json_schema_validator: StatelessJsonSchemaLazyValidator(JsonSchemaValidator { \
+             validator: RwLock { data: None, poisoned: false, .. } })",
+        );
         let result = process(&pool.platform, &transition);
         let root_after = pool
             .platform
@@ -2237,42 +2249,54 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         );
         // The settled hashes cover GroveDB roots, which differ per protocol version: they are
         // pinned at `PlatformVersion::latest()` and change when a new latest version is added.
+        // From protocol version 16 a contract with no document type and no `$defs`, as the
+        // token contract of every case but the payments is, holds no schema and is stored as
+        // typed definitions alone (format version 3), so the roots of those cases are the ones
+        // of that stored form. The payment cases' contract holds a schema and is stored as
+        // before. The validation hashes of the cases that fetch that token contract cover the
+        // cost of the fetch, which reads one stored byte fewer: the empty list of compiled
+        // document types is no longer stored. With that byte put back in the text they are the
+        // hashes pinned before. The system contracts of a chain born at protocol version 16
+        // are stored as typed definitions too, as a system contract is held from that version:
+        // that moved every root, and so every settled hash, and no validation hash. The tree of
+        // the stored public keys of addresses, created under `[AddressBalances]` from protocol
+        // version 16 (#6536), moved every root again, and again no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
-                "6a823c2db94612652926e6b9c1ae7feec9c2547dfd4cfc4e474318da1c16d59c",
-                "73975678034ca3507708d476109366412642715f35a2b384529fae634dc19e0c",
+                "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
+                "658967a5d2038cd5a9d665dfab7c06a3a65d0ce329e4ed62670066cb2ff134aa",
             ),
             "valid-payment" => (
                 "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
-                "ad20a9598a72f4528662d81a815414fd0b0465da17dd04e34318f7dcb44e30bd",
+                "b655e6a4218acc551c807ce7ccd26aa7633d4b4262708741802cd4db41aedcd1",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "21b56c6408a730e41d6343be9be66b49b4d720807c11b6310386f09c3f425393",
+                "f242e9f0f5f37058f0a8b52a01720c659b783e21d32d7b98b20d980f5984542c",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "2623e646e9d90a26020a596d59e7656ce79e3c19f8c7c4864ae3a0fd64a13be6",
+                "389c4ec15f5014f613c2386c39cb33e991e766dc7b321d147563ad81a7a83e33",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "5dfb139964533eadf5d64b1c09717ff4bc470dd0201b559d21730e93f0b7b61d",
+                "4b5679d12d119c1b62898f1bf9c2a03404dda9ec6a1036b2dffe4340a01fae13",
             ),
             "open-mint-group" => (
-                "5c68381297c9bf68c5e85ebe6bb9e0f1289e2c07718eecfb5e6773d6009455bb",
-                "0a799bab6ead14df1f7a22ca33a05ce895fcb9ffab15b05695cf472641c10007",
+                "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
+                "c565f52116c1b97f05d479c08bd616d87e024686c70c79c67a79300bb70e2f99",
             ),
             "closing-mint-group" => (
-                "2cedc16732c76e0605b5f46085db3d69c12936a5af55a2a82f52ec9e9ca67e38",
-                "1644e2c050b38682fc3acb8a56436972324cb73464cc8b779ffd4d3ecfaec7b7",
+                "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
+                "1a48a70d007ad8294fa6e5461fbff16f2ad13331764ad8cbd966db0c7fbd66f7",
             ),
             "open-burn-group" => (
-                "e664a045f020ff84de1ca98f364fbabccfc141ad46aa82c79491a340bb0db5f8",
-                "bf09e89a2b8e77952bdbb4d263b36e129c4534df01df0a5aac21ac628fc9fcae",
+                "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
+                "618ab39715b1c5665dc26e0dac3e6033858c48f5df1f9dbe8ede9d30e7a49a53",
             ),
             "closing-burn-group" => (
-                "93e1732286f168c4a91d2765931e181c5721bfca1bfd5f93b8baacca03e00b2b",
-                "fa56eb4c63103e2f20b0479c2000eeed663706a68490c32d05bfc1b8e9a77da7",
+                "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
+                "0dd87adc67949ce2b4d35e9218b33c33a1f596df35c6536e28495a6087180052",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

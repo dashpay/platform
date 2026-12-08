@@ -4,6 +4,8 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+# platform-encryption exposes raw ECDH keys; Core has no typed ECDH API yet.
+secp256k1 = { workspace = true }
 
 arc-swap = { version = "1.7.1" }
 chrono = { version = "0.4.38" }
@@ -47,6 +49,7 @@ envy = { version = "0.4.2", optional = true }
 futures = { version = "0.3.30" }
 derive_more = { version = "1.0", features = ["from"] }
 lru = { version = "0.19.0" }
+web-time = "1.1"
 bip37-bloom-filter = { git = "https://github.com/dashpay/rs-bip37-bloom-filter", branch = "develop" }
 zeroize = { version = "1.8", features = ["derive"] }
 
@@ -65,6 +68,9 @@ platform-version = { path = "../rs-platform-version", features = [
 ] }
 rs-dapi-client = { path = "../rs-dapi-client" }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
+# Proof tree types (`Tree`, `Child`) that `drive::grovedb` does not re-export, to build a
+# trunk result by hand in the tree scan's tests.
+grovedb-merk = { workspace = true, features = ["verify"] }
 rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
 dash-core-proof = { path = "../rs-core-proof" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
@@ -73,6 +79,10 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "registry"]
 dpp = { path = "../rs-dpp", default-features = false, features = [
   "client",
   "validation",
+  # The tests build contracts under full validation at protocol versions 13 and 14, which
+  # only a build with the schema checks of those versions makes. The SDK itself is built
+  # without them.
+  "legacy-schema-validation",
   "random-documents",
   "dashpay-contract",
 ] }

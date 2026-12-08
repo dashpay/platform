@@ -39,6 +39,14 @@ pub struct SystemLimits {
     pub credit_pool_nullifier_backfill_batch_size: u16,
     pub estimated_contract_max_serialized_size: u16,
     pub max_field_value_size: u32,
+    /// The most bytes one value of a document may take, in place of `max_field_value_size`,
+    /// on a document type an elected moderation team can delete any document of at any time
+    /// (`ElectedModerators::moderates_large_document_values` and the type's own moderator
+    /// abilities, read by `validate_document` 3), except a value a deletion keeps public,
+    /// which stays at `max_field_value_size`: 64,000 from
+    /// `SYSTEM_LIMITS_V6` (protocol version 16), `None` in the earlier tables. Read by
+    /// `validate_document` 3, which no earlier version selects.
+    pub max_elected_moderated_field_value_size: Option<u32>,
     /// Maximum number of nested map/array containers in document properties.
     ///
     /// `None` preserves the behavior of protocol versions that predate this limit.
@@ -93,7 +101,25 @@ pub struct SystemLimits {
     /// it, and a token configuration update one it would take over it
     /// (`DataContractCompiledMaxSizeExceededError`); Drive refuses to store one, and proof
     /// verification refuses a compiled contract over it.
+    ///
+    /// From protocol version 16 a contract held as typed definitions is stored as them alone
+    /// (format version 3) and is held to the same cap, on its stored bytes plus the bytes its
+    /// compiled document types encode to, which are measured and stored nowhere
+    /// (`validate_compiled_size` 1, and Drive): a definition shared through `$defs` is stored
+    /// once and built into every document type that refers to it. Proof verification stops
+    /// building such a contract once its document types provably compile to more.
     pub max_compiled_contract_size: Option<u32>,
+    /// Most bytes the typed definitions of a contract's document types may expand to, every
+    /// `$ref` to one of the contract's definitions counted at the size that definition expands
+    /// to (`expanded_definitions_size`): 262,144 from `SYSTEM_LIMITS_V6` (protocol version 16),
+    /// `None` in the earlier tables, which build no document type from a definition. A
+    /// definition shared through `$defs` is written once and built into every document type
+    /// that refers to it, so a contract within `max_serialized_size` can be built into far
+    /// more: registration and update refuse a contract over it before anything is built
+    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool. Four times
+    /// `max_serialized_size`, and about seventeen times what the largest contract registered on
+    /// mainnet and testnet expands to.
+    pub max_expanded_definitions_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 from `SYSTEM_LIMITS_V5`, `None` in the earlier tables, which admit no
     /// private document type. Read by `parse_private_document` 0 of parser generation 3
@@ -146,7 +172,10 @@ pub struct SystemLimits {
     /// `dpp`'s `MAX_REFERENCE_EXPRESSION_DECODE_DEPTH` (16), the nesting a decoder of a
     /// consensus error carrying the declaration accepts; a test there holds every version to
     /// it. Read by document type parser generation 3 (protocol version 14) and never reached
-    /// before.
+    /// before. Also read by the contract-wide permission checks (`validate_permissions` 0,
+    /// selected only with the permission tables), which refuse a shared role (`config.roles`)
+    /// nested deeper, under full validation only, as the references are; a role is read and
+    /// decoded up to `dpp`'s `MAX_ROLE_EXPRESSION_DECODE_DEPTH` (16) in every validation mode.
     pub max_reference_expression_depth: u16,
     /// Maximum number of slots the `documentTypeRequirements` of a `refersTo` naming its
     /// target through the referring document (`"$self.<property>"`) may declare (it holds
@@ -200,9 +229,40 @@ pub struct SystemLimits {
     /// only, like `max_property_constraints`. Read by document type parser generation 3
     /// (protocol version 14) and never reached before.
     pub max_property_constraint_aggregates: u16,
-    /// Max size of a state transition in bytes.
+    /// Maximum number of named rules one document type's `permissions` may declare. Every
+    /// rule granting an action may be evaluated on each document action of the type, so
+    /// this and `max_property_constraint_nodes` bound the evaluation one action causes.
+    /// Refused under full validation only, by `validate_permissions` 0 (parser generation
+    /// 5), which no protocol version selects yet, so nothing reads it there.
+    pub max_permission_rules_per_document_type: u16,
+    /// Maximum number of shared roles a contract may declare in `config.roles`. Refused
+    /// under full validation only, by `validate_permissions` 0, which no protocol version
+    /// selects yet, so nothing reads it there.
+    pub max_contract_roles: u16,
+    /// The longest chain of roles a role may be closed through, the role closed directly by
+    /// the contract owner counting as 1: a role whose closedness needs a longer chain, or a
+    /// cycle, is open. Read by `validate_permissions` 0, which no protocol version selects
+    /// yet, so nothing reads it there.
+    pub max_role_delegation_depth: u16,
+    /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
+    /// a role on every pass over it (reading it, checking it against its source, judging it
+    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
+    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
+    /// per leaf and subject judged, a remembered answer included. A contract over it is
+    /// refused. The classifier memoises every answer, so no contract the other limits admit
+    /// comes near it; it bounds the work of every validator against a check that would not.
+    /// Read by `validate_permissions` 0, which no protocol version selects yet, so nothing
+    /// reads it there.
+    pub max_role_classification_steps: u32,
+    /// Max size of a serialized state transition in bytes: 20,480 through protocol version 15
+    /// and 65,535 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
+    /// `decode_raw_state_transitions` 0 and 1, which refuse a larger one before decoding it,
+    /// and by `validate_state_transition_size`, the same check for clients.
     ///
-    /// NOTE: This must be equal to the `max-tx-bytes` in the Tenderdash config
+    /// NOTE: Tenderdash has its own cap on a transaction, `max-tx-bytes` in its config, which
+    /// is not versioned. It must be at least the largest value any protocol version the node
+    /// may run has here, so that Tenderdash hands the transition to this check. Dashmate's
+    /// template sets it.
     pub max_state_transition_size: u64,
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
@@ -715,6 +775,11 @@ pub struct SystemLimits {
     /// `None` in the tables of protocol versions before 15, which never run the migration; every
     /// table from protocol version 15 on sets it.
     pub max_history_migration_batch_operations: Option<u32>,
+    /// Most keys a `P2pqsh` platform address may be the hash of: a witness that spends from
+    /// one lists every key of the set, and one listing more is refused. Read by
+    /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
+    /// where no such address or witness decodes.
+    pub max_p2pqsh_keys: Option<u8>,
 }
 
 #[cfg(test)]
@@ -773,10 +838,17 @@ mod tests {
         use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
         use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
         use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
+        use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
         use crate::version::protocol_version::PLATFORM_TEST_VERSIONS;
 
-        let versions = PLATFORM_TEST_VERSIONS
-            .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4]);
+        let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
+            vec![
+                TEST_PLATFORM_V2,
+                TEST_PLATFORM_V3,
+                TEST_PLATFORM_V4,
+                TEST_PLATFORM_V5,
+            ]
+        });
         assert!(
             !versions.is_empty(),
             "the mock version registry is empty; this test would assert nothing"

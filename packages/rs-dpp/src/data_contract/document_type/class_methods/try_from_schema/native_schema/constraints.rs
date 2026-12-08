@@ -282,8 +282,11 @@ impl Checker<'_> {
                         Err(c.pattern_error(filter, OWNER_ID_OR_PATH_PATTERN))
                     }
                 }
-                // `{ "in": path }`: any element of a typed array of the document
-                JsonValue::Object(elements) if elements.contains_key("in") => {
+                // `{ "in": path }`: any element of a typed array of the document, a form
+                // protocol version 15 adds
+                JsonValue::Object(elements)
+                    if elements.contains_key("in") && c.admits_protocol_15_grammar() =>
+                {
                     c.closed(elements, &["in"])?;
                     c.member(elements, "in", |c, path| {
                         if c.string(path).is_ok_and(is_path) {

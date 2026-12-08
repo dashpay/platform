@@ -69,7 +69,8 @@ internal object FundingNative {
      * built from the wallet balance (bridges
      * `platform_wallet_manager_shielded_fund_from_asset_lock`).
      * [recipientRaw43] is the 43-byte raw Orchard address; [surplusOutput]
-     * is the optional 21-byte remainder platform address (null = none);
+     * is the optional remainder platform address as its storage bytes (21 or
+     * 33, decoded by Rust; null = none);
      * [coreSignerHandle] is the manager's `MnemonicResolverHandle`. Blocks
      * for the ~30s Halo 2 proof; the note arrives on the next shielded sync.
      */
@@ -224,16 +225,21 @@ internal object FundingNative {
 
     /**
      * Create an identity funded from the shielded pool, Type 20 (bridges
-     * `platform_wallet_manager_shielded_identity_create_from_pool`). Spends a
+     * `platform_wallet_manager_shielded_identity_create_from_pool_typed`). Spends a
      * note of the fixed exit [denomination] (credits — a member of the
      * ACTIVE protocol version's on-chain set: 0.1/0.3/0.5/1.0 DASH through
      * PV12, 0.03/0.1/0.25/0.5/1.0 DASH from PV13) from the wallet's bound Orchard pool
      * ([account]) to fund a new identity at [identityIndex]. [pubkeysBlob] is
      * the same flat registration-key blob ID-08 uses; [fallbackAddress] is
-     * the REQUIRED 21-byte PlatformAddress that receives the value (minus a
-     * penalty) if creation fails a stateful check. [signerAddressHandle] is
-     * the Keystore identity signer. Blocks for the ~30s Halo 2 proof; returns
-     * the new 32-byte identity id.
+     * the REQUIRED PlatformAddress, as its storage bytes (21 or 33; see
+     * [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]), that
+     * receives the value (minus a penalty) if creation fails a stateful
+     * check. Rust decodes it with its length and refuses a malformed one. [signerAddressHandle] is
+     * the Keystore identity signer. Blocks for the ~30s Halo 2 proof. Returns
+     * a tagged array, the tag one byte: `0` and the new 32-byte identity id on
+     * success; `1`, the 32-byte derived id and an optional UTF-8 diagnostic on
+     * an unconfirmed create (native code 17). Every other failure throws,
+     * code 91 included. `decodeShieldedCreatePayload` reads it.
      */
     external fun shieldedIdentityCreateFromPool(
         managerHandle: Long,

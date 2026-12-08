@@ -4418,9 +4418,37 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     parent.addPublicKey(existing)
                 }
             } else {
-                let purposeEnum = KeyPurpose(rawValue: entry.purpose) ?? .authentication
-                let levelEnum = SecurityLevel(rawValue: entry.securityLevel) ?? .high
-                let keyTypeEnum = KeyType(rawValue: entry.keyType) ?? .ecdsaSecp256k1
+                // A discriminant this SDK does not know (a key type, purpose
+                // or security level added to the protocol after this build)
+                // is skipped, not stored under a substitute: a key stored as
+                // ECDSA or as an authentication key would be shown, matched
+                // and offered to the signer as something it is not. It is
+                // skipped rather than thrown because, unlike a failed lookup,
+                // it does not go away on a retry: throwing would fail every
+                // round for this wallet until the app is updated. The key is
+                // left out, as `toIdentityPublicKey` leaves out a stored row
+                // whose type it cannot read.
+                guard
+                    let purposeEnum = KeyPurpose(rawValue: entry.purpose),
+                    let levelEnum = SecurityLevel(rawValue: entry.securityLevel),
+                    let keyTypeEnum = KeyType(rawValue: entry.keyType)
+                else {
+                    SDKLogger.event(
+                        "persistence_identity_key_skipped",
+                        category: .persistence,
+                        severity: .warning,
+                        fields: [
+                            "identity_reference": .reference(entry.identityId),
+                            "key_id": .unsignedInteger(UInt64(entry.keyId)),
+                            "key_type": .unsignedInteger(UInt64(entry.keyType)),
+                            "purpose": .unsignedInteger(UInt64(entry.purpose)),
+                            "security_level": .unsignedInteger(UInt64(entry.securityLevel)),
+                            "reason": .publicText("unknown_discriminant"),
+                            "wallet_reference": .reference(walletId),
+                        ]
+                    )
+                    continue
+                }
                 row = PersistentPublicKey(
                     keyId: targetKeyId,
                     purpose: purposeEnum,
@@ -4444,6 +4472,42 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     parent.addPublicKey(row)
                 }
             }
+            // Rust is the source of truth for the key's type, purpose and
+            // security level too, and they never change for an (identity,
+            // key id), so an existing row takes them from the snapshot. This
+            // repairs a row an older build stored under a substitute (an
+            // ML-DSA-65 key stored as ECDSA secp256k1), which the signer's
+            // ML-DSA-65 refusal would otherwise never see. The columns hold
+            // `String(rawValue)` of the `UInt8`, as the initializer writes
+            // them, so the raw snapshot byte is written even when this SDK
+            // cannot name it: the row then reads back as unknown (left out
+            // of `toIdentityPublicKey`, shown as "type N") and cold restore
+            // hands Rust the byte it sent, instead of keeping a wrong label.
+            row.purpose = String(entry.purpose)
+            row.securityLevel = String(entry.securityLevel)
+            row.keyType = String(entry.keyType)
+            // Only an existing row reaches here with an unknown byte: a new
+            // one was skipped above.
+            if KeyPurpose(rawValue: entry.purpose) == nil
+                || SecurityLevel(rawValue: entry.securityLevel) == nil
+                || KeyType(rawValue: entry.keyType) == nil
+            {
+                SDKLogger.event(
+                    "persistence_identity_key_unreadable",
+                    category: .persistence,
+                    severity: .warning,
+                    fields: [
+                        "identity_reference": .reference(entry.identityId),
+                        "key_id": .unsignedInteger(UInt64(entry.keyId)),
+                        "key_type": .unsignedInteger(UInt64(entry.keyType)),
+                        "purpose": .unsignedInteger(UInt64(entry.purpose)),
+                        "security_level": .unsignedInteger(UInt64(entry.securityLevel)),
+                        "reason": .publicText("unknown_discriminant_existing_row"),
+                        "wallet_reference": .reference(walletId),
+                    ]
+                )
+            }
+
             // Refresh mutable fields every upsert.
             row.publicKeyData = entry.publicKeyData
             row.readOnly = entry.readOnly
@@ -4489,11 +4553,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // key on demand from the Keychain seed (derive-sign-destroy),
             // independent of whether a scalar was carried this callback. Always
             // overwrite when the key is wallet-derivable so a backfilled value
-            // and a freshly-persisted one stay byte-identical.
+            // and a freshly-persisted one stay byte-identical. The path is the
+            // one Rust gives for the key's type at the slot; a type Rust
+            // refuses gets none.
             if let indices = entry.derivationIndices {
                 let resolvedWalletId = entry.walletId ?? walletId
                 row.walletId = resolvedWalletId
-                if let path = identityAuthPath(walletId: resolvedWalletId, indices: indices) {
+                if let path = identityKeyDerivationPath(
+                    walletId: resolvedWalletId,
+                    keyType: entry.keyType,
+                    indices: indices
+                ) {
                     row.identityDerivationPath = path
                 }
             }
@@ -4746,6 +4816,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     existing.contactHidden = entry.contactHidden
                     existing.contactAccountLabel = entry.contactAccountLabel
                     existing.contactAcceptedAccounts = entry.contactAcceptedAccounts
+                    existing.encryptedShieldedAddress = entry.encryptedShieldedAddress
+                    existing.contactShieldedAddress = entry.contactShieldedAddress
                     if existing.owner !== owner {
                         existing.owner = owner
                     }
@@ -4770,6 +4842,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     row.contactHidden = entry.contactHidden
                     row.contactAccountLabel = entry.contactAccountLabel
                     row.contactAcceptedAccounts = entry.contactAcceptedAccounts
+                    row.encryptedShieldedAddress = entry.encryptedShieldedAddress
+                    row.contactShieldedAddress = entry.contactShieldedAddress
                     backgroundContext.insert(row)
                 }
             }
@@ -4963,6 +5037,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// acceptances. Established rows only (replicated onto both
         /// directions); empty for pending rows.
         let contactAcceptedAccounts: [UInt32]
+        /// The request's `encryptedShieldedAddress` bytes, when it carries
+        /// one. Stored as handed over; never opened here.
+        var encryptedShieldedAddress: Data? = nil
+        /// The raw 43-byte shielded address the wallet read from the
+        /// contact's request — incoming row of an established contact only.
+        var contactShieldedAddress: Data? = nil
     }
 
     /// Owned snapshot of a `ContactRequestRemovalFFI` row. Carries
@@ -5157,14 +5237,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     // MARK: - Identity key derivation-path helpers
 
-    /// Resolve the wallet's network and format the DIP-9 identity-auth path
-    /// for `(identityIndex, keyIndex)`. Pure string formatting (the FFI
-    /// formatter takes only network + indices, no mnemonic — not key
-    /// derivation). `nil` if the wallet row is missing or the path build
-    /// fails. Scoped to THIS handler's network via `walletRecordPredicate`,
-    /// since the same `walletId` can have a row per network.
-    private func identityAuthPath(
+    /// Resolve the wallet's network and format the derivation path of the
+    /// identity key of `keyType` at `(identityIndex, keyIndex)`, as Rust gives
+    /// it for that key type (`KeyDerivation.identityKeyDerivationPath`). Pure
+    /// string formatting (the FFI formatter takes only network, key type and
+    /// indices, no mnemonic — not key derivation). `nil` if the wallet row is
+    /// missing or Rust refuses the key type or slot. Scoped to THIS handler's
+    /// network via `walletRecordPredicate`, since the same `walletId` can have
+    /// a row per network.
+    private func identityKeyDerivationPath(
         walletId: Data,
+        keyType: UInt8,
         indices: (identityIndex: UInt32, keyIndex: UInt32)
     ) -> String? {
         let walletDescriptor = FetchDescriptor<PersistentWallet>(
@@ -5174,8 +5257,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             return nil
         }
         let network: Network = persistentWallet.network ?? .testnet
-        return try? KeyDerivation.getIdentityAuthenticationPath(
+        return try? KeyDerivation.identityKeyDerivationPath(
             network: network,
+            keyType: keyType,
             identityIndex: indices.identityIndex,
             keyIndex: indices.keyIndex
         )
@@ -5185,9 +5269,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// breadcrumb columns for `walletId`'s identity keys that were materialized
     /// before those columns existed. For each `identity_privkey.*` item owned
     /// by the wallet it matches the `PersistentPublicKey` row by public key and
-    /// — when the stored path is the canonical DIP-9 path for its indices (a
-    /// seedless self-check) — writes `(walletId, identityDerivationPath)` so the
-    /// key signs via the resolver instead of the stored scalar.
+    /// — when the stored path is the path Rust gives for the row's key type at
+    /// its indices (a seedless self-check) — writes
+    /// `(walletId, identityDerivationPath)` so the key signs via the resolver
+    /// instead of the stored scalar.
     ///
     /// Idempotent: rows that already carry a path are skipped. Keychain-sourced,
     /// so it heals even after a SwiftData store rebuild. The sign-time pubkey
@@ -5219,6 +5304,30 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         items: [KeychainManager.IdentityPrivateKeyMetadata]
     ) -> (written: Int, skipped: Int, failed: Int) {
         onQueue { backfillCore(walletId: walletId, items: items) }
+    }
+
+    /// The row a Keychain metadata item describes, among `rows`, the rows
+    /// holding its public key bytes: the one whose key id is the item's and
+    /// whose identity the item names (by Base58 id, or by hex id as Add Key
+    /// tags it). Two identities can hold the same non-unique key data (an
+    /// `ML_DSA_65_HASH256` key, for example), so the bytes alone do not pick
+    /// the row, and the first row holding them may be another identity's. An
+    /// item that names no identity (registration's `pending`, or empty) is
+    /// matched by its key id only when exactly one row holding the bytes has
+    /// it; otherwise no row is picked and nothing is written.
+    static func backfillRow(
+        for meta: KeychainManager.IdentityPrivateKeyMetadata,
+        among rows: [PersistentPublicKey]
+    ) -> PersistentPublicKey? {
+        let candidates = rows.filter { UInt32(bitPattern: $0.keyId) == meta.keyId }
+        if meta.identityId.isEmpty || meta.identityId == "pending" {
+            return candidates.count == 1 ? candidates[0] : nil
+        }
+        let hexNamedIdentity = Data(hexString: meta.identityId)
+            .flatMap { $0.count == 32 ? $0.toBase58String() : nil }
+        return candidates.first { row in
+            row.identityId == meta.identityId || row.identityId == hexNamedIdentity
+        }
     }
 
     /// Backfill body. **Assumes it is already running on `serialQueue`** (it
@@ -5268,19 +5377,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let descriptor = FetchDescriptor<PersistentPublicKey>(
                 predicate: #Predicate<PersistentPublicKey> { $0.publicKeyData == pubKeyData }
             )
-            guard let row = try? backgroundContext.fetch(descriptor).first else {
-                // No row yet (e.g. store rebuilt before discovery re-ran).
-                // Discovery re-materializes and writes the column itself;
-                // nothing for the backfill to heal here.
+            let rows = (try? backgroundContext.fetch(descriptor)) ?? []
+            guard let row = Self.backfillRow(for: meta, among: rows) else {
+                // No row yet (e.g. store rebuilt before discovery re-ran), or
+                // none this item identifies. Discovery re-materializes and
+                // writes the column itself; nothing for the backfill to heal
+                // here.
                 continue
             }
             if row.identityDerivationPath != nil {
                 skipped += 1
                 continue
             }
+            // The row's own key type picks the path, through the same Rust
+            // formatter the persister uses: a row whose type Rust does not
+            // derive (or whose stored type does not read) has no path and
+            // fails the check, and a row of the hardened tree or the P-384
+            // tree passes only with its own tree's path.
             guard
-                let expectedPath = try? KeyDerivation.getIdentityAuthenticationPath(
+                let rowKeyType = UInt8(row.keyType),
+                let expectedPath = try? KeyDerivation.identityKeyDerivationPath(
                     network: network,
+                    keyType: rowKeyType,
                     identityIndex: meta.identityIndex,
                     keyIndex: meta.keyIndex
                 ),
@@ -5763,9 +5881,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let publicKeyHash: Data
         /// Owning wallet if this key is derivable from one we control.
         let walletId: Data?
-        /// DIP-9 `(identity_index, key_index)` pair. Present iff the key is
-        /// wallet-derivable; the client derives it on demand from the Keychain
-        /// seed at this path when it needs to sign (no secret crosses the FFI).
+        /// `(identity_index, key_index)` slot, present when Rust gives the key
+        /// one: registration and identity updates give an ECDSA key the slot
+        /// they added it at, by its type alone; a key of the hardened tree or
+        /// the P-384 tree (post-quantum, ML-KEM, ECDSA P-384, composite) gets
+        /// one only from discovery and loading, after Rust derived the key of
+        /// its type there and found it is the key. The breadcrumb path for the
+        /// slot comes from Rust by key type, and the signer signs at it
+        /// through Rust, which derives the key of the requested type there
+        /// and signs only when it is the key (no secret crosses the FFI).
         let derivationIndices: (identityIndex: UInt32, keyIndex: UInt32)?
         /// Full ContractBounds projection mirrored from Rust:
         /// `nil` when the key has no bounds; `.singleContract` for
@@ -5850,8 +5974,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     poolTypeTag: entry.poolTypeTag,
                     addressIndex: entry.addressIndex,
                     derivationPath: entry.derivationPath,
-                    isUsed: entry.isUsed,
-                    balance: entry.balance
+                    isUsed: entry.isUsed
                 )
                 backgroundContext.insert(row)
                 roundIndex?.coreAddressesByAddress[address] = row
@@ -5863,7 +5986,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             row.addressIndex = entry.addressIndex
             row.derivationPath = entry.derivationPath
             row.isUsed = entry.isUsed
-            row.balance = entry.balance
             row.account = account
             row.lastUpdated = Date()
 
@@ -6068,7 +6190,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     addressIndex: entry.addressIndex,
                     derivationPath: entry.derivationPath,
                     isUsed: entry.isUsed,
-                    balance: entry.balance,
+                    balance: 0,
                     nonce: 0,
                     walletId: walletId
                 )
@@ -6090,9 +6212,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 row.isUsed = true
             } else if row.balance == 0 && row.nonce == 0 {
                 row.isUsed = false
-            }
-            if row.balance == 0 && entry.balance != 0 {
-                row.balance = entry.balance
             }
             row.account = account
             row.walletId = walletId
@@ -6154,7 +6273,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let poolTypeTag: UInt8
         let addressIndex: UInt32
         let isUsed: Bool
-        let balance: UInt64
         let derivationPath: String
     }
 
@@ -8419,7 +8537,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 e.pool_type_tag = group.poolTypeTag
                 e.address_index = row.addressIndex
                 e.is_used = row.isUsed
-                e.balance = row.balance
                 e.address_base58 = UnsafePointer(
                     duplicateCString(row.address, allocation: allocation)
                 )
@@ -9252,6 +9369,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         (contact.encryptedPublicKey, \.encrypted_public_key, \.encrypted_public_key_len),
                         (contact.encryptedAccountLabel, \.encrypted_account_label, \.encrypted_account_label_len),
                         (contact.autoAcceptProof, \.auto_accept_proof, \.auto_accept_proof_len),
+                        (contact.encryptedShieldedAddress, \.encrypted_shielded_address, \.encrypted_shielded_address_len),
                     ]
                     for (data, ptrPath, lenPath) in payloads {
                         if let data, !data.isEmpty {
@@ -9273,6 +9391,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // contact's label, so this is null on outgoing rows.
                     if let label = contact.contactAccountLabel, !label.isEmpty {
                         row.contact_account_label = UnsafePointer(duplicateCString(label, allocation: allocation))
+                    }
+                    // Likewise the shielded address the wallet read from the
+                    // contact's request: handed back as stored, and Rust
+                    // decides on restore whether it is an address.
+                    if let address = contact.contactShieldedAddress, address.count == 43 {
+                        row.has_contact_shielded_address = true
+                        copyBytes(address, into: &row.contact_shielded_address)
                     }
 
                     // Relationship-wide (both directions carry it): feed the
@@ -10674,7 +10799,6 @@ private func persistAccountAddressPoolsCallback(
                     poolTypeTag: entry.pool_type_tag,
                     addressIndex: entry.address_index,
                     isUsed: entry.is_used,
-                    balance: entry.balance,
                     derivationPath: derivationPath
                 ))
             }
@@ -11321,6 +11445,15 @@ private func persistContactsCallback(
             } else {
                 autoAcceptProof = nil
             }
+            let encryptedShieldedAddress: Data?
+            if let addressPtr = e.encrypted_shielded_address, e.encrypted_shielded_address_len > 0 {
+                encryptedShieldedAddress = Data(
+                    bytes: addressPtr,
+                    count: Int(e.encrypted_shielded_address_len)
+                )
+            } else {
+                encryptedShieldedAddress = nil
+            }
             let acceptedAccounts: [UInt32]
             if let acceptedPtr = e.accepted_accounts, e.accepted_accounts_len > 0 {
                 acceptedAccounts = Array(
@@ -11347,7 +11480,11 @@ private func persistContactsCallback(
                 contactNote: e.note.map { String(cString: $0) },
                 contactHidden: e.is_hidden,
                 contactAccountLabel: e.contact_account_label.map { String(cString: $0) },
-                contactAcceptedAccounts: acceptedAccounts
+                contactAcceptedAccounts: acceptedAccounts,
+                encryptedShieldedAddress: encryptedShieldedAddress,
+                contactShieldedAddress: e.has_contact_shielded_address
+                    ? withUnsafeBytes(of: e.contact_shielded_address) { Data($0) }
+                    : nil
             ))
         }
     }

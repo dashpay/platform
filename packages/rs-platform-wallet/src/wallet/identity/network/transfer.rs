@@ -1,5 +1,7 @@
 //! Transfer credits between identities.
 
+use std::future::ready;
+
 use async_trait::async_trait;
 use dpp::address_funds::AddressWitness;
 use dpp::identity::Identity;
@@ -18,7 +20,7 @@ use dash_sdk::platform::transition::transfer::{
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::signing_key::credit_signing_key;
+use super::signing_key::{credit_signing_key, wallet_credit_signing_key, SigningAttempts};
 use super::*;
 
 // Local borrowed-signer adapter — mirrors the one in `dpns.rs`. Lets
@@ -99,27 +101,38 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*from_id))?
         };
 
-        let ((sender_balance, _receiver_balance), metadata) = identity
-            .transfer_credits_with_metadata(
-                &self.sdk,
-                *to_id,
-                amount,
-                Some(credit_signing_key(&identity, None, signer, false)?),
-                SignerRef(signer),
-                settings,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let identity = &identity;
+        let ((sender_balance, _receiver_balance), metadata) = signer
+            .sign_with_a_usable_key(
+                || ready(wallet_credit_signing_key(identity, signer, "a credit transfer").cloned()),
+                |signing_key| async move {
+                    identity
+                        .transfer_credits_with_metadata(
+                            &self.sdk,
+                            *to_id,
+                            amount,
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                        .map_err(|e| {
+                            // Preserve a structured key-unavailable signer failure so the
+                            // FFI boundary can still restore code 31; only genuine
+                            // operation failures get stringified into `InvalidIdentityData`.
+                            crate::error::preserve_signer_key_unavailable_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to transfer credits: {}",
+                                    e
+                                ))
+                            })
+                        })
+                },
             )
-            .await
-            .map_err(|e| {
-                // Preserve a structured key-unavailable signer failure so the
-                // FFI boundary can still restore code 31; only genuine
-                // operation failures get stringified into `InvalidIdentityData`.
-                crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to transfer credits: {}",
-                        e
-                    ))
-                })
-            })?;
+            .await?;
 
         // Update the sender's balance and queue the snapshot so the
         // change survives relaunch + reaches Swift via the persister.
@@ -158,16 +171,30 @@ impl IdentityWallet {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<(u64, u64), dash_sdk::Error> {
-        let signing_key =
-            credit_signing_key(identity, signing_transfer_key_to_use, &signer, false)?;
-        identity
-            .transfer_credits(
-                &self.sdk,
-                to_id,
-                amount,
-                Some(signing_key),
-                signer,
-                settings,
+        // A key the wallet chose itself and the signer reports unavailable when asked to
+        // sign is passed over, and the next eligible key signs: nothing was sent with the
+        // first. A key the caller named is never replaced.
+        let signer = &SigningAttempts::new(&signer);
+        signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(
+                        credit_signing_key(identity, signing_transfer_key_to_use, signer, false)
+                            .cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .transfer_credits(
+                            &self.sdk,
+                            to_id,
+                            amount,
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                },
             )
             .await
     }

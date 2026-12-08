@@ -1,22 +1,26 @@
 //! Committed blocks, read from the Tenderdash block store and shared by every subscription:
-//! concurrent reads of one height (or metas page) share one Tenderdash call and one decode.
+//! concurrent reads of one height (or metas page, or block proof) share one Tenderdash call
+//! and one decode.
 
 use crate::DapiError;
 use crate::clients::tenderdash_client::{
-    BlockMeta, ResultBlock, ResultBlockResults, ResultBlockchainInfo, TenderdashClient,
+    BlockMeta, ResultBlock, ResultBlockResults, ResultBlockchainInfo, ResultCommit,
+    TenderdashClient,
 };
 use crate::error::DAPIResult;
+use crate::services::platform_service::block_proof::signed_block_proof;
 use async_trait::async_trait;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use bytes::Bytes;
+use dapi_grpc::platform::v0::{TenderdashBlockProof, TenderdashTransactionProof};
 use dash_platform_queries::subscriptions::decode_committed_state_transition;
 use dpp::platform_value::Value;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
+use drive_proof_verifier::block_proof::{MerkleTree, result_leaf, transaction_hash};
 use quick_cache::sync::{Cache, DefaultLifecycle};
 use quick_cache::{DefaultHashBuilder, OptionsBuilder, Weighter};
-use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +38,8 @@ const TX_OVERHEAD_BYTES: usize = 256;
 const BLOCK_CACHE_SHARDS: usize = 1;
 /// Block metas pages kept.
 const META_PAGE_CACHE_PAGES: usize = 256;
+/// Block proofs kept, of about 700 bytes each.
+const PROOF_CACHE_BLOCKS: usize = 4096;
 /// Tenderdash RPCs in flight at once, across all subscriptions and the tip tracker. A block
 /// being decoded counts as the two calls that read it.
 pub const MAX_CONCURRENT_FETCHES: usize = 8;
@@ -60,6 +66,10 @@ pub trait TenderdashBlocks: Send + Sync + 'static {
         min_height: u64,
         max_height: u64,
     ) -> DAPIResult<ResultBlockchainInfo>;
+    /// The header of the block at `height` and the quorum's signature of it.
+    async fn commit(&self, height: u64) -> DAPIResult<ResultCommit>;
+    /// The LLMQ type of the quorums that sign blocks, fixed at genesis.
+    async fn validator_quorum_type(&self) -> DAPIResult<u32>;
 }
 
 #[async_trait]
@@ -89,6 +99,14 @@ impl TenderdashBlocks for TenderdashClient {
     ) -> DAPIResult<ResultBlockchainInfo> {
         TenderdashClient::blockchain(self, min_height, max_height).await
     }
+
+    async fn commit(&self, height: u64) -> DAPIResult<ResultCommit> {
+        TenderdashClient::commit(self, height).await
+    }
+
+    async fn validator_quorum_type(&self) -> DAPIResult<u32> {
+        TenderdashClient::validator_quorum_type(self).await
+    }
 }
 
 /// One successfully executed transaction of a committed block.
@@ -102,6 +120,19 @@ pub struct CommittedTx {
     pub bytes: Bytes,
     /// The decoded transition, or why this build cannot decode it.
     pub state_transition: Result<StateTransition, String>,
+    /// Its result and the paths that prove both, shared with every match that carries them:
+    /// a match waiting to be sent pins nothing else of the block.
+    pub execution: Arc<Execution>,
+}
+
+/// What a match carries of an executed transaction besides its bytes.
+#[derive(Debug)]
+pub struct Execution {
+    /// The data and gas of its execution result.
+    pub result_data: Vec<u8>,
+    pub gas_used: i64,
+    /// The paths of the transaction and of its result to the roots of the block's header.
+    pub proof: TenderdashTransactionProof,
 }
 
 /// A committed block's header facts and its successfully executed transactions.
@@ -110,6 +141,11 @@ pub struct CommittedBlock {
     pub height: u64,
     pub time_ms: u64,
     pub protocol_version: u32,
+    /// The roots of the block's transactions and of their results, computed from what was
+    /// read. Every path of `txs` leads to them, so a signed header that carries them signs
+    /// every match.
+    pub data_hash: [u8; 32],
+    pub results_hash: [u8; 32],
     pub txs: Vec<CommittedTx>,
 }
 
@@ -131,10 +167,19 @@ impl Weighter<u64, Arc<CommittedBlock>> for BlockWeighter {
     fn weight(&self, _height: &u64, block: &Arc<CommittedBlock>) -> u64 {
         // The serialized bytes, and at most one decoded `Value` per serialized byte: every
         // value takes at least one. Doubled: decoded arrays grow by doubling and keep the slack.
+        // Then the result and the two Merkle paths.
         let txs: usize = block
             .txs
             .iter()
-            .map(|tx| tx.bytes.len() * (1 + 2 * size_of::<Value>()) + TX_OVERHEAD_BYTES)
+            .map(|tx| {
+                let execution = &tx.execution;
+                let paths =
+                    execution.proof.transaction_path.len() + execution.proof.result_path.len();
+                tx.bytes.len() * (1 + 2 * size_of::<Value>())
+                    + execution.result_data.len()
+                    + paths * 32
+                    + TX_OVERHEAD_BYTES
+            })
             .sum();
         (txs + TX_OVERHEAD_BYTES) as u64
     }
@@ -146,6 +191,8 @@ pub struct BlockSource {
     blocks: Cache<u64, Arc<CommittedBlock>, BlockWeighter>,
     /// Metas pages by their exact `(start, end)` range; committed metas never change.
     meta_pages: Cache<(u64, u64), Arc<Vec<HeightMeta>>>,
+    /// Block proofs by height; a committed block's never changes.
+    proofs: Cache<u64, Arc<TenderdashBlockProof>>,
     /// One permit per Tenderdash RPC, held by the task that makes the call until Tenderdash
     /// has answered it, whoever still waits for the answer. A slow client cannot hold one.
     fetches: Arc<Semaphore>,
@@ -169,6 +216,7 @@ impl BlockSource {
                 DefaultLifecycle::default(),
             ),
             meta_pages: Cache::new(META_PAGE_CACHE_PAGES),
+            proofs: Cache::new(PROOF_CACHE_BLOCKS),
             fetches: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
             status_calls: Arc::new(Semaphore::new(1)),
         }
@@ -250,6 +298,16 @@ impl BlockSource {
         within_read_deadline(stored).await
     }
 
+    /// The proof of the block at `height`, which must be at or below the published tip: its
+    /// header and the quorum's signature of it. Readers of one height share one read, as for
+    /// [`Self::read`].
+    pub async fn block_proof(&self, height: u64) -> DAPIResult<Arc<TenderdashBlockProof>> {
+        let stored = self
+            .proofs
+            .get_or_insert_async(&height, self.fetch_proof(height));
+        within_read_deadline(stored).await
+    }
+
     /// Ask Tenderdash for something that takes `calls` of the fetch budget, in a task of its
     /// own.
     ///
@@ -289,14 +347,32 @@ impl BlockSource {
         });
         match read.await {
             Ok(block) => Ok(block),
-            // A block can be pruned after its metas were read, and Tenderdash refuses to read
-            // one it pruned as it refuses anything else: that is a height this node lacks.
-            Err(failure) => match self.earliest_height().await {
-                Ok(earliest) if height < earliest => Err(DapiError::FailedPrecondition(format!(
-                    "block {height} is not available on this node"
-                ))),
-                _ => Err(failure),
-            },
+            Err(failure) => self.lacking_or(height, failure).await,
+        }
+    }
+
+    async fn fetch_proof(&self, height: u64) -> DAPIResult<Arc<TenderdashBlockProof>> {
+        // One call at a time: the quorum type is asked for once and then kept by the client.
+        let signed = self.dispatch(1, move |tenderdash| async move {
+            let quorum_type = tenderdash.validator_quorum_type().await?;
+            let commit = tenderdash.commit(height).await?;
+            signed_block_proof(height, commit, quorum_type).map(Arc::new)
+        });
+        match signed.await {
+            Ok(proof) => Ok(proof),
+            Err(failure) => self.lacking_or(height, failure).await,
+        }
+    }
+
+    /// The failure of a read at `height`, or a refusal of a height this node lacks when it no
+    /// longer keeps it. A block can be pruned after its metas were read, and Tenderdash
+    /// refuses to read one it pruned as it refuses anything else.
+    async fn lacking_or<T>(&self, height: u64, failure: DapiError) -> DAPIResult<T> {
+        match self.earliest_height().await {
+            Ok(earliest) if height < earliest => Err(DapiError::FailedPrecondition(format!(
+                "block {height} is not available on this node"
+            ))),
+            _ => Err(failure),
         }
     }
 
@@ -330,7 +406,9 @@ pub(super) async fn within_read_deadline<T>(
 }
 
 /// The committed block Tenderdash's answers for `height` describe: its successfully executed
-/// transactions, hashed and decoded.
+/// transactions, hashed and decoded, each with its result and the Merkle paths of both. The
+/// paths lead to roots computed from these answers; the block's signed header, read later,
+/// must carry the same.
 fn committed_block(
     height: u64,
     block: ResultBlock,
@@ -353,24 +431,68 @@ fn committed_block(
             block.header.version.app
         ))
     })?;
-    // Transactions decode under the rules of the version the block executed with, as
-    // consensus decoded them (older versions put no depth limit on document values).
-    let platform_version = PlatformVersion::get(protocol_version).ok();
-    let mut txs = Vec::new();
+    // Every transaction and result is a leaf of the trees the header commits to, failed ones
+    // included.
+    let mut all_bytes = Vec::with_capacity(block.data.txs.len());
+    let mut hashes = Vec::with_capacity(block.data.txs.len());
+    let mut leaves = Vec::with_capacity(block.data.txs.len());
+    let mut result_data = Vec::with_capacity(block.data.txs.len());
     for (index, (tx, result)) in block.data.txs.iter().zip(&results.txs_results).enumerate() {
-        if result.code != 0 {
-            continue;
-        }
         let bytes = BASE64_STANDARD.decode(tx).map_err(|e| {
             DapiError::Internal(format!(
                 "block {height} transaction {index} is not valid base64: {e}"
             ))
         })?;
+        let data = BASE64_STANDARD.decode(&result.data).map_err(|e| {
+            DapiError::Internal(format!(
+                "block {height} result {index} has data that is not valid base64: {e}"
+            ))
+        })?;
+        hashes.push(transaction_hash(&bytes));
+        leaves.push(result_leaf(result.code, &data, result.gas_used));
+        all_bytes.push(bytes);
+        result_data.push(data);
+    }
+    let executed: Vec<usize> = results
+        .txs_results
+        .iter()
+        .enumerate()
+        .filter(|(_, result)| result.code == 0)
+        .map(|(index, _)| index)
+        .collect();
+    let transactions = MerkleTree::new(&hashes, &executed);
+    let execution_results = MerkleTree::new(&leaves, &executed);
+    let (data_hash, results_hash) = (transactions.root, execution_results.root);
+    let total = u32::try_from(hashes.len())
+        .map_err(|_| DapiError::Internal(format!("block {height} holds too many transactions")))?;
+
+    // Transactions decode under the rules of the version the block executed with, as
+    // consensus decoded them (older versions put no depth limit on document values).
+    let platform_version = PlatformVersion::get(protocol_version).ok();
+    let mut txs = Vec::with_capacity(executed.len());
+    for ((index, transaction_path), result_path) in executed
+        .into_iter()
+        .zip(transactions.paths)
+        .zip(execution_results.paths)
+    {
+        let bytes = std::mem::take(&mut all_bytes[index]);
+        // Below `total`, which fits.
+        let position = index as u32;
         txs.push(CommittedTx {
-            index: index as u32,
-            hash: Sha256::digest(&bytes).into(),
+            index: position,
+            hash: hashes[index],
             state_transition: decode_state_transition(&bytes, platform_version),
             bytes: Bytes::from(bytes),
+            execution: Arc::new(Execution {
+                result_data: std::mem::take(&mut result_data[index]),
+                gas_used: results.txs_results[index].gas_used,
+                proof: TenderdashTransactionProof {
+                    index: position,
+                    total,
+                    transaction_path,
+                    result_path,
+                },
+            }),
         });
     }
     let time_ms = parse_block_time_ms(&block.header.time).ok_or_else(|| {
@@ -383,6 +505,8 @@ fn committed_block(
         height,
         time_ms,
         protocol_version,
+        data_hash,
+        results_hash,
         txs,
     }))
 }
@@ -456,6 +580,7 @@ mod tests {
     use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
     use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
     use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use sha2::{Digest, Sha256};
     use tokio::time::Instant;
 
     fn meta(height: u64, num_txs: i64) -> BlockMeta {
@@ -577,6 +702,14 @@ mod tests {
                 )));
             }
             Ok(ResultBlockchainInfo::default())
+        }
+
+        async fn commit(&self, height: u64) -> DAPIResult<ResultCommit> {
+            Err(DapiError::Client(format!("no commit for height {height}")))
+        }
+
+        async fn validator_quorum_type(&self) -> DAPIResult<u32> {
+            Ok(6)
         }
     }
 

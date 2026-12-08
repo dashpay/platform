@@ -744,6 +744,16 @@ impl IdentityWallet {
         name: &str,
     ) -> Result<Option<DpnsDomainState>, PlatformWalletError> {
         let contract = self.dpns_contract().await?;
+        self.dpns_name_state_in_contract(contract, name).await
+    }
+
+    /// [`Self::dpns_name_state`] read through `contract`, the DPNS contract the caller
+    /// resolved for the whole operation.
+    async fn dpns_name_state_in_contract(
+        &self,
+        contract: Arc<DataContract>,
+        name: &str,
+    ) -> Result<Option<DpnsDomainState>, PlatformWalletError> {
         let normalized = convert_to_homograph_safe_chars(dpns_label(name));
         if normalized.is_empty() {
             return Err(PlatformWalletError::InvalidParameter(
@@ -867,9 +877,9 @@ impl IdentityWallet {
     /// and is repopulated by the first
     /// [`sync_dpns_marketplace`](Self::sync_dpns_marketplace) pass; the
     /// wallet load path does not rehydrate it. That mirrors the
-    /// invitations store — `SqlitePersister` does not attest
-    /// `WALLET_RESTORE` and `load()` still reports
-    /// `ClientStartState::wallets` in `LOAD_UNIMPLEMENTED`. The durable
+    /// invitations store — `SqlitePersister`'s `WALLET_RESTORE` attests
+    /// the Core wallet snapshot only, and its `load()` rebuilds neither
+    /// this map nor invitations. The durable
     /// copy a host should render after a restart is the persister mirror
     /// (Swift `PersistentDPNSName`), which the changeset feeds; treat an
     /// empty return here as "not synced yet", never as "no names".
@@ -914,9 +924,13 @@ impl IdentityWallet {
     /// [`PlatformWalletError::DpnsNameNotFound`] otherwise.
     async fn fetch_dpns_domain_state_required(
         &self,
+        contract: &Arc<DataContract>,
         name: &str,
     ) -> Result<DpnsDomainState, PlatformWalletError> {
-        if let Some(state) = self.dpns_name_state(name).await? {
+        if let Some(state) = self
+            .dpns_name_state_in_contract(Arc::clone(contract), name)
+            .await?
+        {
             return Ok(state);
         }
         let label = dpns_label(name);
@@ -1108,21 +1122,23 @@ impl IdentityWallet {
             )));
         }
         let _operation = self.dpns_operation_gate.lock().await;
-        let state = self.fetch_dpns_domain_state_required(name).await?;
+        let contract = self.dpns_contract().await?;
+        let state = self
+            .fetch_dpns_domain_state_required(&contract, name)
+            .await?;
         if state.owner_id != *owner_identity_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "DPNS name {name:?} is owned by {}, not by {owner_identity_id}",
                 state.owner_id
             )));
         }
-        let contract_id = dpns_contract_id();
         // Signed through the generation-gated signer: a wallet removed while the host
         // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
-            .set_document_price_with_signer(
+            .set_document_price_in_contract(
                 owner_identity_id,
-                &contract_id,
+                contract,
                 DPNS_DOCUMENT_TYPE,
                 &state.document_id,
                 price,
@@ -1157,7 +1173,10 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let _operation = self.dpns_operation_gate.lock().await;
-        let state = self.fetch_dpns_domain_state_required(name).await?;
+        let contract = self.dpns_contract().await?;
+        let state = self
+            .fetch_dpns_domain_state_required(&contract, name)
+            .await?;
         if state.owner_id != *owner_identity_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "DPNS name {name:?} is owned by {}, not by {owner_identity_id}",
@@ -1165,18 +1184,20 @@ impl IdentityWallet {
             )));
         }
         if state.price.is_none() {
+            // Refused before anything is signed: not Platform's verdict on a
+            // submitted delist.
             return Err(PlatformWalletError::DocumentNotForSale {
                 document_id: state.document_id,
-            });
+            }
+            .before_dispatch());
         }
-        let contract_id = dpns_contract_id();
         // Signed through the generation-gated signer: a wallet removed while the host
         // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
-            .transfer_document_with_signer(
+            .transfer_document_in_contract(
                 owner_identity_id,
-                &contract_id,
+                contract,
                 DPNS_DOCUMENT_TYPE,
                 &state.document_id,
                 owner_identity_id,
@@ -1225,21 +1246,23 @@ impl IdentityWallet {
                     .to_string(),
             ));
         }
-        let state = self.fetch_dpns_domain_state_required(name).await?;
+        let contract = self.dpns_contract().await?;
+        let state = self
+            .fetch_dpns_domain_state_required(&contract, name)
+            .await?;
         if state.owner_id != *owner_identity_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "DPNS name {name:?} is owned by {}, not by {owner_identity_id}",
                 state.owner_id
             )));
         }
-        let contract_id = dpns_contract_id();
         // Signed through the generation-gated signer: a wallet removed while the host
         // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
-            .transfer_document_with_signer(
+            .transfer_document_in_contract(
                 owner_identity_id,
-                &contract_id,
+                contract,
                 DPNS_DOCUMENT_TYPE,
                 &state.document_id,
                 recipient_id,
@@ -1292,11 +1315,14 @@ impl IdentityWallet {
     /// [`PlatformWalletError::InsufficientIdentityCredits`] when the
     /// buyer's local balance can't cover
     /// `expected_price + `[`DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS`].
+    /// The pre-flight refusals are wrapped as
+    /// [`PlatformWalletError::RefusedBeforeDispatch`] (`NotSent`; the typed
+    /// variant is its [`PlatformWalletError::dispatched_source`]).
     ///
     /// The broadcast transition carries `expected_price` — NEVER the
     /// re-read price — so a listing change between pre-flight and
     /// broadcast is rejected by consensus (code 40109) and surfaces as
-    /// the same typed `DocumentPriceChanged`.
+    /// the same typed `DocumentPriceChanged`, unwrapped (`MaybeSent`).
     ///
     /// On success both sides are reconciled locally: the buyer gains the
     /// label and the name-state row (`Owned`), and a wallet-owned seller
@@ -1319,7 +1345,10 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let _operation = self.dpns_operation_gate.lock().await;
-        let state = self.fetch_dpns_domain_state_required(name).await?;
+        let contract = self.dpns_contract().await?;
+        let state = self
+            .fetch_dpns_domain_state_required(&contract, name)
+            .await?;
         if state.owner_id == *purchaser_identity_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "identity {purchaser_identity_id} already owns DPNS name {name:?}"
@@ -1344,22 +1373,23 @@ impl IdentityWallet {
         };
         let required = required_purchase_credits(expected_price)?;
         if available < required {
+            // The local pre-flight, before anything is signed.
             return Err(PlatformWalletError::InsufficientIdentityCredits {
                 identity_id: *purchaser_identity_id,
                 required,
                 available,
-            });
+            }
+            .before_dispatch());
         }
-        let contract_id = dpns_contract_id();
         // Signed through the generation-gated signer: a wallet removed while the host
         // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
-            .purchase_document_with_signer(
-                purchaser_identity_id,
-                &contract_id,
+            .purchase_document_in_contract(
+                contract,
                 DPNS_DOCUMENT_TYPE,
                 &state.document_id,
+                purchaser_identity_id,
                 expected_price,
                 &gated,
             )
@@ -1417,7 +1447,10 @@ impl IdentityWallet {
     ) -> Result<Vec<DpnsNameHistoryEvent>, PlatformWalletError> {
         // Resolve the domain document id (live first, local rows for
         // departed names) and the registration timestamp when known.
-        let live = self.dpns_name_state(name).await?;
+        let contract = self.dpns_contract().await?;
+        let live = self
+            .dpns_name_state_in_contract(Arc::clone(&contract), name)
+            .await?;
         let (document_id, registered_at_ms) = match &live {
             Some(state) => (state.document_id, state.created_at_ms),
             None => {
@@ -1433,7 +1466,7 @@ impl IdentityWallet {
                         // Reuse the contested-aware classification for the
                         // typed error. If the name appeared between the two
                         // reads (registration race), just use it.
-                        match self.fetch_dpns_domain_state_required(name).await {
+                        match self.fetch_dpns_domain_state_required(&contract, name).await {
                             Ok(state) => (state.document_id, state.created_at_ms),
                             Err(e) => return Err(e),
                         }
@@ -2204,8 +2237,15 @@ fn preflight_purchase_price(
     name: &str,
     expected_price: Credits,
 ) -> Result<(), PlatformWalletError> {
-    let listed_price = state.price.ok_or(PlatformWalletError::DocumentNotForSale {
-        document_id: state.document_id,
+    // Both refusals are the wallet's own reading of the fetched listing,
+    // before anything is signed, so they are `NotSent`
+    // ([`PlatformWalletError::before_dispatch`]); the same variants from
+    // Platform after a submission are not.
+    let listed_price = state.price.ok_or_else(|| {
+        PlatformWalletError::DocumentNotForSale {
+            document_id: state.document_id,
+        }
+        .before_dispatch()
     })?;
     if listed_price == 0 {
         return Err(PlatformWalletError::InvalidParameter(format!(
@@ -2218,7 +2258,8 @@ fn preflight_purchase_price(
             document_id: state.document_id,
             expected: expected_price,
             actual: listed_price,
-        });
+        }
+        .before_dispatch());
     }
     Ok(())
 }
@@ -4053,7 +4094,15 @@ mod tests {
             .expect("the domain type");
 
         let key = wallet
-            .select_document_signing_key(&owner_id, &domain, &KeyFilter(|_| true))
+            .select_document_signing_key(
+                &owner_id,
+                &domain,
+                SigningScope::DocumentType {
+                    contract_id: contract.id(),
+                    document_type_name: DPNS_DOCUMENT_TYPE,
+                },
+                &KeyFilter(|_| true),
+            )
             .await
             .expect("a key is selected");
         assert_eq!(key.id(), 2, "the key bound to another contract is skipped");
@@ -4259,9 +4308,18 @@ mod tests {
                 .expect("fixture document must decode")
         };
 
+        // The wallet's own reading of the listing, before anything is
+        // signed: `NotSent`, though the same variants from Platform after a
+        // submission are `MaybeSent`.
+        let not_for_sale = preflight_purchase_price(&state(None), DEPARTED_LABEL, 5_000)
+            .expect_err("an unlisted name must be refused");
+        assert_eq!(
+            not_for_sale.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
+        );
         assert!(matches!(
-            preflight_purchase_price(&state(None), DEPARTED_LABEL, 5_000),
-            Err(PlatformWalletError::DocumentNotForSale { document_id: got }) if got == document_id
+            not_for_sale.dispatched_source(),
+            PlatformWalletError::DocumentNotForSale { document_id: got } if *got == document_id
         ));
 
         match preflight_purchase_price(&state(Some(0)), DEPARTED_LABEL, 5_000) {
@@ -4274,13 +4332,19 @@ mod tests {
             ),
         }
 
+        let moved = preflight_purchase_price(&state(Some(7_000)), DEPARTED_LABEL, 5_000)
+            .expect_err("a moved price must be refused");
+        assert_eq!(
+            moved.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
+        );
         assert!(matches!(
-            preflight_purchase_price(&state(Some(7_000)), DEPARTED_LABEL, 5_000),
-            Err(PlatformWalletError::DocumentPriceChanged {
+            moved.dispatched_source(),
+            PlatformWalletError::DocumentPriceChanged {
                 expected: 5_000,
                 actual: 7_000,
                 ..
-            })
+            }
         ));
         assert!(preflight_purchase_price(&state(Some(5_000)), DEPARTED_LABEL, 5_000).is_ok());
     }

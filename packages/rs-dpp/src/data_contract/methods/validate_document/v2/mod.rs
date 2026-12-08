@@ -9,7 +9,6 @@ use crate::data_contract::document_type::schema::validation_schema::{
 };
 use crate::data_contract::document_type::DocumentTypeRef;
 use crate::data_contract::errors::DataContractError;
-use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
 use crate::document::{Document, DocumentV0Getters};
 use crate::validation::SimpleConsensusValidationResult;
@@ -25,7 +24,7 @@ mod tests;
 impl DataContract {
     /// Generation 1's checks ([`Self::validate_document_properties_v1_checks`]), with the
     /// document type's schema checked by its native validator
-    /// ([`DocumentSchemaValidator`]) in place of the `jsonschema` crate, which reaches the
+    /// ([`DocumentSchemaValidator`]) in place of the schema as JSON Schema, which reaches the
     /// same verdicts but for one rule of its own: in a `uniqueItems` list, `0.0` and `-0.0`
     /// are one value however long the list. Once the schema check passes, a byte array or
     /// identifier the document serializer cannot read as bytes, a list holding a member that
@@ -33,13 +32,24 @@ impl DataContract {
     /// does not tell an integer's type. A transient property, dropped before the document is
     /// written, is left to the schema check. A document type whose schema has no validation
     /// schema has its documents refused (`InvalidContractStructure`) before any other check:
-    /// the `jsonschema` crate checks no document at this generation.
+    /// no document is held to a schema as JSON Schema at this generation.
+    ///
+    /// Every value is held to `max_field_value_size` bytes: `max_field_value_size` of the
+    /// system limits for this generation, whatever the document type, and the size of the
+    /// document type for generation 3, which runs these checks with it. The size is passed
+    /// in, not read here, so that generation 3 can reuse the rest; the dispatcher and
+    /// [`Self::validate_document_v2`] pass the number this generation always read, so no
+    /// verdict of protocol version 15 changes. So is the way a value is measured against it
+    /// (`first_value_larger_than`): they pass [`Value::has_data_larger_than`], as generation
+    /// 1's checks called it before it was passed in, and generation 3 its own.
     #[inline(always)]
     pub(super) fn validate_document_properties_v2(
         &self,
         name: &str,
         value: Value,
         system: &DocumentSystemValues,
+        max_field_value_size: u32,
+        first_value_larger_than: impl FnOnce(&Value, u32) -> Option<(Option<&Value>, u32)>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let Some(document_type) = self.document_type_optional_for_name(name) else {
@@ -85,6 +95,8 @@ impl DataContract {
             document_type,
             value,
             system,
+            max_field_value_size,
+            first_value_larger_than,
             platform_version,
             |json_value| {
                 Ok(
@@ -111,6 +123,8 @@ impl DataContract {
             name,
             document.properties().into(),
             &DocumentSystemValues::of_document(document),
+            platform_version.system_limits.max_field_value_size,
+            Value::has_data_larger_than,
             platform_version,
         )
     }
@@ -120,16 +134,17 @@ impl DataContract {
     /// ([`native_validator_of`]): a type read back from its stored form is checked against the
     /// typed validation schema stored with it, by the generation that built it, or refused when
     /// it was stored without one; any other against the one the builder `platform_version`
-    /// selects builds from its schema.
+    /// selects builds from its schema, or from its typed definition where it holds one.
     fn native_validator<'v>(
         &self,
         document_type: &'v DocumentTypeRef,
         platform_version: &PlatformVersion,
     ) -> Result<Result<&'v DocumentSchemaValidator, &'v DataContractError>, ProtocolError> {
+        // A type held as a typed definition, which only protocol version 16 builds or
+        // loads, is read from it; any other from its schema, as before
         native_validator_of(
             document_type.json_schema_validator_ref(),
-            document_type.schema(),
-            self.schema_defs(),
+            document_type.declared_in(self.contract_definitions()),
             platform_version,
         )
     }

@@ -1,0 +1,929 @@
+use crate::drive::contract::paths::{contract_keeping_history_root_path, contract_root_path};
+use crate::drive::Drive;
+use crate::error::drive::DriveError;
+use crate::error::Error;
+use crate::query::QueryResultType;
+use crate::util::grove_operations::DirectQueryType;
+use dpp::data_contract::serialized_version::StoredContractAsDefinitions;
+use dpp::data_contract::DataContract;
+use dpp::version::PlatformVersion;
+use grovedb::{Element, ElementFlags, PathQuery, Query, SizedQuery, Transaction};
+use grovedb_path::SubtreePath;
+
+/// How many revisions of a contract keeping its history the rewrite reads at a time.
+const HISTORY_REVISIONS_PER_READ: u16 = 16;
+
+/// The key, under the history of a contract keeping it, of the reference to its latest
+/// revision.
+const CONTRACT_LATEST_REVISION_KEY: [u8; 1] = [0];
+
+/// What [`Drive::rewrite_contracts_as_definitions`] made of the contracts in state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContractsRewrittenAsDefinitions {
+    /// The contracts in state.
+    pub contracts: usize,
+    /// The stored contracts rewritten to their typed definitions: one for a contract without
+    /// history, and one for each revision a contract keeping its history holds.
+    pub rewritten: usize,
+    /// The stored contracts that were stored as typed definitions already.
+    pub already_definitions: usize,
+    /// The bytes the rewritten contracts were stored in before.
+    pub bytes_before: u64,
+    /// The bytes the rewritten contracts are stored in now.
+    pub bytes_after: u64,
+    /// How many stored contracts were left in the bytes they were stored in.
+    pub kept: usize,
+    /// The first of them, with why: at most [`KEPT_CONTRACTS_REPORTED`]. Each one kept is
+    /// logged as it is met, so the walk holds no more than these however many it keeps.
+    pub first_kept: Vec<ContractKeptInState>,
+}
+
+/// How many of the stored contracts it kept [`Drive::rewrite_contracts_as_definitions`]
+/// reports with their reason.
+pub const KEPT_CONTRACTS_REPORTED: usize = 32;
+
+/// A stored contract [`Drive::rewrite_contracts_as_definitions`] left as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractKeptInState {
+    /// The contract's id.
+    pub contract_id: [u8; 32],
+    /// The key of the revision under the contract's history, `None` for a contract that
+    /// keeps none.
+    pub revision_key: Option<Vec<u8>>,
+    /// Why it was left as stored.
+    pub reason: String,
+}
+
+impl Drive {
+    /// Rewrites every contract in state that is stored with its JSON schemas (format
+    /// versions 0 to 2) to its typed definitions alone (format version 3), every revision a
+    /// contract keeping its history holds included.
+    ///
+    /// Runs once, on the first block of protocol version 16: from that version a contract
+    /// registered or updated is stored as its definitions, and this brings the contracts
+    /// stored before it to the same form, so state holds no JSON schema a definition can
+    /// stand for.
+    ///
+    /// DPP decides what a stored contract is rewritten to
+    /// ([`DataContract::stored_bytes_as_definitions`]): only a contract whose definitions
+    /// give a node, and a client reading a proof, the contract its stored bytes give is
+    /// rewritten. Any other is left in the bytes it is stored in and read from its schemas
+    /// as before, and listed in what this returns. Nothing a stored contract holds fails the
+    /// walk: an error here is one of reading or writing state.
+    ///
+    /// A rewritten contract keeps its element flags, and no fee is charged or refunded for
+    /// the difference in bytes. Definitions take about half the bytes of the schemas they
+    /// replace, and one byte more only for a contract that declares next to nothing (no
+    /// document type, and `$defs` that are empty). The flags of such a contract then account
+    /// for one byte less than it holds: a later change of the element reads the bytes the
+    /// flags do not list as its base epoch's, so nothing fails on it. The reference to the latest revision of a contract
+    /// keeping its history is written again after its revisions, as it is stored, so that it
+    /// follows the rewritten one. The revisions of a contract are read a few at a time.
+    ///
+    /// Rewriting a contract stored as definitions is a no-op, so the walk is safe to repeat.
+    /// It ends by clearing the contract cache, the rewritten contracts marked as modified in
+    /// the block, so every reader reloads them.
+    pub fn rewrite_contracts_as_definitions(
+        &self,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<ContractsRewrittenAsDefinitions, Error> {
+        let mut outcome = ContractsRewrittenAsDefinitions::default();
+        let mut start_at = None;
+        loop {
+            let page =
+                self.fetch_contract_ids(start_at, u16::MAX, Some(transaction), platform_version)?;
+            for contract_id in &page {
+                self.rewrite_contract_as_definitions(
+                    contract_id,
+                    &mut outcome,
+                    transaction,
+                    platform_version,
+                )?;
+            }
+            outcome.contracts += page.len();
+            match page.last() {
+                Some(last_id) if page.len() == u16::MAX as usize => {
+                    start_at = Some((*last_id, false));
+                }
+                _ => break,
+            }
+        }
+
+        // As the rewrite of protocol version 12 does: every reader reloads the contracts from
+        // state, and the mark each rewritten contract got keeps a transactional read from
+        // falling back to a copy a concurrent query puts back into the global cache
+        self.cache.data_contracts.clear();
+
+        tracing::info!(
+            contracts = outcome.contracts,
+            rewritten = outcome.rewritten,
+            already_definitions = outcome.already_definitions,
+            kept = outcome.kept,
+            bytes_before = outcome.bytes_before,
+            bytes_after = outcome.bytes_after,
+            "rewrote the contracts in state to their typed definitions"
+        );
+
+        Ok(outcome)
+    }
+
+    /// Rewrites the stored contract `contract_id`, or each of its revisions.
+    fn rewrite_contract_as_definitions(
+        &self,
+        contract_id: &[u8; 32],
+        outcome: &mut ContractsRewrittenAsDefinitions,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let drive_version = &platform_version.drive;
+        let contract_path = contract_root_path(contract_id.as_slice());
+        let stored = self.grove_get_raw(
+            (&contract_path).into(),
+            &[0],
+            DirectQueryType::StatefulDirectQuery,
+            Some(transaction),
+            &mut vec![],
+            drive_version,
+        )?;
+        match stored {
+            // A contract without history: the one item at `[64, id] / 0`
+            Some(Element::Item(bytes, flags)) => {
+                let path: Vec<Vec<u8>> = contract_path.iter().map(|part| part.to_vec()).collect();
+                self.rewrite_stored_contract_as_definitions(
+                    &bytes,
+                    flags,
+                    &path,
+                    &[0],
+                    contract_id,
+                    None,
+                    outcome,
+                    transaction,
+                    platform_version,
+                )?;
+            }
+            // A contract keeping its history: under `[64, id, 0]`, one item for each
+            // revision, keyed by its time, and at key 0 a reference to the latest
+            Some(Element::Tree(..)) => {
+                let history_path: Vec<Vec<u8>> =
+                    contract_keeping_history_root_path(contract_id.as_slice())
+                        .iter()
+                        .map(|part| part.to_vec())
+                        .collect();
+                // The revisions are read a page at a time, after the last key read: a
+                // contract's history has no length limit, and a revision stored compiled can
+                // take up to `max_compiled_contract_size`. Rewriting a revision keeps its
+                // key, so the walk goes on from where it was
+                let mut rewrote_a_revision = false;
+                let mut last_key: Option<Vec<u8>> = None;
+                loop {
+                    let mut query = Query::new();
+                    match &last_key {
+                        None => query.insert_all(),
+                        Some(key) => query.insert_range_after(key.clone()..),
+                    }
+                    let path_query = PathQuery::new(
+                        history_path.clone(),
+                        SizedQuery::new(query, Some(HISTORY_REVISIONS_PER_READ), None),
+                    );
+                    let (revisions, _) = self.grove_get_raw_path_query(
+                        &path_query,
+                        Some(transaction),
+                        QueryResultType::QueryKeyElementPairResultType,
+                        &mut vec![],
+                        drive_version,
+                    )?;
+                    let revisions = revisions.to_key_elements();
+                    let read = revisions.len();
+                    for (key, element) in revisions {
+                        match element {
+                            Element::Item(bytes, flags) => {
+                                rewrote_a_revision |= self.rewrite_stored_contract_as_definitions(
+                                    &bytes,
+                                    flags,
+                                    &history_path,
+                                    &key,
+                                    contract_id,
+                                    Some(&key),
+                                    outcome,
+                                    transaction,
+                                    platform_version,
+                                )?;
+                            }
+                            // The reference to the latest revision, at key 0: written again
+                            // below, from the element as it is stored
+                            Element::Reference(..) => {}
+                            _ => {
+                                return Err(Error::Drive(DriveError::CorruptedDriveState(
+                                    format!(
+                                        "unexpected element in the history of contract {} at \
+                                         key {}",
+                                        hex::encode(contract_id),
+                                        hex::encode(&key)
+                                    ),
+                                )));
+                            }
+                        }
+                        last_key = Some(key);
+                    }
+                    if read < usize::from(HISTORY_REVISIONS_PER_READ) {
+                        break;
+                    }
+                }
+                // A reference commits to the value it refers to, so the reference to the
+                // latest revision is written again once a revision changed. It is read by its
+                // key, which gives the element as it is stored: a query over the history
+                // gives a reference with its path resolved, which takes more bytes
+                if rewrote_a_revision {
+                    let history_path: Vec<&[u8]> = history_path.iter().map(Vec::as_slice).collect();
+                    let latest_reference = self.grove_get_raw(
+                        SubtreePath::from(history_path.as_slice()),
+                        &CONTRACT_LATEST_REVISION_KEY,
+                        DirectQueryType::StatefulDirectQuery,
+                        Some(transaction),
+                        &mut vec![],
+                        drive_version,
+                    )?;
+                    if let Some(reference @ Element::Reference(..)) = latest_reference {
+                        self.grove_insert(
+                            SubtreePath::from(history_path.as_slice()),
+                            &CONTRACT_LATEST_REVISION_KEY,
+                            reference,
+                            Some(transaction),
+                            None,
+                            &mut vec![],
+                            drive_version,
+                        )?;
+                    }
+                }
+            }
+            _ => {
+                return Err(Error::Drive(DriveError::CorruptedDriveState(format!(
+                    "no contract element at the contract root of {}",
+                    hex::encode(contract_id)
+                ))));
+            }
+        }
+        Ok(())
+    }
+
+    /// Rewrites the stored contract `stored` at `key` under `path`, when it is rewritten, and
+    /// returns whether it was.
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite_stored_contract_as_definitions(
+        &self,
+        stored: &[u8],
+        element_flags: Option<ElementFlags>,
+        path: &[Vec<u8>],
+        key: &[u8],
+        contract_id: &[u8; 32],
+        revision_key: Option<&[u8]>,
+        outcome: &mut ContractsRewrittenAsDefinitions,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        let mut keep = |reason: String| {
+            tracing::warn!(
+                contract_id = hex::encode(contract_id),
+                revision_key = revision_key.map(hex::encode),
+                reason,
+                "left a stored contract with its schemas"
+            );
+            outcome.kept += 1;
+            if outcome.first_kept.len() < KEPT_CONTRACTS_REPORTED {
+                outcome.first_kept.push(ContractKeptInState {
+                    contract_id: *contract_id,
+                    revision_key: revision_key.map(<[u8]>::to_vec),
+                    reason,
+                });
+            }
+        };
+        let definitions = match DataContract::stored_bytes_as_definitions(stored, platform_version)?
+        {
+            StoredContractAsDefinitions::AlreadyDefinitions => {
+                outcome.already_definitions += 1;
+                return Ok(false);
+            }
+            StoredContractAsDefinitions::Kept(kept) => {
+                keep(kept.to_string());
+                return Ok(false);
+            }
+            StoredContractAsDefinitions::Rewritten(definitions) => definitions,
+        };
+
+        outcome.rewritten += 1;
+        outcome.bytes_before += stored.len() as u64;
+        outcome.bytes_after += definitions.len() as u64;
+        let path: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        self.grove_insert(
+            SubtreePath::from(path.as_slice()),
+            key,
+            Element::Item(definitions, element_flags),
+            Some(transaction),
+            None,
+            &mut vec![],
+            &platform_version.drive,
+        )?;
+        self.cache
+            .data_contracts
+            .mark_modified_in_block(*contract_id);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ContractsRewrittenAsDefinitions, HISTORY_REVISIONS_PER_READ, KEPT_CONTRACTS_REPORTED,
+    };
+    use crate::drive::contract::paths::{contract_keeping_history_root_path, contract_root_path};
+    use crate::drive::Drive;
+    use crate::query::QueryResultType;
+    use crate::util::grove_operations::DirectQueryType;
+    use crate::util::storage_flags::StorageFlags;
+    use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+    use dpp::block::block_info::BlockInfo;
+    use dpp::block::epoch::Epoch;
+    use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+    use dpp::data_contract::accessors::v1::DataContractV1Setters;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
+    use dpp::data_contract::config::v0::DataContractConfigSettersV0;
+    use dpp::data_contract::schema::DataContractSchemaMethodsV0;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+    use dpp::data_contract::DataContract;
+    use dpp::platform_value::{Identifier, Value};
+    use dpp::tests::fixtures::get_data_contract_fixture;
+    use dpp::version::PlatformVersion;
+    use grovedb::{Element, ElementFlags, PathQuery, Query, SizedQuery};
+    use platform_version::TryFromPlatformVersioned;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    /// The last protocol version that stores a contract with its schemas alone.
+    const SCHEMAS_VERSION: u32 = 14;
+
+    /// The protocol version that stores a contract with its schemas and its compiled document
+    /// types.
+    const COMPILED_VERSION: u32 = 15;
+
+    /// A stored contract: its key under the contract's history (empty for a contract that
+    /// keeps none), its bytes and its element flags.
+    type StoredItem = (Vec<u8>, Vec<u8>, Option<ElementFlags>);
+
+    fn version(protocol_version: u32) -> &'static PlatformVersion {
+        PlatformVersion::get(protocol_version).expect("expected the protocol version")
+    }
+
+    fn root_hash(drive: &Drive) -> [u8; 32] {
+        drive
+            .grove
+            .root_hash(None, &PlatformVersion::latest().drive.grove_version)
+            .value
+            .expect("expected the root hash")
+    }
+
+    /// Every stored contract of `contract_id`: the one item of a contract without history, or
+    /// each revision of one keeping it.
+    fn stored_items(drive: &Drive, contract_id: Identifier) -> Vec<StoredItem> {
+        let drive_version = &PlatformVersion::latest().drive;
+        let root_path = contract_root_path(contract_id.as_slice());
+        let stored = drive
+            .grove_get_raw(
+                (&root_path).into(),
+                &[0],
+                DirectQueryType::StatefulDirectQuery,
+                None,
+                &mut vec![],
+                drive_version,
+            )
+            .expect("expected to read the contract element")
+            .expect("expected a contract element");
+        match stored {
+            Element::Item(bytes, flags) => vec![(vec![], bytes, flags)],
+            Element::Tree(..) => {
+                let mut query = Query::new();
+                query.insert_all();
+                let path_query = PathQuery::new(
+                    contract_keeping_history_root_path(contract_id.as_slice())
+                        .iter()
+                        .map(|part| part.to_vec())
+                        .collect(),
+                    SizedQuery::new(query, None, None),
+                );
+                let (revisions, _) = drive
+                    .grove_get_raw_path_query(
+                        &path_query,
+                        None,
+                        QueryResultType::QueryKeyElementPairResultType,
+                        &mut vec![],
+                        drive_version,
+                    )
+                    .expect("expected to read the history");
+                revisions
+                    .to_key_elements()
+                    .into_iter()
+                    .filter_map(|(key, element)| match element {
+                        Element::Item(bytes, flags) => Some((key, bytes, flags)),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            element => panic!("unexpected contract element: {element:?}"),
+        }
+    }
+
+    /// The reference to the latest revision of a contract keeping its history, as it is
+    /// stored: read by its key, which gives the element as written, where a query over the
+    /// history gives a reference with its path resolved.
+    fn stored_latest_reference(drive: &Drive, contract_id: Identifier) -> Element {
+        let history_path = contract_keeping_history_root_path(contract_id.as_slice());
+        let reference = drive
+            .grove_get_raw(
+                (&history_path).into(),
+                &[0],
+                DirectQueryType::StatefulDirectQuery,
+                None,
+                &mut vec![],
+                &PlatformVersion::latest().drive,
+            )
+            .expect("expected to read the reference")
+            .expect("expected a reference to the latest revision");
+        assert!(matches!(reference, Element::Reference(..)), "{reference:?}");
+        reference
+    }
+
+    fn rewrite(drive: &Drive) -> ContractsRewrittenAsDefinitions {
+        let transaction = drive.grove.start_transaction();
+        let outcome = drive
+            .rewrite_contracts_as_definitions(&transaction, PlatformVersion::latest())
+            .expect("expected the rewrite to pass over every stored contract");
+        drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit");
+        outcome
+    }
+
+    /// A fixture contract applied at `protocol_version`, and a second revision of it when it
+    /// keeps its history. Returns its latest revision.
+    fn apply_fixture(
+        drive: &Drive,
+        protocol_version: u32,
+        keeps_history: bool,
+        storage_flags: Option<StorageFlags>,
+    ) -> DataContract {
+        let revisions = if keeps_history { 2 } else { 1 };
+        apply_fixture_revisions(
+            drive,
+            protocol_version,
+            keeps_history,
+            revisions,
+            storage_flags,
+        )
+    }
+
+    /// A fixture contract applied at `protocol_version` in `revisions` versions, one after
+    /// the other, each a second later than the one before. Returns its latest revision.
+    fn apply_fixture_revisions(
+        drive: &Drive,
+        protocol_version: u32,
+        keeps_history: bool,
+        revisions: u32,
+        storage_flags: Option<StorageFlags>,
+    ) -> DataContract {
+        let platform_version = version(protocol_version);
+        let mut contract =
+            get_data_contract_fixture(None, 0, protocol_version).data_contract_owned();
+        contract.config_mut().set_keeps_history(keeps_history);
+        for revision in 1..=revisions {
+            contract.set_version(revision);
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo {
+                        time_ms: u64::from(revision) * 1_000,
+                        ..Default::default()
+                    },
+                    true,
+                    storage_flags.clone().map(Cow::Owned),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to apply the contract");
+        }
+        contract
+    }
+
+    /// Contracts stored at protocol versions 14 and 15, with and without history, with and
+    /// without storage flags, are each rewritten to their definitions, every revision
+    /// included, with their flags kept. Each is then read back from state and from a proof as
+    /// the contract it was, held as definitions, and rewriting again changes nothing.
+    #[test]
+    fn should_rewrite_every_contract_stored_with_its_schemas_and_read_it_back_as_it_was() {
+        let latest = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(None);
+        let flags = StorageFlags::new_single_epoch(0, Some([9; 32]));
+        let mut applied = Vec::new();
+        for protocol_version in [SCHEMAS_VERSION, COMPILED_VERSION] {
+            for keeps_history in [false, true] {
+                for storage_flags in [None, Some(flags.clone())] {
+                    applied.push((
+                        apply_fixture(&drive, protocol_version, keeps_history, storage_flags),
+                        protocol_version,
+                        keeps_history,
+                    ));
+                }
+            }
+        }
+        drive.cache.data_contracts.clear();
+        let stored_before: Vec<_> = applied
+            .iter()
+            .map(|(contract, ..)| stored_items(&drive, contract.id()))
+            .collect();
+        for ((_, protocol_version, keeps_history), items) in applied.iter().zip(&stored_before) {
+            assert_eq!(items.len(), if *keeps_history { 2 } else { 1 });
+            for (_, bytes, _) in items {
+                let expected_format = if *protocol_version == COMPILED_VERSION {
+                    2
+                } else {
+                    1
+                };
+                assert_eq!(bytes.first(), Some(&expected_format));
+            }
+        }
+        let references_before: Vec<_> = applied
+            .iter()
+            .map(|(contract, _, keeps_history)| {
+                keeps_history.then(|| stored_latest_reference(&drive, contract.id()))
+            })
+            .collect();
+        let root_before = root_hash(&drive);
+
+        let outcome = rewrite(&drive);
+        assert_eq!(outcome.contracts, 8);
+        assert_eq!(outcome.rewritten, 12);
+        assert_eq!(outcome.already_definitions, 0);
+        assert_eq!(outcome.kept, 0);
+        assert_eq!(outcome.first_kept, vec![]);
+        assert!(outcome.bytes_after < outcome.bytes_before, "{outcome:?}");
+        assert_ne!(root_hash(&drive), root_before);
+
+        for (((contract, _, keeps_history), before), reference_before) in
+            applied.iter().zip(&stored_before).zip(&references_before)
+        {
+            let id = contract.id().to_buffer();
+            let after = stored_items(&drive, contract.id());
+            assert_eq!(after.len(), before.len());
+            // The reference to the latest revision is stored as it was, to the byte: it is
+            // written again only so that it follows the rewritten revision
+            if let Some(reference_before) = reference_before {
+                assert_eq!(
+                    &stored_latest_reference(&drive, contract.id()),
+                    reference_before
+                );
+            }
+            for ((key, bytes, flags), (key_before, _, flags_before)) in after.iter().zip(before) {
+                assert_eq!(key, key_before);
+                assert_eq!(flags, flags_before);
+                assert_eq!(bytes.first(), Some(&3));
+            }
+
+            let fetched = drive
+                .fetch_contract(id, None, None, None, latest)
+                .value
+                .expect("expected the fetch to succeed")
+                .expect("expected the contract");
+            assert!(fetched.contract.is_held_as_definitions());
+            assert!(fetched.contract.declares_the_same_as(contract, latest));
+
+            let proof = drive
+                .prove_contract(id, None, latest)
+                .expect("expected to prove the contract");
+            let (proved_root, proved) =
+                Drive::verify_contract(&proof, Some(*keeps_history), false, false, id, latest)
+                    .expect("expected the proof to verify");
+            assert_eq!(proved_root, root_hash(&drive));
+            let proved = proved.expect("expected the proof to hold the contract");
+            assert!(proved.is_held_as_definitions());
+            assert!(proved.declares_the_same_as(contract, latest));
+
+            if *keeps_history {
+                let history = drive
+                    .fetch_contract_with_history(id, None, 0, None, None, latest)
+                    .expect("expected to fetch the history");
+                assert_eq!(history.keys().copied().collect::<Vec<_>>(), [1_000, 2_000]);
+                for (revision, stored) in (1..).zip(history.values()) {
+                    assert!(stored.is_held_as_definitions());
+                    assert_eq!(stored.version(), revision);
+                }
+                assert!(history[&2_000].declares_the_same_as(contract, latest));
+
+                let proof = drive
+                    .prove_contract_history(id, None, 0, None, None, latest)
+                    .expect("expected to prove the history");
+                let (proved_root, proved) =
+                    Drive::verify_contract_history(&proof, id, 0, None, None, latest)
+                        .expect("expected the history proof to verify");
+                assert_eq!(proved_root, root_hash(&drive));
+                assert_eq!(proved.expect("expected the history"), history);
+            }
+        }
+
+        // A second walk finds every stored contract as its definitions
+        let root_after = root_hash(&drive);
+        let again = rewrite(&drive);
+        assert_eq!(
+            again,
+            ContractsRewrittenAsDefinitions {
+                contracts: 8,
+                already_definitions: 12,
+                ..Default::default()
+            }
+        );
+        assert_eq!(root_hash(&drive), root_after);
+    }
+
+    /// A contract keeping more revisions than the rewrite reads at a time has every one of
+    /// them rewritten, each once, whether the last read is a full one or not, and the
+    /// reference to its latest revision is stored as it was and still proves the contract.
+    #[test]
+    fn should_rewrite_every_revision_of_a_history_longer_than_one_read() {
+        let latest = PlatformVersion::latest();
+        let per_read = u32::from(HISTORY_REVISIONS_PER_READ);
+        // The reference to the latest revision is read with the revisions, at the first key
+        for revisions in [per_read - 1, per_read, 2 * per_read - 1, 2 * per_read + 5] {
+            let drive = setup_drive_with_initial_state_structure(None);
+            let contract = apply_fixture_revisions(&drive, COMPILED_VERSION, true, revisions, None);
+            drive.cache.data_contracts.clear();
+            let before = stored_items(&drive, contract.id());
+            assert_eq!(before.len(), revisions as usize);
+            let reference_before = stored_latest_reference(&drive, contract.id());
+
+            let outcome = rewrite(&drive);
+            assert_eq!(outcome.contracts, 1);
+            assert_eq!(
+                outcome.rewritten, revisions as usize,
+                "{revisions} revisions"
+            );
+            assert_eq!(outcome.kept, 0);
+            assert_eq!(outcome.first_kept, vec![]);
+
+            let after = stored_items(&drive, contract.id());
+            assert_eq!(after.len(), before.len());
+            for ((key, bytes, _), (key_before, bytes_before, _)) in after.iter().zip(&before) {
+                assert_eq!(key, key_before);
+                assert_eq!(bytes_before.first(), Some(&2));
+                assert_eq!(bytes.first(), Some(&3));
+            }
+            assert_eq!(
+                stored_latest_reference(&drive, contract.id()),
+                reference_before
+            );
+
+            let id = contract.id().to_buffer();
+            let proof = drive
+                .prove_contract(id, None, latest)
+                .expect("expected to prove the contract");
+            let (proved_root, proved) =
+                Drive::verify_contract(&proof, Some(true), false, false, id, latest)
+                    .expect("expected the proof to verify");
+            assert_eq!(proved_root, root_hash(&drive));
+            let proved = proved.expect("expected the proof to hold the contract");
+            assert_eq!(proved.version(), revisions);
+            assert!(proved.declares_the_same_as(&contract, latest));
+
+            let again = rewrite(&drive);
+            assert_eq!(again.rewritten, 0);
+            assert_eq!(again.already_definitions, revisions as usize);
+        }
+    }
+
+    /// A contract that declares next to nothing, tokens alone and `$defs` that are empty,
+    /// takes one byte more as definitions than as schemas. It is rewritten, its flags kept,
+    /// which then account for one byte less than the element holds. Updates of it in later
+    /// epochs, one that grows it and one that shrinks it, are stored as updates of any
+    /// contract are: a byte the flags do not list is read as its base epoch's.
+    #[test]
+    fn should_rewrite_a_contract_that_takes_a_byte_more_and_store_later_updates_of_it() {
+        let latest = PlatformVersion::latest();
+        let schemas_version = version(SCHEMAS_VERSION);
+        let drive = setup_drive_with_initial_state_structure(None);
+        let owner = [9; 32];
+
+        let mut contract =
+            get_data_contract_fixture(None, 0, SCHEMAS_VERSION).data_contract_owned();
+        contract.set_tokens(BTreeMap::from([(
+            0,
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        )]));
+        contract
+            .set_document_schemas(
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+                false,
+                &mut vec![],
+                schemas_version,
+            )
+            .expect("expected a contract of no document type");
+        contract
+            .set_schema_defs(Some(BTreeMap::new()), false, &mut vec![], schemas_version)
+            .expect("expected a contract of empty `$defs`");
+        assert_eq!(contract.schema_defs(), Some(&BTreeMap::new()));
+        let flags = StorageFlags::new_single_epoch(0, Some(owner));
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                Some(Cow::Owned(flags.clone())),
+                None,
+                schemas_version,
+            )
+            .expect("expected to apply the contract");
+        drive.cache.data_contracts.clear();
+        let [(_, bytes_before, flags_before)] = stored_items(&drive, contract.id())
+            .try_into()
+            .expect("expected one stored contract");
+        assert_eq!(bytes_before.first(), Some(&1));
+
+        let outcome = rewrite(&drive);
+        assert_eq!(outcome.rewritten, 1);
+        assert_eq!(outcome.kept, 0);
+        assert_eq!(outcome.bytes_after, outcome.bytes_before + 1);
+        let [(_, bytes, flags_after)] = stored_items(&drive, contract.id())
+            .try_into()
+            .expect("expected one stored contract");
+        assert_eq!(bytes.first(), Some(&3));
+        assert_eq!(bytes.len(), bytes_before.len() + 1);
+        assert_eq!(flags_after, flags_before);
+
+        // The contract as a node holds it now, stored again in later epochs: once with the
+        // time of its update, which takes more bytes, and once without it, which takes fewer
+        let id = contract.id().to_buffer();
+        let mut updated = drive
+            .fetch_contract(id, None, None, None, latest)
+            .value
+            .expect("expected the fetch to succeed")
+            .expect("expected the contract")
+            .contract
+            .clone();
+        assert!(updated.is_held_as_definitions());
+        let mut stored_size = bytes.len();
+        for (revision, updated_at, grows) in [(2, Some(1_755_000_000_000), true), (3, None, false)]
+        {
+            updated.set_version(revision);
+            updated.set_updated_at(updated_at);
+            updated.set_updated_at_block_height(updated_at);
+            let epoch = Epoch::new(revision as u16).expect("expected an epoch");
+            drive
+                .apply_contract(
+                    &updated,
+                    BlockInfo {
+                        time_ms: u64::from(revision) * 1_000,
+                        height: u64::from(revision),
+                        core_height: 1,
+                        epoch,
+                    },
+                    true,
+                    Some(Cow::Owned(StorageFlags::new_single_epoch(
+                        epoch.index,
+                        Some(owner),
+                    ))),
+                    None,
+                    latest,
+                )
+                .unwrap_or_else(|error| panic!("expected update {revision} to be stored: {error}"));
+            drive.cache.data_contracts.clear();
+            let [(_, bytes, _)] = stored_items(&drive, contract.id())
+                .try_into()
+                .expect("expected one stored contract");
+            assert_eq!(bytes.len() > stored_size, grows, "update {revision}");
+            stored_size = bytes.len();
+            let fetched = drive
+                .fetch_contract(id, None, None, None, latest)
+                .value
+                .expect("expected the fetch to succeed")
+                .expect("expected the contract");
+            assert_eq!(fetched.contract, updated);
+        }
+    }
+
+    /// A fixture contract built at protocol version 15 whose schema holds a keyword a node
+    /// passes over, for which a typed definition has no place.
+    fn contract_reading_as_no_definition(keeps_history: bool) -> DataContract {
+        let compiled_version = version(COMPILED_VERSION);
+        let mut fixture =
+            get_data_contract_fixture(None, 0, COMPILED_VERSION).data_contract_owned();
+        fixture.config_mut().set_keeps_history(keeps_history);
+        let mut format = DataContractInSerializationFormat::try_from_platform_versioned(
+            fixture,
+            compiled_version,
+        )
+        .expect("expected the fixture in the format a transition carries");
+        let schema = format
+            .document_schemas_mut()
+            .expect("expected the schemas of a carried format")
+            .get_mut("niceDocument")
+            .expect("expected the document type");
+        schema
+            .as_map_mut()
+            .expect("expected a schema to be a map")
+            .push((Value::Text("notAKeyword".to_string()), Value::Bool(true)));
+        DataContract::try_from_platform_versioned(format, false, &mut vec![], compiled_version)
+            .expect("expected the contract to build from its schemas")
+    }
+
+    /// The walk counts every stored contract it keeps and reports the first of them with
+    /// their reason, no more than a fixed number however many it keeps: a contract keeping
+    /// its history can hold any number of revisions that are kept.
+    #[test]
+    fn should_report_no_more_than_the_first_stored_contracts_it_keeps() {
+        let compiled_version = version(COMPILED_VERSION);
+        let drive = setup_drive_with_initial_state_structure(None);
+        let mut contract = contract_reading_as_no_definition(true);
+        let revisions = KEPT_CONTRACTS_REPORTED as u32 + 5;
+        for revision in 1..=revisions {
+            contract.set_version(revision);
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo {
+                        time_ms: u64::from(revision) * 1_000,
+                        ..Default::default()
+                    },
+                    true,
+                    None,
+                    None,
+                    compiled_version,
+                )
+                .expect("expected to apply the contract");
+        }
+        drive.cache.data_contracts.clear();
+        let root_before = root_hash(&drive);
+
+        let outcome = rewrite(&drive);
+        assert_eq!(outcome.contracts, 1);
+        assert_eq!(outcome.rewritten, 0);
+        assert_eq!(outcome.kept, revisions as usize);
+        assert_eq!(outcome.first_kept.len(), KEPT_CONTRACTS_REPORTED);
+        // The first revisions, in the order of their keys
+        let stored = stored_items(&drive, contract.id());
+        for (kept, (key, ..)) in outcome.first_kept.iter().zip(&stored) {
+            assert_eq!(kept.contract_id, contract.id().to_buffer());
+            assert_eq!(kept.revision_key.as_ref(), Some(key));
+        }
+        assert_eq!(root_hash(&drive), root_before);
+    }
+
+    /// A contract whose schema holds a keyword a node passes over, for which a typed
+    /// definition has no place, is left in the bytes it is stored in, listed with the reason,
+    /// and read as before.
+    #[test]
+    fn should_leave_a_contract_whose_schema_reads_as_no_definition_as_it_is_stored() {
+        let latest = PlatformVersion::latest();
+        let compiled_version = version(COMPILED_VERSION);
+        let drive = setup_drive_with_initial_state_structure(None);
+        let contract = contract_reading_as_no_definition(false);
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                compiled_version,
+            )
+            .expect("expected to apply the contract");
+        drive.cache.data_contracts.clear();
+        let stored_before = stored_items(&drive, contract.id());
+        let root_before = root_hash(&drive);
+
+        let outcome = rewrite(&drive);
+        assert_eq!(outcome.contracts, 1);
+        assert_eq!(outcome.rewritten, 0);
+        assert_eq!(outcome.kept, 1);
+        let [kept] = outcome.first_kept.as_slice() else {
+            panic!("expected the contract to be kept as stored: {outcome:?}");
+        };
+        assert_eq!(kept.contract_id, contract.id().to_buffer());
+        assert_eq!(kept.revision_key, None);
+        assert!(
+            kept.reason
+                .contains("a schema of the contract reads as no typed definition"),
+            "{}",
+            kept.reason
+        );
+        assert_eq!(stored_items(&drive, contract.id()), stored_before);
+        assert_eq!(root_hash(&drive), root_before);
+
+        let fetched = drive
+            .fetch_contract(contract.id().to_buffer(), None, None, None, latest)
+            .value
+            .expect("expected the fetch to succeed")
+            .expect("expected the contract");
+        assert!(!fetched.contract.is_held_as_definitions());
+        assert_eq!(fetched.contract, contract);
+    }
+}

@@ -4,6 +4,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
 use super::*;
@@ -208,6 +209,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // is no resident-seed path — every caller supplies it.
         account_xpub: key_wallet::bip32::ExtendedPubKey,
     ) -> Result<(), PlatformWalletError> {
+        let account_index = ChildIndex::new(account_index).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!("Invalid DashPay account index: {e}"))
+        })?;
         let account_type = AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
@@ -475,6 +479,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// the request the durable account was built from. Any other backend
     /// gets no marker from this round; the caller stamps it once the account
     /// is stored (dashpay/platform#4302 review).
+    ///
+    /// The shielded address the same request carries is stored on an
+    /// established contact in that round as well, on every backend: a round
+    /// that fails builds no account, and the retry reads the address again.
     pub async fn register_external_contact_account(
         &self,
         our_identity_id: &Identifier,
@@ -483,7 +491,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         shared_key: zeroize::Zeroizing<[u8; 32]>,
     ) -> Result<ExternalAccountRegistration, RegisterExternalError> {
         use RegisterExternalError::{Permanent, Transient};
-        let account_index: u32 = 0;
+        let account_index = ChildIndex::ZERO;
         let contact_identity_id = contact_identity.id();
 
         // --- 1. Early-exit if the external account already exists. ---
@@ -608,6 +616,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 })
             })?;
 
+        // The shielded address the same request carries, read here so it is
+        // stored in the round that stores the account: `shared_key` has just
+        // opened the request's xpub to a well-formed key, which is what says
+        // it is the right key. Read before the write guard, which nothing
+        // below may wait under.
+        let shielded_address = self
+            .read_contact_shielded_address(
+                our_identity_id,
+                &contact_identity_id,
+                contact_encrypted_xpub,
+                &shared_key,
+            )
+            .await;
+
         #[cfg(test)]
         registration_rendezvous::wait(&contact_identity_id).await;
         let mut wm = self.wallet_manager.write().await;
@@ -662,12 +684,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 );
                 return Ok(ExternalAccountRegistration::Superseded);
             }
-            Some(contact) if binds_marker => {
+            Some(contact) => {
                 let mut bound = contact.clone();
-                bound.external_account_reference = Some(contact.incoming_request.account_reference);
-                Some(bound)
+                if binds_marker {
+                    bound.external_account_reference =
+                        Some(contact.incoming_request.account_reference);
+                }
+                // Only while the request still carries the field that was
+                // read; a contact not yet established, or a field replaced
+                // since, is left to `store_contact_shielded_address`.
+                if let Some(read) = shielded_address.filter(|read| {
+                    contact.incoming_request.encrypted_shielded_address == read.field
+                }) {
+                    bound.contact_shielded_address = read.address;
+                }
+                // A contact row rides the round only when it changes one.
+                (bound.external_account_reference != contact.external_account_reference
+                    || bound.contact_shielded_address != contact.contact_shielded_address)
+                    .then_some(bound)
             }
-            Some(_) | None => None,
+            None => None,
         };
 
         // Persist the registration BEFORE the in-memory inserts (same
@@ -722,6 +758,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
             {
                 contact.external_account_reference = bound.external_account_reference;
+                contact.contact_shielded_address = bound.contact_shielded_address;
             }
         }
 

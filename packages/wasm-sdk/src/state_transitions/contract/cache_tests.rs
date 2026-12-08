@@ -10,6 +10,7 @@ use dapi_grpc::platform::v0::{
     WaitForStateTransitionResultResponse,
 };
 use dash_sdk::dpp::address_funds::AddressWitness;
+use dash_sdk::dpp::dashcore::ecdsa::EcdsaSecretKey;
 use dash_sdk::dpp::dashcore::{signer, Network};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dash_sdk::dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
@@ -18,7 +19,6 @@ use dash_sdk::dpp::document::{DocumentV0, DocumentV0Setters};
 use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dash_sdk::dpp::identity::{KeyType, PartialIdentity, Purpose, SecurityLevel};
 use dash_sdk::dpp::platform_value::{platform_value, BinaryData, Value};
-use dash_sdk::dpp::secp256k1;
 use dash_sdk::dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dash_sdk::dpp::state_transition::batch_transition::BatchTransition;
 use dash_sdk::dpp::state_transition::StateTransition;
@@ -135,6 +135,12 @@ fn contract(version: u32) -> DataContract {
     )
     .expect("mutable note contract");
     contract.set_id(CONTRACT_ID.into());
+    // An object without a config reads with the first config generation, which a network at
+    // the latest protocol version does not register: rebuilt for it, the contract holds the
+    // generation it registers
+    contract
+        .rebuild_at(PlatformVersion::latest())
+        .expect("contract rebuilt for the latest protocol version");
     contract
 }
 
@@ -148,12 +154,12 @@ fn identity_key_with_seed(seed: u8) -> IdentityPublicKey {
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::CRITICAL,
         key_type: KeyType::ECDSA_SECP256K1,
-        data: secp256k1::PublicKey::from_secret_key(
-            &secp256k1::SecretKey::from_secret_bytes([seed; 32]).expect("identity secret"),
-        )
-        .serialize()
-        .to_vec()
-        .into(),
+        data: EcdsaSecretKey::from_bytes(&[seed; 32])
+            .expect("identity secret")
+            .public_key()
+            .to_compressed()
+            .to_vec()
+            .into(),
         ..Default::default()
     })
 }
@@ -1210,7 +1216,11 @@ fn should_preserve_durable_authority_when_an_independent_stale_context_inserts()
         persisted.contains(&existing),
         "lower and equal internal writes preserve the durable body"
     );
+    // A fresh SDK reads the rows written at the protocol version it runs at: the one the
+    // SDKs above stored them at
     let fresh = crate::sdk::WasmSdkBuilder::new_testnet()
+        .with_version(PlatformVersion::latest().protocol_version)
+        .expect("the latest protocol version")
         .with_trusted_context(&WasmTrustedContext::for_testing(vec![]))
         .build()
         .expect("fresh SDK from persisted contract");
@@ -1220,4 +1230,16 @@ fn should_preserve_durable_authority_when_an_independent_stale_context_inserts()
             .expect("fresh authenticated body"),
         existing
     );
+
+    // One that starts at another protocol version does not read them, and fetches the
+    // contract again
+    let at_another_version = crate::sdk::WasmSdkBuilder::new_testnet()
+        .with_version(PlatformVersion::latest().protocol_version - 1)
+        .expect("the protocol version before the latest")
+        .with_trusted_context(&WasmTrustedContext::for_testing(vec![]))
+        .build()
+        .expect("fresh SDK at another protocol version");
+    assert!(at_another_version
+        .get_cached_contract(&CONTRACT_ID.into())
+        .is_none());
 }

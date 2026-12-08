@@ -8,6 +8,48 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     case ecdsaHash160 = 2
     case bip13ScriptHash = 3
     case eddsa25519Hash160 = 4
+    /// Post-quantum ML-DSA-65 (FIPS 204). The full 1,952-byte public key is
+    /// stored; the private key is the 32-byte seed the key pair expands from.
+    /// The wallet does not derive this type; `KeychainSigner` signs with a
+    /// stored seed through Rust.
+    case mlDsa65 = 5
+    /// Post-quantum ML-KEM-768 (FIPS 203) encryption key. The full
+    /// 1,184-byte encapsulation key is stored; the private key is a 64-byte
+    /// seed. It never signs, and the wallet does not derive it.
+    case mlKem768 = 6
+    /// Post-quantum ML-KEM-1024 (FIPS 203) encryption key. The full
+    /// 1,568-byte encapsulation key is stored; the private key is a 64-byte
+    /// seed. It never signs, and the wallet does not derive it.
+    case mlKem1024 = 7
+    /// Post-quantum SLH-DSA-SHA2-128s (FIPS 205, hash-based) signing key.
+    /// The full 32-byte public key is stored; the private key is a 32-byte
+    /// seed. The wallet does not derive this type; `KeychainSigner` signs
+    /// with a stored seed through Rust.
+    case slhDsaSha2128s = 8
+    /// The hashed form of `mlDsa65`: only the 32-byte SHA-256 of the
+    /// 1,952-byte ML-DSA-65 public key is stored, so a signature carries the
+    /// public key ahead of the signature itself. The private key is the same
+    /// 32-byte seed as `mlDsa65`. The wallet does not derive this type;
+    /// `KeychainSigner` signs with a stored seed through Rust.
+    case mlDsa65Hash256 = 9
+    /// ECDSA on NIST P-384 with SHA-384, an authentication key. The 49-byte
+    /// compressed public key is stored; the private key is the 48-byte
+    /// scalar, and a signature is 96 bytes (`r || s`). The wallet cannot
+    /// derive or sign with this type yet.
+    case ecdsaP384 = 10
+    /// Post-quantum composite of ML-DSA-65 and ECDSA P-384 (RFC 10073); a
+    /// signature is valid only when both halves verify. The 2,001-byte
+    /// public key is stored (the 1,952-byte ML-DSA-65 key, then the 49-byte
+    /// compressed P-384 point); the private key is 80 bytes (the 32-byte
+    /// ML-DSA-65 seed, then the 48-byte P-384 scalar), and a signature is
+    /// 3,405 bytes. The wallet cannot derive or sign with this type yet.
+    case mlDsa65EcdsaP384 = 11
+    /// Post-quantum ML-DSA-44 (FIPS 204), the smaller parameter set beside
+    /// `mlDsa65`, allowed wherever `mlDsa65` is. The full 1,312-byte public
+    /// key is stored; the private key is the 32-byte seed the key pair
+    /// expands from, and a signature is 2,420 bytes. `KeychainSigner` signs
+    /// with a stored seed through Rust.
+    case mlDsa44 = 12
 
     public var name: String {
         switch self {
@@ -16,6 +58,14 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
         case .ecdsaHash160: return "ECDSA Hash160"
         case .bip13ScriptHash: return "BIP13 Script Hash"
         case .eddsa25519Hash160: return "EdDSA 25519 Hash160"
+        case .mlDsa65: return "ML-DSA-65"
+        case .mlKem768: return "ML-KEM-768"
+        case .mlKem1024: return "ML-KEM-1024"
+        case .slhDsaSha2128s: return "SLH-DSA-SHA2-128s"
+        case .mlDsa65Hash256: return "ML-DSA-65 Hash256"
+        case .ecdsaP384: return "ECDSA P-384"
+        case .mlDsa65EcdsaP384: return "ML-DSA-65 ECDSA P-384"
+        case .mlDsa44: return "ML-DSA-44"
         }
     }
 

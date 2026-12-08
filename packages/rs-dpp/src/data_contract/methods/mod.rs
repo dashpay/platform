@@ -1,6 +1,11 @@
 mod equal_ignoring_time_based_fields;
+mod held_definitions;
 mod registration_cost;
+mod replace_document_schemas;
 pub mod schema;
+mod set_config_and_rebuild_document_types;
+#[cfg(feature = "validation")]
+pub mod validate_compiled_size;
 #[cfg(feature = "validation")]
 pub mod validate_document;
 #[cfg(feature = "validation")]
@@ -13,3 +18,4 @@ pub mod validate_no_transient_summed_property;
 pub mod validate_schema_patterns;
 #[cfg(feature = "validation")]
 pub mod validate_update;
+mod whole_at;

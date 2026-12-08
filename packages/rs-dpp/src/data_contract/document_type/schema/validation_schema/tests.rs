@@ -5,7 +5,7 @@
 use super::*;
 use crate::tests::fixtures::get_dashpay_contract_fixture;
 #[cfg(feature = "validation")]
-use crate::validation::JsonSchemaValidator;
+use crate::validation::crate_reference::JsonSchemaValidator;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;

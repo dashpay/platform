@@ -1,6 +1,7 @@
 //! Transfer identity credits to platform addresses.
 
 use std::collections::BTreeMap;
+use std::future::ready;
 
 use async_trait::async_trait;
 use dpp::address_funds::AddressWitness;
@@ -19,7 +20,7 @@ use dpp::fee::Credits;
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::signing_key::credit_signing_key;
+use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs` for the pattern.
@@ -101,27 +102,48 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
 
-        let (address_infos, mut new_balance, metadata) = identity
-            .transfer_credits_to_addresses_with_metadata(
-                &self.sdk,
-                recipient_addresses,
-                Some(credit_signing_key(&identity, None, signer, false)?),
-                &SignerRef(signer),
-                settings,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (identity, recipient_addresses) = (&identity, &recipient_addresses);
+        let (address_infos, mut new_balance, metadata) = signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(
+                        wallet_credit_signing_key(
+                            identity,
+                            signer,
+                            "a credit transfer to addresses",
+                        )
+                        .cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .transfer_credits_to_addresses_with_metadata(
+                            &self.sdk,
+                            recipient_addresses.clone(),
+                            Some(&signing_key),
+                            &SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                        .map_err(|e| {
+                            // A balance refusal stays typed (FFI code 39) so the host can
+                            // word it; a structured key-unavailable signer failure is
+                            // preserved so the FFI boundary can still restore code 31;
+                            // only other failures get stringified into
+                            // `InvalidIdentityData`.
+                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to transfer credits to addresses: {}",
+                                    e
+                                ))
+                            })
+                        })
+                },
             )
-            .await
-            .map_err(|e| {
-                // A balance refusal stays typed (FFI code 39) so the host can
-                // word it; a structured key-unavailable signer failure is
-                // preserved so the FFI boundary can still restore code 31;
-                // only other failures get stringified into `InvalidIdentityData`.
-                crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to transfer credits to addresses: {}",
-                        e
-                    ))
-                })
-            })?;
+            .await?;
 
         let proof_height = metadata.height;
 

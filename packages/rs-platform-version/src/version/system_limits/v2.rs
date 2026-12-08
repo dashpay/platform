@@ -13,6 +13,7 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_batch_size: 0,
     estimated_contract_max_serialized_size: 16384,
     max_field_value_size: 5120, //5 KiB
+    max_elected_moderated_field_value_size: None,
     // v12 is already active on live networks; the depth limit activates in v13 (see v3).
     max_document_value_depth: None,
     max_typed_array_items: 1024,
@@ -23,6 +24,7 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096,
     max_schema_pattern_case_folded_code_points: 4096,
     max_compiled_contract_size: None,
+    max_expanded_definitions_size: None,
     max_private_document_entry_size: None,
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
@@ -128,4 +130,9 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
     max_rekey_batch_moves: None,        // read only by the protocol version 14 upgrade
     max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
+    max_permission_rules_per_document_type: 16, // read only by validate_permissions 0
+    max_contract_roles: 16,             // read only by validate_permissions 0
+    max_role_delegation_depth: 4,       // read only by validate_permissions 0
+    max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
+    max_p2pqsh_keys: None,              // read only from protocol version 16
 };

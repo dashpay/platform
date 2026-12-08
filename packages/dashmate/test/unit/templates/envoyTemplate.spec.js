@@ -148,4 +148,29 @@ describe('envoy template', () => {
       'application/grpc-web-text+proto',
     ]);
   });
+
+  it('should enable hybrid post-quantum key exchange with classical fallbacks for default TLS', () => {
+    const rendered = renderGatewayConfigs();
+    const doc = yaml.load(rendered['platform/gateway/envoy.yaml'], { schema: ENVOY_YAML_SCHEMA });
+    const listener = doc.static_resources.listeners.find(({ name }) => name === 'dapi_and_drive');
+    const curves = listener.filter_chains.transport_socket.typed_config
+      .common_tls_context.tls_params.ecdh_curves;
+
+    expect(curves).to.deep.equal(['X25519MLKEM768', 'X25519', 'P-256']);
+  });
+
+  it('should enable hybrid post-quantum key exchange with classical fallbacks for self-signed TLS', () => {
+    const rendered = renderGatewayConfigs((config) => {
+      config.set('platform.gateway.ssl.provider', 'self-signed');
+    });
+    const doc = yaml.load(rendered['platform/gateway/envoy.yaml'], { schema: ENVOY_YAML_SCHEMA });
+    const listener = doc.static_resources.listeners.find(({ name }) => name === 'dapi_and_drive');
+    const tlsChain = listener.filter_chains.find(
+      ({ filter_chain_match: match }) => match?.transport_protocol === 'tls',
+    );
+    const curves = tlsChain.transport_socket.typed_config
+      .common_tls_context.tls_params.ecdh_curves;
+
+    expect(curves).to.deep.equal(['X25519MLKEM768', 'X25519', 'P-256']);
+  });
 });

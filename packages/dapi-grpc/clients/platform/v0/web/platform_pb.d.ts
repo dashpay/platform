@@ -15868,6 +15868,207 @@ export namespace GetAddressesInfosResponse {
   }
 }
 
+export class GetAddressesPublicKeysRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0 | undefined;
+  setV0(value?: GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0): void;
+
+  getVersionCase(): GetAddressesPublicKeysRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetAddressesPublicKeysRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysRequest): GetAddressesPublicKeysRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetAddressesPublicKeysRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysRequest;
+  static deserializeBinaryFromReader(message: GetAddressesPublicKeysRequest, reader: jspb.BinaryReader): GetAddressesPublicKeysRequest;
+}
+
+export namespace GetAddressesPublicKeysRequest {
+  export type AsObject = {
+    v0?: GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.AsObject,
+  }
+
+  export class GetAddressesPublicKeysRequestV0 extends jspb.Message {
+    clearAddressesList(): void;
+    getAddressesList(): Array<Uint8Array | string>;
+    getAddressesList_asU8(): Array<Uint8Array>;
+    getAddressesList_asB64(): Array<string>;
+    setAddressesList(value: Array<Uint8Array | string>): void;
+    addAddresses(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetAddressesPublicKeysRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysRequestV0): GetAddressesPublicKeysRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetAddressesPublicKeysRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysRequestV0;
+    static deserializeBinaryFromReader(message: GetAddressesPublicKeysRequestV0, reader: jspb.BinaryReader): GetAddressesPublicKeysRequestV0;
+  }
+
+  export namespace GetAddressesPublicKeysRequestV0 {
+    export type AsObject = {
+      addressesList: Array<Uint8Array | string>,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetAddressesPublicKeysResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0 | undefined;
+  setV0(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0): void;
+
+  getVersionCase(): GetAddressesPublicKeysResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetAddressesPublicKeysResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysResponse): GetAddressesPublicKeysResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetAddressesPublicKeysResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysResponse;
+  static deserializeBinaryFromReader(message: GetAddressesPublicKeysResponse, reader: jspb.BinaryReader): GetAddressesPublicKeysResponse;
+}
+
+export namespace GetAddressesPublicKeysResponse {
+  export type AsObject = {
+    v0?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AsObject,
+  }
+
+  export class GetAddressesPublicKeysResponseV0 extends jspb.Message {
+    hasAddressPublicKeyEntries(): boolean;
+    clearAddressPublicKeyEntries(): void;
+    getAddressPublicKeyEntries(): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries | undefined;
+    setAddressPublicKeyEntries(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetAddressesPublicKeysResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetAddressesPublicKeysResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysResponseV0): GetAddressesPublicKeysResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetAddressesPublicKeysResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysResponseV0;
+    static deserializeBinaryFromReader(message: GetAddressesPublicKeysResponseV0, reader: jspb.BinaryReader): GetAddressesPublicKeysResponseV0;
+  }
+
+  export namespace GetAddressesPublicKeysResponseV0 {
+    export type AsObject = {
+      addressPublicKeyEntries?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class AddressPublicKey extends jspb.Message {
+      getKeyType(): number;
+      setKeyType(value: number): void;
+
+      getData(): Uint8Array | string;
+      getData_asU8(): Uint8Array;
+      getData_asB64(): string;
+      setData(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): AddressPublicKey.AsObject;
+      static toObject(includeInstance: boolean, msg: AddressPublicKey): AddressPublicKey.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: AddressPublicKey, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): AddressPublicKey;
+      static deserializeBinaryFromReader(message: AddressPublicKey, reader: jspb.BinaryReader): AddressPublicKey;
+    }
+
+    export namespace AddressPublicKey {
+      export type AsObject = {
+        keyType: number,
+        data: Uint8Array | string,
+      }
+    }
+
+    export class AddressPublicKeyEntry extends jspb.Message {
+      getAddress(): Uint8Array | string;
+      getAddress_asU8(): Uint8Array;
+      getAddress_asB64(): string;
+      setAddress(value: Uint8Array | string): void;
+
+      hasPublicKey(): boolean;
+      clearPublicKey(): void;
+      getPublicKey(): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey | undefined;
+      setPublicKey(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): AddressPublicKeyEntry.AsObject;
+      static toObject(includeInstance: boolean, msg: AddressPublicKeyEntry): AddressPublicKeyEntry.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: AddressPublicKeyEntry, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): AddressPublicKeyEntry;
+      static deserializeBinaryFromReader(message: AddressPublicKeyEntry, reader: jspb.BinaryReader): AddressPublicKeyEntry;
+    }
+
+    export namespace AddressPublicKeyEntry {
+      export type AsObject = {
+        address: Uint8Array | string,
+        publicKey?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.AsObject,
+      }
+    }
+
+    export class AddressPublicKeyEntries extends jspb.Message {
+      clearEntriesList(): void;
+      getEntriesList(): Array<GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry>;
+      setEntriesList(value: Array<GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry>): void;
+      addEntries(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry, index?: number): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): AddressPublicKeyEntries.AsObject;
+      static toObject(includeInstance: boolean, msg: AddressPublicKeyEntries): AddressPublicKeyEntries.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: AddressPublicKeyEntries, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): AddressPublicKeyEntries;
+      static deserializeBinaryFromReader(message: AddressPublicKeyEntries, reader: jspb.BinaryReader): AddressPublicKeyEntries;
+    }
+
+    export namespace AddressPublicKeyEntries {
+      export type AsObject = {
+        entriesList: Array<GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.AsObject>,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      ADDRESS_PUBLIC_KEY_ENTRIES = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
 export class GetAddressesTrunkStateRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;
@@ -18496,6 +18697,24 @@ export namespace SubscribeToStateTransitionsResponse {
       setMatchedBatchPositionsList(value: Array<number>): void;
       addMatchedBatchPositions(value: number, index?: number): number;
 
+      getResultData(): Uint8Array | string;
+      getResultData_asU8(): Uint8Array;
+      getResultData_asB64(): string;
+      setResultData(value: Uint8Array | string): void;
+
+      getGasUsed(): string;
+      setGasUsed(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
+
+      hasTransactionProof(): boolean;
+      clearTransactionProof(): void;
+      getTransactionProof(): TenderdashTransactionProof | undefined;
+      setTransactionProof(value?: TenderdashTransactionProof): void;
+
       serializeBinary(): Uint8Array;
       toObject(includeInstance?: boolean): StateTransitionMatch.AsObject;
       static toObject(includeInstance: boolean, msg: StateTransitionMatch): StateTransitionMatch.AsObject;
@@ -18515,12 +18734,21 @@ export namespace SubscribeToStateTransitionsResponse {
         stateTransition: Uint8Array | string,
         matchedFiltersList: Array<number>,
         matchedBatchPositionsList: Array<number>,
+        resultData: Uint8Array | string,
+        gasUsed: string,
+        blockProof?: TenderdashBlockProof.AsObject,
+        transactionProof?: TenderdashTransactionProof.AsObject,
       }
     }
 
     export class Checkpoint extends jspb.Message {
       getBlockHeight(): string;
       setBlockHeight(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
 
       serializeBinary(): Uint8Array;
       toObject(includeInstance?: boolean): Checkpoint.AsObject;
@@ -18535,6 +18763,7 @@ export namespace SubscribeToStateTransitionsResponse {
     export namespace Checkpoint {
       export type AsObject = {
         blockHeight: string,
+        blockProof?: TenderdashBlockProof.AsObject,
       }
     }
 

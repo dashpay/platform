@@ -21,7 +21,7 @@ use dashcore::PublicKey as AddressPublicKey;
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
 use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 // Only the `#[cfg(test)]` CoinJoin fixture needs the trait (for
 // `next_address_with_info` on a non-standard account); gate it to match so a
@@ -37,6 +37,8 @@ use key_wallet::{DerivationPath, Wallet};
 use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
+#[cfg(test)]
+use dash_sdk::sdk::min_protocol_version;
 #[cfg(test)]
 use dash_sdk::SdkBuilder;
 #[cfg(test)]
@@ -224,6 +226,7 @@ pub mod core_fixtures {
     use dashcore::{
         Address, BlockHash, Network, OutPoint, PubkeyHash, Transaction, TxIn, TxOut, Txid,
     };
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::{
         BlockInfo, TransactionCheckResult, TransactionContext, WalletTransactionChecker,
@@ -288,8 +291,12 @@ pub mod core_fixtures {
         let wallet =
             Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
         let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
-        let xpub = wallet.accounts.standard_bip44_accounts[&0].account_xpub;
-        let account = info.accounts.standard_bip44_accounts.get_mut(&0).unwrap();
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let account = info
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap();
         let address = account.next_receive_address(Some(&xpub)).unwrap();
         (wallet, info, address)
     }
@@ -372,7 +379,7 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("bip44 account")
         .account_xpub;
     let receive_address = managed_wallet
@@ -410,7 +417,7 @@ async fn funded_wallet_manager_of(
                 .wallet
                 .accounts
                 .standard_bip32_accounts
-                .get(&0)
+                .get(&ChildIndex::ZERO)
                 .expect("bip32 account")
                 .account_xpub;
             ctx.managed_wallet
@@ -574,7 +581,7 @@ pub(crate) fn observed_spend_event(
     let record = TransactionRecord::new(
         tx.clone(),
         key_wallet::account::AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InBlock(BlockInfo::new(
@@ -630,7 +637,7 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip32 account")
             .account_xpub;
         ctx.managed_wallet
@@ -710,7 +717,7 @@ pub(crate) async fn funded_wallet_manager_with_contact(
     let owner = Identifier::from([0xAA; 32]);
     let contact = Identifier::from([0xBB; 32]);
     let account_type = AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: owner.to_buffer(),
         friend_identity_id: contact.to_buffer(),
     };
@@ -817,7 +824,7 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
         .wallet
         .accounts
         .coinjoin_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("default wallet has CoinJoin account 0")
         .account_xpub;
     // CoinJoin is a non-standard account type: its addresses come from the
@@ -917,7 +924,7 @@ pub(crate) async fn fund_test_platform_wallet(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("bip44 account")
         .account_xpub;
     let receive_address = info
@@ -1016,6 +1023,35 @@ impl crate::changeset::PlatformWalletPersistence for NoopTestPersister {
     }
 }
 
+/// As [`NoopTestPersister`], but declares that it stores the wallet's `P2pqkh` platform
+/// addresses, so a wallet registered on it holds them. For tests that need a wallet which
+/// owns such addresses and never read a store back.
+pub struct P2pqkhStoringTestPersister;
+
+impl crate::changeset::PlatformWalletPersistence for P2pqkhStoringTestPersister {
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        _changeset: crate::changeset::PlatformWalletChangeSet,
+    ) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn load(
+        &self,
+    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
+        Ok(crate::changeset::ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+        crate::changeset::PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+    }
+}
+
 /// Event handler that ignores every event.
 pub(crate) struct NoopTestEventHandler;
 impl crate::events::EventHandler for NoopTestEventHandler {}
@@ -1091,15 +1127,29 @@ pub async fn test_platform_wallet_manager_with<P>(
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
 {
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-
-    let sdk = Arc::new(
+    test_platform_wallet_manager_on(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
             .build()
             .expect("mock sdk"),
-    );
+        persister,
+    )
+    .await
+}
+
+/// [`test_platform_wallet_manager_with`] on a caller-built SDK, for tests whose behaviour
+/// depends on the protocol version the SDK builds at.
+pub async fn test_platform_wallet_manager_on<P>(
+    sdk: dash_sdk::Sdk,
+    persister: Arc<P>,
+) -> (Arc<crate::PlatformWalletManager<P>>, WalletId)
+where
+    P: crate::changeset::PlatformWalletPersistence + 'static,
+{
+    use key_wallet::mnemonic::Mnemonic;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    let sdk = Arc::new(sdk);
     let event_handler: Arc<dyn crate::events::PlatformEventHandler> =
         Arc::new(NoopTestEventHandler);
     let manager = Arc::new(crate::PlatformWalletManager::new(
@@ -1189,7 +1239,7 @@ pub(crate) async fn mnemonic_wallet_manager(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("default options create BIP44 account 0")
         .account_xpub;
     // `true` registers the address in the external pool, which is what makes it
@@ -1286,7 +1336,47 @@ pub(crate) fn platform_address_wallet_in(
         Arc::new(SpvBroadcaster::new(spv)),
         persister.clone(),
     ));
-    PlatformAddressWallet::new(sdk, wallet_manager, wallet_id, asset_locks, persister)
+    PlatformAddressWallet::new_unbound(sdk, wallet_manager, wallet_id, asset_locks, persister)
+}
+
+/// An unpinned testnet mock SDK still at its starting protocol version (14), as an SDK is
+/// before its first proved read, on a network a verified answer has shown at `network`
+/// (`Sdk::mock_verified_protocol_version`, which leaves the SDK's own version where it is).
+#[cfg(test)]
+pub(crate) fn cold_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(network)
+        .expect("a mock SDK takes a verified version");
+    assert_eq!(
+        sdk.protocol_version_number(),
+        min_protocol_version(Network::Testnet),
+        "the SDK has not learned the network's version"
+    );
+    sdk
+}
+
+/// A testnet mock SDK pinned at the latest protocol version this build knows, on a network a
+/// verified answer has shown at `network`, which may be below the SDK's own version
+/// (`Sdk::mock_verified_protocol_version`; a pinned SDK never moves).
+#[cfg(test)]
+pub(crate) fn pinned_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+    let latest = dpp::version::PlatformVersion::latest();
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(latest)
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(network)
+        .expect("a mock SDK takes a verified version");
+    assert_eq!(
+        sdk.protocol_version_number(),
+        latest.protocol_version,
+        "the pinned SDK stays at its own version"
+    );
+    sdk
 }
 
 /// A valid Orchard payment address, deterministic in `seed_byte`, for tests

@@ -1,20 +1,27 @@
 //! Admission and the per-subscription scan loop.
 
 use super::CHECKPOINT_INTERVAL;
-use super::block_source::{BlockSource, CommittedBlock, HeightMeta, within_read_deadline};
+use super::block_source::{
+    BlockSource, CommittedBlock, Execution, HeightMeta, within_read_deadline,
+};
 use crate::DapiError;
 use crate::error::DAPIResult;
 use crate::services::platform_service::shielded_proof_failure_budget::SourceKey;
-use dapi_grpc::platform::v0::SubscribeToStateTransitionsResponse;
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
     Checkpoint, Responses, StateTransitionMatch,
 };
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::{
     SubscribeToStateTransitionsResponseV0, Version,
 };
+use bytes::Bytes;
+use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
+use dapi_grpc::platform::v0::{SubscribeToStateTransitionsResponse, TenderdashBlockProof};
 use dapi_grpc::tonic::Status;
 use dash_platform_queries::subscriptions::{FilterMatch, MAX_START_ABOVE_TIP, ResolvedFilters};
 use dpp::version::PlatformVersion;
+use drive_proof_verifier::block_proof::{
+    BlockProofError, check_block_facts, check_checkpoint, proof_parts,
+};
 use futures::Stream;
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -407,7 +414,7 @@ impl Scan {
     }
 
     async fn scan(&mut self) -> Result<(), Stop> {
-        self.checkpoint().await?;
+        self.opening_checkpoint().await?;
         let mut last_checkpoint = Instant::now();
         loop {
             let Tip {
@@ -469,8 +476,8 @@ impl Scan {
         }
     }
 
-    /// Send the matches of the block at `height`, then a checkpoint at it. Returns whether
-    /// anything matched.
+    /// Send the matches of the block at `height`, each with the proof of the block and its
+    /// paths, then a checkpoint at it. Returns whether anything matched.
     async fn scan_block(&mut self, height: u64) -> Result<bool, Stop> {
         // The turn is taken before the block is read, so a scan that waits for its turn
         // holds no block. One deadline covers both waits: a scan that queued behind others
@@ -489,28 +496,35 @@ impl Scan {
         if matches.is_empty() {
             return Ok(false);
         }
-        // Build the responses first, so a stalled client pins no decoded block.
-        let responses: Vec<_> = matches
+        // Keep only what the matches share with the block, so a stalled client, or a slow
+        // read of the proof, pins no decoded block and holds no turn to match.
+        let facts = BlockFacts::of(&block);
+        let pending: Vec<_> = matches
             .into_iter()
             .map(|(position, filter_match)| {
                 let tx = &block.txs[position];
-                Responses::StateTransition(StateTransitionMatch {
-                    block_height: height,
-                    block_time_ms: block.time_ms,
-                    protocol_version: block.protocol_version,
-                    state_transition_hash: tx.hash.to_vec(),
-                    state_transition: tx.bytes.clone(),
-                    matched_filters: filter_match.matched_filters,
-                    matched_batch_positions: filter_match.matched_batch_positions,
-                })
+                PendingMatch {
+                    hash: tx.hash,
+                    bytes: tx.bytes.clone(),
+                    execution: Arc::clone(&tx.execution),
+                    filter_match,
+                }
             })
             .collect();
         drop(block);
         drop(turn);
-        for response in responses {
-            self.send(response).await?;
+
+        // The block and its proof are two Tenderdash answers: the header's roots tie them, and
+        // every match's paths lead to those roots.
+        let proof = self.signed(height).await?;
+        proof_parts(&proof)
+            .and_then(|(header, _)| facts.check(header))
+            .map_err(|error| unsound(height, error))?;
+        for matched in pending {
+            let response = matched.into_response(&facts, &proof);
+            self.send(Responses::StateTransition(response)).await?;
         }
-        self.checkpoint_at(height).await?;
+        self.checkpoint_at(height, Some(proof)).await?;
         Ok(true)
     }
 
@@ -529,16 +543,58 @@ impl Scan {
             })?
     }
 
-    /// A checkpoint at the highest fully scanned height.
+    /// A checkpoint at the highest fully scanned height, with the proof of its block. Height 0
+    /// has no block: a checkpoint there, on a chain without one yet, moves no client past one.
     async fn checkpoint(&mut self) -> Result<(), Stop> {
-        self.checkpoint_at(self.next_height - 1).await
+        let height = self.next_height - 1;
+        let proof = match height {
+            0 => None,
+            _ => Some(self.signed(height).await?),
+        };
+        self.checkpoint_at(height, proof).await
     }
 
-    async fn checkpoint_at(&mut self, height: u64) -> Result<(), Stop> {
+    /// The first checkpoint of the stream, at the height before its first scanned block. It
+    /// says where the stream starts. A client takes it without a proof only as the start of
+    /// a stream it asked to open at a height, where it can never move the height to resume
+    /// from, or at height 0, so a height this node holds no block at (0, or below its store's
+    /// base) is sent without one.
+    async fn opening_checkpoint(&mut self) -> Result<(), Stop> {
+        let height = self.next_height - 1;
+        let proof = if height == 0 {
+            None
+        } else {
+            match unless_closed(&self.sender, self.blocks.block_proof(height)).await? {
+                Ok(proof) => Some(proof),
+                Err(DapiError::FailedPrecondition(_)) => None,
+                Err(error) => return Err(Stop::Fail(read_failure(height, error))),
+            }
+        };
+        self.checkpoint_at(height, proof).await
+    }
+
+    async fn checkpoint_at(
+        &mut self,
+        height: u64,
+        proof: Option<Arc<TenderdashBlockProof>>,
+    ) -> Result<(), Stop> {
+        if let Some(proof) = &proof {
+            proof_parts(proof)
+                .and_then(|(header, _)| check_checkpoint(header, height))
+                .map_err(|error| unsound(height, error))?;
+        }
         self.send(Responses::Checkpoint(Checkpoint {
             block_height: height,
+            block_proof: proof.map(|proof| TenderdashBlockProof::clone(&proof)),
         }))
         .await
+    }
+
+    /// The proof of the block at `height`, or the status that ends the stream.
+    async fn signed(&self, height: u64) -> Result<Arc<TenderdashBlockProof>, Stop> {
+        unless_closed(&self.sender, self.blocks.block_proof(height))
+            .await?
+            .map_err(|error| Stop::Fail(read_failure(height, error)))
     }
 
     async fn send(&mut self, message: Responses) -> Result<(), Stop> {
@@ -567,6 +623,84 @@ fn read_failure(height: u64, error: DapiError) -> Status {
         DapiError::FailedPrecondition(lacking) => Status::failed_precondition(lacking),
         error => Status::unavailable(format!("cannot read block {height}: {error}")),
     }
+}
+
+/// What the signed header of a block must carry for the block read.
+struct BlockFacts {
+    height: u64,
+    time_ms: u64,
+    protocol_version: u32,
+    data_hash: [u8; 32],
+    results_hash: [u8; 32],
+}
+
+impl BlockFacts {
+    fn of(block: &CommittedBlock) -> Self {
+        Self {
+            height: block.height,
+            time_ms: block.time_ms,
+            protocol_version: block.protocol_version,
+            data_hash: block.data_hash,
+            results_hash: block.results_hash,
+        }
+    }
+
+    /// Check that `header` signs the block read: its height, time and protocol version, as a
+    /// client checks them, and the roots its transactions and their results hash to. A
+    /// client checks each match's paths against the header; once the roots are the same,
+    /// every match of the block holds.
+    fn check(&self, header: &Header) -> Result<(), BlockProofError> {
+        check_block_facts(header, self.height, self.time_ms, self.protocol_version)?;
+        let height = header.height;
+        if header.data_hash != self.data_hash {
+            return Err(BlockProofError::TransactionsRootMismatch { height });
+        }
+        if header.results_hash != self.results_hash {
+            return Err(BlockProofError::ResultsRootMismatch { height });
+        }
+        Ok(())
+    }
+}
+
+/// A match waiting for the proof of its block: what it shares with the block, and what it
+/// matched. Its message is built as it is sent.
+struct PendingMatch {
+    hash: [u8; 32],
+    bytes: Bytes,
+    execution: Arc<Execution>,
+    filter_match: FilterMatch,
+}
+
+impl PendingMatch {
+    fn into_response(
+        self,
+        block: &BlockFacts,
+        proof: &TenderdashBlockProof,
+    ) -> StateTransitionMatch {
+        StateTransitionMatch {
+            block_height: block.height,
+            block_time_ms: block.time_ms,
+            protocol_version: block.protocol_version,
+            state_transition_hash: self.hash.to_vec(),
+            state_transition: self.bytes,
+            matched_filters: self.filter_match.matched_filters,
+            matched_batch_positions: self.filter_match.matched_batch_positions,
+            result_data: self.execution.result_data.clone(),
+            gas_used: self.execution.gas_used,
+            block_proof: Some(proof.clone()),
+            transaction_proof: Some(self.execution.proof.clone()),
+        }
+    }
+}
+
+/// The status that ends a stream when this node's Tenderdash answers for block `height`
+/// disagree, so that the proof it would send does not hold: clients would refuse it. Another
+/// node may serve the block.
+fn unsound(height: u64, error: BlockProofError) -> Stop {
+    Stop::Fail(read_failure(
+        height,
+        DapiError::Internal(format!("its proof does not hold: {error}")),
+    ))
 }
 
 /// The positions, in `block.txs`, of the transitions of `block` that match `filters`, in block

@@ -40,7 +40,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
@@ -61,7 +61,8 @@ use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::wallet::core::is_signable_funding_account;
 use crate::wallet::identity::network::{
-    select_owner_withdrawal_key, select_transfer_withdrawal_key,
+    check_withdrawal_destination, credit_signing_key, select_owner_withdrawal_key,
+    select_transfer_withdrawal_key,
 };
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
@@ -406,6 +407,38 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     destination: Option<DashAddress>,
     signer: &S,
 ) -> Result<u64, PlatformWalletError> {
+    // Nothing reached the network before the broadcast: every error of the
+    // fetch, key selection, nonce read, build and signature is a refusal
+    // before dispatch, keeping its diagnostic.
+    let (state_transition, identity_id) = sign_masternode_withdrawal(
+        sdk,
+        pro_tx_hash,
+        amount_credits,
+        signing_key,
+        expected_hash160,
+        path,
+        destination,
+        signer,
+    )
+    .await
+    .map_err(PlatformWalletError::before_dispatch)?;
+    broadcast_masternode_withdrawal(sdk, &state_transition, identity_id, amount_credits).await
+}
+
+/// The local half of [`execute_masternode_withdrawal`]: the owner identity
+/// fetched, its key selected, and the withdrawal built and signed with the
+/// identity id it withdraws from. Nothing is sent.
+#[allow(clippy::too_many_arguments)]
+async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
+    sdk: &dash_sdk::Sdk,
+    pro_tx_hash: [u8; 32],
+    amount_credits: u64,
+    signing_key: MasternodeWithdrawalKey,
+    expected_hash160: [u8; 20],
+    path: DerivationPath,
+    destination: Option<DashAddress>,
+    signer: &S,
+) -> Result<(StateTransition, Identifier), PlatformWalletError> {
     if amount_credits == 0 {
         return Err(PlatformWalletError::InvalidParameter(
             "masternode withdrawal amount must be greater than zero".to_string(),
@@ -450,11 +483,21 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
         ))
     })?;
 
+    check_withdrawal_destination(destination.as_ref(), Some(&identity_key))?;
+
     let identity_signer = DerivedKeyIdentitySigner {
         signer,
         path,
         expected_key_hash160: expected_hash160,
     };
+    // The checks an identity withdrawal runs on its key: a CRITICAL key, enabled and unexpired,
+    // of a type Platform verifies, and OWNER only for a withdrawal to the payout address.
+    credit_signing_key(
+        &identity,
+        Some(&identity_key),
+        &identity_signer,
+        destination.is_none(),
+    )?;
 
     let definitive = |e: dash_sdk::Error| {
         crate::error::preserve_signer_key_unavailable_or(e, |e| {
@@ -486,7 +529,7 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     .await
     .map_err(|e| definitive(dash_sdk::Error::Protocol(e)))?;
 
-    broadcast_masternode_withdrawal(sdk, &state_transition, identity_id, amount_credits).await
+    Ok((state_transition, identity_id))
 }
 
 /// Broadcast the signed masternode withdrawal `state_transition`, keeping
@@ -544,7 +587,8 @@ where
         BroadcastDelivery::NeverDelivered(e) => {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "masternode withdrawal failed: {e}"
-            )));
+            ))
+            .before_dispatch());
         }
         BroadcastDelivery::MaybeDelivered(e) => {
             tracing::warn!(
@@ -647,10 +691,9 @@ pub(crate) fn provider_owner_key_path(
     network: Network,
     index: u32,
 ) -> Result<DerivationPath, PlatformWalletError> {
-    let base = AccountType::ProviderOwnerKeys
-        .derivation_path(network)
-        .map_err(|e| PlatformWalletError::KeyDerivation(format!("owner key base path: {e}")))?;
-    let child = ChildNumber::from_normal_idx(index)
+    let base = AccountType::ProviderOwnerKeys.derivation_path(network);
+    let child = ChildIndex::new(index)
+        .map(ChildNumber::Normal)
         .map_err(|e| PlatformWalletError::KeyDerivation(format!("owner key index {index}: {e}")))?;
     Ok(base.child(child))
 }
@@ -670,10 +713,13 @@ pub(crate) fn provider_owner_key_path(
 /// form (`27 + 4 + recid` prefix for a compressed key). The key-wallet
 /// signer returns a plain signature + pubkey, so the recovery id is found
 /// by trial — the same trick `CoreWallet::sign_message` uses.
-struct DerivedKeyIdentitySigner<'a, S: ?Sized> {
-    signer: &'a S,
-    path: DerivationPath,
-    expected_key_hash160: [u8; 20],
+///
+/// Shared by the masternode withdrawal (owner / payout key) and the
+/// masternode vote (voting key, `wallet::masternode_vote`).
+pub(crate) struct DerivedKeyIdentitySigner<'a, S: ?Sized> {
+    pub(crate) signer: &'a S,
+    pub(crate) path: DerivationPath,
+    pub(crate) expected_key_hash160: [u8; 20],
 }
 
 impl<'a, S: ?Sized> fmt::Debug for DerivedKeyIdentitySigner<'a, S> {
@@ -713,7 +759,7 @@ where
     ) -> Result<BinaryData, ProtocolError> {
         if !self.matches(identity_public_key) {
             return Err(ProtocolError::Generic(format!(
-                "masternode withdrawal signer holds only the key with hash160 {}, not {:?}",
+                "masternode key signer holds only the key with hash160 {}, not {:?}",
                 hex::encode(self.expected_key_hash160),
                 identity_public_key.id()
             )));
@@ -732,7 +778,7 @@ where
                         ProtocolError::Generic(rendered)
                     } else {
                         ProtocolError::Generic(format!(
-                            "signer rejected the withdrawal digest at {}: {rendered}",
+                            "signer rejected the digest at {}: {rendered}",
                             self.path
                         ))
                     }
@@ -760,7 +806,7 @@ where
             })
             .ok_or_else(|| {
                 ProtocolError::Generic(
-                    "no recovery id in 0..=3 recovers the withdrawal signing key".to_string(),
+                    "no recovery id in 0..=3 recovers the signing key".to_string(),
                 )
             })?;
 
@@ -773,7 +819,7 @@ where
         _data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
         Err(ProtocolError::Generic(
-            "masternode withdrawal signer does not produce address witnesses".to_string(),
+            "masternode key signer does not produce address witnesses".to_string(),
         ))
     }
 
@@ -791,6 +837,7 @@ mod tests {
     use dash_sdk::dapi_grpc::tonic::{Code, Status};
     use dash_sdk::error::StateTransitionBroadcastError;
     use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSecretKey as SecretKey};
+    use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
     use dpp::consensus::basic::{BasicError, UnsupportedFeatureError};
     use dpp::consensus::ConsensusError;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -911,7 +958,8 @@ mod tests {
     }
 
     /// Only a withdrawal whose transition never left the wallet is an
-    /// ordinary, retryable failure, and nothing waits for its result.
+    /// ordinary failure, reported `NotSent`, and nothing waits for its
+    /// result.
     #[tokio::test]
     async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent() {
         let waited = Cell::new(false);
@@ -927,9 +975,18 @@ mod tests {
             },
         )
         .await;
+        let error = settled.expect_err("a withdrawal never sent must fail");
+        assert_eq!(
+            error.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent,
+            "{error:?}"
+        );
         assert!(
-            matches!(settled, Err(PlatformWalletError::InvalidIdentityData(_))),
-            "{settled:?}"
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(_)
+            ),
+            "{error:?}"
         );
         assert!(!waited.get(), "nothing was sent, so nothing is waited for");
     }
@@ -994,8 +1051,16 @@ mod tests {
             WITHDRAWN,
         )
         .await;
+        let never_sent = never_sent.expect_err("nothing was sent");
+        assert_eq!(
+            never_sent.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
+        );
         assert!(
-            matches!(never_sent, Err(PlatformWalletError::InvalidIdentityData(_))),
+            matches!(
+                never_sent.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(_)
+            ),
             "{never_sent:?}"
         );
     }
@@ -1047,6 +1112,51 @@ mod tests {
             disabled_at: None,
         });
         (FixedKeySigner { secret }, hash, key)
+    }
+
+    /// A withdrawal refused before its broadcast (here the masternode
+    /// identity holds no key matching the wallet's) is `NotSent`, keeping its
+    /// diagnostic, whatever its variant would say after a dispatch.
+    #[tokio::test]
+    async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
+        use dpp::identity::v0::IdentityV0;
+        let (signer, hash, _) = fixture();
+        let identity_id = Identifier::from(WITHDRAWN_FROM);
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        sdk.mock()
+            .expect_fetch::<Identity, Identifier>(
+                identity_id,
+                Some(Identity::V0(IdentityV0 {
+                    id: identity_id,
+                    public_keys: Default::default(),
+                    balance: WITHDRAWN,
+                    revision: 0,
+                })),
+            )
+            .await
+            .expect("set the identity fetch expectation");
+
+        let error = execute_masternode_withdrawal(
+            &sdk,
+            WITHDRAWN_FROM,
+            WITHDRAWN,
+            MasternodeWithdrawalKey::Owner,
+            hash,
+            DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
+            None,
+            &signer,
+        )
+        .await
+        .expect_err("no key of the identity matches");
+
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(message) if message.contains("not broadcasting")
+            ),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
@@ -1150,5 +1260,134 @@ mod tests {
         };
         assert!(transfer.can_withdraw());
         assert!(transfer.can_choose_destination());
+    }
+
+    #[tokio::test]
+    async fn should_refuse_an_owner_key_withdrawal_to_a_chosen_address_before_any_request() {
+        let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let (signer, hash, _) = fixture();
+        let keys = MasternodeWithdrawalKeys {
+            owner_key: Some((0, DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap())),
+            transfer_key: None,
+            payout_address: None,
+            payout_key_hash160: None,
+        };
+        let request = MasternodeWithdrawalRequest {
+            pro_tx_hash: [0x5A; 32],
+            owner_key_hash: Some(hash),
+            amount_credits: WITHDRAWN,
+            signing_key: MasternodeWithdrawalKey::Owner,
+            destination: Some(DashAddress::dummy(Network::Testnet, 1)),
+        };
+
+        let result = wallet.masternode_withdraw(request, &keys, &signer).await;
+        assert!(
+            matches!(&result, Err(PlatformWalletError::InvalidParameter(message))
+                if message.contains("destination cannot be chosen")),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
+        use crate::wallet::identity::network::signature_refusal_of;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        use dpp::identity::v0::IdentityV0;
+
+        let pro_tx_hash = [0x5A; 32];
+        let mut id_bytes = pro_tx_hash;
+        id_bytes.reverse();
+        let identity_id = Identifier::from(id_bytes);
+        let withdraw = |key: IdentityPublicKey, destination: Option<DashAddress>| async move {
+            let (signer, hash, _) = fixture();
+            let identity: Identity = IdentityV0 {
+                id: identity_id,
+                public_keys: [(key.id(), key)].into_iter().collect(),
+                balance: 1_000_000,
+                revision: 0,
+            }
+            .into();
+            let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+            sdk.mock()
+                .expect_fetch::<Identity, Identifier>(identity_id, Some(identity))
+                .await
+                .unwrap();
+            execute_masternode_withdrawal(
+                &sdk,
+                pro_tx_hash,
+                1,
+                MasternodeWithdrawalKey::Owner,
+                hash,
+                DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
+                destination,
+                &signer,
+            )
+            .await
+        };
+        // Every refusal here happens before dispatch: assert that class, then
+        // judge the error it wraps.
+        fn refused(result: &Result<u64, PlatformWalletError>) -> Option<&PlatformWalletError> {
+            let error = result.as_ref().err()?;
+            assert_eq!(
+                error.payment_delivery(),
+                crate::PaymentDelivery::NotSent,
+                "{error:?}"
+            );
+            assert!(
+                matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. }),
+                "{error:?}"
+            );
+            Some(error.dispatched_source())
+        }
+        let refusal = |result: &Result<u64, PlatformWalletError>| match refused(result) {
+            Some(PlatformWalletError::Sdk(error)) => signature_refusal_of(error).cloned(),
+            _ => None,
+        };
+        let (_, _, owner_key) = fixture();
+
+        let mut disabled = owner_key.clone();
+        disabled.set_disabled_at(1);
+        let result = withdraw(disabled, None).await;
+        assert!(
+            matches!(
+                refusal(&result),
+                Some(SignatureError::PublicKeyIsDisabledError(_))
+            ),
+            "{result:?}"
+        );
+
+        for key in [
+            owner_key.clone(),
+            owner_key.clone().with_limits(None, Some(1)),
+        ] {
+            let destination = DashAddress::dummy(Network::Testnet, 1);
+            let expected = ConsensusError::from(
+                WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
+                    CoreScript::new(destination.script_pubkey()),
+                    key.id(),
+                ),
+            );
+            let result = withdraw(key, Some(destination)).await;
+            assert!(
+                matches!(refused(&result), Some(PlatformWalletError::Sdk(error))
+                    if error.consensus_error() == Some(&expected)),
+                "an OWNER key cannot withdraw to a chosen address: {result:?}"
+            );
+        }
+
+        // The mock answers only the identity fetch, so a key that passes the check fails at
+        // the next request, the nonce fetch.
+        let result = withdraw(owner_key, None).await;
+        assert!(
+            matches!(
+                refused(&result),
+                Some(PlatformWalletError::InvalidIdentityData(message))
+                    if message.starts_with("masternode withdrawal failed")
+                        && message.contains("GetIdentityNonce")
+            ),
+            "a CRITICAL ECDSA_HASH160 OWNER key passes and the withdrawal goes on: {result:?}"
+        );
     }
 }
