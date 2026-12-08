@@ -421,7 +421,7 @@ struct CreateIdentityView: View {
         switch outcome {
         case .success(let credits):
             let minimumDuffs = IdentityRegistrationFunding.duffs(roundingUpCredits: credits)
-            fundingMinimum = .loaded(request, minimumDuffs: minimumDuffs)
+            fundingMinimum = .loaded(request, minimumDuffs: minimumDuffs, minimumCredits: credits)
             if amountDash.isEmpty || amountDash == prefilledAmountDash {
                 let prefill = IdentityRegistrationFunding.dashText(
                     duffs: IdentityRegistrationFunding.prefillDuffs(minimumDuffs: minimumDuffs)
@@ -797,7 +797,7 @@ struct CreateIdentityView: View {
     private var fundingMinimumNote: String {
         let refusal = "Rust refuses a smaller amount before any funds move."
         switch fundingMinimum {
-        case .loaded(_, let minimumDuffs):
+        case .loaded(_, let minimumDuffs, _):
             let minimum = Self.formatDash(raw: minimumDuffs, divisor: Double(Self.duffsPerDash))
             return "Minimum: \(minimum) for the keys the new identity registers at the network's protocol version. \(refusal)"
         case .loading, .notAsked:
@@ -1119,10 +1119,16 @@ struct CreateIdentityView: View {
                 return credits > 0 && credits <= accountBalance(account)
             }
             if let account = selectedCoreAccount {
-                // No minimum here: Rust refuses an amount below the keys'
-                // minimum before any asset lock is built (code 100).
-                guard let duffs = parsedAmountDuffs else { return false }
-                return duffs <= coreAccountBalanceDuffs(account)
+                guard let duffs = parsedAmountDuffs, duffs <= coreAccountBalanceDuffs(account) else {
+                    return false
+                }
+                // Rust refuses an amount below the keys' minimum before any
+                // asset lock is built (code 100). Below the minimum it gave,
+                // the button is off so no key is derived for that refusal;
+                // while the minimum is unknown, Rust's refusal is the check.
+                // Within a Core balance the amount in credits cannot overflow.
+                guard case .loaded(_, _, let minimumCredits) = fundingMinimum else { return true }
+                return duffs * IdentityRegistrationFunding.creditsPerDuff >= minimumCredits
             }
             if fundingSelection == .shieldedBalance {
                 // Re-check availability (the bound wallet / balance could
@@ -2136,7 +2142,7 @@ struct CreateIdentityView: View {
             let dash = Double(balance) / Double(Self.creditsPerDash)
             return String(format: "%g", dash)
         case 0, 1:
-            guard case .loaded(let request, let minimumDuffs) = fundingMinimum,
+            guard case .loaded(let request, let minimumDuffs, _) = fundingMinimum,
                   request == fundingMinimumRequest
             else { return "" }
             return IdentityRegistrationFunding.dashText(
@@ -2472,8 +2478,9 @@ private enum FundingMinimumState: Equatable {
     case notAsked
     /// Rust has not answered yet.
     case loading(FundingMinimumRequest)
-    /// Rust's minimum, in duffs (its credits rounded up).
-    case loaded(FundingMinimumRequest, minimumDuffs: UInt64)
+    /// Rust's minimum, in duffs (its credits rounded up) and in the credits
+    /// it gave.
+    case loaded(FundingMinimumRequest, minimumDuffs: UInt64, minimumCredits: UInt64)
     /// Rust could not give the minimum; `message` says why.
     case failed(FundingMinimumRequest, message: String)
 }

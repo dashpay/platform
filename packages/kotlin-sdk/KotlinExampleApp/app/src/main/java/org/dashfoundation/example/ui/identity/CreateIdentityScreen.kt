@@ -115,14 +115,11 @@ fun CreateIdentityScreen(navController: NavHostController) {
         }
         coreFundingMinimum = CoreFundingMinimum.Loading
         coreFundingMinimum = try {
-            CoreFundingMinimum.Known(
-                creditsToDuffsRoundingUp(
-                    mgr.identityRegistration.newIdentityFundingMinimumCredits(
-                        walletHandle = wallet.handle,
-                        includeDashPayKeys = coreIncludesDashPayKeys,
-                    ),
-                ),
+            val credits = mgr.identityRegistration.newIdentityFundingMinimumCredits(
+                walletHandle = wallet.handle,
+                includeDashPayKeys = coreIncludesDashPayKeys,
             )
+            CoreFundingMinimum.Known(duffs = creditsToDuffsRoundingUp(credits), credits = credits)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -265,6 +262,7 @@ fun CreateIdentityScreen(navController: NavHostController) {
                     isCreateIdentityFundingAmountValid(
                         fundingSource,
                         amountText.toLongOrNull(),
+                        coreFundingMinimum,
                     ) &&
                     (fundingSource != CreateIdentityFundingSource.AssetLockResume ||
                         selectedRecoveryLock != null) &&
@@ -559,8 +557,8 @@ internal sealed interface CoreFundingMinimum {
     /** The network is being asked. */
     data object Loading : CoreFundingMinimum
 
-    /** Rust's minimum, in duffs (its credits rounded up). */
-    data class Known(val duffs: Long) : CoreFundingMinimum
+    /** Rust's minimum, in duffs (its credits rounded up) and in the credits it gave. */
+    data class Known(val duffs: Long, val credits: Long) : CoreFundingMinimum
 
     /** The network could not be asked; [message] says why. */
     data class Failed(val message: String) : CoreFundingMinimum
@@ -611,13 +609,20 @@ internal fun coreFundingMinimumFailureNote(message: String): String =
 /**
  * Single submit/UI gate for the active funding source's amount semantics: a
  * positive amount. Whether it covers the new identity's keys is Rust's
- * check, made before any funds move.
+ * check, made before any funds move; a Core amount below
+ * [coreFundingMinimum] once Rust gave it (in credits, duffs times 1,000) is
+ * refused here too, so no key is derived for that refusal. While the minimum
+ * is unknown (null, loading, failed) Rust's refusal is the check.
  */
 internal fun isCreateIdentityFundingAmountValid(
     source: CreateIdentityFundingSource,
     amount: Long?,
+    coreFundingMinimum: CoreFundingMinimum? = null,
 ): Boolean = when (source) {
-    CreateIdentityFundingSource.CoreBalance,
+    CreateIdentityFundingSource.CoreBalance ->
+        amount != null && amount > 0 &&
+            (coreFundingMinimum !is CoreFundingMinimum.Known ||
+                amount.toBigInteger() * 1_000L.toBigInteger() >= coreFundingMinimum.credits.toBigInteger())
     CreateIdentityFundingSource.PlatformAddress,
     CreateIdentityFundingSource.ShieldedBalance,
     -> amount != null && amount > 0

@@ -34,11 +34,11 @@ class CreateIdentityFundingPolicyTest {
     fun `should prefill the larger of the default and Rust's minimum, and nothing without it`() {
         assertEquals(50_000_000L, DEFAULT_CORE_FUNDING_DUFFS)
         // Version 16, the four ML_DSA_65 keys and the DashPay pair.
-        assertEquals(50_000_000L, coreFundingPrefillDuffs(CoreFundingMinimum.Known(434_954L)))
+        assertEquals(50_000_000L, coreFundingPrefillDuffs(CoreFundingMinimum.Known(duffs = 434_954L, credits = 434_954_000L)))
         // Version 15, the classical four and the pair.
-        assertEquals(50_000_000L, coreFundingPrefillDuffs(CoreFundingMinimum.Known(241_000L)))
+        assertEquals(50_000_000L, coreFundingPrefillDuffs(CoreFundingMinimum.Known(duffs = 241_000L, credits = 241_000_000L)))
         // A minimum above the default is the prefill.
-        assertEquals(60_000_000L, coreFundingPrefillDuffs(CoreFundingMinimum.Known(60_000_000L)))
+        assertEquals(60_000_000L, coreFundingPrefillDuffs(CoreFundingMinimum.Known(duffs = 60_000_000L, credits = 60_000_000_000L)))
         assertNull(coreFundingPrefillDuffs(CoreFundingMinimum.Loading))
         assertNull(coreFundingPrefillDuffs(CoreFundingMinimum.Failed("unreachable")))
         assertNull(coreFundingPrefillDuffs(null))
@@ -65,12 +65,11 @@ class CreateIdentityFundingPolicyTest {
     }
 
     /**
-     * The form only needs a positive amount: whether it covers the keys is
-     * Rust's check before any funds move, so an amount below the minimum can
-     * still be submitted and is refused there.
+     * Without Rust's minimum the form only needs a positive amount: whether
+     * it covers the keys is Rust's check before any funds move.
      */
     @Test
-    fun `every fresh funding source needs a positive amount and nothing more`() {
+    fun `every fresh funding source needs a positive amount without Rust's minimum`() {
         for (source in listOf(
             CreateIdentityFundingSource.CoreBalance,
             CreateIdentityFundingSource.PlatformAddress,
@@ -81,6 +80,38 @@ class CreateIdentityFundingPolicyTest {
             assertFalse(isCreateIdentityFundingAmountValid(source, -1L))
             assertFalse(isCreateIdentityFundingAmountValid(source, null))
         }
+    }
+
+    /**
+     * A Core amount, in credits (duffs times 1,000), below the minimum Rust
+     * gave keeps Create off; one equal to it does not. While the minimum is
+     * unknown nothing is refused on it, and only the Core path has it.
+     */
+    @Test
+    fun `should refuse a Core amount below Rust's minimum in credits and only then`() {
+        val core = CreateIdentityFundingSource.CoreBalance
+        // Not a whole number of duffs: 434,954 duffs is the first to cover it.
+        val minimum = CoreFundingMinimum.Known(duffs = 434_954L, credits = 434_953_001L)
+        assertFalse(isCreateIdentityFundingAmountValid(core, 434_953L, minimum))
+        assertTrue(isCreateIdentityFundingAmountValid(core, 434_954L, minimum))
+
+        val whole = CoreFundingMinimum.Known(duffs = 434_954L, credits = 434_954_000L)
+        assertFalse(isCreateIdentityFundingAmountValid(core, 434_953L, whole))
+        assertTrue(isCreateIdentityFundingAmountValid(core, 434_954L, whole))
+        // An amount past Long's range in credits is compared exactly, not wrapped.
+        assertTrue(isCreateIdentityFundingAmountValid(core, Long.MAX_VALUE, whole))
+        assertFalse(isCreateIdentityFundingAmountValid(core, 0L, whole))
+
+        for (unknown in listOf(CoreFundingMinimum.Loading, CoreFundingMinimum.Failed("unreachable"), null)) {
+            assertTrue(isCreateIdentityFundingAmountValid(core, 1L, unknown))
+        }
+        for (source in listOf(
+            CreateIdentityFundingSource.PlatformAddress,
+            CreateIdentityFundingSource.ShieldedBalance,
+        )) {
+            assertTrue(isCreateIdentityFundingAmountValid(source, 1L, whole))
+        }
+        assertTrue(isCreateIdentityFundingAmountValid(CreateIdentityFundingSource.AssetLockResume, null, whole))
     }
 
     @Test
