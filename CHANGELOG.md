@@ -12,7 +12,9 @@
   address tree again. A persister that keeps the larger value has to keep the
   value it is given, in the order the changesets were written. A cursor such a
   persister already holds ahead of its balance rows is not repaired by this:
-  reset that wallet's platform address state so that it scans again.
+  open that wallet with the changed persister and run one `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
+  they are and a cursor that fits them.
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
