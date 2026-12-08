@@ -75,10 +75,24 @@ pub enum DocumentTypeBuiltOtherwise {
     /// The declaration itself: a reader holds another schema for the type than the contract
     /// does.
     Declaration,
-    /// The bounds a property's values are held to, where the type of the property is the
-    /// same: a size or a length a reader at the protocol version does not read from the
-    /// declaration, such as `maxBytes` before protocol version 14.
+    /// The bounds a string or a byte array property's values are held to: a size or a length
+    /// a reader at the protocol version does not read from the declaration, such as
+    /// `maxBytes` before protocol version 14.
     PropertyBounds {
+        /// The property, by its path in the document.
+        property: String,
+    },
+    /// What a property's value must refer to, where the type of the property is the same:
+    /// a `refersTo` a reader at the protocol version does not read from the declaration,
+    /// such as a reference to an identity before protocol version 14.
+    PropertyReference {
+        /// The property, by its path in the document.
+        property: String,
+    },
+    /// Another rule a property's values are held to, where the type of the property is the
+    /// same and neither a size nor a reference differs: one a reader at the protocol version
+    /// does not read from the declaration, such as the element count of an array.
+    PropertyRules {
         /// The property, by its path in the document.
         property: String,
     },
@@ -119,6 +133,16 @@ impl fmt::Display for DocumentTypeBuiltOtherwise {
                 f,
                 "it holds property `{property}` to other bounds than the contract does, a size \
                  or a length it does not read from the declaration"
+            ),
+            DocumentTypeBuiltOtherwise::PropertyReference { property } => write!(
+                f,
+                "it does not hold what property `{property}` must refer to as the contract \
+                 does, a `refersTo` it does not read from the declaration"
+            ),
+            DocumentTypeBuiltOtherwise::PropertyRules { property } => write!(
+                f,
+                "it holds property `{property}` to other rules than the contract does, ones it \
+                 does not read from the declaration"
             ),
             DocumentTypeBuiltOtherwise::Properties => {
                 write!(f, "it does not have the same properties")

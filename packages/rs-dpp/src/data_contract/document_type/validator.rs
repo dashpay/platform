@@ -127,13 +127,15 @@ impl StatelessJsonSchemaLazyValidator {
         let _ = self.0.set(Ok(schema));
     }
 
-    /// The validating JSON the type's documents are held to through protocol version 14,
-    /// where the type holds a schema compiled for them: the one registration left
-    /// ([`Self::keep_legacy_schema`]), or the one its first document compiled
-    /// ([`Self::check_against_legacy_schema`]). `None` before either, and where the schema
-    /// did not compile.
-    pub(crate) fn legacy_schema_root(&self) -> Option<&JsonValue> {
-        self.0.get()?.as_ref().ok().map(LegacySchema::root)
+    /// What the type's documents are held to through protocol version 14, where the type has
+    /// compiled its schema for them: the validating JSON of the schema registration left
+    /// ([`Self::keep_legacy_schema`]) or its first document compiled
+    /// ([`Self::check_against_legacy_schema`]), or the refusal of a schema that did not
+    /// compile, which every document of the type then gets. `None` before any of them.
+    pub(crate) fn legacy_schema_outcome(&self) -> Option<Result<&JsonValue, &Refusal>> {
+        self.0
+            .get()
+            .map(|compiled| compiled.as_ref().map(LegacySchema::root))
     }
 
     /// Holds `document`, the validating JSON of a document's properties, to the type's schema
