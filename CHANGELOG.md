@@ -15,6 +15,29 @@
   open that wallet with the changed persister and run one `sync_balances` with
   `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
   they are and a cursor that fits them.
+
+- **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
+  updated to `546138ac`, where the Core RPC client gives a masternode payout as
+  the address Dash Core printed instead of its 20 bytes
+  (dashpay/rust-dashcore#1580). In the re-exported `dashcore_rpc` types,
+  `DMNState::payout_address`, `DMNState::operator_payout_address` and
+  `DMNStateDiff::payout_address` are `Option<Address<NetworkUnchecked>>`,
+  `DMNStateDiff::operator_payout_address` is
+  `Option<Option<Address<NetworkUnchecked>>>`, and `DMNPayout::address` is
+  `Option<Address<NetworkUnchecked>>`, `None` for an entry printed without one.
+  Code that needs the 20 bytes takes them from the address
+  (`address.payload_to_vec()`). The JSON these types serialize to changes with
+  them: a present payout was an array of 20 bytes, which the client itself did
+  not read back, and is now the base58 address string Dash Core prints, which
+  it does. A caller that publishes or keeps `DMNState` or `DMNPayout` JSON for
+  consumers that expect the arrays serializes its own type holding the
+  extracted bytes. Dash Core's RPC output is unchanged. What Platform stores
+  and which keys it gives masternode identities is unchanged. The masternode
+  lists of drive-abci's
+  platform state hold the 20 bytes of a payout address and of an operator
+  payout address, not the address Core pays: read them with
+  `platform_types::masternode::payout_address::payout_hash`.
+
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
