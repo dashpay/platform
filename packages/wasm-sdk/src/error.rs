@@ -192,7 +192,7 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             Protocol(e) => Self::new(
-                WasmSdkErrorKind::Protocol,
+                protocol_error_kind(&e),
                 e.to_string(),
                 consensus_error_code(&e),
                 retriable,
@@ -384,14 +384,19 @@ impl From<IdentityCreateKeysError> for WasmSdkError {
     }
 }
 
+/// The kind of a protocol error, whichever way it reaches JS: on its own, or carried by an
+/// SDK error.
+fn protocol_error_kind(error: &ProtocolError) -> WasmSdkErrorKind {
+    match error {
+        ProtocolError::DataContractNotWholeError(_) => WasmSdkErrorKind::DataContractNotWhole,
+        _ => WasmSdkErrorKind::Protocol,
+    }
+}
+
 impl From<ProtocolError> for WasmSdkError {
     fn from(err: ProtocolError) -> Self {
         let code = consensus_error_code(&err);
-        let kind = match &err {
-            ProtocolError::DataContractNotWholeError(_) => WasmSdkErrorKind::DataContractNotWhole,
-            _ => WasmSdkErrorKind::Protocol,
-        };
-        Self::new(kind, err.to_string(), code, false)
+        Self::new(protocol_error_kind(&err), err.to_string(), code, false)
     }
 }
 
@@ -845,8 +850,9 @@ mod tests {
         assert_eq!(error.code(), -1);
     }
 
-    /// A contract not whole at a protocol version keeps its own kind through both paths it
-    /// reaches JS by, so an app tells it from other protocol errors without reading the
+    /// A contract not whole at a protocol version keeps its own kind through every path it
+    /// reaches JS by (on its own, from the DPP binding, or carried by an SDK error, as a
+    /// publish gives it), so an app tells it from other protocol errors without reading the
     /// message.
     #[test]
     fn should_keep_the_kind_of_a_data_contract_not_whole_error() {
@@ -863,6 +869,7 @@ mod tests {
         for error in [
             WasmSdkError::from(not_whole()),
             WasmSdkError::from(WasmDppError::from(not_whole())),
+            WasmSdkError::from(SdkError::Protocol(not_whole())),
         ] {
             assert_eq!(error.kind(), WasmSdkErrorKind::DataContractNotWhole);
             assert_eq!(error.name(), "DataContractNotWhole");
