@@ -8,6 +8,7 @@ use crate::data_contract::document_type::class_methods::apply_required_since::{
 use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
+use crate::data_contract::document_type::class_methods::validate_permissions::validate_declared_roles;
 use crate::data_contract::document_type::definition::v0::property::{
     names_no_definition, referred_definition_name, EncryptedFor as DefinedEncryptedFor,
     Literal as DefinedLiteral, Property as DefinedProperty, ValueTypes as DefinedValueTypes,
@@ -136,6 +137,12 @@ impl DocumentType {
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        // A type built on its own holds the roles its contract declares to the limits judged
+        // before any role is compiled, as the build of a contract does once for all its types.
+        // Versioned on `validate_permissions`, `None` wherever no parser reads permissions
+        if full_validation {
+            validate_declared_roles(data_contact_config, platform_version)?;
+        }
         Self::try_from_schema_in_contract(
             data_contract_id,
             data_contract_system_version,

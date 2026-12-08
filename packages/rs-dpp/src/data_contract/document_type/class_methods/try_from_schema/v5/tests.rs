@@ -1726,6 +1726,85 @@ fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
     );
 }
 
+/// The club with its `admin` role an `anyOf` of `operands` leaves, the event type naming it.
+fn club_with_wide_admin_role(operands: u16) -> Value {
+    let leaf = |seed: u16| {
+        json!({
+            "documentType": "admin",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
+        })
+    };
+    let mut contract = club();
+    contract["config"]["roles"]["admin"] =
+        versioned_role(json!({ "anyOf": (0..operands).map(leaf).collect::<Vec<Value>>() }));
+    contract
+}
+
+/// A document type built on its own under full validation holds the roles its contract
+/// declares to the limits judged before any role is compiled, as a contract's build does: from
+/// its schema and from its definition, a role past the operand limit is refused, one within it
+/// is not.
+#[test]
+fn should_hold_the_declared_roles_to_their_limits_when_a_type_is_built_on_its_own() {
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::definition::DocumentTypeDefinition;
+    use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
+    let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
+    let build = |contract: &Value| {
+        let value = platform_value::to_value(contract).expect("converts");
+        let read = DataContract::from_value(value, false, &TEST_PLATFORM_V5)
+            .expect("the contract reads without registration");
+        let config: DataContractConfig = read.config().clone();
+        let schema = platform_value::to_value(&contract["documentSchemas"]["event"])
+            .expect("the schema converts");
+        let from_schema = DocumentType::try_from_schema(
+            read.id(),
+            1,
+            config.version(),
+            "event",
+            schema.clone(),
+            None,
+            &BTreeMap::new(),
+            &config,
+            true,
+            &mut vec![],
+            &TEST_PLATFORM_V5,
+        );
+        let definition = DocumentTypeDefinition::try_from_schema(&schema, &TEST_PLATFORM_V5)
+            .expect("the schema reads as a definition");
+        let from_definition = DocumentType::try_from_definition(
+            read.id(),
+            1,
+            config.version(),
+            "event",
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            true,
+            ContestedPatterns::CompiledOnBuild,
+            &mut vec![],
+            &TEST_PLATFORM_V5,
+        );
+        [from_schema, from_definition]
+    };
+    for built in build(&club_with_wide_admin_role(max_operands)) {
+        built.expect("a role within the operand limit builds");
+    }
+    for built in build(&club_with_wide_admin_role(max_operands + 1)) {
+        let refusal = built.expect_err("a role past the operand limit is refused");
+        assert!(
+            refusal.to_string().contains(&format!(
+                "config.roles role \"admin\" declares a reference anyOf of {} operands, above \
+                 the maximum of {max_operands}",
+                max_operands + 1
+            )),
+            "{refusal}"
+        );
+    }
+}
+
 /// The parser generation storing permissions and the compiled form holding them come together:
 /// a version admitting the key parses it and stores it.
 #[test]
