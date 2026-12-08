@@ -21,3 +21,4 @@ documents locally. From the root of the repository, do the following:
 - Run [`./scripts/prepare_docs.sh`](/scripts/prepare_docs.sh)
 - Run `mkdocs serve`
 - Open the returned URL (typically http://127.0.0.1:8000/)
+
