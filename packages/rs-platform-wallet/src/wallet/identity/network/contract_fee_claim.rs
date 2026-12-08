@@ -27,7 +27,6 @@ use dpp::prelude::{DataContract, Identifier};
 
 use crate::error::PlatformWalletError;
 
-use super::contract_user_moderation::sign_with_a_moderation_key;
 use super::document::SignerRef;
 use super::signing_key::SigningAttempts;
 use super::*;
@@ -107,23 +106,25 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let claimant = self.wallet_signing_identity(claimant_identity_id).await?;
-
         let attempts = SigningAttempts::new(signer);
-        let (claimant, attempts) = (&claimant, &attempts);
-        let (claimed, metadata) =
-            sign_with_a_moderation_key(claimant, attempts, |key| async move {
-                Ok(claimant
-                    .claim_contract_fees_with_metadata(
-                        &self.sdk,
-                        *contract_id,
-                        pot,
-                        Some(&key),
-                        SignerRef(attempts),
-                        None,
-                    )
-                    .await?)
-            })
+        let attempts = &attempts;
+        let (claimed, metadata) = self
+            .sign_with_a_moderation_key(
+                claimant_identity_id,
+                attempts,
+                |claimant, key| async move {
+                    Ok(claimant
+                        .claim_contract_fees_with_metadata(
+                            &self.sdk,
+                            *contract_id,
+                            pot,
+                            Some(&key),
+                            SignerRef(attempts),
+                            None,
+                        )
+                        .await?)
+                },
+            )
             .await?;
 
         self.persist_claimed_balances(&claimed, &metadata).await;
