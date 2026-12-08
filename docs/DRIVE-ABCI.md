@@ -130,3 +130,4 @@ You can check the result of verification in logs by running the following comman
 ```bash
 docker logs dashmate_ccc1e5c2_local_1-drive_abci-1 --tail 1000 2>&1 | grep 'grovedb verification' 
 ```
+
