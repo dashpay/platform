@@ -27,6 +27,19 @@ function getCoreRoleName(role) {
 }
 
 /**
+ * A seed or a masternode must be given: without a seed, `protx pq_keygen`
+ * draws a new random key instead of failing. The value is never quoted.
+ *
+ * @param {*} value
+ * @param {string} name
+ */
+function assertGiven(value, name) {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new TypeError(`${name} must be a non-empty string`);
+  }
+}
+
+/**
  * Read a hex field of Core's answer. Lower case is how dashmate stores and
  * compares keys. A field that is not hex is named, never quoted.
  *
@@ -78,6 +91,8 @@ export async function generateOperatorPqKey(rpcClient, role) {
  * @return {Promise<{ publicKey: string, keyId: string }>}
  */
 export async function getOperatorPqPublicKey(rpcClient, role, seed) {
+  assertGiven(seed, 'seed');
+
   const result = await callCorePq(
     rpcClient,
     'protx',
@@ -101,6 +116,8 @@ export async function getOperatorPqPublicKey(rpcClient, role, seed) {
  * @return {Promise<{ privateKey: string, publicKey: string }>}
  */
 export async function deriveBls24SecretKey(rpcClient, seed) {
+  assertGiven(seed, 'seed');
+
   const result = await callCorePq(
     rpcClient,
     'bls24',
@@ -126,6 +143,9 @@ export async function deriveBls24SecretKey(rpcClient, seed) {
  * @return {Promise<{ publicKey: string, keyId: string, proof: string }>}
  */
 export async function createOperatorPqProof(rpcClient, role, seed, proTxHash) {
+  assertGiven(seed, 'seed');
+  assertGiven(proTxHash, 'proTxHash');
+
   const result = await callCorePq(
     rpcClient,
     'protx',

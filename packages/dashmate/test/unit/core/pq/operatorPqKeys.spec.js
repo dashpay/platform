@@ -203,4 +203,49 @@ describe('operatorPqKeys', () => {
       expect(error.message).to.equal('Core answered protx pq_pop with an unexpected pop');
     });
   });
+
+  // Core draws a new random key when `protx pq_keygen` gets no seed, so a
+  // missing seed would come back as a key nobody has. The other calls would
+  // fail at Core, after the call was made.
+  describe('without a seed', () => {
+    const calls = {
+      getOperatorPqPublicKey: (seed) => getOperatorPqPublicKey(
+        rpcClient,
+        PQ_OPERATOR_ROLES.OPERATOR,
+        seed,
+      ),
+      deriveBls24SecretKey: (seed) => deriveBls24SecretKey(rpcClient, seed),
+      createOperatorPqProof: (seed) => createOperatorPqProof(
+        rpcClient,
+        PQ_OPERATOR_ROLES.OPERATOR,
+        seed,
+        PRO_TX_HASH,
+      ),
+    };
+
+    Object.entries(calls).forEach(([name, call]) => {
+      [null, undefined, ''].forEach((seed) => {
+        it(`should refuse ${name} with a seed of ${JSON.stringify(seed) ?? 'undefined'} before calling Core`, async () => {
+          const error = await call(seed).catch((e) => e);
+
+          expect(error).to.be.an.instanceOf(TypeError);
+          expect(rpcClient.callWithParams).to.not.have.been.called();
+        });
+      });
+    });
+
+    [null, undefined, ''].forEach((proTxHash) => {
+      it(`should refuse a proof for a masternode of ${JSON.stringify(proTxHash) ?? 'undefined'} before calling Core`, async () => {
+        const error = await createOperatorPqProof(
+          rpcClient,
+          PQ_OPERATOR_ROLES.OPERATOR,
+          SEED,
+          proTxHash,
+        ).catch((e) => e);
+
+        expect(error).to.be.an.instanceOf(TypeError);
+        expect(rpcClient.callWithParams).to.not.have.been.called();
+      });
+    });
+  });
 });
