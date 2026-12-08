@@ -239,6 +239,12 @@ export interface DataContractConfig {
     requiresIdentityEncryptionBoundedKey?: number;
     requiresIdentityDecryptionBoundedKey?: number;
     /**
+     * Whether each integer property takes the size its bounds allow rather than 64 bits
+     * (config version 1 and later, protocol version 9). Absent from a version 0 config.
+     * Left out of a config given to `setConfig`, the contract keeps its own.
+     */
+    sizedIntegerTypes?: boolean;
+    /**
      * Contract moderation (protocol version 14): the banlist, suspension list and/or warning
      * list the contract keeps and who may edit them. Absent for an unmoderated contract.
      */
@@ -731,6 +737,9 @@ impl DataContractWasm {
         Ok(())
     }
 
+    /// Replaces the config and rebuilds the document types from it, which are compiled from
+    /// the config too. A config that leaves `sizedIntegerTypes` out keeps the contract's own.
+    /// Throws, leaving the contract as it was, where they do not build under it.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,
@@ -738,18 +747,21 @@ impl DataContractWasm {
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<()> {
         let config: JsValue = config.into();
-        let platform_version = PlatformVersionWasm::try_from(platform_version)?;
+        let platform_version: PlatformVersion = platform_version.try_into()?;
 
         let config_value: Value = serde_wasm_bindgen::from_value(config)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        let config = DataContractConfig::from_value(config_value, &platform_version.into())?;
-
-        self.0.set_config(config);
+        self.0
+            .set_config_from_value_and_rebuild_document_types(config_value, &platform_version)?;
 
         Ok(())
     }
 
+    /// Replaces the document schemas together with the definitions (`$defs`) they are compiled
+    /// against: definitions given replace the contract's, and without any the schemas are
+    /// compiled against the contract's own, which it keeps. Throws, leaving the contract as it
+    /// was, where they do not compile.
     #[wasm_bindgen(js_name = "setSchemas")]
     pub fn set_schemas(
         &mut self,
@@ -772,7 +784,7 @@ impl DataContractWasm {
             .transpose()
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        self.0.set_document_schemas(
+        self.0.replace_document_schemas(
             schema,
             definitions,
             full_validation,

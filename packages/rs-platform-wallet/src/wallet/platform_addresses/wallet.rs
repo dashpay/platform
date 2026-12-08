@@ -908,8 +908,16 @@ impl PlatformAddressWallet {
     ///
     /// Called during persisted-state replay so the next `sync_balances`
     /// call resumes from where the previous session left off instead of
-    /// doing a full rescan. Zero-valued arguments are ignored (they mean
-    /// "no stored watermark" — the provider keeps its fresh-start state).
+    /// doing a full rescan. A changeset that carries no part of the cursor
+    /// leaves the provider's.
+    ///
+    /// One that carries some parts has the others taken as zero, which a
+    /// store does not do (it keeps a part a changeset does not carry). A
+    /// pass used to leave a zero part out of its changeset, so in a
+    /// changeset written before passes wrote the cursor whole, a missing
+    /// part is a zero: a missing timestamp says that a scan was owed. Read
+    /// as zero it has the next pass scan or fetch more; kept as the
+    /// provider's it could skip the scan.
     pub(crate) async fn apply_sync_state(
         &self,
         height: Option<u64>,
