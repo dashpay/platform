@@ -746,6 +746,20 @@ pub struct SystemLimits {
     /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
     /// where no such address or witness decodes.
     pub max_p2pqsh_keys: Option<u8>,
+    /// The stored bytes the first block of protocol version 16 may read of the contracts it
+    /// rewrites to their typed definitions (`Drive::rewrite_contracts_as_definitions`). The
+    /// walk reads the system contracts, then every other contract in the order of its id,
+    /// and stops once the contracts it has read count for this many bytes: the contracts
+    /// after that stay in the bytes they are stored in. A count of bytes and never a time,
+    /// so every node stops at the same contract.
+    ///
+    /// `None` in the tables of protocol versions before 16, which never run the rewrite.
+    pub max_contract_bytes_read_by_definitions_rewrite: Option<u64>,
+    /// What one stored contract counts for at least toward
+    /// `max_contract_bytes_read_by_definitions_rewrite`, however few bytes it takes: reading
+    /// a contract costs a part that does not shrink with it, so the count also bounds how
+    /// many contracts the walk reads. `None` where that limit is.
+    pub min_contract_bytes_counted_by_definitions_rewrite: Option<u32>,
 }
 
 #[cfg(test)]

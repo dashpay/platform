@@ -1,10 +1,11 @@
 use crate::drive::contract::paths::{contract_keeping_history_root_path, contract_root_path};
-use crate::drive::Drive;
+use crate::drive::{Drive, RootTree};
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::util::grove_operations::DirectQueryType;
 use dpp::data_contract::serialized_version::StoredContractAsDefinitions;
 use dpp::data_contract::DataContract;
+use dpp::data_contracts::SystemDataContract;
 use dpp::version::PlatformVersion;
 use grovedb::reference_path::ReferencePathType;
 use grovedb::{Element, ElementFlags, Transaction};
@@ -17,8 +18,13 @@ const CONTRACT_LATEST_REVISION_KEY: [u8; 1] = [0];
 /// What [`Drive::rewrite_contracts_as_definitions`] made of the contracts in state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContractsRewrittenAsDefinitions {
-    /// The contracts in state.
+    /// The contracts the walk read: every contract in state, unless it stopped at the
+    /// budget.
     pub contracts: usize,
+    /// Whether the walk stopped at the bytes it may read
+    /// (`max_contract_bytes_read_by_definitions_rewrite`), leaving the contracts after that
+    /// in the bytes they are stored in.
+    pub stopped_at_the_budget: bool,
     /// The stored contracts rewritten to their typed definitions: at most one for each
     /// contract, the latest revision of a contract keeping its history.
     pub rewritten: usize,
@@ -61,6 +67,13 @@ impl Drive {
     /// registered or updated is stored as its definitions, and this brings the contracts
     /// stored before it to the same form.
     ///
+    /// The walk reads the system contracts first, then every other contract in the order of
+    /// its id, and stops once the contracts it has read count for the bytes it may read
+    /// (`max_contract_bytes_read_by_definitions_rewrite`, each contract counted as its stored
+    /// size and at least `min_contract_bytes_counted_by_definitions_rewrite`). The contracts
+    /// after that stay in the bytes they are stored in. The count is of stored bytes, which
+    /// every node holds alike, so every node stops at the same contract.
+    ///
     /// The walk does one read and at most one write for each contract, so the work of the
     /// block grows with the number of contracts in state and not with the revisions they
     /// keep: a contract's history has no length limit. An earlier revision is read by the
@@ -91,20 +104,73 @@ impl Drive {
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<ContractsRewrittenAsDefinitions, Error> {
+        let limits = &platform_version.system_limits;
+        let (Some(budget), Some(counted_at_least)) = (
+            limits.max_contract_bytes_read_by_definitions_rewrite,
+            limits.min_contract_bytes_counted_by_definitions_rewrite,
+        ) else {
+            return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                "the protocol version that rewrites contracts as definitions sets the bytes \
+                 the rewrite may read",
+            )));
+        };
+        let counted_at_least = u64::from(counted_at_least);
         let mut outcome = ContractsRewrittenAsDefinitions::default();
+        let mut bytes_counted: u64 = 0;
+
+        // The system contracts first, whatever their ids: they are rewritten on every chain,
+        // as a chain born at this version stores them
+        let system_contract_ids: Vec<[u8; 32]> = SystemDataContract::ALL
+            .iter()
+            .map(|system_contract| system_contract.id().to_buffer())
+            .collect();
+        let contracts_root = [Into::<&[u8; 1]>::into(RootTree::DataContractDocuments) as &[u8]];
+        for contract_id in &system_contract_ids {
+            // A system contract a network does not hold is not in state
+            if !self.grove_has_raw(
+                SubtreePath::from(contracts_root.as_slice()),
+                contract_id,
+                DirectQueryType::StatefulDirectQuery,
+                Some(transaction),
+                &mut vec![],
+                &platform_version.drive,
+            )? {
+                continue;
+            }
+            let bytes_read = self.rewrite_contract_as_definitions(
+                contract_id,
+                &mut outcome,
+                transaction,
+                platform_version,
+            )?;
+            outcome.contracts += 1;
+            bytes_counted = bytes_counted.saturating_add(bytes_read.max(counted_at_least));
+        }
+
+        // Then every other contract, in the order of its id, until the contracts read count
+        // for the budget. The count is of stored bytes, which every node holds alike, so
+        // every node stops at the same contract
         let mut start_at = None;
-        loop {
+        'walk: loop {
             let page =
                 self.fetch_contract_ids(start_at, u16::MAX, Some(transaction), platform_version)?;
             for contract_id in &page {
-                self.rewrite_contract_as_definitions(
+                if system_contract_ids.contains(contract_id) {
+                    continue;
+                }
+                if bytes_counted >= budget {
+                    outcome.stopped_at_the_budget = true;
+                    break 'walk;
+                }
+                let bytes_read = self.rewrite_contract_as_definitions(
                     contract_id,
                     &mut outcome,
                     transaction,
                     platform_version,
                 )?;
+                outcome.contracts += 1;
+                bytes_counted = bytes_counted.saturating_add(bytes_read.max(counted_at_least));
             }
-            outcome.contracts += page.len();
             match page.last() {
                 Some(last_id) if page.len() == u16::MAX as usize => {
                     start_at = Some((*last_id, false));
@@ -125,20 +191,22 @@ impl Drive {
             kept = outcome.kept,
             bytes_before = outcome.bytes_before,
             bytes_after = outcome.bytes_after,
+            stopped_at_the_budget = outcome.stopped_at_the_budget,
             "rewrote the contracts in state to their typed definitions"
         );
 
         Ok(outcome)
     }
 
-    /// Rewrites the stored contract `contract_id`, or its latest revision.
+    /// Rewrites the stored contract `contract_id`, or its latest revision, and returns the
+    /// stored bytes it read of it.
     fn rewrite_contract_as_definitions(
         &self,
         contract_id: &[u8; 32],
         outcome: &mut ContractsRewrittenAsDefinitions,
         transaction: &Transaction,
         platform_version: &PlatformVersion,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let drive_version = &platform_version.drive;
         let contract_path = contract_root_path(contract_id.as_slice());
         let stored = self.grove_get_raw(
@@ -149,7 +217,7 @@ impl Drive {
             &mut vec![],
             drive_version,
         )?;
-        match stored {
+        let bytes_read = match stored {
             // A contract without history: the one item at `[64, id] / 0`
             Some(Element::Item(bytes, flags)) => {
                 let path: Vec<Vec<u8>> = contract_path.iter().map(|part| part.to_vec()).collect();
@@ -164,6 +232,7 @@ impl Drive {
                     transaction,
                     platform_version,
                 )?;
+                bytes.len() as u64
             }
             // A contract keeping its history: under `[64, id, 0]`, one item for each
             // revision, keyed by its time, and at key 0 a reference to the latest
@@ -238,6 +307,7 @@ impl Drive {
                         )?;
                     }
                 }
+                bytes.len() as u64
             }
             _ => {
                 return Err(Error::Drive(DriveError::CorruptedDriveState(format!(
@@ -245,8 +315,8 @@ impl Drive {
                     hex::encode(contract_id)
                 ))));
             }
-        }
-        Ok(())
+        };
+        Ok(bytes_read)
     }
 
     /// Rewrites the stored contract `stored` at `key` under `path`, when it is rewritten, and
@@ -434,9 +504,25 @@ mod tests {
     }
 
     fn rewrite(drive: &Drive) -> ContractsRewrittenAsDefinitions {
+        rewrite_at(drive, PlatformVersion::latest())
+    }
+
+    /// The latest protocol version, its rewrite reading at most `budget` bytes of contracts.
+    fn version_with_budget(budget: u64) -> PlatformVersion {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version
+            .system_limits
+            .max_contract_bytes_read_by_definitions_rewrite = Some(budget);
+        platform_version
+    }
+
+    fn rewrite_at(
+        drive: &Drive,
+        platform_version: &PlatformVersion,
+    ) -> ContractsRewrittenAsDefinitions {
         let transaction = drive.grove.start_transaction();
         let outcome = drive
-            .rewrite_contracts_as_definitions(&transaction, PlatformVersion::latest())
+            .rewrite_contracts_as_definitions(&transaction, platform_version)
             .expect("expected the rewrite to pass over every stored contract");
         drive
             .grove
@@ -898,6 +984,161 @@ mod tests {
                 .expect("expected the fetch to succeed")
                 .expect("expected the contract");
             assert_eq!(fetched.contract, updated);
+        }
+    }
+
+    /// The fixture contract stored at protocol version 15 under each of `ids`.
+    fn apply_fixtures_under(drive: &Drive, ids: &[[u8; 32]]) {
+        for id in ids {
+            // One owner, so that two states built alike are the same state
+            let mut contract =
+                get_data_contract_fixture(Some(Identifier::from([9; 32])), 0, COMPILED_VERSION)
+                    .data_contract_owned();
+            contract.set_id(Identifier::from(*id));
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    None,
+                    None,
+                    version(COMPILED_VERSION),
+                )
+                .expect("expected to apply the contract");
+        }
+        drive.cache.data_contracts.clear();
+    }
+
+    fn format_of(drive: &Drive, id: [u8; 32]) -> u8 {
+        stored_items(drive, Identifier::from(id))[0].1[0]
+    }
+
+    /// The walk reads the contracts in the order of their ids and stops once the ones it has
+    /// read count for the bytes it may read: the contracts after that are stored as they
+    /// were, read and proved as before, and the state the walk leaves is the same whenever
+    /// it runs. Each contract counts for its stored bytes, and for no fewer than the least a
+    /// contract counts for.
+    #[test]
+    fn should_stop_at_the_bytes_it_may_read_and_leave_the_contracts_after_as_stored() {
+        let latest = PlatformVersion::latest();
+        let ids: Vec<[u8; 32]> = (1..=6u8).map(|number| [number; 32]).collect();
+        let stored_size = {
+            let drive = setup_drive_with_initial_state_structure(None);
+            apply_fixtures_under(&drive, &ids[..1]);
+            stored_items(&drive, Identifier::from(ids[0]))[0].1.len() as u64
+        };
+        let counted_at_least = u64::from(
+            latest
+                .system_limits
+                .min_contract_bytes_counted_by_definitions_rewrite
+                .expect("expected the least a contract counts for"),
+        );
+        let counted = stored_size.max(counted_at_least);
+
+        // A budget of what `read` contracts count for, and of a byte less and a byte more
+        for (budget, read) in [
+            (0, 0),
+            (1, 1),
+            (counted, 1),
+            (counted + 1, 2),
+            (3 * counted - 1, 3),
+            (3 * counted, 3),
+            (6 * counted - 1, 6),
+            (6 * counted, 6),
+        ] {
+            let mut roots = Vec::new();
+            for _ in 0..2 {
+                let drive = setup_drive_with_initial_state_structure(None);
+                apply_fixtures_under(&drive, &ids);
+                let outcome = rewrite_at(&drive, &version_with_budget(budget));
+                assert_eq!(outcome.contracts, read, "budget {budget}");
+                assert_eq!(outcome.rewritten, read, "budget {budget}");
+                // The walk stops only where a contract is left to read
+                assert_eq!(outcome.stopped_at_the_budget, read < ids.len());
+                for (position, id) in ids.iter().enumerate() {
+                    let expected = if position < read { 3 } else { 2 };
+                    assert_eq!(
+                        format_of(&drive, *id),
+                        expected,
+                        "budget {budget}, {position}"
+                    );
+                    let fetched = drive
+                        .fetch_contract(*id, None, None, None, latest)
+                        .value
+                        .expect("expected the fetch to succeed")
+                        .expect("expected the contract");
+                    assert_eq!(fetched.contract.is_held_as_definitions(), position < read);
+                    let proof = drive
+                        .prove_contract(*id, None, latest)
+                        .expect("expected to prove the contract");
+                    let (proved_root, proved) =
+                        Drive::verify_contract(&proof, Some(false), false, false, *id, latest)
+                            .expect("expected the proof to verify");
+                    assert_eq!(proved_root, root_hash(&drive));
+                    assert!(proved
+                        .expect("expected the proof to hold the contract")
+                        .declares_the_same_as(&fetched.contract, latest));
+                }
+                roots.push(root_hash(&drive));
+            }
+            assert_eq!(roots[0], roots[1], "budget {budget}");
+        }
+    }
+
+    /// The system contracts are read first, whatever their ids, and are rewritten even where
+    /// the bytes the walk may read are spent on them: a contract registered under an id
+    /// before theirs does not take their place.
+    #[test]
+    fn should_rewrite_the_system_contracts_before_any_other_whatever_the_budget() {
+        use dpp::data_contracts::SystemDataContract;
+        use dpp::system_data_contracts::load_system_data_contract;
+
+        let drive = setup_drive_with_initial_state_structure(None);
+        let system_ids: Vec<[u8; 32]> = [SystemDataContract::DPNS, SystemDataContract::Dashpay]
+            .into_iter()
+            .map(|system_contract| {
+                let contract =
+                    load_system_data_contract(system_contract, version(COMPILED_VERSION))
+                        .expect("expected the system contract");
+                drive
+                    .apply_contract(
+                        &contract,
+                        BlockInfo::default(),
+                        true,
+                        None,
+                        None,
+                        version(COMPILED_VERSION),
+                    )
+                    .expect("expected to apply the system contract");
+                contract.id().to_buffer()
+            })
+            .collect();
+        // Registered contracts under the lowest and the highest ids
+        let registered = [[0u8; 32], [255u8; 32]];
+        apply_fixtures_under(&drive, &registered);
+        for id in system_ids.iter().chain(&registered) {
+            assert_eq!(format_of(&drive, *id), 2);
+        }
+
+        let outcome = rewrite_at(&drive, &version_with_budget(1));
+        assert_eq!(outcome.contracts, 2);
+        assert_eq!(outcome.rewritten, 2);
+        assert!(outcome.stopped_at_the_budget);
+        for id in &system_ids {
+            assert_eq!(format_of(&drive, *id), 3);
+        }
+        for id in &registered {
+            assert_eq!(format_of(&drive, *id), 2);
+        }
+
+        // With the bytes this version may read, every contract is
+        let outcome = rewrite(&drive);
+        assert_eq!(outcome.contracts, 4);
+        assert_eq!(outcome.rewritten, 2);
+        assert_eq!(outcome.already_definitions, 2);
+        assert!(!outcome.stopped_at_the_budget);
+        for id in system_ids.iter().chain(&registered) {
+            assert_eq!(format_of(&drive, *id), 3);
         }
     }
 

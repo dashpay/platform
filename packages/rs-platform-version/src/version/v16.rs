@@ -197,6 +197,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      of contracts and not with the revisions they keep. No block reads an earlier
 ///      revision. The history query serves it, with its schemas as before this version,
 ///      and its proof carries the stored bytes, which a client builds the revision from.
+///    - The block reads the system contracts first and then every other contract in the
+///      order of its id, and stops once the contracts it has read count for 64 MiB of
+///      stored bytes (`max_contract_bytes_read_by_definitions_rewrite`, `SYSTEM_LIMITS_V6`),
+///      each counted as its stored size and at least 2,048 bytes
+///      (`min_contract_bytes_counted_by_definitions_rewrite`): at most 32,768 contracts. The
+///      contracts after that stay in the bytes they are stored in, as one whose schema
+///      reads as no definition does, and are stored as definitions when they are next
+///      updated. The count is of stored bytes, so every node stops at the same contract.
 ///    - DPP decides what one stored contract is rewritten to
 ///      (`DataContract::stored_bytes_as_definitions`). It is rewritten only where its
 ///      definitions give a node, and a client reading a proof, the contract its stored bytes
@@ -577,6 +585,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_contract_bytes_read_by_definitions_rewrite and min_contract_bytes_counted_by_definitions_rewrite bound what the first block reads of the contracts it rewrites (note 6)
     ..PLATFORM_V15
 };

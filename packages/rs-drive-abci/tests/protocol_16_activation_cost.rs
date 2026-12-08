@@ -4,7 +4,8 @@
 //!
 //! The events rewrite the contracts in state to their typed definitions
 //! (`Drive::rewrite_contracts_as_definitions`), one read and at most one write for each
-//! contract. The measurement stores every contract create and update of a network's history,
+//! contract, up to the bytes the block may read
+//! (`max_contract_bytes_read_by_definitions_rewrite`). The measurement stores every contract create and update of a network's history,
 //! each at the protocol version of its block, as `scripts/fetch_platform_history.py` fetches
 //! it, and runs the events on that state.
 //!
@@ -99,6 +100,9 @@ struct ActivationCost {
     /// The revisions before the latest of the contracts keeping their history, which the
     /// block does not read.
     earlier_revisions: usize,
+    /// The contracts a second walk rewrites: more than none where the block stopped at the
+    /// bytes it may read.
+    left_past_the_budget: usize,
     /// The time of `perform_events_on_first_block_of_protocol_change`.
     events: Duration,
     /// The time the block's transaction took to commit.
@@ -234,7 +238,9 @@ fn activate_16(platform: &Platform<MockCoreRPCLike>) -> ActivationCost {
         .rewrite_contracts_as_definitions(&transaction, version_16)
         .expect("expected the second walk to pass over every stored contract");
     drop(transaction);
-    assert_eq!(kept.rewritten, 0);
+    // Where the block stopped at the bytes it may read, a second walk reads further, since
+    // the contracts the block rewrote take fewer bytes now, and rewrites more
+    let left_past_the_budget = kept.rewritten;
     // What is stored with its schemas after the block: the contracts the walk kept, and the
     // revisions before the latest of a contract keeping its history, which it does not read
     let stored_with_schemas = after
@@ -249,7 +255,10 @@ fn activate_16(platform: &Platform<MockCoreRPCLike>) -> ActivationCost {
         // The token market contract the block adds is not one it rewrote
         stored_bytes_after: after.iter().map(|(_, bytes)| bytes.len()).sum(),
         left_with_schemas: kept.kept,
-        earlier_revisions: stored_with_schemas - kept.kept,
+        earlier_revisions: stored_with_schemas
+            .saturating_sub(kept.kept)
+            .saturating_sub(left_past_the_budget),
+        left_past_the_budget,
         first_left_with_schemas: kept
             .first_kept
             .iter()
@@ -264,14 +273,16 @@ fn activate_16(platform: &Platform<MockCoreRPCLike>) -> ActivationCost {
 fn report(what: &str, cost: &ActivationCost) {
     println!(
         "{what}: {} contracts, {} stored contracts ({} bytes before, {} after, {} left with \
-         their schemas, {} earlier revisions not read); events {:.1} ms, commit {:.1} ms, \
-         total {:.1} ms; peak memory above start {:.1} MiB",
+         their schemas, {} earlier revisions not read, {} left past the bytes the block may \
+         read); events {:.1} ms, commit {:.1} ms, total {:.1} ms; peak memory above start \
+         {:.1} MiB",
         cost.contracts,
         cost.stored_contracts,
         cost.stored_bytes_before,
         cost.stored_bytes_after,
         cost.left_with_schemas,
         cost.earlier_revisions,
+        cost.left_past_the_budget,
         cost.events.as_secs_f64() * 1_000.0,
         cost.commit.as_secs_f64() * 1_000.0,
         (cost.events + cost.commit).as_secs_f64() * 1_000.0,
