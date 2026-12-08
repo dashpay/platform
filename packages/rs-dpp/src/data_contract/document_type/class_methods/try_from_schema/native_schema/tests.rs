@@ -3,7 +3,6 @@
 //! check (0), on hand-written document types, on every document type of the contract corpus
 //! and on schemas generated from both.
 
-use super::super::common::select_document_meta_schema;
 use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
@@ -38,6 +37,7 @@ use crate::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     PlatformSerializable,
 };
+use crate::validation::crate_reference::select_document_meta_schema;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};
@@ -7611,6 +7611,148 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
         count > 100,
         "expected the fixture and deployed-contract corpus, got {count}"
     );
+}
+
+/// Parser generation 5 parses every fixture and deployed contract declaring no permissions as
+/// generation 4 does, validating or not: the same document type, the same compiled form, the same
+/// validation operations, or the same refusal. The version selecting generation 5 differs from
+/// protocol version 16 in the permission slots alone, the schema check and the reference parse
+/// included, so this compares those generations with their predecessors on what both read.
+#[test]
+fn should_compile_every_fixture_without_permissions_identically_with_parsers_four_and_five() {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    let parser = |version: &PlatformVersion| {
+        version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_schema
+    };
+    assert_eq!((parser(protocol_16), parser(&TEST_PLATFORM_V5)), (4, 5));
+    let mut compared = 0;
+    for case in written_cases().into_iter().chain(corpus_cases()) {
+        if case.schema.get("permissions").is_some() {
+            continue;
+        }
+        let Some(defs) = case.schema_defs() else {
+            continue;
+        };
+        for full_validation in [false, true] {
+            let parse = |version: &PlatformVersion| {
+                let mut operations: Vec<ProtocolValidationOperation> = vec![];
+                let parsed = DocumentType::try_from_schema(
+                    case.contract_id,
+                    1,
+                    case.config.version(),
+                    &case.name,
+                    Value::from(case.schema.clone()),
+                    defs.as_ref(),
+                    &case.tokens,
+                    &case.config,
+                    full_validation,
+                    &mut operations,
+                    version,
+                );
+                (parsed, operations)
+            };
+            let (at_16, operations_16) = parse(protocol_16);
+            let (at_mock, operations_mock) = parse(&TEST_PLATFORM_V5);
+            let origin = format!("{} (full validation {full_validation})", case.origin);
+            match (at_16, at_mock) {
+                (Ok(old), Ok(new)) => {
+                    assert_eq!(old, new, "{origin}");
+                    let compile = |document_type: &DocumentType| {
+                        DocumentTypeInSerializationFormat::try_from_document_type(
+                            document_type.as_ref(),
+                            ContractSchemaDefinitions::of_schema_defs(defs.as_ref()),
+                            protocol_16,
+                        )
+                        .expect("the type compiles")
+                        .serialize_to_bytes()
+                        .expect("the compiled form serializes")
+                    };
+                    assert_eq!(compile(&old), compile(&new), "{origin}");
+                    assert_eq!(operations_16, operations_mock, "{origin}");
+                    compared += 1;
+                }
+                (Err(old), Err(new)) => {
+                    assert_eq!(old.to_string(), new.to_string(), "{origin}");
+                    compared += 1;
+                }
+                (old, new) => panic!("{origin}: parser mismatch: {old:?} vs {new:?}"),
+            }
+        }
+    }
+    assert!(
+        compared > 200,
+        "expected the fixture and deployed-contract corpus, got {compared}"
+    );
+}
+
+/// Schema compatibility generation 3 judges every change of a schema declaring no permissions as
+/// generation 2 does: on each fixture and deployed contract, the schema against itself, with a
+/// property added, without its first property, and with `documentsMutable` flipped, the two
+/// give the same answer.
+#[test]
+fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
+    use crate::data_contract::document_type::schema::validate_schema_compatibility;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    let generation = |version: &PlatformVersion| {
+        version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .validate_schema_compatibility
+    };
+    assert_eq!(
+        (generation(protocol_16), generation(&TEST_PLATFORM_V5)),
+        (2, 3)
+    );
+    let mut compared = 0;
+    for case in written_cases().into_iter().chain(corpus_cases()) {
+        let original = &case.schema;
+        if original.get("permissions").is_some() {
+            continue;
+        }
+        let Some(properties) = original.get("properties").and_then(JsonValue::as_object) else {
+            continue;
+        };
+        let mut added = original.clone();
+        added["properties"]["parityAdded"] =
+            serde_json::json!({ "type": "string", "maxLength": 8, "position": properties.len() });
+        let mut removed = original.clone();
+        if let (Some(first), Some(members)) = (
+            properties.keys().next().cloned(),
+            removed["properties"].as_object_mut(),
+        ) {
+            members.remove(&first);
+        }
+        let mut flipped = original.clone();
+        let mutable = original
+            .get("documentsMutable")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
+        flipped["documentsMutable"] = JsonValue::Bool(!mutable);
+        for changed in [original.clone(), added, removed, flipped] {
+            let judged = |version: &PlatformVersion| {
+                validate_schema_compatibility(original, &changed, version)
+                    .map(|result| format!("{:?}", result.errors))
+                    .map_err(|error| error.to_string())
+            };
+            assert_eq!(
+                judged(protocol_16),
+                judged(&TEST_PLATFORM_V5),
+                "{}",
+                case.origin
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 400, "expected the corpus, got {compared}");
 }
 
 /// The readers of a contract that is not parsed yet (`requiredSince` at creation, moderator

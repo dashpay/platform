@@ -20,6 +20,10 @@ use pattern::PatternCell;
 /// generation 0 does.
 #[cfg(feature = "validation")]
 pub(crate) use v0::{equal_json, is_unique};
+/// The schema checks of protocol versions 1 to 14 read a format and compare numbers as
+/// generation 0 does.
+#[cfg(feature = "legacy-schema-validation")]
+pub(crate) use v0::{format_admits, is_multiple_of, num_gt, num_lt, Num};
 
 /// How much of an `enum`'s allowed values a violation lists, in its parameters and its
 /// message: the longest run of them, from the first the schema writes, of at most

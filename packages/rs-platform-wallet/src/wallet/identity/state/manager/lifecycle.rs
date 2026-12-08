@@ -6,6 +6,8 @@
 //! the supplied [`WalletPersister`], except
 //! [`IdentityManager::add_identity_unstored`], whose caller stores.
 
+use std::collections::BTreeSet;
+
 use super::{IdentityLocation, IdentityManager};
 use crate::changeset::{IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
@@ -15,22 +17,66 @@ use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Identity, IdentityPublicKey};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::Identifier;
 
 /// Where the keys of a newly registered identity came from, which decides
 /// the derivation breadcrumb [`IdentityManager::record_new_identity`] stores
 /// with each of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `seed_verified` holds the ids of the keys the flow derived from the wallet
+/// seed at `(identity_index, key_id)`, by the key's type, and found equal to
+/// the registered key (`seed_verified_key_ids`). Each of them takes the
+/// breadcrumb `(wallet_id, identity_index, key_id)` whatever the variant. A
+/// flow with no seed to check against leaves it empty, and a key of a type not
+/// stamped by type alone (`ML_DSA_65` among them) then takes no breadcrumb: it
+/// signs from the copy the host stored at registration until a load by index
+/// or a discovery scan finds the identity by its post-quantum master key and
+/// checks its keys against the seed, which gives them their breadcrumbs.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NewIdentityKeyOrigin {
     /// Each key was derived from the wallet seed at the identity's own index
-    /// with the key's id as the key index, so it is stored with the
-    /// breadcrumb `(wallet_id, identity_index, key_id)`.
-    DerivedAtKeyId,
+    /// with the key's id as the key index. A key of a type stamped by type
+    /// alone (`takes_a_derivation_breadcrumb`, the secp256k1 family) is stored
+    /// with the breadcrumb `(wallet_id, identity_index, key_id)`, as is each key
+    /// in `seed_verified`.
+    DerivedAtKeyId { seed_verified: BTreeSet<KeyID> },
     /// The flow does not record where the keys came from: they are stored
     /// without a breadcrumb, as [`IdentityManager::add_identity`] stores
-    /// them.
-    Unrecorded,
+    /// them, except each key in `seed_verified`.
+    Unrecorded { seed_verified: BTreeSet<KeyID> },
+}
+
+impl NewIdentityKeyOrigin {
+    /// Keys derived at their key id, none of them checked against the seed.
+    pub(crate) fn derived_at_key_id() -> Self {
+        Self::DerivedAtKeyId {
+            seed_verified: BTreeSet::new(),
+        }
+    }
+
+    /// Keys of an unrecorded origin, none of them checked against the seed.
+    pub(crate) fn unrecorded() -> Self {
+        Self::Unrecorded {
+            seed_verified: BTreeSet::new(),
+        }
+    }
+
+    /// The keys checked against the seed.
+    fn seed_verified(&self) -> &BTreeSet<KeyID> {
+        match self {
+            Self::DerivedAtKeyId { seed_verified } | Self::Unrecorded { seed_verified } => {
+                seed_verified
+            }
+        }
+    }
+
+    /// Whether `key` is stored with its slot's breadcrumb.
+    fn takes_a_breadcrumb(&self, key: &IdentityPublicKey) -> bool {
+        self.seed_verified().contains(&key.id())
+            || matches!(self, Self::DerivedAtKeyId { .. })
+                && takes_a_derivation_breadcrumb(key.key_type())
+    }
 }
 
 impl IdentityManager {
@@ -48,7 +94,9 @@ impl IdentityManager {
     /// onto the value at insert time.
     ///
     /// Errors if an identity with the same id already exists in either
-    /// bucket.
+    /// bucket, or if the wallet already holds another identity at
+    /// `identity_index` (see [`Self::add_identity_unstored`]). Nothing is
+    /// changed then.
     ///
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn add_identity(
@@ -96,22 +144,24 @@ impl IdentityManager {
     ///
     /// Best-effort, and the only owner of that rule: the identity exists on
     /// chain whatever happens here, so every failure (the id already held,
-    /// a store) is logged under `flow` and none is returned. A returned
+    /// the index held by another identity, a store) is logged under `flow`
+    /// and none is returned. A returned
     /// error would make the calling flow report a failed registration and
     /// skip what it still owes after acceptance (consuming the asset lock,
     /// reconciling the funding addresses).
     ///
     /// The identity is stored first, with its keys and no breadcrumbs, as
     /// [`Self::add_identity`] stores it. Each key is then stored on its own, with
-    /// its slot's breadcrumb when it takes one (a key a host re-derives from its
-    /// slot, `takes_a_derivation_breadcrumb`), and that store carries the identity snapshot
+    /// its slot's breadcrumb when it takes one (see [`NewIdentityKeyOrigin`]),
+    /// and that store carries the identity snapshot
     /// again, so the identity reaches the store when any one of these
     /// stores succeeds. An identity none of them stored stays in memory for
     /// this session only: an identity discovery scan finds it again, and a
     /// launch that already has another identity on file does not run one by
     /// itself. A key whose own store failed has no breadcrumb on file.
-    /// [`NewIdentityKeyOrigin::Unrecorded`] has no key stores, so the first
-    /// store is the only one that can put its identity on file.
+    /// [`NewIdentityKeyOrigin::Unrecorded`] stores again only the keys it
+    /// checked against the seed, so with none the first store is the only one
+    /// that can put its identity on file.
     ///
     /// A failed add records no keys either: `IdentityAlreadyExists` can mean
     /// an out-of-wallet entry, and stamping a wallet breadcrumb on its keys
@@ -133,11 +183,9 @@ impl IdentityManager {
                 identity_index,
                 error = %e,
                 "identity accepted by Platform but not added to the local manager; \
-                 the entry it already holds under this id is left as it is"
+                 what the manager already holds under this id or at this index is left \
+                 as it is"
             );
-            return;
-        }
-        if key_origin == NewIdentityKeyOrigin::Unrecorded {
             return;
         }
         let Some(managed) = self.managed_identity_mut(&identity_id) else {
@@ -147,14 +195,16 @@ impl IdentityManager {
             managed.identity.public_keys().values().cloned().collect();
         for key in keys {
             let key_id = key.id();
-            // Every key is stored again with the identity, so a later store still puts it on
-            // file when the first one failed; only a key a host can re-derive from its slot
-            // takes the slot's breadcrumb.
-            let breadcrumb = takes_a_derivation_breadcrumb(key.key_type()).then_some((
-                wallet_id,
-                identity_index,
-                key_id,
-            ));
+            // Keys derived at their key id are each stored again with the identity, so a
+            // later store still puts the key on file when the first one failed; only a key
+            // a host can re-derive from its slot takes the slot's breadcrumb. Keys of an
+            // unrecorded origin are stored again only to take a breadcrumb.
+            let takes_a_breadcrumb = key_origin.takes_a_breadcrumb(&key);
+            if !takes_a_breadcrumb && matches!(key_origin, NewIdentityKeyOrigin::Unrecorded { .. })
+            {
+                continue;
+            }
+            let breadcrumb = takes_a_breadcrumb.then_some((wallet_id, identity_index, key_id));
             if let Err(e) = managed.add_key(key, breadcrumb, persister) {
                 tracing::warn!(
                     flow,
@@ -175,6 +225,15 @@ impl IdentityManager {
     /// identity, never after a breadcrumb-less snapshot of them that could
     /// commit on its own (a disk that fills between the two writes would
     /// otherwise leave every key row without its breadcrumb).
+    ///
+    /// A wallet holds one identity at an identity index: its keys are stored
+    /// and derived by `(identity_index, key_id)`. An index that already holds
+    /// an identity is refused, with nothing changed. Platform refuses a second
+    /// registration with the same MASTER key, but from protocol version 16 an
+    /// identity can be registered with a post-quantum MASTER key at an index
+    /// where an older one carries a secp256k1 key. Inserting it would replace
+    /// the older identity in its bucket while the index of locations still
+    /// names it, so a lookup by its id would answer with the new identity.
     pub(crate) fn add_identity_unstored(
         &mut self,
         identity: Identity,
@@ -185,6 +244,15 @@ impl IdentityManager {
 
         if self.identity(&identity_id).is_some() {
             return Err(PlatformWalletError::IdentityAlreadyExists(identity_id));
+        }
+        if self
+            .identity_id_at_index(&wallet_id, identity_index)
+            .is_some()
+        {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity index {identity_index} of this wallet already holds another \
+                 identity; this one is not added over it"
+            )));
         }
 
         let mut managed_identity = ManagedIdentity::new(identity, identity_index);
@@ -524,7 +592,7 @@ mod tests {
             identity,
             IDENTITY_INDEX,
             WALLET_ID,
-            NewIdentityKeyOrigin::DerivedAtKeyId,
+            NewIdentityKeyOrigin::derived_at_key_id(),
             "test_flow",
             &failing,
         );
@@ -549,7 +617,7 @@ mod tests {
             identity,
             IDENTITY_INDEX,
             WALLET_ID,
-            NewIdentityKeyOrigin::DerivedAtKeyId,
+            NewIdentityKeyOrigin::derived_at_key_id(),
             "test_flow",
             &recording,
         );
@@ -563,15 +631,9 @@ mod tests {
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
     }
 
-    /// A new identity's post-quantum key takes no breadcrumb: a host re-derives a breadcrumb's
-    /// key on the ECDSA identity path, and the wallet derives this one in the hardened tree. Its
-    /// ECDSA keys take theirs. Every key is stored again on its own, so a later store still puts
-    /// the post-quantum key on file when the first store failed.
-    #[test]
-    fn should_store_no_breadcrumb_for_a_new_identitys_post_quantum_key() {
-        let mut manager = IdentityManager::new();
-        let (backend, recording) = persister(false);
-        let mut identity = identity_with_keys([9u8; 32], &[0, 1]);
+    /// `identity_with_keys` plus an `ML_DSA_65` key at key id 2.
+    fn identity_with_a_post_quantum_key(id: [u8; 32], key_ids: &[KeyID]) -> Identity {
+        let mut identity = identity_with_keys(id, key_ids);
         let post_quantum = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: 2,
             purpose: Purpose::AUTHENTICATION,
@@ -583,13 +645,26 @@ mod tests {
             disabled_at: None,
         });
         identity.public_keys_mut().insert(2, post_quantum);
+        identity
+    }
+
+    /// A new identity's post-quantum key takes no breadcrumb when the flow did not check it
+    /// against the seed: the caller supplied it, and nothing derived the key at its slot and
+    /// compared it; it signs from the copy the host stored. Its ECDSA keys take theirs
+    /// by type. Every key is stored again on its own, so a later store still puts the
+    /// post-quantum key on file when the first store failed.
+    #[test]
+    fn should_store_no_breadcrumb_for_a_new_identitys_post_quantum_key() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let identity = identity_with_a_post_quantum_key([9u8; 32], &[0, 1]);
         let identity_id = identity.id();
 
         manager.record_new_identity(
             identity,
             IDENTITY_INDEX,
             WALLET_ID,
-            NewIdentityKeyOrigin::DerivedAtKeyId,
+            NewIdentityKeyOrigin::derived_at_key_id(),
             "test_flow",
             &recording,
         );
@@ -597,13 +672,79 @@ mod tests {
         let stores = backend.stores.lock().unwrap();
         assert_eq!(stores.len(), 4, "the identity, then one store per key");
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
-        let post_quantum_row = stores
+        // Every write of the key, the identity snapshot's and the key's own
+        // store after it, leaves it without a breadcrumb: the last one is what
+        // registration leaves in persistence.
+        let post_quantum_rows: Vec<_> = stores
             .iter()
-            .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
-            .expect("the post-quantum key's row is stored");
-        assert_eq!(post_quantum_row.derivation_indices, None);
+            .filter_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
+            .collect();
+        assert_eq!(
+            post_quantum_rows.len(),
+            2,
+            "the snapshot's write and the key's own store"
+        );
+        for row in post_quantum_rows {
+            assert_eq!(row.derivation_indices, None);
+        }
         let managed = manager.identity(&identity_id).expect("held in memory");
         assert_eq!(managed.identity.public_keys().len(), 3);
+    }
+
+    /// A post-quantum key the flow checked against the seed takes its slot's breadcrumb, next
+    /// to the ECDSA keys that take theirs by type.
+    #[test]
+    fn should_store_a_breadcrumb_for_a_post_quantum_key_checked_against_the_seed() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let identity = identity_with_a_post_quantum_key([10u8; 32], &[0, 1]);
+        let identity_id = identity.id();
+
+        manager.record_new_identity(
+            identity,
+            IDENTITY_INDEX,
+            WALLET_ID,
+            NewIdentityKeyOrigin::DerivedAtKeyId {
+                seed_verified: BTreeSet::from([2]),
+            },
+            "test_flow",
+            &recording,
+        );
+
+        let stores = backend.stores.lock().unwrap();
+        assert_eq!(stores.len(), 4, "the identity, then one store per key");
+        assert_breadcrumbs_stored(&stores, identity_id, &[0, 1, 2]);
+    }
+
+    /// Of an unrecorded origin, only a key checked against the seed takes a breadcrumb, and only
+    /// it is stored again: the ECDSA key takes none by type there.
+    #[test]
+    fn should_store_a_breadcrumb_only_for_checked_keys_of_unrecorded_origin() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let identity = identity_with_a_post_quantum_key([11u8; 32], &[0]);
+        let identity_id = identity.id();
+
+        manager.record_new_identity(
+            identity,
+            IDENTITY_INDEX,
+            WALLET_ID,
+            NewIdentityKeyOrigin::Unrecorded {
+                seed_verified: BTreeSet::from([2]),
+            },
+            "test_flow",
+            &recording,
+        );
+
+        let stores = backend.stores.lock().unwrap();
+        assert_eq!(stores.len(), 2, "the identity, then the checked key");
+        assert_breadcrumbs_stored(&stores, identity_id, &[2]);
+        let ecdsa_row = stores
+            .iter()
+            .rev()
+            .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 0)))
+            .expect("the ECDSA key is stored with the identity");
+        assert_eq!(ecdsa_row.derivation_indices, None);
     }
 
     /// A host whose store fails once and then recovers must not lose the
@@ -626,7 +767,7 @@ mod tests {
             identity,
             IDENTITY_INDEX,
             WALLET_ID,
-            NewIdentityKeyOrigin::DerivedAtKeyId,
+            NewIdentityKeyOrigin::derived_at_key_id(),
             "test_flow",
             &failing_once,
         );
@@ -660,7 +801,7 @@ mod tests {
             identity,
             IDENTITY_INDEX,
             WALLET_ID,
-            NewIdentityKeyOrigin::DerivedAtKeyId,
+            NewIdentityKeyOrigin::derived_at_key_id(),
             "test_flow",
             &failing_on_first_key,
         );
@@ -713,7 +854,7 @@ mod tests {
             identity,
             IDENTITY_INDEX,
             WALLET_ID,
-            NewIdentityKeyOrigin::Unrecorded,
+            NewIdentityKeyOrigin::unrecorded(),
             "test_flow",
             &recording,
         );
@@ -743,7 +884,7 @@ mod tests {
             identity,
             IDENTITY_INDEX,
             WALLET_ID,
-            NewIdentityKeyOrigin::DerivedAtKeyId,
+            NewIdentityKeyOrigin::derived_at_key_id(),
             "test_flow",
             &recording,
         );
@@ -752,5 +893,65 @@ mod tests {
         assert_eq!(managed.wallet_id, None);
         assert_eq!(manager.identity_index(&identity_id), None);
         assert_eq!(backend.stores.lock().unwrap().len(), stores_before);
+    }
+
+    /// A wallet holds one identity at an identity index. Adding another one there is
+    /// refused and changes nothing: the identity that holds the index is still found by its
+    /// id and at its index, and the other is not held. Before, the second identity replaced
+    /// the first in its bucket while the first's location still named the index, so a lookup
+    /// by the first's id answered with the second.
+    #[test]
+    fn should_refuse_a_second_identity_at_an_index_a_wallet_holds() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let holder = identity_with_keys([5u8; 32], &[0]);
+        let other = identity_with_keys([6u8; 32], &[0]);
+        manager
+            .add_identity(holder.clone(), IDENTITY_INDEX, WALLET_ID, &recording)
+            .unwrap();
+        let stores_before = backend.stores.lock().unwrap().len();
+
+        let refused = manager.add_identity(other.clone(), IDENTITY_INDEX, WALLET_ID, &recording);
+        assert!(
+            matches!(refused, Err(PlatformWalletError::InvalidIdentityData(_))),
+            "{refused:?}"
+        );
+        // A registration Platform accepted at that index is logged, not added.
+        manager.record_new_identity(
+            other.clone(),
+            IDENTITY_INDEX,
+            WALLET_ID,
+            NewIdentityKeyOrigin::derived_at_key_id(),
+            "test_flow",
+            &recording,
+        );
+
+        assert_eq!(
+            manager.identity_id_at_index(&WALLET_ID, IDENTITY_INDEX),
+            Some(holder.id())
+        );
+        assert_eq!(
+            manager
+                .identity(&holder.id())
+                .expect("still held")
+                .identity
+                .id(),
+            holder.id()
+        );
+        assert!(manager.identity(&other.id()).is_none());
+        assert_eq!(backend.stores.lock().unwrap().len(), stores_before);
+
+        // Another index of the wallet, and the same index of another wallet, are free.
+        manager
+            .add_identity(other.clone(), IDENTITY_INDEX + 1, WALLET_ID, &recording)
+            .unwrap();
+        manager
+            .add_identity(
+                identity_with_keys([7u8; 32], &[0]),
+                IDENTITY_INDEX,
+                [8u8; 32],
+                &recording,
+            )
+            .unwrap();
     }
 }

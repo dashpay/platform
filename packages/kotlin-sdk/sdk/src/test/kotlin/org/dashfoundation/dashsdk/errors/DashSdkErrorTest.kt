@@ -1121,6 +1121,53 @@ class DashSdkErrorTest {
         )
     }
 
+    /**
+     * An asset-lock registration asked to lock less than its keys need has its
+     * own code (100), numbered after the 98/99 sentinels, with the amount and
+     * the minimum decoded from Rust's JSON detail. Not sent and not retryable
+     * as it is, both Rust's. A detail that does not decode keeps the code in
+     * Generic rather than inventing a minimum.
+     */
+    @Test
+    fun shouldReportAnIdentityFundingBelowItsMinimumWithTheMinimum() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 100,
+            """{"fundingDuffs":250000,"minimumDuffs":434954}""",
+            0,
+            0,
+            NOT_SENT,
+            false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.IdentityFundingBelowMinimum)
+        mapped as DashSdkError.PlatformWallet.IdentityFundingBelowMinimum
+        assertEquals(250_000uL, mapped.fundingDuffs)
+        assertEquals(434_954uL, mapped.minimumDuffs)
+        assertTrue(mapped.userMessage, mapped.userMessage.contains("434954 duffs"))
+        assertEquals(PaymentDelivery.NOT_SENT, mapped.delivery)
+        assertFalse("register again with at least the minimum, not a retry", mapped.isRetryable)
+        assertSame(native, mapped.native)
+
+        // u64 figures past Long.MAX_VALUE decode exactly.
+        val large = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 100,
+                """{"fundingDuffs":9223372036854775808,"minimumDuffs":18446744073709551615}""",
+            ),
+        )
+        large as DashSdkError.PlatformWallet.IdentityFundingBelowMinimum
+        assertEquals(9_223_372_036_854_775_808uL, large.fundingDuffs)
+        assertEquals(ULong.MAX_VALUE, large.minimumDuffs)
+
+        for (detail in listOf("not-json", """{"fundingDuffs":1}""", """{"fundingDuffs":"1","minimumDuffs":-2}""")) {
+            val unread = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 100, detail),
+            )
+            assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
+            assertEquals(100, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+        }
+    }
+
     @Test
     fun shouldHaveNoConsensusErrorForAnSdkFailureThatWasNotARejection() {
         val plain = DashSdkError.fromNative(

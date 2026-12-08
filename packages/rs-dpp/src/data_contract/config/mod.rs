@@ -134,21 +134,7 @@ impl DataContractConfig {
                 v3.moderation = moderation;
                 return DataContractConfig::V3(v3);
             }
-            DataContractConfig::V0(v0) => DataContractConfigV1 {
-                can_be_deleted: v0.can_be_deleted,
-                readonly: v0.readonly,
-                keeps_history: v0.keeps_history,
-                documents_keep_history_contract_default: v0.documents_keep_history_contract_default,
-                documents_mutable_contract_default: v0.documents_mutable_contract_default,
-                documents_can_be_deleted_contract_default: v0
-                    .documents_can_be_deleted_contract_default,
-                requires_identity_encryption_bounded_key: v0
-                    .requires_identity_encryption_bounded_key,
-                requires_identity_decryption_bounded_key: v0
-                    .requires_identity_decryption_bounded_key,
-                sized_integer_types: false,
-            }
-            .into(),
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0).into(),
             DataContractConfig::V1(v1) => v1.into(),
             DataContractConfig::V2(v2) => v2,
         };
@@ -182,6 +168,24 @@ impl DataContractConfig {
             )));
         }
         Ok(())
+    }
+
+    /// Whether `platform_version` cannot carry the config's `sizedIntegerTypes`
+    /// ([`Self::sized_integer_types_lost_at`]).
+    pub fn loses_sized_integer_types_at(&self, platform_version: &PlatformVersion) -> bool {
+        Self::sized_integer_types_lost_at(self.sized_integer_types(), platform_version)
+    }
+
+    /// Whether `platform_version` cannot carry `sizedIntegerTypes` set to
+    /// `sized_integer_types`: its config version 0 (`config.max_version` 0, protocol versions
+    /// 1 to 8) has no such field, so a config that sizes integer properties, lowered to it
+    /// ([`Self::config_valid_for_platform_version`]) or read at it ([`Self::from_value`]),
+    /// reads every integer property as a 64-bit integer instead.
+    pub fn sized_integer_types_lost_at(
+        sized_integer_types: bool,
+        platform_version: &PlatformVersion,
+    ) -> bool {
+        platform_version.dpp.contract_versions.config.max_version == 0 && sized_integer_types
     }
 
     /// Adjusts the current `DataContractConfig` to be valid for the provided platform version.
@@ -228,6 +232,122 @@ impl DataContractConfig {
                 }
             }
         }
+    }
+
+    /// This config with `patch` laid over it: a map, in the config's value form, of the fields
+    /// to change. Each field `patch` gives replaces the config's, and every other keeps its
+    /// value. For a client's edit of a contract's config
+    /// (`DataContract::patch_config_and_rebuild_document_types`).
+    ///
+    /// * `sizedIntegerTypes` left out, or given as null, keeps the config's own, off for a
+    ///   generation 0 config, which has no such field. Read with the default of a later
+    ///   generation, on, a patch that never named it would size every integer property.
+    /// * The result is in this config's generation, or in the earliest later one that holds
+    ///   what the result declares: generation 1 for `sizedIntegerTypes: true`, 2 for a
+    ///   moderation declaration, 3 for roles. A `$formatVersion` in `patch` is passed over:
+    ///   the generation follows what the config declares.
+    /// * A null clears a field that may be absent (the moderation declaration, a bounded key
+    ///   requirement, the roles), and so does an empty map of roles, which declares none: it
+    ///   does not take the config to generation 3, and in a generation 3 config either leaves
+    ///   an empty map of roles.
+    /// * A value of the wrong type for its field is refused, `sizedIntegerTypes` included
+    ///   whatever the generation.
+    ///
+    /// Whether a protocol version can hold the result is not judged here
+    /// ([`Self::ensure_admitted_by_platform_version`], [`Self::loses_sized_integer_types_at`]).
+    pub fn patched_with(&self, patch: Value) -> Result<DataContractConfig, ProtocolError> {
+        const FORMAT_VERSION: &str = "$formatVersion";
+        const SIZED_INTEGER_TYPES: &str = "sizedIntegerTypes";
+
+        let mut config = platform_value::to_value(self)?;
+        for (field, value) in patch.into_map()? {
+            let field = field.to_str()?;
+            let passed_over =
+                field == FORMAT_VERSION || (field == SIZED_INTEGER_TYPES && value.is_null());
+            if !passed_over {
+                config.set_value(field, value)?;
+            }
+        }
+        // A generation 0 config has no such key, and a later one reads its absence as on
+        let sized_integer_types = match config.get_optional_bool(SIZED_INTEGER_TYPES)? {
+            Some(sized_integer_types) => sized_integer_types,
+            None => self.sized_integer_types(),
+        };
+        config.set_value(SIZED_INTEGER_TYPES, Value::Bool(sized_integer_types))?;
+
+        let declares_roles = config
+            .get_optional_value(property::ROLES)?
+            .is_some_and(|roles| match roles {
+                Value::Null => false,
+                Value::Map(roles) => !roles.is_empty(),
+                _ => true,
+            });
+        let declares_moderation = config
+            .get_optional_value(property::MODERATION)?
+            .is_some_and(|moderation| !moderation.is_null());
+        let needed = if declares_roles {
+            3
+        } else if declares_moderation {
+            2
+        } else if sized_integer_types {
+            1
+        } else {
+            0
+        };
+        let generation = self.version().max(needed);
+        if !declares_roles {
+            // No roles are declared, by a null or by an empty map. A generation below 3 has
+            // no such key and its reader refuses one that is not null; the reader of
+            // generation 3 takes a map
+            let no_roles = if generation < 3 {
+                Value::Null
+            } else {
+                Value::Map(Vec::new())
+            };
+            config.set_value(property::ROLES, no_roles)?;
+        }
+        config.set_value(FORMAT_VERSION, Value::Text(generation.to_string()))?;
+        platform_value::from_value(config).map_err(ProtocolError::ValueError)
+    }
+
+    /// The config in the lowest generation `platform_version` registers
+    /// (`config.min_version`), every value kept: a generation 0 config, which has no
+    /// `sizedIntegerTypes`, becomes generation 1 with it off, so integer properties stay
+    /// 64-bit integers. Any other config is at or above every minimum and is returned as it
+    /// is.
+    ///
+    /// The generation is more than a container: from generation 1 a transferable or tradeable
+    /// document type has `$creatorId`, and documents are no longer written in their first
+    /// format. So this is a client's explicit step ([`DataContract::rebuild_at`]), which
+    /// rebuilds the document types with it, and never something a conversion does on the way
+    /// out.
+    ///
+    /// [`DataContract::rebuild_at`]: crate::data_contract::DataContract::rebuild_at
+    pub(in crate::data_contract) fn raised_to_minimum_at(
+        self,
+        platform_version: &PlatformVersion,
+    ) -> DataContractConfig {
+        match self {
+            DataContractConfig::V0(v0)
+                if platform_version.dpp.contract_versions.config.min_version >= 1 =>
+            {
+                DataContractConfig::V1(v1_keeping_integers_unsized(v0))
+            }
+            config => config,
+        }
+    }
+
+    /// The config's values in the newest generation, for comparing what two configs of
+    /// different generations declare: a generation that lacks a field holds what the field is
+    /// when absent (`sizedIntegerTypes` off, no moderation, no roles).
+    pub(in crate::data_contract) fn values_in_newest_generation(self) -> DataContractConfigV3 {
+        let v1 = match self {
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0),
+            DataContractConfig::V1(v1) => v1,
+            DataContractConfig::V2(v2) => return v2.into(),
+            DataContractConfig::V3(v3) => return v3,
+        };
+        DataContractConfigV2::from(v1).into()
     }
 
     /// A config version below 3 has no `roles` key and would parse a value around one,
@@ -393,6 +513,22 @@ impl DataContractConfig {
                 received: version,
             }),
         }
+    }
+}
+
+/// A generation 0 config in generation 1, every value kept and `sizedIntegerTypes` off:
+/// generation 0 has no such field, and its integer properties are 64-bit integers.
+fn v1_keeping_integers_unsized(v0: DataContractConfigV0) -> DataContractConfigV1 {
+    DataContractConfigV1 {
+        can_be_deleted: v0.can_be_deleted,
+        readonly: v0.readonly,
+        keeps_history: v0.keeps_history,
+        documents_keep_history_contract_default: v0.documents_keep_history_contract_default,
+        documents_mutable_contract_default: v0.documents_mutable_contract_default,
+        documents_can_be_deleted_contract_default: v0.documents_can_be_deleted_contract_default,
+        requires_identity_encryption_bounded_key: v0.requires_identity_encryption_bounded_key,
+        requires_identity_decryption_bounded_key: v0.requires_identity_decryption_bounded_key,
+        sized_integer_types: false,
     }
 }
 

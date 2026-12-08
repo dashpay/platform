@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1126,6 +1126,38 @@ final class ErrorHandlingTests: XCTestCase {
         }
         XCTAssertEqual(feeDuffs, 37_400)
         XCTAssertEqual(maxFeeDuffs, 22_600)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// An asset-lock identity registration below its keys' minimum keeps its
+    /// own code (100), and the typed case carries the amount asked for and the
+    /// minimum from the JSON detail, with Rust's class, and shows the minimum.
+    func testShouldReportAnIdentityFundingBelowTheMinimumWithBothAmounts() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_FUNDING_BELOW_MINIMUM
+        )
+        XCTAssertEqual(code, .errorIdentityFundingBelowMinimum)
+        XCTAssertEqual(code.rawValue, 100)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"fundingDuffs":250000,"minimumDuffs":434954}"#,
+            payment: notSent
+        )
+        guard case .identityFundingBelowMinimum(let fundingDuffs, let minimumDuffs, _) = error else {
+            return XCTFail("lost typed identity funding-below-minimum error, got \(error)")
+        }
+        XCTAssertEqual(fundingDuffs, 250_000)
+        XCTAssertEqual(minimumDuffs, 434_954)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(
+            error.errorDescription,
+            "The new identity's keys need an asset lock of at least 434954 duffs; "
+                + "250000 duffs were asked for."
+        )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
             return XCTFail("a malformed detail must degrade to unknown")
         }

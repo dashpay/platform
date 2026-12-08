@@ -327,10 +327,11 @@ extension ManagedPlatformWallet {
     /// `contractId` from `identityId` to `recipient`.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side (first AUTHENTICATION /
-    /// MASTER-or-HIGH / ECDSA_SECP256K1). The `signingKeyId` argument
-    /// is reserved for a future "explicit key id" mode and is ignored
-    /// by the current FFI.
+    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
+    /// the wallet's key types, smallest signature first; a CRITICAL
+    /// TRANSFER key when no AUTHENTICATION key qualifies. The
+    /// `signingKeyId` argument is reserved for a future "explicit key
+    /// id" mode and is ignored by the current FFI.
     ///
     /// Lifetime contract: same as `createDataContract` — the
     /// `signer` instance MUST stay alive for the entire `await`.
@@ -391,10 +392,11 @@ extension ManagedPlatformWallet {
     /// group-action semantics.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side (first AUTHENTICATION /
-    /// MASTER-or-HIGH / ECDSA_SECP256K1). The `signingKeyId` argument
-    /// is reserved for a future "explicit key id" mode and is ignored
-    /// by the current FFI.
+    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
+    /// the wallet's key types, smallest signature first (a TRANSFER key
+    /// signs only a lone transfer or claim). The `signingKeyId`
+    /// argument is reserved for a future "explicit key id" mode and is
+    /// ignored by the current FFI.
     ///
     /// - Returns: The proof-verified post-burn balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -456,7 +458,7 @@ extension ManagedPlatformWallet {
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Returns: The proof-verified post-mint balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -563,7 +565,7 @@ extension ManagedPlatformWallet {
     /// single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenFreeze(
         identityId: Identifier,
         contractId: Identifier,
@@ -714,7 +716,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenPause(
         identityId: Identifier,
         contractId: Identifier,
@@ -761,7 +763,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenResume(
         identityId: Identifier,
         contractId: Identifier,
@@ -812,7 +814,7 @@ extension ManagedPlatformWallet {
     /// call `tokenSetPriceTiers`.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenSetPrice(
         identityId: Identifier,
         contractId: Identifier,
@@ -874,7 +876,7 @@ extension ManagedPlatformWallet {
     ///   that is not 32 bytes and for a `publicNote` containing a NUL.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenSetPriceTiers(
         identityId: Identifier,
         contractId: Identifier,
@@ -941,7 +943,7 @@ extension ManagedPlatformWallet {
     /// price-change races between fetch and submit.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`. The underlying builder takes no
+    /// `tokenBurn`. The underlying builder takes no
     /// `public_note`, so none is surfaced here.
     public func tokenPurchase(
         identityId: Identifier,
@@ -986,7 +988,7 @@ extension ManagedPlatformWallet {
     /// governs the specific change being made.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
@@ -1003,13 +1005,77 @@ extension ManagedPlatformWallet {
         groupAction: GroupActionMode = .none,
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
+        try await tokenUpdateConfig(
+            identityId: identityId,
+            contractId: contractId,
+            tokenPosition: tokenPosition,
+            changeItemTag: change.ffiTag,
+            changeItemPayloadJSON: change.payloadJSON(),
+            publicNote: publicNote,
+            groupAction: groupAction,
+            signer: signer
+        )
+    }
+
+    /// Co-sign a configuration change another group member proposed:
+    /// `tokenUpdateConfig` with the change sent back as Rust returned it in
+    /// `TokenGroupActionParams.configUpdate`. Platform refuses a
+    /// co-signature whose change differs from the proposed one.
+    ///
+    /// This form only signs the existing proposal `actionId` of the group
+    /// at `groupPosition`, as a member who did not propose it; it cannot
+    /// open a new proposal. The proposer signed when proposing, and Platform
+    /// reads a signature flagged as the proposer's as a new proposal. The
+    /// outcome is `.pending` while the proposal still waits for signatures,
+    /// and applied once this signature closes it.
+    public func tokenUpdateConfig(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        proposedChange: TokenProposedConfigChange,
+        publicNote: String?,
+        groupPosition: UInt16,
+        actionId: Data,
+        signer: KeychainSigner
+    ) async throws -> TokenConfigUpdateOutcome {
+        guard actionId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
+        // The payload crosses to Rust as a C string, which ends at the
+        // first NUL: refuse one so Rust reads the whole text or none.
+        try KeyDerivation.requireNoNUL(proposedChange.payloadJSON, "proposedChange.payloadJSON")
+        return try await tokenUpdateConfig(
+            identityId: identityId,
+            contractId: contractId,
+            tokenPosition: tokenPosition,
+            changeItemTag: proposedChange.ffiTag,
+            changeItemPayloadJSON: proposedChange.payloadJSON,
+            publicNote: publicNote,
+            groupAction: .signExisting(
+                position: groupPosition,
+                actionId: actionId,
+                actionIsProposer: false
+            ),
+            signer: signer
+        )
+    }
+
+    /// The call both `tokenUpdateConfig` forms make.
+    private func tokenUpdateConfig(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        changeItemTag tag: UInt8,
+        changeItemPayloadJSON payload: String,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signer: KeychainSigner
+    ) async throws -> TokenConfigUpdateOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
         let identityBytes = identityId.toFFIByteArray()
         let contractBytes = contractId.toFFIByteArray()
         let groupTuple = groupAction.toFFITuple()
-        let tag = change.ffiTag
-        let payload = change.payloadJSON()
 
         return try await Task.detached(priority: .userInitiated) { [self] in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil

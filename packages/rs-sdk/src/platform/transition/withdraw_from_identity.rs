@@ -113,25 +113,29 @@ impl WithdrawFromIdentityWithMetadata for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<(u64, ResponseMetadata), Error> {
-        let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
         let script = address.map(|address| CoreScript::new(address.script_pubkey()));
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
-            self,
-            script,
-            amount,
-            Pooling::Never,
-            core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
-            user_fee_increase.unwrap_or_default(),
-            signer,
-            signing_withdrawal_key_to_use,
-            PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
-            new_identity_nonce,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let state_transition = sdk
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
+                    self,
+                    script,
+                    amount,
+                    Pooling::Never,
+                    core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
+                    user_fee_increase.unwrap_or_default(),
+                    signer,
+                    signing_withdrawal_key_to_use,
+                    PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
+                    new_identity_nonce,
+                    sdk.version(),
+                    None,
+                )
+                .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            })
+            .await?;
 
         let (result, metadata) = state_transition
             .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
