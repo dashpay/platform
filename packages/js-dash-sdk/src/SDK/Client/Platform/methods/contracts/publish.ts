@@ -13,6 +13,12 @@ import { signStateTransition } from '../../signStateTransition';
  * `sizedIntegerTypes` from the client's latest version, so to publish to such a network set a
  * trusted `driveProtocolVersion` when creating the client, before creating the contract.
  *
+ * A contract built at another protocol version than the network's must be rebuilt at the
+ * network's first: `dataContract.rebuildAt(await client.platform.getNetworkProtocolVersion())`.
+ * A network from protocol version 12 does not register a config whose `$formatVersion` is
+ * `"0"`, which `new DataContract` gives, and the transition is refused before signing with an
+ * error that names `rebuildAt`.
+ *
  * @param {Platform} this - bound instance class
  * @param dataContract - contract
  * @param identity - identity

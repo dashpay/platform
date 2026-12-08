@@ -3,7 +3,12 @@ import broadcastStateTransition from '../../broadcastStateTransition';
 import { signStateTransition } from '../../signStateTransition';
 
 /**
- * Publish contract onto the platform
+ * Update a contract on the platform
+ *
+ * A contract built at another protocol version than the network's must be rebuilt at the
+ * network's first: `dataContract.rebuildAt(await client.platform.getNetworkProtocolVersion())`.
+ * A network from protocol version 12 does not register a config whose `$formatVersion` is
+ * `"0"`, and the transition is refused before signing with an error that names `rebuildAt`.
  *
  * @param {Platform} this - bound instance class
  * @param {DataContract} dataContract - contract

@@ -29,6 +29,7 @@ use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
 use crate::data_contract::document_type::{DocumentType, HeldSchemaDefs};
+use crate::data_contract::errors::{DataContractNotWholeError, DataContractPartNotWhole};
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
@@ -1195,10 +1196,18 @@ impl DataContractInSerializationFormat {
     /// a contract is refused, naming what would be lost ([`Self::ensure_carried_whole`]), as a
     /// moderated config is where the version cannot carry it. A contract that loses nothing
     /// converts exactly as before.
+    ///
+    /// A contract whose config is of a generation a network at `platform_version` does not
+    /// register is refused too ([`Self::ensure_config_generation_registered`]): a node would
+    /// refuse the transition once signed and sent. The config is not raised here. Its
+    /// generation is a compile input, so raising it on the way out would leave the client
+    /// holding another contract than the one registered: the client rebuilds the contract at
+    /// `platform_version` ([`DataContract::rebuild_at`]) and builds the transition from that.
     pub fn try_from_data_contract_for_transition(
         contract: &DataContract,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::ensure_config_generation_registered(contract, platform_version)?;
         match platform_version
             .dpp
             .contract_versions
@@ -1223,6 +1232,30 @@ impl DataContractInSerializationFormat {
                 received: version,
             }),
         }
+    }
+
+    /// Refuses `contract` where a network at `platform_version` registers no config of the
+    /// generation its config is in (`config.min_version`), with a
+    /// [`DataContractNotWholeError`] for registration naming the two generations. A contract
+    /// built at protocol version 1 to 8 holds a generation 0 config, and the minimum is 1
+    /// from protocol version 10; nodes refuse a create or update below it from protocol
+    /// version 12 (`data_contract_create` and `data_contract_update` basic structure 1).
+    ///
+    /// A client's refusal of a transition a node refuses: nothing a node accepts changes.
+    fn ensure_config_generation_registered(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let held = contract.config().version();
+        let minimum = platform_version.dpp.contract_versions.config.min_version;
+        if held < minimum {
+            return Err(DataContractNotWholeError::for_registration(
+                platform_version.protocol_version,
+                DataContractPartNotWhole::ConfigGeneration { held, minimum },
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// Refuses `contract` where the format and the config a transition built at
