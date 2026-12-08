@@ -245,9 +245,10 @@ pub(crate) struct PlatformPaymentAddressProvider {
     /// registered wallet, as unit tests build them: there is nothing to
     /// compare with.
     registration: Option<Arc<WalletGeneration>>,
-    /// Whether the store does not hold this cursor: a write that carried
-    /// it failed, or it changed without a write. The next write of the
-    /// wallet's address state carries it
+    /// Whether the store does not hold this cursor. Set only together
+    /// with a scan becoming owed ([`Self::owe_scan`]), so a cursor that
+    /// awaits storage always says that a scan is owed. The next write of
+    /// the wallet's address state carries it
     /// ([`Self::cursor_awaiting_storage`]).
     cursor_awaits_storage: bool,
 }
@@ -555,10 +556,9 @@ impl PlatformPaymentAddressProvider {
         self.cursor_awaits_storage = true;
     }
 
-    /// Says whether the store holds the cursor: `false` after a write
-    /// that carried it, `true` after one that failed.
-    pub(crate) fn set_cursor_awaits_storage(&mut self, awaits: bool) {
-        self.cursor_awaits_storage = awaits;
+    /// Notes that a write that carried the cursor reached the store.
+    pub(crate) fn cursor_stored(&mut self) {
+        self.cursor_awaits_storage = false;
     }
 
     /// The cursor, when the store does not hold it.

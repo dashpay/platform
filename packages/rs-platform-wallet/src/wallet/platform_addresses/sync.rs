@@ -315,11 +315,10 @@ impl PlatformAddressWallet {
         // diff can never overwrite a fresher row.
         if !cs.is_empty() {
             let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
-            let lost_p2pkh_rows = !cs.addresses.is_empty();
             // Registered: checked above, under this hold of the lock.
             match self.store_registered(&wm, |persister| persister.store(cs.into())) {
                 Ok(Ok(())) => {
-                    provider.set_cursor_awaits_storage(false);
+                    provider.cursor_stored();
                     let mut awaiting = self.p2pqkh_unstored();
                     for hash in &rows {
                         awaiting.remove(hash);
@@ -327,25 +326,22 @@ impl PlatformAddressWallet {
                 }
                 Ok(Err(e)) => {
                     tracing::error!("Failed to persist address sync changeset: {}", e);
-                    // The store holds neither the rows nor the cursor of
-                    // this pass. The `P2pqkh` rows and the cursor go with
-                    // the next write, which may be a proof's: the rows
-                    // alone would come to stand under the cursor the store
-                    // kept, and this pass's can lie behind that one.
-                    //
-                    // A `P2pkh` row the store refused is not sent again
-                    // (#6696). So for a wallet without `P2pqkh` addresses
-                    // nothing changes here. And when this pass had
-                    // `P2pkh` rows, its cursor must not reach the store as
-                    // a current one, ahead of those rows: a scan is owed,
-                    // and the cursor is stored saying so. A wallet opened
+                    // A pass the store refused does not count as a scan:
+                    // one is owed. The store holds neither the rows nor
+                    // the cursor of this pass, and a `P2pkh` row it
+                    // refused is not sent again (#6696), so nothing later
+                    // may tell the store that its rows are current up to
+                    // this cursor. The `P2pqkh` rows and the cursor go
+                    // with the next write, which may be a proof's, and the
+                    // cursor says that a scan is owed. A wallet opened
                     // from the store then scans, and a scan compares with
                     // the rows the store gave it.
+                    //
+                    // Only for a wallet that holds `P2pqkh` addresses: a
+                    // wallet without them writes no cursor outside a pass,
+                    // and is left as it was.
                     if carries_cursor && holds_p2pqkh {
-                        provider.set_cursor_awaits_storage(true);
-                        if lost_p2pkh_rows {
-                            provider.owe_scan();
-                        }
+                        provider.owe_scan();
                     }
                     self.await_storage_of(rows);
                 }

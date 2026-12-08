@@ -824,9 +824,9 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
         // A cursor the store does not hold goes with this write, like the
-        // rows above: the store then holds what the wallet does. It is
-        // the cursor of a pass whose write failed, or one a scan became
-        // owed on just now.
+        // rows above: the store then holds what the wallet does. A cursor
+        // only ever awaits storage with a scan owed on it (`owe_scan`): a
+        // proof's write never tells the store that its rows are current.
         if let Some((height, timestamp, recent_block)) = provider.cursor_awaiting_storage() {
             cs.sync_height = Some(height);
             cs.sync_timestamp = Some(timestamp);
@@ -839,7 +839,7 @@ impl PlatformAddressWallet {
         };
         let persisted = match stored {
             Ok(()) => {
-                provider.set_cursor_awaits_storage(false);
+                provider.cursor_stored();
                 let mut unstored = self.p2pqkh_unstored();
                 for entry in &cs.p2pqkh_addresses {
                     unstored.remove(&entry.hash);
@@ -1241,8 +1241,10 @@ impl PlatformAddressWallet {
     ///
     /// A sync pass is not one write: it sets the balances of `P2pkh`
     /// addresses as it learns them, and those of `P2pqkh` addresses when it
-    /// ends. While a pass runs, a transfer between the two kinds that it
-    /// has seen can show on one side only.
+    /// ends well. So a transfer between the two kinds can show on one side
+    /// only while a pass runs, and after a pass that failed or whose
+    /// catch-up query failed (a scan answers as of a checkpoint that can
+    /// lie before the transfer), until a later scan or proof (#6743).
     pub async fn total_credits(&self) -> Credits {
         let wm = self.wallet_manager.read().await;
         let p2pkh = wm

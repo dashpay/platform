@@ -337,7 +337,8 @@ async fn pass_over(
         let checkpoint = chain.tip.saturating_sub(plan.scan_lags_by).max(1);
         result.scanned = true;
         result.checkpoint_height = checkpoint;
-        result.new_sync_timestamp = now;
+        // The time of the checkpoint's block, which lies before the tip's when the scan lags.
+        result.new_sync_timestamp = now.saturating_sub(plan.scan_lags_by);
         for (place, (tag, address, hash)) in asked.iter().enumerate() {
             let key = (*tag, *address);
             if plan
@@ -584,6 +585,7 @@ async fn walk(
         // A reset forgets states and a restart goes back to the stored ones; every other
         // step only ever moves a state on.
         let mut may_go_back = false;
+        let mut is_a_pass = false;
         let what = match rng.below(20) {
             0..=5 => {
                 chain.tip += 1;
@@ -629,6 +631,7 @@ async fn walk(
                 format!("proof at {height} (tip {})", chain.tip)
             }
             10..=14 => {
+                is_a_pass = true;
                 now += 60;
                 // Now and then the store refuses the write of this very pass.
                 if rng.one_in(4) {
@@ -700,6 +703,16 @@ async fn walk(
         reached.credits_held |= credits;
         let (checked, _) = assert_current(&chain, "store", &stored, context);
         reached.store_checked_against_the_chain += usize::from(checked);
+        // Only a pass tells the store that its rows are current: any other step leaves the
+        // time of the last scan as it was, or stores that a scan is owed.
+        if !is_a_pass {
+            let (before, now) = (stored_before.cursor.1, stored.cursor.1);
+            assert!(
+                now == before || now == 0,
+                "seed {seed_of_walk} step {step} ({what}) stored the scan time {now} over \
+                 {before}"
+            );
+        }
         // The store holds what the wallet does, but for what awaits storage.
         if nothing_awaits_storage(wallet).await {
             reached.store_equal_to_the_wallet += 1;
@@ -928,13 +941,12 @@ async fn should_owe_a_scan_after_a_first_state_older_than_the_cursor() {
     assert_eq!(store.stored().cursor, (14, 0, 13), "and the store knows");
 }
 
-/// A pass can return a cursor behind the one before it: its scan was answered at an older
-/// checkpoint and its catch-up query failed. When the store refuses that pass's write, it
-/// keeps the cursor it had, which is ahead of the states the pass recorded. The rows and
-/// the cursor of the pass both go with the next write, here a proof's, so the rows never
-/// come to stand under the cursor the store kept.
+/// A pass the store refused does not count as a scan: one is owed. Its rows and its cursor
+/// go with the next write, here a proof's, and the cursor says that a scan is owed, so the
+/// rows never come to stand under the cursor the store kept, which is ahead of them here
+/// (the scan was answered at an older checkpoint and its catch-up query failed).
 #[tokio::test]
-async fn should_store_the_cursor_of_a_refused_pass_with_its_rows() {
+async fn should_owe_a_scan_after_a_pass_the_store_refused() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
     assert_eq!(derive(&wallet).await, 20);
 
@@ -954,7 +966,11 @@ async fn should_store_the_cursor_of_a_refused_pass_with_its_rows() {
         held_and_stored(&wallet, &store, address(20)).await,
         (Some(0), None)
     );
-    assert_eq!(cursor_of(&wallet).await, (11, NOW + 60, 0));
+    assert_eq!(
+        cursor_of(&wallet).await,
+        (11, 0, 0),
+        "the wallet owes a scan"
+    );
     assert_eq!(
         store.stored().cursor,
         (14, NOW, 13),
@@ -968,26 +984,21 @@ async fn should_store_the_cursor_of_a_refused_pass_with_its_rows() {
 
     // The next write is a proof's, for another address.
     prove(&wallet, &chain, address(0), 13).await;
-    assert!(wallet
-        .platform()
-        .p2pqkh_addresses_awaiting_storage()
-        .is_empty());
+    assert!(nothing_awaits_storage(&wallet).await);
     assert_eq!(
         held_and_stored(&wallet, &store, address(20)).await,
         (Some(0), Some(0))
     );
     assert_eq!(
         store.stored().cursor,
-        (11, NOW + 60, 0),
-        "the store holds the cursor of the pass it refused"
+        (11, 0, 0),
+        "the store knows a scan is owed"
     );
-    let (checked, _) = assert_current(&chain, "store", &store.stored(), String::new);
-    assert!(checked);
 
-    // A pass from that cursor fetches the payment in block 12.
+    // The scan finds the payment in block 12.
     assert_eq!(
         run_pass(&wallet, &chain, NOW + 120, Plan::default()).await,
-        Some(false)
+        Some(true)
     );
     assert_eq!(
         held_and_stored(&wallet, &store, address(20)).await,
@@ -999,8 +1010,8 @@ async fn should_store_the_cursor_of_a_refused_pass_with_its_rows() {
 
 /// What awaits storage is the cursor the wallet holds when the next write is made, not the
 /// one of the pass whose write failed. After two passes the store refused, the write that
-/// follows carries the cursor of the second. After a pass the store took, nothing awaits,
-/// and a proof's write leaves the stored cursor as that pass left it.
+/// follows carries the cursor of the second, with a scan owed on it. After a pass the store
+/// took, nothing awaits, and a proof's write leaves the stored cursor as that pass left it.
 #[tokio::test]
 async fn should_send_the_latest_cursor_that_awaits_storage() {
     let (wallet, store, mut chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1010,14 +1021,14 @@ async fn should_send_the_latest_cursor_that_awaits_storage() {
         run_pass(&wallet, &chain, NOW + 60, Plan::default()).await,
         Some(false)
     );
-    assert_eq!(cursor_of(&wallet).await, (14, NOW + 60, 0));
+    assert_eq!(cursor_of(&wallet).await, (14, 0, 0));
     pay(&mut chain, address(1), 3);
     store.refuse_next_write.store(true, Ordering::SeqCst);
     assert_eq!(
         run_pass(&wallet, &chain, NOW + 120, Plan::default()).await,
-        Some(false)
+        Some(true)
     );
-    assert_eq!(cursor_of(&wallet).await, (15, NOW + 120, 14));
+    assert_eq!(cursor_of(&wallet).await, (15, 0, 14));
     assert_eq!(
         store.stored().cursor,
         (14, NOW, 13),
@@ -1026,7 +1037,7 @@ async fn should_send_the_latest_cursor_that_awaits_storage() {
     assert!(!nothing_awaits_storage(&wallet).await);
 
     prove(&wallet, &chain, address(0), 14).await;
-    assert_eq!(store.stored().cursor, (15, NOW + 120, 14));
+    assert_eq!(store.stored().cursor, (15, 0, 14));
     assert_eq!(
         held_and_stored(&wallet, &store, address(1)).await,
         (Some(3), Some(3)),
@@ -1037,7 +1048,7 @@ async fn should_send_the_latest_cursor_that_awaits_storage() {
     pay(&mut chain, address(1), 4);
     assert_eq!(
         run_pass(&wallet, &chain, NOW + 180, Plan::default()).await,
-        Some(false)
+        Some(true)
     );
     assert_eq!(store.stored().cursor, (16, NOW + 180, 15));
     prove(&wallet, &chain, address(0), 15).await;
@@ -1045,12 +1056,14 @@ async fn should_send_the_latest_cursor_that_awaits_storage() {
     assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
 }
 
-/// A `P2pkh` row the store refused is not sent again (#6696). So when the store refuses a
-/// pass that changed a `P2pkh` balance, the cursor of that pass must not reach the store as
-/// a current one, with a later write of `P2pqkh` rows: the store would hold a cursor past
-/// a balance it never got. A scan is owed, and the cursor is stored saying so.
+/// A proof's write never tells the store that its rows are current after a pass the store
+/// refused, however many were refused in a row. A `P2pkh` row the store refused is not sent
+/// again (#6696), so a current cursor stored by a later write of `P2pqkh` rows would stand
+/// past a balance the store never got. Here the first refused pass changes a `P2pkh`
+/// balance and the second changes nothing: its write carries no `P2pkh` row, and it still
+/// owes a scan.
 #[tokio::test]
-async fn should_owe_a_scan_when_the_store_refused_a_pass_with_p2pkh_rows() {
+async fn should_never_store_a_current_cursor_with_a_proof_after_refused_passes() {
     let (wallet, store) = registered_wallet().await;
     wallet
         .platform()
@@ -1060,7 +1073,11 @@ async fn should_owe_a_scan_when_the_store_refused_a_pass_with_p2pkh_rows() {
         .await
         .expect("the pass ends well");
     assert_eq!(store.stored().cursor, (6, NOW, 0));
-    let balance_of_the_row = |store: &ModelStore| store.stored().p2pkh_rows[0].funds.balance;
+    // The last row written is what the store holds for the address.
+    let balance_of_the_row = |store: &ModelStore| {
+        let rows = store.stored().p2pkh_rows;
+        rows.last().expect("a row").funds.balance
+    };
     assert_eq!(balance_of_the_row(&store), 70);
 
     // The next pass sees the `P2pkh` address paid, and the store refuses its write.
@@ -1092,17 +1109,33 @@ async fn should_owe_a_scan_when_the_store_refused_a_pass_with_p2pkh_rows() {
         (9, 0, 0),
         "the wallet owes a scan"
     );
+
+    // The pass after it changes no balance, and the store refuses its write too.
+    store.refuse_next_write.store(true, Ordering::SeqCst);
+    wallet
+        .platform()
+        .run_pass(None, async |provider, _, _| {
+            let mut result = AddressSyncResult::new();
+            result.scanned = true;
+            result.new_sync_height = 10;
+            result.new_sync_timestamp = NOW + 120;
+            provider.sync_finished().await;
+            Ok(result)
+        })
+        .await
+        .expect("the pass ends well");
+    assert_eq!(cursor_of(&wallet).await, (10, 0, 0), "and still owes one");
     assert_eq!(store.stored().cursor, (6, NOW, 0));
 
     // A proof's write of a `P2pqkh` row carries the cursor, and the store learns of the scan
     // with it. The row it never got is still the old one.
     let any_p2pqkh = wallet.platform().p2pqkh_addresses()[1].hash;
     let chain = Chain {
-        tip: 8,
+        tip: 9,
         ..Default::default()
     };
-    prove(&wallet, &chain, any_p2pqkh, 8).await;
-    assert_eq!(store.stored().cursor, (9, 0, 0));
+    prove(&wallet, &chain, any_p2pqkh, 9).await;
+    assert_eq!(store.stored().cursor, (10, 0, 0));
     assert_eq!(balance_of_the_row(&store), 70);
 }
 
