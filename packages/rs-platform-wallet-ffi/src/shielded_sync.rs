@@ -2007,6 +2007,7 @@ mod identity_account_tests {
             manager
                 .create_wallet_from_mnemonic(
                     TEST_MNEMONIC,
+                    "",
                     dashcore::Network::Testnet,
                     WalletAccountCreationOptions::Default,
                     Some(0),

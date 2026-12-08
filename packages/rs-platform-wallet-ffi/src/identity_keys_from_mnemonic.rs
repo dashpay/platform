@@ -150,7 +150,7 @@ pub(crate) unsafe fn resolve_master_from_resolver_classified(
     network: Network,
 ) -> Result<ExtendedPrivKey, ResolveFailure> {
     with_resolved_mnemonic(mnemonic_resolver_handle, wallet_id, |mnemonic| {
-        master_key_for_mnemonic(mnemonic, network)
+        master_key_for_mnemonic(mnemonic, "", network)
     })
 }
 
@@ -187,7 +187,9 @@ pub(crate) unsafe fn resolve_seed_from_resolver_classified(
     mnemonic_resolver_handle: *mut rs_sdk_ffi::MnemonicResolverHandle,
     wallet_id: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 64]>, ResolveFailure> {
-    with_resolved_mnemonic(mnemonic_resolver_handle, wallet_id, seed_for_mnemonic)
+    with_resolved_mnemonic(mnemonic_resolver_handle, wallet_id, |mnemonic| {
+        seed_for_mnemonic(mnemonic, "")
+    })
 }
 
 /// Reads the mnemonic of `wallet_id` through the resolver into a zeroizing

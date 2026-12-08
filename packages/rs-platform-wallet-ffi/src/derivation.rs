@@ -206,7 +206,7 @@ pub unsafe extern "C" fn platform_wallet_wallet_id_from_mnemonic(
     check_ptr!(out_wallet_id);
 
     let mnemonic = unwrap_result_or_return!(CStr::from_ptr(mnemonic).to_str());
-    let wallet_id = unwrap_result_or_return!(wallet_id_for_mnemonic(mnemonic, network.into()));
+    let wallet_id = unwrap_result_or_return!(wallet_id_for_mnemonic(mnemonic, "", network.into()));
     ptr::copy_nonoverlapping(wallet_id.as_ptr(), out_wallet_id, 32);
     PlatformWalletFFIResult::ok()
 }
@@ -232,8 +232,11 @@ pub unsafe extern "C" fn platform_wallet_first_receive_address_from_mnemonic(
     check_ptr!(mnemonic);
 
     let mnemonic = unwrap_result_or_return!(CStr::from_ptr(mnemonic).to_str());
-    let address =
-        unwrap_result_or_return!(first_receive_address_for_mnemonic(mnemonic, network.into()));
+    let address = unwrap_result_or_return!(first_receive_address_for_mnemonic(
+        mnemonic,
+        "",
+        network.into()
+    ));
     *out_address = unwrap_result_or_return!(CString::new(address.to_string())).into_raw();
     PlatformWalletFFIResult::ok()
 }
@@ -277,7 +280,7 @@ mod tests {
         let english = c(ENGLISH);
         assert_eq!(
             wallet_id(english.as_ptr()),
-            Ok(wallet_id_for_mnemonic(ENGLISH, Network::Testnet).unwrap())
+            Ok(wallet_id_for_mnemonic(ENGLISH, "", Network::Testnet).unwrap())
         );
         assert_eq!(
             address(english.as_ptr()).as_deref(),

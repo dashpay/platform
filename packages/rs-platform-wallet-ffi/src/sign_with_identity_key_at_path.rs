@@ -235,7 +235,7 @@ mod tests {
     const DATA: &[u8] = b"identity state transition bytes";
 
     fn derived(key_type: KeyType, identity_index: u32, key_index: u32) -> DerivedIdentityKey {
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("a valid mnemonic");
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("a valid mnemonic");
         derive_identity_key_from_seed(&seed, NETWORK, key_type, identity_index, key_index)
             .expect("the wallet derives the key type")
     }

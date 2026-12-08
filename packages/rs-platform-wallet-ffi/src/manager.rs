@@ -695,6 +695,7 @@ unsafe fn create_wallet_from_mnemonic_impl(
         PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
             runtime().block_on(manager.create_wallet_from_mnemonic(
                 mnemonic_str,
+                "",
                 network,
                 accounts,
                 birth_height_override,

@@ -492,7 +492,7 @@ mod tests {
             standard_account_type: StandardAccountType::BIP32Account,
         });
         let voting = account_path(AccountType::ProviderVotingKeys);
-        let foreign = first_receive_address_for_mnemonic(FRENCH, Network::Testnet).unwrap();
+        let foreign = first_receive_address_for_mnemonic(FRENCH, "", Network::Testnet).unwrap();
         for address in [
             address_at(&at(&bip44, &[0, 300])),
             address_at(&at(&bip44_account_1, &[0, 0])),
@@ -593,7 +593,7 @@ mod tests {
         let (manager, wallet_id) = runtime.block_on(test_platform_wallet_manager());
         let wallet = runtime.block_on(manager.get_wallet(&wallet_id)).unwrap();
         let address =
-            first_receive_address_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, Network::Testnet)
+            first_receive_address_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "", Network::Testnet)
                 .unwrap()
                 .to_string();
         assert!(wallet.find_bip44_address_path(&address).unwrap().is_some());
