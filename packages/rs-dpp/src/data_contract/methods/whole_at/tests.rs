@@ -9,9 +9,13 @@ use crate::data_contract::config::moderation::ContractModerationConfig;
 use crate::data_contract::config::v0::DataContractConfigV0;
 use crate::data_contract::config::v1::{DataContractConfigGettersV1, DataContractConfigSettersV1};
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::accessors::{
+    DocumentTypeV0Getters, DocumentTypeV2Getters,
+};
 use crate::data_contract::document_type::DocumentPropertyType;
-use crate::data_contract::errors::{DataContractNotWholeError, DataContractPartNotWhole};
+use crate::data_contract::errors::{
+    DataContractNotWholeError, DataContractPartNotWhole, DocumentTypeBuiltOtherwise,
+};
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -457,7 +461,10 @@ fn should_refuse_to_write_a_keyword_the_parser_of_an_earlier_protocol_version_pa
         part_not_whole(contract.serialize_whole_to_bytes(version(14))),
         (
             14,
-            DataContractPartNotWhole::DocumentType("note".to_string())
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::Other,
+            }
         )
     );
 }
@@ -483,7 +490,14 @@ fn should_refuse_to_write_document_types_compiled_from_another_config_than_the_o
         part_not_whole(contract.serialize_whole_to_bytes(latest)),
         (
             latest.protocol_version,
-            DataContractPartNotWhole::DocumentType("note".to_string())
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::PropertyType {
+                    property: "count".to_string(),
+                    held: "i64".to_string(),
+                    read: "u8".to_string(),
+                },
+            }
         )
     );
 
@@ -533,7 +547,14 @@ fn should_refuse_to_write_document_types_compiled_against_defs_the_contract_does
         part_not_whole(contract.serialize_whole_to_bytes(latest)),
         (
             latest.protocol_version,
-            DataContractPartNotWhole::DocumentType("note".to_string())
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::PropertyType {
+                    property: "attachment".to_string(),
+                    held: "byteArray".to_string(),
+                    read: "string".to_string(),
+                },
+            }
         )
     );
 }
@@ -714,4 +735,134 @@ fn should_say_what_is_not_whole_and_the_way_out() {
          not hold its tokens. Write it at a protocol version that carries it whole, or rebuild \
          it at protocol version 8 first (`rebuild_at`, `rebuildAt` in JavaScript)"
     );
+}
+
+/// A tip with an amount that is summed and may be as large as a 32-bit integer holds, past
+/// what a 64-bit sum is held to: a document type protocol version 14 keeps the sums of in 64
+/// bits, and protocol version 15 in 128.
+fn tips() -> JsonValue {
+    json!({
+        "tip": {
+            "type": "object",
+            "documentsMutable": false,
+            "documentsSummable": "amount",
+            "indices": [
+                {
+                    "name": "byRecipient",
+                    "properties": [{ "recipient": "asc" }],
+                    "summable": "amount",
+                },
+            ],
+            "properties": {
+                "recipient": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "position": 0,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                },
+                "amount": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295u64,
+                    "position": 1,
+                },
+            },
+            "required": ["recipient", "amount"],
+            "additionalProperties": false,
+        },
+    })
+}
+
+/// The one difference the contracts of the two networks show between protocol versions 14
+/// and 15: a summed property whose bounds pass the 64-bit limit. Built at protocol
+/// version 15 or later the type keeps its sums in 128 bits, and a reader at 14 keeps them in
+/// 64, as a node at 14 stores them. The refusal says so, in which direction, and the way out;
+/// rebuilt at 14 the contract holds what that reader holds.
+#[test]
+fn should_say_how_the_sums_of_a_document_type_are_kept_otherwise_at_protocol_version_14() {
+    let latest = PlatformVersion::latest();
+    let contract = default_contract_at(tips(), latest);
+    assert!(contract.document_types()["tip"].uses_big_sums());
+
+    let refusal = contract
+        .serialize_whole_to_bytes(version(14))
+        .expect_err("expected the contract refused at protocol version 14");
+    let message = refusal.to_string();
+    assert_eq!(
+        part_not_whole::<()>(Err(refusal)),
+        (
+            14,
+            DataContractPartNotWhole::DocumentType {
+                name: "tip".to_string(),
+                difference: DocumentTypeBuiltOtherwise::SummedValueWidth {
+                    held: 128,
+                    read: 64,
+                },
+            }
+        )
+    );
+    assert_eq!(
+        message,
+        "the data contract is not whole at protocol version 14: a reader of its bytes there \
+         builds document type `tip` otherwise than the contract holds it: it keeps the sums of \
+         its summed property in 64 bits, where the contract holds them in 128. Write it at a \
+         protocol version that carries it whole, or rebuild it at protocol version 14 first \
+         (`rebuild_at`, `rebuildAt` in JavaScript)"
+    );
+
+    // One protocol version apart nothing differs
+    contract
+        .serialize_whole_to_bytes(version(15))
+        .expect("expected the contract whole at protocol version 15");
+
+    let mut rebuilt = contract.clone();
+    rebuilt
+        .rebuild_at(version(14))
+        .expect("expected the contract to rebuild at protocol version 14");
+    assert!(!rebuilt.document_types()["tip"].uses_big_sums());
+    rebuilt
+        .serialize_whole_to_bytes(version(14))
+        .expect("expected the rebuilt contract whole");
+}
+
+/// What the contracts of the two networks show between protocol version 14 and the two after
+/// it, in both directions: nine contracts, all of testnet, are not whole across that gap, and
+/// each for the one reason that protocol version 15 keeps the sums of a summed property
+/// whose bounds pass the 64-bit limit in 128 bits. Nothing else a reader builds differs.
+#[test]
+fn should_differ_between_protocol_version_14_and_later_only_in_how_sums_are_kept() {
+    let corpus = corpus();
+    for (read_at, written_at) in [(14, 15), (14, 16), (15, 14), (16, 14)] {
+        let mut refused = 0usize;
+        for (origin, bytes) in &corpus {
+            let contract =
+                DataContract::versioned_deserialize_trusted(bytes, false, version(read_at))
+                    .expect("expected a corpus contract to read");
+            let Err(error) = contract.serialize_whole_to_bytes(version(written_at)) else {
+                continue;
+            };
+            assert!(origin.starts_with("testnet"), "{origin}: {error}");
+            let (held, read) = if read_at == 14 { (64, 128) } else { (128, 64) };
+            assert!(
+                matches!(
+                    part_not_whole::<()>(Err(error)),
+                    (
+                        _,
+                        DataContractPartNotWhole::DocumentType {
+                            difference: DocumentTypeBuiltOtherwise::SummedValueWidth {
+                                held: held_width,
+                                read: read_width,
+                            },
+                            ..
+                        }
+                    ) if held_width == held && read_width == read
+                ),
+                "{origin} read at {read_at} and written at {written_at} differs otherwise"
+            );
+            refused += 1;
+        }
+        assert_eq!(refused, 9, "read at {read_at}, written at {written_at}");
+    }
 }

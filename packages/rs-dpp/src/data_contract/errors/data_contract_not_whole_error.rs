@@ -33,14 +33,85 @@ pub enum DataContractPartNotWhole {
     /// The set of document types.
     DocumentTypes,
     /// The document type of this name: a reader builds another type from what the contract
-    /// declares than the one the contract holds.
-    DocumentType(String),
+    /// declares than the one the contract holds, in the way `difference` says.
+    DocumentType {
+        /// The name of the document type.
+        name: String,
+        /// How the type a reader builds differs from the one held.
+        difference: DocumentTypeBuiltOtherwise,
+    },
     /// The contract's `$defs`.
     SchemaDefs,
     /// Another field: the id, the owner, the version or a time field.
     OtherField,
     /// The whole contract: its bytes do not read, with the reader's error.
     NotRead(String),
+}
+
+/// How the document type a reader builds differs from the one a contract holds
+/// ([`DataContractPartNotWhole::DocumentType`]): the first difference found, from the ones a
+/// client meets to the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentTypeBuiltOtherwise {
+    /// The width the sums of the type's summed property are kept in, 64 or 128 bits. A node
+    /// keeps them in the width its protocol version builds, and a proof of a sum is verified
+    /// against that width.
+    SummedValueWidth {
+        /// The width, in bits, the contract holds the type's sums in.
+        held: u16,
+        /// The width, in bits, a reader keeps them in.
+        read: u16,
+    },
+    /// The type a property's values are held as, by the names the protocol gives them
+    /// (`u8`, `i64`, `string`, ...). Documents are written by these types.
+    PropertyType {
+        /// The property, by its path in the document.
+        property: String,
+        /// The type the contract holds it as.
+        held: String,
+        /// The type a reader holds it as.
+        read: String,
+    },
+    /// The declaration itself: a reader holds another schema for the type than the contract
+    /// does.
+    Declaration,
+    /// The properties the type has.
+    Properties,
+    /// The type's indexes.
+    Indexes,
+    /// Something else a reader derives from the declaration: a flag, a rule or a reference.
+    Other,
+}
+
+impl fmt::Display for DocumentTypeBuiltOtherwise {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DocumentTypeBuiltOtherwise::SummedValueWidth { held, read } => write!(
+                f,
+                "it keeps the sums of its summed property in {read} bits, where the contract \
+                 holds them in {held}"
+            ),
+            DocumentTypeBuiltOtherwise::PropertyType {
+                property,
+                held,
+                read,
+            } => write!(
+                f,
+                "it holds property `{property}` as {read}, where the contract holds it as {held}"
+            ),
+            DocumentTypeBuiltOtherwise::Declaration => {
+                write!(f, "it does not hold the same schema")
+            }
+            DocumentTypeBuiltOtherwise::Properties => {
+                write!(f, "it does not have the same properties")
+            }
+            DocumentTypeBuiltOtherwise::Indexes => write!(f, "it does not have the same indexes"),
+            DocumentTypeBuiltOtherwise::Other => write!(
+                f,
+                "it derives another flag, rule or reference from the same declaration"
+            ),
+        }
+    }
 }
 
 impl fmt::Display for DataContractPartNotWhole {
@@ -70,9 +141,9 @@ impl fmt::Display for DataContractPartNotWhole {
             DataContractPartNotWhole::DocumentTypes => {
                 write!(f, "does not hold the same document types")
             }
-            DataContractPartNotWhole::DocumentType(name) => write!(
+            DataContractPartNotWhole::DocumentType { name, difference } => write!(
                 f,
-                "builds document type `{name}` otherwise than the contract holds it"
+                "builds document type `{name}` otherwise than the contract holds it: {difference}"
             ),
             DataContractPartNotWhole::SchemaDefs => write!(f, "holds other `$defs`"),
             DataContractPartNotWhole::OtherField => {

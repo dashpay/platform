@@ -5,7 +5,13 @@
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::accessors::v1::DataContractV1Getters;
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::errors::{DataContractNotWholeError, DataContractPartNotWhole};
+use crate::data_contract::document_type::accessors::{
+    DocumentTypeV0Getters, DocumentTypeV2Getters,
+};
+use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::errors::{
+    DataContractNotWholeError, DataContractPartNotWhole, DocumentTypeBuiltOtherwise,
+};
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::DataContract;
@@ -243,8 +249,11 @@ fn part_held_otherwise(held: &DataContract, read_back: &DataContract) -> DataCon
         .iter()
         .zip(read_document_types.values())
         .find(|((_, document_type), read_document_type)| document_type != read_document_type);
-    if let Some(((name, _), _)) = built_otherwise {
-        return DataContractPartNotWhole::DocumentType(name.clone());
+    if let Some(((name, document_type), read_document_type)) = built_otherwise {
+        return DataContractPartNotWhole::DocumentType {
+            name: name.clone(),
+            difference: how_built_otherwise(document_type, read_document_type),
+        };
     }
     if held.schema_defs() != read_back.schema_defs() {
         return DataContractPartNotWhole::SchemaDefs;
@@ -347,5 +356,59 @@ fn first_declaration_not_read(
         .iter()
         .zip(read.document_schemas.values())
         .find(|((_, schema), read_schema)| schema != read_schema)
-        .map(|((name, _), _)| DataContractPartNotWhole::DocumentType(name.clone()))
+        .map(|((name, _), _)| DataContractPartNotWhole::DocumentType {
+            name: name.clone(),
+            difference: DocumentTypeBuiltOtherwise::Declaration,
+        })
+}
+
+/// How `read_back`, the document type a reader builds, differs from `held`, the one a
+/// contract holds, for two that are not equal: the first difference of the kinds a client can
+/// act on, in the order it meets them. This names a difference the comparison of the two
+/// types found; it does not decide whether they differ.
+fn how_built_otherwise(
+    held: &DocumentType,
+    read_back: &DocumentType,
+) -> DocumentTypeBuiltOtherwise {
+    if held.schema() != read_back.schema() {
+        return DocumentTypeBuiltOtherwise::Declaration;
+    }
+    let width = |document_type: &DocumentType| {
+        if document_type.uses_big_sums() {
+            128
+        } else {
+            64
+        }
+    };
+    if width(held) != width(read_back) {
+        return DocumentTypeBuiltOtherwise::SummedValueWidth {
+            held: width(held),
+            read: width(read_back),
+        };
+    }
+    let (properties, read_properties) = (
+        held.flattened_properties(),
+        read_back.flattened_properties(),
+    );
+    if !properties.keys().eq(read_properties.keys()) {
+        return DocumentTypeBuiltOtherwise::Properties;
+    }
+    let held_otherwise =
+        properties
+            .iter()
+            .zip(read_properties.values())
+            .find(|((_, property), read_property)| {
+                property.property_type != read_property.property_type
+            });
+    if let Some(((path, property), read_property)) = held_otherwise {
+        return DocumentTypeBuiltOtherwise::PropertyType {
+            property: path.clone(),
+            held: property.property_type.name(),
+            read: read_property.property_type.name(),
+        };
+    }
+    if held.indexes() != read_back.indexes() {
+        return DocumentTypeBuiltOtherwise::Indexes;
+    }
+    DocumentTypeBuiltOtherwise::Other
 }
