@@ -144,36 +144,33 @@ impl IdentityWallet {
         contract_signing_key(&identity, signer, security_levels, transition)
     }
 
-    /// The protocol version a new contract is built at, under full validation, before it is
-    /// signed.
+    /// The protocol version to build a new contract at again, after dpp refused to build it
+    /// under full validation at `refused_at`, the SDK's version, as not supported.
     ///
     /// An SDK that has not heard from the network yet runs at the version it started with,
-    /// which can be one this build of dpp makes no full validation at (protocol versions 1 to
-    /// 14, [`full_validation_is_built_in`]) on a network that is past it. Building the
-    /// contract there would be refused as not supported, before the request that would have
-    /// taught the SDK the network's version. So where the build makes none at the SDK's
-    /// version, the first version it makes one at is required of the network through the
-    /// SDK's protocol gate, which asks with a proved request and raises the SDK's version
+    /// which can be one this build of dpp makes no full validation of a document type's
+    /// schema at (protocol versions 1 to 14, [`full_validation_is_built_in`]) on a network
+    /// that is past it. Only dpp knows whether a contract needs that check (one with no
+    /// document type does not), so it is asked first, by building the contract. Where it
+    /// refused, the first version it makes the check at is required of the network through
+    /// the SDK's protocol gate, which asks with a proved request and raises the SDK's version
     /// from the answer. It refuses with `ProtocolVersionNotActive`: on a network that really
     /// is below that version, and when the request fails, with its failure as the cause, so a
-    /// failed request is told apart from a network that is below. The contract is then built
-    /// at the SDK's version, under full validation as before, and nothing unchecked is
-    /// signed.
+    /// failed request is told apart from a contract that does not validate. Nothing is built
+    /// or signed then.
     ///
     /// An update needs none of this: it fetches the contract it updates, with a proof, before
     /// it builds anything.
-    async fn version_to_build_a_new_contract_at(
+    async fn version_validating_a_new_contract(
         &self,
+        refused_at: &PlatformVersion,
     ) -> Result<&'static PlatformVersion, PlatformWalletError> {
-        let version = self.sdk.version();
-        if full_validation_is_built_in(version) {
-            return Ok(version);
-        }
         let Some(validated_from) = PLATFORM_VERSIONS.iter().find(|later| {
-            later.protocol_version > version.protocol_version && full_validation_is_built_in(later)
+            later.protocol_version > refused_at.protocol_version
+                && full_validation_is_built_in(later)
         }) else {
-            // No version this build validates a contract at: the build refuses it
-            return Ok(version);
+            // No later version this build validates a contract at: the build refuses it again
+            return Ok(self.sdk.version());
         };
         self.sdk
             .ensure_protocol_requirement(ProtocolRequirement {
@@ -267,99 +264,123 @@ impl IdentityWallet {
         // config we build with the protocol's
         // `default_current_version` (which equals `min_version` here)
         // rather than a hardcoded "0".
-        let platform_version = self.version_to_build_a_new_contract_at().await?;
-        let config_format_version = platform_version
-            .dpp
-            .contract_versions
-            .config
-            .default_current_version;
+        //
+        // The contract is built at the SDK's version under full validation. Where dpp
+        // refuses that as not supported at a version it does not validate a document type's
+        // schema at, the network's version is required first and the contract is assembled
+        // and built again at it ([`Self::version_validating_a_new_contract`]), once.
+        let mut platform_version = self.sdk.version();
+        let mut asked_the_network = false;
+        let data_contract = loop {
+            let config_format_version = platform_version
+                .dpp
+                .contract_versions
+                .config
+                .default_current_version;
 
-        // 2. Build the V1 serialization format with a placeholder id.
-        //    The SDK's `DataContractCreateTransition::new_from_data_contract`
-        //    fetches the identity nonce itself and overwrites the
-        //    contract id with the canonical
-        //    `generate_data_contract_id_v0(owner, fetched_nonce)` —
-        //    so any id we set here is dropped on the floor. Earlier
-        //    revisions also pre-fetched the nonce via
-        //    `sdk.get_identity_nonce(.., bump = true, ..)` for an
-        //    in-place id computation, which double-bumped the network
-        //    nonce (the SDK's own put-path bumps it a second time)
-        //    and wasted one slot per call. Dropping the local fetch
-        //    keeps the broadcast on a single nonce increment.
-        let placeholder_id = Identifier::default();
+            // 2. Build the V1 serialization format with a placeholder id.
+            //    The SDK's `DataContractCreateTransition::new_from_data_contract`
+            //    fetches the identity nonce itself and overwrites the
+            //    contract id with the canonical
+            //    `generate_data_contract_id_v0(owner, fetched_nonce)` —
+            //    so any id we set here is dropped on the floor. Earlier
+            //    revisions also pre-fetched the nonce via
+            //    `sdk.get_identity_nonce(.., bump = true, ..)` for an
+            //    in-place id computation, which double-bumped the network
+            //    nonce (the SDK's own put-path bumps it a second time)
+            //    and wasted one slot per call. Dropping the local fetch
+            //    keeps the broadcast on a single nonce increment.
+            let placeholder_id = Identifier::default();
 
-        let mut format_value = serde_json::Map::new();
-        format_value.insert(
-            "$formatVersion".to_string(),
-            serde_json::Value::String("1".to_string()),
-        );
-        format_value.insert(
-            "id".to_string(),
-            serde_json::Value::String(bs58::encode(placeholder_id.to_buffer()).into_string()),
-        );
-        format_value.insert(
-            "ownerId".to_string(),
-            serde_json::Value::String(bs58::encode(owner_identity_id.to_buffer()).into_string()),
-        );
-        format_value.insert(
-            "version".to_string(),
-            serde_json::Value::Number(serde_json::Number::from(INITIAL_DATA_CONTRACT_VERSION)),
-        );
-
-        format_value.insert(
-            "documentSchemas".to_string(),
-            parse_required_json("documents_schema_json", documents_schema_json)?,
-        );
-        if let Some(v) = parse_optional_json("tokens_schema_json", tokens_schema_json)? {
-            format_value.insert("tokens".to_string(), v);
-        }
-        if let Some(v) = parse_optional_json("groups_schema_json", groups_schema_json)? {
-            format_value.insert("groups".to_string(), v);
-        }
-        if let Some(v) = parse_optional_json("keywords_json", keywords_json)? {
-            format_value.insert("keywords".to_string(), v);
-        }
-        if let Some(s) = description.filter(|s| !s.is_empty()) {
+            let mut format_value = serde_json::Map::new();
             format_value.insert(
-                "description".to_string(),
-                serde_json::Value::String(s.to_string()),
+                "$formatVersion".to_string(),
+                serde_json::Value::String("1".to_string()),
             );
-        }
-        // We always insert a `config` block (even when `config_json` is
-        // None) so the version tag is explicit rather than relying on
-        // the serialization format's `#[serde(default)]`; this keeps the
-        // emitted config aligned with the running protocol version. See
-        // `build_config_object` for the full assembly contract.
-        let config_obj = build_config_object(config_json, config_format_version)?;
-        format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
+            format_value.insert(
+                "id".to_string(),
+                serde_json::Value::String(bs58::encode(placeholder_id.to_buffer()).into_string()),
+            );
+            format_value.insert(
+                "ownerId".to_string(),
+                serde_json::Value::String(
+                    bs58::encode(owner_identity_id.to_buffer()).into_string(),
+                ),
+            );
+            format_value.insert(
+                "version".to_string(),
+                serde_json::Value::Number(serde_json::Number::from(INITIAL_DATA_CONTRACT_VERSION)),
+            );
 
-        // Round-trip through a string instead of `from_value` —
-        // serde's `#[serde(tag = "...")]` enum dispatch can drop /
-        // reorder fields through the `from_value` path and produce
-        // a misleading "missing field `$formatVersion`" error even
-        // when the field is present in the assembled `Map`. Going
-        // via `to_string` + `from_str` avoids that.
-        let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(format_value))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to serialize contract format: {e}"
-                ))
-            })?;
-        let format: DataContractInSerializationFormat =
-            serde_json::from_str(&serialized).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to assemble contract format: {e}\n\nAssembled JSON:\n{serialized}"
-                ))
-            })?;
+            format_value.insert(
+                "documentSchemas".to_string(),
+                parse_required_json("documents_schema_json", documents_schema_json)?,
+            );
+            if let Some(v) = parse_optional_json("tokens_schema_json", tokens_schema_json)? {
+                format_value.insert("tokens".to_string(), v);
+            }
+            if let Some(v) = parse_optional_json("groups_schema_json", groups_schema_json)? {
+                format_value.insert("groups".to_string(), v);
+            }
+            if let Some(v) = parse_optional_json("keywords_json", keywords_json)? {
+                format_value.insert("keywords".to_string(), v);
+            }
+            if let Some(s) = description.filter(|s| !s.is_empty()) {
+                format_value.insert(
+                    "description".to_string(),
+                    serde_json::Value::String(s.to_string()),
+                );
+            }
+            // We always insert a `config` block (even when `config_json` is
+            // None) so the version tag is explicit rather than relying on
+            // the serialization format's `#[serde(default)]`; this keeps the
+            // emitted config aligned with the running protocol version. See
+            // `build_config_object` for the full assembly contract.
+            let config_obj = build_config_object(config_json, config_format_version)?;
+            format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
 
-        let mut errors = vec![];
-        let data_contract =
-            DataContract::try_from_platform_versioned(format, true, &mut errors, platform_version)
+            // Round-trip through a string instead of `from_value` —
+            // serde's `#[serde(tag = "...")]` enum dispatch can drop /
+            // reorder fields through the `from_value` path and produce
+            // a misleading "missing field `$formatVersion`" error even
+            // when the field is present in the assembled `Map`. Going
+            // via `to_string` + `from_str` avoids that.
+            let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(format_value))
                 .map_err(|e| {
                     PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to build contract: {e}\n\nAssembled JSON:\n{serialized}"
+                        "Failed to serialize contract format: {e}"
                     ))
                 })?;
+            let format: DataContractInSerializationFormat = serde_json::from_str(&serialized)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to assemble contract format: {e}\n\nAssembled JSON:\n{serialized}"
+                    ))
+                })?;
+
+            let mut errors = vec![];
+            match DataContract::try_from_platform_versioned(
+                format,
+                true,
+                &mut errors,
+                platform_version,
+            ) {
+                Ok(data_contract) => break data_contract,
+                Err(ProtocolError::NotSupported(_))
+                    if !asked_the_network && !full_validation_is_built_in(platform_version) =>
+                {
+                    asked_the_network = true;
+                    platform_version = self
+                        .version_validating_a_new_contract(platform_version)
+                        .await?;
+                }
+                Err(e) => {
+                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to build contract: {e}\n\nAssembled JSON:\n{serialized}"
+                    )))
+                }
+            }
+        };
 
         // 3. Broadcast via `PutContract`. This runs on the
         //    platform-wallet 8 MB-stack worker, so the proof-
@@ -2016,14 +2037,10 @@ mod tests {
             .await
             .expect_err("the mock answers no broadcast");
 
-        // Built, signed with the first key and sent: not refused while it was built
+        // Built, signed with the first key and sent: not refused while it was built. (The
+        // SDK's version after the call says nothing of the version the contract was built
+        // at: a mock's answers raise it as the request goes on.)
         assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
-        let built_at = wallet.identity().sdk.version().protocol_version;
-        if dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION {
-            assert_eq!(built_at, started_at.protocol_version);
-        } else {
-            assert_eq!(built_at, dpp::version::LATEST_VERSION);
-        }
     }
 
     /// Where the network's version cannot be learned (here the mock answers no epoch query),
@@ -2074,6 +2091,64 @@ mod tests {
         if not_active {
             assert!(signer.asked().is_empty(), "{error:?}");
         }
+    }
+
+    /// A contract with no document type has no schema for dpp to hold to JSON Schema, so it
+    /// is built under full validation at protocol version 14 in every build: the create goes
+    /// on at the version the SDK started with, and the network is asked nothing first (the
+    /// mock answers no epoch query).
+    #[tokio::test]
+    async fn should_build_a_token_only_contract_at_protocol_version_14_without_asking_the_network()
+    {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
+        };
+        use crate::wallet::persister::NoPlatformPersistence;
+        use dash_sdk::query_types::IdentityNonceFetcher;
+        use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+        use dpp::data_contract::TokenConfiguration;
+
+        let owner = Identifier::default();
+        let started_at = PlatformVersion::get(14).expect("protocol version 14");
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_initial_version(started_at)
+            .build()
+            .expect("mock sdk");
+        sdk.mock()
+            .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the nonce read");
+        let wallet =
+            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[]);
+        let tokens = serde_json::to_string(&json!({
+            "0": TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        }))
+        .expect("a token configuration serializes");
+        assert_eq!(
+            wallet.identity().sdk.version().protocol_version,
+            started_at.protocol_version,
+            "the create starts at the version the SDK started with"
+        );
+
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                "{}",
+                Some(&tokens),
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        // Built and sent: had the network been asked first, the mock's silence would have
+        // refused the create as not active before anything was signed
+        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
     }
 
     #[tokio::test]
