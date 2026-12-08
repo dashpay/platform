@@ -2418,30 +2418,54 @@ fn should_read_a_required_transfer_time_without_a_guard() {
     );
 }
 
-/// A condition is held to the node limit of a `propertyConstraints` rule: at the limit it
-/// registers, one node past it is refused.
+/// A condition is held to the node limit of a `propertyConstraints` rule: a condition of exactly
+/// the limit registers, one of a node more is refused, and so is one far above it.
 #[test]
 fn should_hold_a_condition_to_the_node_limit() {
     let max_nodes = TEST_PLATFORM_V5.system_limits.max_property_constraint_nodes;
-    // An `allOf` of `count` comparisons, each a node of its own and two of its operands
-    let with_titles = |count: u16| {
+    // An `allOf` (a node) of `count` comparisons (each a node and its two operands), the first
+    // `negated` of them inside a `not` (a node each)
+    let with_titles = |count: u16, negated: u16| {
         let titles: Vec<Value> = (0..count)
-            .map(|index| json!({ "notEqual": ["title", { "const": format!("t{index}") }] }))
+            .map(|index| {
+                let comparison = json!({ "notEqual": ["title", { "const": format!("t{index}") }] });
+                if index < negated {
+                    json!({ "not": comparison })
+                } else {
+                    comparison
+                }
+            })
             .collect();
         let mut contract = tasks();
         contract["documentSchemas"]["task"]["permissions"]["ownerDeletes"]["when"] =
             json!({ "allOf": titles });
         contract
     };
-    refused(&with_titles(max_nodes + 1), "nodes, above the maximum of");
-    let at_limit = (max_nodes - 1) / NODES_PER_COMPARISON;
-    accepted(&with_titles(at_limit));
+    let comparisons = (max_nodes - 1) / NODES_PER_COMPARISON;
+    let negated = max_nodes - 1 - comparisons * NODES_PER_COMPARISON;
+    let at_limit = accepted(&with_titles(comparisons, negated));
+    let nodes = at_limit
+        .document_type_for_name("task")
+        .expect("task")
+        .permissions()
+        .and_then(|permissions| permissions.rules["ownerDeletes"].when.as_ref())
+        .expect("the rule has a condition")
+        .node_count();
+    assert_eq!(
+        nodes,
+        usize::from(max_nodes),
+        "the condition is at the limit"
+    );
     refused(
-        &with_titles(at_limit + 1),
+        &with_titles(comparisons, negated + 1),
         &format!(
             "has {} nodes, above the maximum of {max_nodes}",
-            1 + (at_limit + 1) * NODES_PER_COMPARISON
+            max_nodes + 1
         ),
+    );
+    refused(
+        &with_titles(max_nodes + 1, 0),
+        "nodes, above the maximum of",
     );
 }
 
