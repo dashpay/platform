@@ -23,11 +23,14 @@ impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
     /// Platform is proven to hold for each as of the last proof the wallet has for it.
     ///
-    /// The wallet learns what a `P2pqkh` address holds from the proofs of its own
-    /// transitions (a transfer or a funding that touches the address).
-    /// [`sync_balances`](Self::sync_balances) does not cover these addresses, so a payment
-    /// from elsewhere is not seen here until the wallet next spends from or funds the
-    /// address.
+    /// The wallet learns what a `P2pqkh` address holds from its balance sync
+    /// ([`sync_balances`](Self::sync_balances)), which covers the addresses listed here,
+    /// and from the proofs of its own transitions (a transfer or a funding that touches the
+    /// address). A payment from elsewhere shows after the next sync pass.
+    ///
+    /// The nonce of a state a sync pass wrote is not a proven one: a pass that follows
+    /// balance changes learns balances only, and keeps the nonce it started from. A spend
+    /// asks Platform for the nonce.
     pub fn p2pqkh_addresses(&self) -> Vec<P2pqkhAddressRecord> {
         self.p2pqkh_book().records().collect()
     }
@@ -72,9 +75,10 @@ impl PlatformAddressWallet {
     /// ([`p2pqkh_addresses_awaiting_storage`](Self::p2pqkh_addresses_awaiting_storage) names
     /// them while the wallet runs), one a transition of another part of the wallet paid
     /// without telling the address book, one it handed out and expects a payment at, or the
-    /// addresses of a wallet after a reset. Until the balance sync covers `P2pqkh` addresses
-    /// this is the only way a balance the wallet's own transitions did not record reaches
-    /// the book.
+    /// addresses of a wallet after a reset. The balance sync
+    /// ([`sync_balances`](Self::sync_balances)) covers these addresses too, without
+    /// naming them to a node; this is for a host that does not want to wait for its next
+    /// pass.
     ///
     /// The wallet never calls this itself. It names exactly the addresses passed, and no
     /// others, to the node it asks: that node learns that they belong together. The answer

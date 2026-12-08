@@ -144,6 +144,23 @@ pub(crate) struct P2pqkhReconciliation {
     pub(crate) stale_skipped: usize,
     /// How many of them the book held this state for already.
     pub(crate) unchanged_skipped: usize,
+    /// Whether an address no proof had spoken for got its first state.
+    pub(crate) first_state: bool,
+}
+
+/// What a balance sync pass learned of the wallet's `P2pqkh` addresses.
+#[derive(Debug, Default)]
+pub(crate) struct P2pqkhPass {
+    /// The state the pass has for an address: what its scan found at the checkpoint, or the
+    /// state the book held with the balance changes of its catch-up applied. The nonce of a
+    /// state the catch-up moved is the one the pass started from, not a proven one.
+    pub(crate) found: BTreeMap<P2pqkhAddressHash, AddressFunds>,
+    /// The addresses the scan proved to hold nothing at its checkpoint.
+    pub(crate) absent: BTreeSet<P2pqkhAddressHash>,
+    /// The addresses the pass saw used.
+    pub(crate) seen_used: BTreeSet<P2pqkhAddressHash>,
+    /// The height of the scan's checkpoint.
+    pub(crate) checkpoint_height: u64,
 }
 
 /// Whether a proven state shows that its address holds credits or has spent some.
@@ -495,6 +512,35 @@ impl P2pqkhAddressBook {
         }
     }
 
+    /// Records `funds` for the address with `hash` ([`Self::apply_proven`]) and notes in
+    /// `reconciliation` what became of it.
+    fn record_proven(
+        &mut self,
+        wallet_id: WalletId,
+        hash: &P2pqkhAddressHash,
+        funds: AddressFunds,
+        reconciliation: &mut P2pqkhReconciliation,
+    ) {
+        let first_state = self.funds_of(hash).is_none();
+        let (stale, unchanged, entry) = match self.apply_proven(hash, funds) {
+            ProvenStateOutcome::NotOwned => return,
+            ProvenStateOutcome::Stale => (1, 0, None),
+            ProvenStateOutcome::StaleButMarkedUsed(slot) => (1, 0, Some((slot, None))),
+            ProvenStateOutcome::Unchanged => (0, 1, None),
+            ProvenStateOutcome::Applied(slot) => {
+                reconciliation.first_state |= first_state;
+                (0, 0, Some((slot, Some(funds))))
+            }
+        };
+        reconciliation.resolved += 1;
+        reconciliation.stale_skipped += stale;
+        reconciliation.unchanged_skipped += unchanged;
+        if let Some((slot, funds)) = entry {
+            let entry = self.entry(wallet_id, slot, *hash, funds);
+            reconciliation.entries.push(entry);
+        }
+    }
+
     /// Records what a state transition's proof attests, as of `as_of_height`, for the
     /// addresses of the book among `address_infos`. An address the proof shows no state for
     /// is gone from Platform's state (an input spent in full): it holds nothing and its nonce
@@ -515,32 +561,58 @@ impl P2pqkhAddressBook {
                 nonce: info.as_ref().map_or(0, |info| info.nonce),
                 as_of_height,
             };
-            match self.apply_proven(hash, funds) {
-                ProvenStateOutcome::NotOwned => {}
-                ProvenStateOutcome::Stale => {
-                    reconciliation.resolved += 1;
-                    reconciliation.stale_skipped += 1;
-                }
-                ProvenStateOutcome::StaleButMarkedUsed(slot) => {
-                    reconciliation.resolved += 1;
-                    reconciliation.stale_skipped += 1;
-                    reconciliation
-                        .entries
-                        .push(self.entry(wallet_id, slot, *hash, None));
-                }
-                ProvenStateOutcome::Unchanged => {
-                    reconciliation.resolved += 1;
-                    reconciliation.unchanged_skipped += 1;
-                }
-                ProvenStateOutcome::Applied(slot) => {
-                    reconciliation.resolved += 1;
-                    reconciliation
-                        .entries
-                        .push(self.entry(wallet_id, slot, *hash, Some(funds)));
+            self.record_proven(wallet_id, hash, funds, &mut reconciliation);
+        }
+        reconciliation
+    }
+
+    /// Records what a balance sync pass learned, and returns the rows to store.
+    ///
+    /// A state the pass has for an address is recorded by the rule every proven state is
+    /// ([`Self::apply_proven`]), so a later state a transition's proof left stands. An
+    /// address the scan proved absent, and the catch-up did not see paid since, holds nothing
+    /// as of the checkpoint: that is its state, and the address no longer counts as one no
+    /// proof has spoken for. An address the pass saw used is marked used.
+    pub(crate) fn apply_pass(
+        &mut self,
+        wallet_id: WalletId,
+        pass: &P2pqkhPass,
+    ) -> Vec<P2pqkhAddressEntry> {
+        // The markers first, so that the row of a state carries the marker.
+        let mut newly_used = Vec::new();
+        for hash in &pass.seen_used {
+            if let Some(slot) = self.slot_of(hash) {
+                if self.mark_used(slot, *hash) {
+                    newly_used.push((slot, *hash));
                 }
             }
         }
-        reconciliation
+        let nothing = AddressFunds {
+            balance: 0,
+            nonce: 0,
+            as_of_height: pass.checkpoint_height,
+        };
+        let absent = pass
+            .absent
+            .iter()
+            .filter(|hash| !pass.found.contains_key(*hash))
+            .map(|hash| (hash, nothing));
+        let mut reconciliation = P2pqkhReconciliation::default();
+        for (hash, funds) in pass
+            .found
+            .iter()
+            .map(|(hash, funds)| (hash, *funds))
+            .chain(absent)
+        {
+            self.record_proven(wallet_id, hash, funds, &mut reconciliation);
+        }
+        let mut entries = reconciliation.entries;
+        for (slot, hash) in newly_used {
+            if !entries.iter().any(|entry| entry.hash == hash) {
+                entries.push(self.entry(wallet_id, slot, hash, None));
+            }
+        }
+        entries
     }
 
     /// Forgets every proven state and keeps the addresses and their used markers. For a

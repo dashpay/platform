@@ -34,7 +34,12 @@ async fn end_a_pass(wallet: &PlatformWallet, returned: Cursor) {
     let provider = guard.as_mut().expect("provider");
     wallet
         .platform()
-        .finish_pass(provider, &BTreeMap::new(), &pass(returned))
+        .finish_pass(
+            provider,
+            &BTreeMap::new(),
+            &pass(returned),
+            &Default::default(),
+        )
         .await
         .expect("the pass ends");
 }

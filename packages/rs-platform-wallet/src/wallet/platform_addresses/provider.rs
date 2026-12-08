@@ -538,6 +538,21 @@ impl PlatformPaymentAddressProvider {
         self.last_known_recent_block = last_known_recent_block;
     }
 
+    /// Has the wallet's next pass scan the address tree, as a pass that
+    /// left an address unresolved does: the time of the last scan is
+    /// forgotten, the height and the recent block stay.
+    pub(crate) fn owe_scan(&mut self) {
+        self.sync_timestamp = 0;
+    }
+
+    /// The height and the recent block of the cursor while a scan is owed
+    /// on it; `None` when none is owed, and for a wallet no pass has given
+    /// a cursor yet.
+    pub(crate) fn cursor_owing_a_scan(&self) -> Option<(u64, u64)> {
+        (self.sync_timestamp == 0 && self.sync_height > 0)
+            .then_some((self.sync_height, self.last_known_recent_block))
+    }
+
     /// Binds the provider to `registration`, the generation of the wallet
     /// it was built for.
     pub(crate) fn bind_to(&mut self, registration: Option<Arc<WalletGeneration>>) {
