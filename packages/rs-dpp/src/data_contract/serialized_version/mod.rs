@@ -17,6 +17,8 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::first_index_listing_too_many_properties;
 #[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::validate_declared_roles;
+#[cfg(feature = "validation")]
 use crate::data_contract::document_type::definition::first_expanded_definitions_size_error;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
@@ -822,6 +824,11 @@ impl DataContractInSerializationFormat {
     /// contract for another rule first, so this is a refusal a block gives the contract, not
     /// always its first.
     ///
+    /// The shared roles a config declares are first held to the limits a block judges before it
+    /// compiles one (`validate_declared_roles`), whatever the format, so a mempool compiles no
+    /// role a block refuses before compiling it; that check refuses nothing where no parser reads
+    /// permissions.
+    ///
     /// The check runs from its generation 1 only, and accepts every contract at a platform
     /// version selecting generation 0: that generation takes time exponential in a `$defs`
     /// graph reaching one definition along many paths, which is what the check is there to
@@ -831,6 +838,15 @@ impl DataContractInSerializationFormat {
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ConsensusError>, ProtocolError> {
+        // The roles the config declares, held to the limits a block judges before it compiles
+        // one: their number, names, and the depth and operand count of each expression. The
+        // check is versioned on `validate_permissions`, which refuses nothing at a version whose
+        // parser reads no permissions
+        match validate_declared_roles(self.config(), platform_version) {
+            Ok(()) => {}
+            Err(ProtocolError::ConsensusError(error)) => return Ok(Some(*error)),
+            Err(error) => return Err(error),
+        }
         if platform_version
             .dpp
             .contract_versions

@@ -1805,6 +1805,58 @@ fn should_hold_the_declared_roles_to_their_limits_when_a_type_is_built_on_its_ow
     }
 }
 
+/// A mempool holds the roles a contract declares to the limits judged before any role is
+/// compiled, as a block's registration does, before it builds the contract without validation:
+/// a role past the operand limit is refused there, whether the contract carries schemas or
+/// definitions. The check is versioned on `validate_permissions`, which protocol version 16 does
+/// not select: there it refuses nothing.
+#[test]
+fn should_refuse_a_role_past_its_limits_in_the_mempool_check() {
+    use crate::consensus::codes::ErrorWithCode;
+    let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
+    let carried = |contract: &Value| {
+        let value = platform_value::to_value(contract).expect("converts");
+        let schemas: DataContractInSerializationFormat =
+            platform_value::from_value(value).expect("the contract reads as its format");
+        let definitions = DataContractInSerializationFormat::V3(
+            schemas
+                .try_as_definitions(&TEST_PLATFORM_V5)
+                .expect("the schemas convert to definitions"),
+        );
+        [schemas, definitions]
+    };
+    for format in carried(&club_with_wide_admin_role(max_operands)) {
+        assert_eq!(
+            format
+                .first_schema_depth_error_for_mempool(&TEST_PLATFORM_V5)
+                .expect("the check runs"),
+            None
+        );
+    }
+    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    for format in carried(&club_with_wide_admin_role(max_operands + 1)) {
+        let refusal = format
+            .first_schema_depth_error_for_mempool(&TEST_PLATFORM_V5)
+            .expect("the check runs")
+            .expect("a role past the operand limit is refused");
+        assert_eq!(refusal.code(), 10231, "{refusal}");
+        assert!(
+            refusal.to_string().contains(&format!(
+                "config.roles role \"admin\" declares a reference anyOf of {} operands",
+                max_operands + 1
+            )),
+            "{refusal}"
+        );
+        assert_eq!(
+            format
+                .first_schema_depth_error_for_mempool(protocol_16)
+                .expect("the check runs"),
+            None,
+            "protocol version 16 selects no role check"
+        );
+    }
+}
+
 /// The parser generation storing permissions and the compiled form holding them come together:
 /// a version admitting the key parses it and stores it.
 #[test]
