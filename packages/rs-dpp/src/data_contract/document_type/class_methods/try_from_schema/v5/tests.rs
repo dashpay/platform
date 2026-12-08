@@ -1904,6 +1904,152 @@ fn should_trust_the_owner_of_a_source_only_the_contract_owner_creates() {
     );
 }
 
+/// The club with a `champion` role finding the badges at level gold, badges the contract owner
+/// awards, and `changer` granted a replace of the badge `fields`. The role reads `level`, or
+/// `meta.rank` when `nested`.
+fn club_with_badges_changed_by(changer: Value, fields: Value, nested: bool) -> Value {
+    let mut contract = club();
+    let read = if nested {
+        json!({ "meta.rank": { "const": "gold" } })
+    } else {
+        json!({ "level": { "const": "gold" } })
+    };
+    contract["config"]["roles"]["champion"] = versioned_role(json!({
+        "documentType": "badge",
+        "findBy": { "identityId": "$actorId" },
+        "where": read
+    }));
+    contract["documentSchemas"]["badge"] = json!({
+        "type": "object",
+        "documentsMutable": true,
+        "canBeDeleted": true,
+        "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+        "immutable": ["identityId"],
+        "properties": {
+            "identityId": { "type": "identifier", "position": 0 },
+            "level": { "type": "string", "enum": ["gold", "silver"], "position": 1 },
+            "note": { "type": "string", "maxLength": 64, "position": 2 },
+            "meta": {
+                "type": "object",
+                "position": 3,
+                "properties": { "rank": { "type": "string", "maxLength": 8, "position": 0 } },
+                "required": ["rank"],
+                "additionalProperties": false
+            }
+        },
+        "required": ["identityId", "level", "meta"],
+        "additionalProperties": false,
+        "permissions": {
+            "award": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+            "change": { "roles": changer, "actions": ["replace"], "fields": fields }
+        }
+    });
+    contract["documentSchemas"]["event"]["permissions"]["championsCancel"] =
+        json!({ "roles": "@champion", "actions": ["delete"] });
+    contract
+}
+
+/// A role is closed only while nobody untrusted may change what its leaf reads: a replace
+/// covering the read property, by every field, by name or through the object holding it, by an
+/// untrusted subject opens it; one covering another property, or by a closed role, does not.
+#[test]
+fn should_open_a_role_whose_reads_an_untrusted_subject_may_replace() {
+    let open = "names the open role \"@champion\"";
+    refused(
+        &club_with_badges_changed_by(json!("$authenticated"), json!(["*"]), false),
+        open,
+    );
+    refused(
+        &club_with_badges_changed_by(json!("$authenticated"), json!(["level"]), false),
+        open,
+    );
+    refused(
+        &club_with_badges_changed_by(json!("$authenticated"), json!(["meta"]), true),
+        open,
+    );
+    accepted(&club_with_badges_changed_by(
+        json!("$authenticated"),
+        json!(["note"]),
+        false,
+    ));
+    accepted(&club_with_badges_changed_by(
+        json!("@admin"),
+        json!(["level"]),
+        false,
+    ));
+}
+
+/// `$creator` changing what a leaf reads is trusted, as `$owner` is, where the contract owner
+/// alone creates the source's documents.
+#[test]
+fn should_trust_the_creator_of_a_source_only_the_contract_owner_creates() {
+    accepted(&club_with_badges_changed_by(
+        json!("$creator"),
+        json!(["level"]),
+        false,
+    ));
+    let mut contract = club_with_badges_changed_by(json!("$creator"), json!(["level"]), false);
+    contract["documentSchemas"]["badge"]["permissions"]["award"]["roles"] = json!("@admin");
+    refused(&contract, "names the open role \"@champion\"");
+}
+
+/// The club with a transferable, tradeable and erasable `ticket` type anyone issues, granting
+/// the open role `hasProfile` the rule `rule`.
+fn tickets_with_open_profile_rule(rule: Value) -> Value {
+    let mut contract = with_open_profile_role(
+        json!({ "roles": "@hasProfile", "actions": ["create"], "fields": ["*"] }),
+    );
+    contract["documentSchemas"]["ticket"] = json!({
+        "type": "object",
+        "documentsMutable": true,
+        "documentsKeepHistory": true,
+        "canBeDeleted": true,
+        "canBeErased": true,
+        "transferable": 1,
+        "tradeMode": 1,
+        "properties": { "seat": { "type": "string", "maxLength": 8, "position": 0 } },
+        "required": ["seat"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyoneIssues": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+            "profiles": rule
+        }
+    });
+    contract
+}
+
+/// The owner check of each action an open role may be granted outside a create: an update of
+/// the price reads the stored owner, as a replace does, and an erase the owner, as a delete
+/// does; a check anywhere but the whole `when` or a direct child of a top-level `allOf` does not
+/// count, and a purchase is never granted.
+#[test]
+fn should_take_the_price_and_erase_rows_of_the_owner_check() {
+    let stored_owner = json!({ "equal": ["$actorId", "$old.$ownerId"] });
+    let owner = json!({ "equal": ["$actorId", "$ownerId"] });
+    for rule in [
+        json!({ "roles": "@hasProfile", "actions": ["update_price"], "when": stored_owner }),
+        json!({ "roles": "@hasProfile", "actions": ["replace", "update_price"], "fields": ["*"], "when": stored_owner }),
+        json!({ "roles": "@hasProfile", "actions": ["erase"], "when": owner }),
+        json!({ "roles": "@hasProfile", "actions": ["delete", "erase"], "when": owner }),
+    ] {
+        accepted(&tickets_with_open_profile_rule(rule));
+    }
+    for rule in [
+        json!({ "roles": "@hasProfile", "actions": ["update_price"], "when": owner }),
+        json!({ "roles": "@hasProfile", "actions": ["erase"], "when": { "notEqual": ["$actorId", "$ownerId"] } }),
+        json!({ "roles": "@hasProfile", "actions": ["update_price"], "when": { "ifThen": [
+            { "equal": ["seat", { "const": "a1" }] },
+            stored_owner
+        ] } }),
+    ] {
+        refused(&tickets_with_open_profile_rule(rule), "open role");
+    }
+    refused(
+        &tickets_with_open_profile_rule(json!({ "roles": "@hasProfile", "actions": ["purchase"] })),
+        "may not be granted a purchase",
+    );
+}
+
 /// A condition reads no document a reference points at, and its totals are refused in a
 /// create rule of a type with a contested index.
 #[test]
