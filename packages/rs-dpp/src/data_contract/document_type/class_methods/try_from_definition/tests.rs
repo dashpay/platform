@@ -337,7 +337,7 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
     use crate::data_contract::DataContract;
     use crate::tests::fixtures::document_permissions::{
-        club, dpns_like, forge, forum, grants, tasks,
+        club, dpns_like, forge, forum, grants, marketplace, tasks,
     };
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
@@ -395,6 +395,7 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     for (example, contract_json) in [
         ("forum", forum()),
         ("grants", grants()),
+        ("marketplace", marketplace()),
         ("tasks", tasks()),
         ("club", club()),
         ("forge", forge()),

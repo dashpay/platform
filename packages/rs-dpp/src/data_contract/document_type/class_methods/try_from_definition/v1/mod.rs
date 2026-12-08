@@ -6,6 +6,7 @@
 
 use super::v0::{held_to_writing_back, DefinitionSizeBilling};
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -26,6 +27,7 @@ impl DocumentType {
         schema_definitions: Option<&SchemaDefinitions>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
+        roles: &mut RoleCompilations,
         full_validation: bool,
         contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
@@ -48,6 +50,7 @@ impl DocumentType {
             schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
             token_configurations,
             data_contact_config,
+            roles,
             full_validation,
             contested_patterns,
             &mut DefinitionSizeBilling::new(validation_operations, size),

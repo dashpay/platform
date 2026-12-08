@@ -692,16 +692,6 @@ fn validate_role_leaves_v1(
         return Ok(SimpleConsensusValidationResult::new());
     };
     for (role, declaration) in declared {
-        // This runs in the block only, on a contract parsed with full validation, whose
-        // contract-wide permission checks compiled every declared role, named or not: one that
-        // does not compile here is an inconsistency of this node, never a refusal
-        let target = compile_role(declaration.declaration(), platform_version)
-            .map_err(Error::Protocol)?
-            .map_err(|_| {
-                Error::Execution(ExecutionError::CorruptedCodeExecution(
-                    "a shared role the contract parse admitted does not compile",
-                ))
-            })?;
         let naming_types: Vec<DocumentTypeRef> = contract
             .document_types()
             .values()
@@ -712,6 +702,30 @@ fn validate_role_leaves_v1(
                     .is_some_and(|permissions| permissions.roles.contains_key(role))
             })
             .collect();
+        // A role a type names is read as that type holds it compiled; one no type names is
+        // compiled here. This runs in the block only, on a contract parsed with full
+        // validation, whose contract-wide permission checks compiled every declared role,
+        // named or not: one that does not compile here is an inconsistency of this node, never
+        // a refusal
+        let held = naming_types.first().and_then(|naming_type| {
+            naming_type
+                .permissions()
+                .and_then(|permissions| permissions.roles.get(role))
+        });
+        let compiled;
+        let target = match held {
+            Some(target) => target,
+            None => {
+                compiled = compile_role(declaration.declaration(), platform_version)
+                    .map_err(Error::Protocol)?
+                    .map_err(|_| {
+                        Error::Execution(ExecutionError::CorruptedCodeExecution(
+                            "a shared role the contract parse admitted does not compile",
+                        ))
+                    })?;
+                &compiled
+            }
+        };
         for (leaf_path, leaf) in target.leaves_with_paths() {
             let foreign_contract_id = leaf.contract_id().filter(|named| *named != contract.id());
             let declaration_path = if leaf_path.is_empty() {

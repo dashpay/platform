@@ -1,11 +1,14 @@
 use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
 
+use super::p2pqkh::book::P2pqkhPass;
+use super::p2pqkh::scan::{config_for, split, ScanProvider, ScanTag};
 use super::provider::PlatformPaymentAddressProvider;
 use crate::{PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::address_sync::{
     AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult,
 };
+use dpp::address_funds::PlatformAddress;
 use key_wallet::PlatformP2PKHAddress;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -119,6 +122,34 @@ impl PlatformAddressWallet {
     /// Sync platform address balances across every platform payment
     /// account on the wallet in a single trunk/branch/compact scan.
     ///
+    /// The pass covers the wallet's `P2pqkh` addresses too: the ones it
+    /// holds when the pass begins. What it learns of them is recorded in
+    /// their address book when the pass ends
+    /// ([`p2pqkh_addresses`](Self::p2pqkh_addresses)), and stored in the
+    /// same write as the `P2pkh` rows and the cursor. The result returned
+    /// here lists `P2pkh` addresses only. Its cursor is the one cursor of
+    /// the pass, so `new_sync_timestamp` can be zero (the next pass has to
+    /// scan again) while `unresolved` is empty: the address the scan could
+    /// not resolve was a `P2pqkh` one.
+    ///
+    /// A pass follows balance changes only when the states of the `P2pqkh`
+    /// addresses are current up to the cursor it starts at, and only a
+    /// pass of this session that ended well and resolved every address it
+    /// was asked for makes them so. Otherwise the pass scans the tree,
+    /// whatever the configuration says: the first pass after every start,
+    /// and the pass after an address was derived, the wallet took a
+    /// stored or replayed state (one later than what it held), a proof
+    /// older than the cursor gave an address its first state, a pass
+    /// could not resolve an address, the cursor was replaced, or a reset.
+    /// Loading or replaying what the wallet already holds changes
+    /// nothing; a host that wants a scan whatever the wallet holds sets
+    /// `force_full_scan`. A wallet without `P2pqkh` addresses syncs as it
+    /// did. A pass cannot derive further
+    /// `P2pqkh` addresses, which takes the seed: after a pass that found
+    /// one used,
+    /// [`p2pqkh_addresses_to_derive`](Self::p2pqkh_addresses_to_derive)
+    /// says how many the wallet lacks.
+    ///
     /// The unified provider presents pending addresses from every
     /// account at once, so the SDK performs one combined sync instead
     /// of N per-account syncs. This is the "BLAST sync" path: fewer
@@ -143,6 +174,30 @@ impl PlatformAddressWallet {
         config: Option<AddressSyncConfig>,
     ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
     {
+        self.run_pass(config, async |provider, config, last_sync_timestamp| {
+            self.sdk
+                .sync_address_balances(provider, config, last_sync_timestamp)
+                .await
+        })
+        .await
+    }
+
+    /// [`Self::sync_balances`] with `pass` in the place of the SDK's
+    /// [`sync_address_balances`](dash_sdk::Sdk::sync_address_balances): it
+    /// is handed the provider of both kinds of addresses, the
+    /// configuration and the time of the last scan. A test puts a model of
+    /// the chain there.
+    pub(crate) async fn run_pass(
+        &self,
+        config: Option<AddressSyncConfig>,
+        pass: impl AsyncFnOnce(
+            &mut ScanProvider<'_>,
+            Option<AddressSyncConfig>,
+            Option<u64>,
+        )
+            -> Result<AddressSyncResult<ScanTag, PlatformAddress>, dash_sdk::Error>,
+    ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
+    {
         let mut guard = self.provider.write().await;
         let provider = guard.as_mut().ok_or_else(|| {
             PlatformWalletError::AddressSync(
@@ -161,14 +216,23 @@ impl PlatformAddressWallet {
                 .map(|(tag, _p2pkh, funds)| (tag, funds))
                 .collect();
 
-        let result = self
-            .sdk
-            .sync_address_balances(&mut *provider, config, last_sync_timestamp)
-            .await?;
+        // The wallet's `P2pqkh` addresses join the pass: the ones it holds
+        // now. The pass follows balance changes only when their states are
+        // current up to the cursor it starts at, and scans otherwise
+        // (`config_for`). An address derived while the pass runs is not
+        // asked for, has no state after it, and so has the next pass scan.
+        let p2pqkh = self.p2pqkh_book().clone();
+        let began_at = p2pqkh.brought_in();
+        let config = config_for(config, &p2pqkh, provider.last_sync_height());
+        let mut both = ScanProvider::new(provider, p2pqkh);
+        let result = pass(&mut both, config, last_sync_timestamp).await?;
+        let (result, mut p2pqkh) = split(result);
+        p2pqkh.began_at = began_at;
 
         // The provider lock has been held since `before` was read, so
         // `before` is still what the wallet holds.
-        self.finish_pass(provider, &before, &result).await?;
+        self.finish_pass(provider, &before, &result, &p2pqkh)
+            .await?;
         drop(guard);
 
         Ok(result)
@@ -193,6 +257,7 @@ impl PlatformAddressWallet {
         provider: &mut PlatformPaymentAddressProvider,
         before: &BTreeMap<PlatformAddressTag, AddressFunds>,
         result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
+        p2pqkh: &P2pqkhPass,
     ) -> Result<(), PlatformWalletError> {
         // The pass kept this handle across its network requests, and the
         // wallet may have been removed, and registered again under the
@@ -242,6 +307,18 @@ impl PlatformAddressWallet {
             provider.update_sync_state(result);
         }
 
+        // What the pass learned of the `P2pqkh` addresses, into their book,
+        // and their rows into the same write as the `P2pkh` rows and the
+        // cursor. With them go the rows an earlier write did not get into
+        // the store.
+        //
+        // Nothing here depends on the store having taken a cursor or a
+        // row: whether the next pass may follow changes only is asked of
+        // the book (`P2pqkhAddressBook::is_current_up_to`), which this
+        // pass has just written, and a wallet opened from the store scans.
+        let recorded = self.p2pqkh_book_mut().apply_pass(self.wallet_id, p2pqkh);
+        cs.p2pqkh_addresses = self.with_rows_awaiting_storage(recorded);
+
         // Persist BEFORE releasing the provider lock. The reconciliation
         // seam (`reconcile_address_infos`) serializes on this lock and
         // persists its proof-attested entries while holding it too, so
@@ -249,9 +326,20 @@ impl PlatformAddressWallet {
         // commits its seed later also lands on disk later, and an older
         // diff can never overwrite a fresher row.
         if !cs.is_empty() {
+            let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
             // Registered: checked above, under this hold of the lock.
-            if let Ok(Err(e)) = self.store_registered(&wm, |persister| persister.store(cs.into())) {
-                tracing::error!("Failed to persist address sync changeset: {}", e);
+            match self.store_registered(&wm, |persister| persister.store(cs.into())) {
+                Ok(Ok(())) => {
+                    let mut awaiting = self.p2pqkh_unstored();
+                    for hash in &rows {
+                        awaiting.remove(hash);
+                    }
+                }
+                Ok(Err(e)) => {
+                    tracing::error!("Failed to persist address sync changeset: {}", e);
+                    self.await_storage_of(rows);
+                }
+                Err(_) => {}
             }
         }
         drop(wm);
