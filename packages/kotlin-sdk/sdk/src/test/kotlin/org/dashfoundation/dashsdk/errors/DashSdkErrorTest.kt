@@ -575,6 +575,28 @@ class DashSdkErrorTest {
     }
 
     /**
+     * A tip's name that does not exist (95), a profile with no valid shielded
+     * address (96) and a recipient that changed since the review (97) each
+     * have their own code: nothing was sent, and the same call does not help.
+     */
+    @Test
+    fun shouldReportTheTipsTypedRecipientRefusalsByTheirOwnCodes() {
+        val detail = "the wallet's reason"
+        fun mapped(code: Int) =
+            DashSdkError.fromNative(DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail))
+        val nameNotFound = mapped(95)
+        assertTrue(nameNotFound is DashSdkError.PlatformWallet.ShieldedTipNameNotFound)
+        assertEquals(detail, nameNotFound.message)
+        assertFalse(nameNotFound.isRetryable)
+        val noAddress = mapped(96)
+        assertTrue(noAddress is DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress)
+        assertFalse(noAddress.isRetryable)
+        val changed = mapped(97)
+        assertTrue(changed is DashSdkError.PlatformWallet.ShieldedTipRecipientChanged)
+        assertFalse("the payment is reviewed again, not retried", changed.isRetryable)
+    }
+
+    /**
      * A busy shielded balance read has its own retryable code (87), apart
      * from a read that failed (6): the host keeps the last state and reads
      * again.

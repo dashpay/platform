@@ -2907,10 +2907,12 @@ class PlatformWalletManager(
      *
      * Throws [DashSdkError.PlatformWallet.ShieldedRecoveryCorrupted] or
      * [DashSdkError.PlatformWallet.ShieldedRecoveryKeysRequired] when the
-     * wallet cannot tell whom a saved shielded spend pays, and
+     * wallet cannot tell whom a saved shielded spend pays,
+     * [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] for a name that
+     * does not exist, [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]
+     * for a profile that publishes no valid shielded address, and
      * [DashSdkError.PlatformWallet.WalletOperation] for every other failure
-     * (a name that does not exist, a profile that publishes no valid
-     * shielded address, an unbound wallet), with the wallet's reason in the
+     * (an unbound wallet among them), with the wallet's reason in the
      * message.
      */
     suspend fun reviewShieldedTip(
@@ -2964,9 +2966,14 @@ class PlatformWalletManager(
      * - [DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch]:
      *   [contactIdentityId] was given and the reviewed recipient is another
      *   identity. Nothing was sent.
-     * - any other error: this call sent nothing (for example
-     *   [DashSdkError.PlatformWallet.WalletOperation] for a recipient that
-     *   changed since the review).
+     * - [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] /
+     *   [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]: the name
+     *   no longer exists, or its profile no longer publishes a valid
+     *   shielded address. Nothing was sent.
+     * - [DashSdkError.PlatformWallet.ShieldedTipRecipientChanged]: the name
+     *   now resolves to another shielded address than the reviewed one.
+     *   Nothing was sent; review and confirm again.
+     * - any other error: this call sent nothing.
      *
      * A caller cancelled while the native call runs still gets its outcome
      * when the call completes ([opReturningCompletedResult]): native code

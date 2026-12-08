@@ -872,6 +872,45 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// A tip's name that does not exist, a profile with no valid shielded
+    /// address and a recipient that changed since the review keep their own
+    /// codes and typed cases, not the unknown error.
+    func testShouldReportTheShieldedTipsTypedRecipientRefusalsByTheirOwnCodes() {
+        let detail = "the wallet's reason"
+        let nameNotFound = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NAME_NOT_FOUND
+        )
+        XCTAssertEqual(nameNotFound, .errorShieldedTipNameNotFound)
+        XCTAssertEqual(nameNotFound.rawValue, 95)
+        guard case .shieldedTipNameNotFound(let m1) =
+            PlatformWalletError(code: nameNotFound, message: detail) else {
+            return XCTFail("lost typed shielded tip name not found error")
+        }
+        XCTAssertEqual(m1, detail)
+
+        let noAddress = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NO_SHIELDED_ADDRESS
+        )
+        XCTAssertEqual(noAddress, .errorShieldedTipNoShieldedAddress)
+        XCTAssertEqual(noAddress.rawValue, 96)
+        guard case .shieldedTipNoShieldedAddress(let m2) =
+            PlatformWalletError(code: noAddress, message: detail) else {
+            return XCTFail("lost typed shielded tip no shielded address error")
+        }
+        XCTAssertEqual(m2, detail)
+
+        let changed = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_RECIPIENT_CHANGED
+        )
+        XCTAssertEqual(changed, .errorShieldedTipRecipientChanged)
+        XCTAssertEqual(changed.rawValue, 97)
+        guard case .shieldedTipRecipientChanged(let m3) =
+            PlatformWalletError(code: changed, message: detail) else {
+            return XCTFail("lost typed shielded tip recipient changed error")
+        }
+        XCTAssertEqual(m3, detail)
+    }
+
     /// A busy local shielded balance read keeps its own code and typed case,
     /// not the generic wallet operation error: it is the only error of that
     /// read that means keep the last state and read again.

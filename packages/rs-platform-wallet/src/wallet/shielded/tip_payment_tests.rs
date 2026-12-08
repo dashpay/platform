@@ -856,13 +856,18 @@ fn should_refuse_a_recipient_whose_address_alone_changed_as_not_sent() {
         .expect_err("a changed address is a changed recipient");
     assert!(matches!(
         refused,
-        PlatformWalletError::InvalidIdentityData(_)
+        PlatformWalletError::ShieldedTipRecipientChanged
     ));
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        !refused.is_retryable(),
+        "the payment is reviewed again first"
+    );
     let refused = refused.before_dispatch();
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert!(matches!(
         refused.dispatched_source(),
-        PlatformWalletError::InvalidIdentityData(_)
+        PlatformWalletError::ShieldedTipRecipientChanged
     ));
 }
 
@@ -925,26 +930,62 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
             }
         );
     }
-    // A typed name whose owner publishes no address, and a name not found.
-    for result in [
-        resolve_recipient(
+    // A typed name whose owner publishes no address (the profile read
+    // drops an address that is not a valid shielded address, so that case
+    // arrives here as none), and a name not found: each typed, not sent.
+    for expected in [None, Some(&new_owner)] {
+        let result = resolve_recipient(
             "alice",
-            None,
+            expected,
             || async { Ok(Some(new_owner)) },
             |_| async { Ok(None) },
         )
-        .await,
-        resolve_recipient(
-            "alice",
-            Some(&contact),
-            || async { Ok(None) },
-            |_| async { Ok(None) },
-        )
-        .await,
-    ] {
+        .await;
         assert!(
-            matches!(result, Err(PlatformWalletError::InvalidIdentityData(_))),
+            matches!(
+                result,
+                Err(PlatformWalletError::ShieldedTipNoShieldedAddress { ref username })
+                    if username == "alice"
+            ),
             "{result:?}"
+        );
+    }
+    for expected in [None, Some(&contact)] {
+        let result = resolve_recipient(
+            "alice",
+            expected,
+            || async { Ok(None) },
+            |_| async { panic!("the profile of a name not found was read") },
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::ShieldedTipNameNotFound { ref username })
+                    if username == "alice"
+            ),
+            "{result:?}"
+        );
+    }
+    for refused in [
+        PlatformWalletError::ShieldedTipNameNotFound {
+            username: "alice".to_string(),
+        },
+        PlatformWalletError::ShieldedTipNoShieldedAddress {
+            username: "alice".to_string(),
+        },
+    ] {
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(!refused.is_retryable(), "{refused:?}");
+        let refused = refused.before_dispatch();
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(
+            matches!(
+                refused.dispatched_source(),
+                PlatformWalletError::ShieldedTipNameNotFound { .. }
+                    | PlatformWalletError::ShieldedTipNoShieldedAddress { .. }
+            ),
+            "{refused:?}"
         );
     }
 }

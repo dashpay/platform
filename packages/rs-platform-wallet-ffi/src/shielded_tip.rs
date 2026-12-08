@@ -231,12 +231,14 @@ pub unsafe extern "C" fn platform_wallet_parse_shielded_tip_amount(
 /// - `ErrorUtf8Conversion`: `username` is not valid UTF-8.
 /// - `ErrorShieldedTipRecipientMismatch` (86): `contact_identity_id` is
 ///   non-null and the name resolves to another identity; nothing changed.
+/// - `ErrorShieldedTipNameNotFound` (95): the name does not exist.
+/// - `ErrorShieldedTipNoShieldedAddress` (96): the profile of the name's
+///   identity publishes no shielded address, or one that is not valid.
 /// - `ErrorShieldedRecoveryCorrupted` / `ErrorShieldedRecoveryKeysRequired`:
 ///   the wallet cannot tell whom a saved shielded spend pays.
 /// - `ErrorInvalidHandle`: `handle` is not a live manager handle.
-/// - `ErrorWalletOperation`: every other failure, including a name that does
-///   not exist, a profile that publishes no valid shielded address, a wallet
-///   whose shielded accounts are not bound, an unknown wallet under a valid
+/// - `ErrorWalletOperation`: every other failure, including a wallet whose
+///   shielded accounts are not bound, an unknown wallet under a valid
 ///   manager and a shielded coordinator that is not configured. The message
 ///   carries the wallet's reason.
 ///
@@ -313,11 +315,15 @@ pub unsafe extern "C" fn platform_wallet_manager_review_shielded_tip(
 }
 
 /// Map a failed tip review as the shielded reads map theirs
-/// ([`map_shielded_error`]), keeping one more code typed: a name that belongs
-/// to another identity than the contact the tip was started from.
+/// ([`map_shielded_error`]), keeping three more codes typed: a name that
+/// belongs to another identity than the contact the tip was started from, a
+/// name that does not exist, and a profile that publishes no valid shielded
+/// address.
 fn map_tip_review_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
     match error {
-        e @ PlatformWalletError::ShieldedTipRecipientMismatch { .. } => e.into(),
+        e @ (PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+        | PlatformWalletError::ShieldedTipNameNotFound { .. }
+        | PlatformWalletError::ShieldedTipNoShieldedAddress { .. }) => e.into(),
         other => map_shielded_error(other, "review shielded tip"),
     }
 }
@@ -384,11 +390,16 @@ unsafe fn read_optional_identifier(
 ///   non-null and the reviewed recipient is another identity: the name moved
 ///   since the contact was saved. Nothing sent; the user picks the recipient
 ///   again.
+/// - `ErrorShieldedTipNameNotFound` (95) / `ErrorShieldedTipNoShieldedAddress`
+///   (96): the name no longer exists, or its profile no longer publishes a
+///   valid shielded address. Nothing sent.
+/// - `ErrorShieldedTipRecipientChanged` (97): the name now resolves to
+///   another shielded address than the reviewed one. Nothing sent; review
+///   and confirm again.
 /// - `ErrorIdentityNotFound` (7): the wallet holds no identity
 ///   `source_identity_id`. Nothing sent.
 /// - Every other code: this call sent nothing (for example
-///   `ErrorWalletOperation` for a recipient that changed since the review
-///   or for a call made from inside a Tokio runtime context (a callback
+///   `ErrorWalletOperation` for a call made from inside a Tokio runtime context (a callback
 ///   this library invokes among them),
 ///   `ErrorInvalidParameter` for a tip to the account it is paid from,
 ///   `ErrorUtf8Conversion` for a bad string, `ErrorInvalidParameter` for an
@@ -642,11 +653,13 @@ unsafe fn send_shielded_tip_inner(
 }
 
 /// Map the outcome of a tip send as the shielded spends map theirs
-/// ([`map_spend_result`]), keeping three more codes typed: an identity the
-/// wallet does not hold, named as the paying identity; a reviewed recipient
-/// of another identity than the contact the tip was started from; and an
-/// argument the wallet refuses, a tip to the account it is paid from among
-/// them. Nothing was sent in any of these.
+/// ([`map_spend_result`]), keeping more codes typed: an identity the wallet
+/// does not hold, named as the paying identity; a reviewed recipient of
+/// another identity than the contact the tip was started from; a name that
+/// does not exist, a profile that publishes no valid shielded address and a
+/// recipient that changed since the review; and an argument the wallet
+/// refuses, a tip to the account it is paid from among them. Nothing was
+/// sent in any of these.
 fn map_tip_send_result(result: Result<(), PlatformWalletError>) -> PlatformWalletFFIResult {
     match result {
         // Read through the payment-class wrapper, so a refusal it carries keeps
@@ -656,6 +669,9 @@ fn map_tip_send_result(result: Result<(), PlatformWalletError>) -> PlatformWalle
                 e.dispatched_source(),
                 PlatformWalletError::IdentityNotFound(..)
                     | PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+                    | PlatformWalletError::ShieldedTipNameNotFound { .. }
+                    | PlatformWalletError::ShieldedTipNoShieldedAddress { .. }
+                    | PlatformWalletError::ShieldedTipRecipientChanged
                     | PlatformWalletError::InvalidParameter(..)
             ) =>
         {
@@ -1403,6 +1419,95 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorWalletOperation
         );
         free(other);
+    }
+
+    fn name_not_found() -> PlatformWalletError {
+        PlatformWalletError::ShieldedTipNameNotFound {
+            username: "alice".to_string(),
+        }
+    }
+
+    fn no_shielded_address() -> PlatformWalletError {
+        PlatformWalletError::ShieldedTipNoShieldedAddress {
+            username: "alice".to_string(),
+        }
+    }
+
+    /// A review of a name that does not exist, or whose profile publishes no
+    /// valid shielded address, reaches the host by its own code, classed not
+    /// sent, not as the shielded reads' catch-all.
+    #[test]
+    fn should_report_a_review_of_a_missing_name_or_address_by_its_own_code() {
+        for (error, code, raw) in [
+            (
+                name_not_found(),
+                PlatformWalletFFIResultCode::ErrorShieldedTipNameNotFound,
+                95,
+            ),
+            (
+                no_shielded_address(),
+                PlatformWalletFFIResultCode::ErrorShieldedTipNoShieldedAddress,
+                96,
+            ),
+        ] {
+            let result = map_tip_review_error(error);
+            assert_eq!(result.code, code);
+            assert_eq!(result.code as u32, raw);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            free(result);
+        }
+    }
+
+    /// Both tip sends (with and without a plan end in the same mapping)
+    /// report a name that does not exist, a profile with no valid shielded
+    /// address and a recipient that changed since the review by their own
+    /// codes, classed not sent: bare, and as the send's pre-dispatch
+    /// refusal wraps them.
+    #[test]
+    fn should_report_a_tip_send_to_a_missing_or_changed_recipient_by_its_own_code() {
+        let cases = || {
+            [
+                (
+                    name_not_found(),
+                    PlatformWalletFFIResultCode::ErrorShieldedTipNameNotFound,
+                    95,
+                ),
+                (
+                    no_shielded_address(),
+                    PlatformWalletFFIResultCode::ErrorShieldedTipNoShieldedAddress,
+                    96,
+                ),
+                (
+                    PlatformWalletError::ShieldedTipRecipientChanged,
+                    PlatformWalletFFIResultCode::ErrorShieldedTipRecipientChanged,
+                    97,
+                ),
+            ]
+        };
+        for (error, code, raw) in cases() {
+            let result = map_tip_send_result(Err(error));
+            assert_eq!(result.code, code);
+            assert_eq!(result.code as u32, raw);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            free(result);
+        }
+        for (error, code, _) in cases() {
+            let result = map_tip_send_result(Err(PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(error),
+            }));
+            assert_eq!(result.code, code);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            free(result);
+        }
     }
 
     /// A refused tip, a recipient of another identity than the contact and

@@ -1384,6 +1384,37 @@ pub enum PlatformWalletError {
         resolved: Identifier,
     },
 
+    /// A shielded tip was reviewed or sent for `username`, and no DPNS name
+    /// of that label exists. Nothing was sent. Not
+    /// [`Self::DpnsNameNotFound`], which the name-trading lookups return.
+    #[error("The username '{username}' was not found; this tip was not sent")]
+    ShieldedTipNameNotFound {
+        /// The username as the caller passed it, trimmed.
+        username: String,
+    },
+
+    /// A shielded tip was reviewed or sent for `username`, and the DashPay
+    /// profile of the identity the name resolves to publishes no shielded
+    /// address, or one that is not a valid shielded address. Proven by the
+    /// profile read, not a read that failed. Nothing was sent.
+    #[error(
+        "The profile of '{username}' publishes no valid shielded address; this tip was not sent"
+    )]
+    ShieldedTipNoShieldedAddress {
+        /// The username as the caller passed it, trimmed.
+        username: String,
+    },
+
+    /// A shielded tip was sent against a reviewed recipient, and the name
+    /// now resolves to another recipient: another shielded address of the
+    /// same identity. Nothing was sent. The user reviews and confirms the
+    /// payment again. A name that moved to another identity than the
+    /// expected one is [`Self::ShieldedTipRecipientMismatch`] instead.
+    #[error(
+        "The tip recipient changed; review and confirm the payment again. This tip was not sent"
+    )]
+    ShieldedTipRecipientChanged,
+
     /// Durable recovery data cannot safely identify or reconstruct a payment.
     #[error("shielded recovery record is damaged (account {account_index:?}): {reason}; restore a known-good backup or inspect recovery records before explicitly accepting an unknown payment outcome")]
     ShieldedRecoveryCorrupted {
@@ -1927,13 +1958,18 @@ impl PlatformWalletError {
             | Self::BalanceHistoryInconsistentHeights { .. }
             | Self::ShieldedBalanceBusy => NotSent,
             // Shielded refusals before anything is reserved, proved or sent:
-            // a tip whose name moved to another identity, a spend that needs
+            // a tip whose name moved to another identity, was not found,
+            // publishes no shielded address or changed since the review, a
+            // spend that needs
             // more notes than one transition takes, an SDK built at another
             // protocol version than the network runs, a token pool that does
             // not exist, cannot be read, does not cover the amount or still
             // holds an unsettled spend, and a Clear refused while a shielded
             // operation runs.
             Self::ShieldedTipRecipientMismatch { .. }
+            | Self::ShieldedTipNameNotFound { .. }
+            | Self::ShieldedTipNoShieldedAddress { .. }
+            | Self::ShieldedTipRecipientChanged
             | Self::ShieldedTooManyNotes { .. }
             | Self::ShieldedProtocolVersionMismatch { .. }
             | Self::TokenShieldedPoolDisabled { .. }
@@ -2263,6 +2299,9 @@ impl PlatformWalletError {
                 | Self::ContractNotFound { .. }
                 | Self::DocumentNotFound { .. }
                 | Self::ShieldedTipRecipientMismatch { .. }
+                | Self::ShieldedTipNameNotFound { .. }
+                | Self::ShieldedTipNoShieldedAddress { .. }
+                | Self::ShieldedTipRecipientChanged
                 | Self::ShieldedTooManyNotes { .. }
                 | Self::ShieldedProtocolVersionMismatch { .. }
                 | Self::TokenShieldedPoolDisabled { .. }
@@ -3382,7 +3421,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 135;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3523,6 +3562,9 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::ShieldedTipNameNotFound { .. } => 132,
+            E::ShieldedTipNoShieldedAddress { .. } => 133,
+            E::ShieldedTipRecipientChanged => 134,
         }
     }
 
@@ -4019,6 +4061,9 @@ mod payment_delivery_tests {
                 },
                 NotSent,
             ),
+            (E::ShieldedTipNameNotFound { username: s() }, NotSent),
+            (E::ShieldedTipNoShieldedAddress { username: s() }, NotSent),
+            (E::ShieldedTipRecipientChanged, NotSent),
             (
                 E::ShieldedSpendNotExecuted {
                     operation: "top-up",

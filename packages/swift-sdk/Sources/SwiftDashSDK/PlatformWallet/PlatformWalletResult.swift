@@ -412,6 +412,18 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
     case errorWithdrawalAmountOutOfRange = 92
+    /// A shielded tip was reviewed or sent for a username that has no DPNS
+    /// name. Nothing was sent.
+    case errorShieldedTipNameNotFound = 95
+    /// The DashPay profile of the identity a tip's username resolves to
+    /// publishes no shielded address, or one that is not valid, as the
+    /// profile read proved. Nothing was sent. A read that failed keeps its
+    /// own code.
+    case errorShieldedTipNoShieldedAddress = 96
+    /// A tip sent against a reviewed recipient found the username now
+    /// resolving to another shielded address. Nothing was sent; review and
+    /// confirm the payment again.
+    case errorShieldedTipRecipientChanged = 97
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -595,6 +607,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedMerkleWitnessUnavailable
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
             self = .errorWithdrawalAmountOutOfRange
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NAME_NOT_FOUND:
+            self = .errorShieldedTipNameNotFound
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NO_SHIELDED_ADDRESS:
+            self = .errorShieldedTipNoShieldedAddress
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_RECIPIENT_CHANGED:
+            self = .errorShieldedTipRecipientChanged
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
             self = .notFound
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN:
@@ -943,6 +961,17 @@ public enum PlatformWalletError: LocalizedError {
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, not from the contact.
     case shieldedTipRecipientMismatch(String)
+    /// A shielded tip was reviewed or sent for a username that has no DPNS
+    /// name. Nothing was sent.
+    case shieldedTipNameNotFound(String)
+    /// The profile of the identity a tip's username resolves to publishes no
+    /// shielded address, or one that is not valid: proven by the profile
+    /// read, not a read that failed. Nothing was sent.
+    case shieldedTipNoShieldedAddress(String)
+    /// A tip sent against a reviewed recipient found the username now
+    /// resolving to another shielded address. Nothing was sent; review and
+    /// confirm the payment again.
+    case shieldedTipRecipientChanged(String)
     /// `shieldedIdentityBalance` did not finish within its wait budget (the
     /// wallet's state or its shielded store was held, by a scan for
     /// instance), or a shielded Clear was running. Nothing failed and
@@ -1215,6 +1244,8 @@ public enum PlatformWalletError: LocalizedError {
              .balanceHistoryInconsistentHeights(let m),
              .shieldedOperationInProgress(let m),
              .shieldedTipPending(let m), .shieldedTipRecipientMismatch(let m),
+             .shieldedTipNameNotFound(let m), .shieldedTipNoShieldedAddress(let m),
+             .shieldedTipRecipientChanged(let m),
              .shieldedBalanceBusy(let m),
              .walletAlreadyExists(let m), .shieldedBroadcastFailed(let m),
              .shieldedBroadcastUnconfirmed(let m), .shieldedSpendUnconfirmed(let m),
@@ -1399,6 +1430,12 @@ public enum PlatformWalletError: LocalizedError {
             self = .shieldedTipPending(detail)
         case .errorShieldedTipRecipientMismatch:
             self = .shieldedTipRecipientMismatch(detail)
+        case .errorShieldedTipNameNotFound:
+            self = .shieldedTipNameNotFound(detail)
+        case .errorShieldedTipNoShieldedAddress:
+            self = .shieldedTipNoShieldedAddress(detail)
+        case .errorShieldedTipRecipientChanged:
+            self = .shieldedTipRecipientChanged(detail)
         case .errorShieldedBalanceBusy:
             self = .shieldedBalanceBusy(detail)
         case .errorWalletAlreadyExists: self = .walletAlreadyExists(detail)

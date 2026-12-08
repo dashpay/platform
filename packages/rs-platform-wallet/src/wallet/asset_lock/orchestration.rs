@@ -473,6 +473,9 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedTipPending
         | E::ShieldedBalanceBusy
         | E::ShieldedTipRecipientMismatch { .. }
+        | E::ShieldedTipNameNotFound { .. }
+        | E::ShieldedTipNoShieldedAddress { .. }
+        | E::ShieldedTipRecipientChanged
         | E::ShieldedRecoveryCorrupted { .. }
         | E::ShieldedRecoveryKeysRequired { .. }
         | E::ShieldedSpendUnconfirmed { .. }

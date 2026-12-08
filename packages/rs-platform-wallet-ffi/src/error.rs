@@ -960,6 +960,29 @@ pub enum PlatformWalletFFIResultCode {
     /// the bounds.
     ErrorWithdrawalAmountOutOfRange = 92,
 
+    /// Maps `PlatformWalletError::ShieldedTipNameNotFound`: a shielded tip
+    /// was reviewed or sent for a username that has no DPNS name. Nothing
+    /// was sent. Returned by `platform_wallet_manager_review_shielded_tip`
+    /// and both tip sends. Not [`Self::NotFound`] (98), which the
+    /// name-trading lookups return for a missing name.
+    ErrorShieldedTipNameNotFound = 95,
+
+    /// Maps `PlatformWalletError::ShieldedTipNoShieldedAddress`: the DashPay
+    /// profile of the identity the username resolves to publishes no
+    /// shielded address, or one that is not a valid shielded address, as the
+    /// profile read proved. Nothing was sent. A read that failed keeps its
+    /// own code. Returned by `platform_wallet_manager_review_shielded_tip` and
+    /// both tip sends.
+    ErrorShieldedTipNoShieldedAddress = 96,
+
+    /// Maps `PlatformWalletError::ShieldedTipRecipientChanged`: a tip sent
+    /// against a reviewed recipient found that the username now resolves to
+    /// another shielded address. Nothing was sent; the user reviews and
+    /// confirms the payment again. A name that moved to another identity than
+    /// the contact is [`Self::ErrorShieldedTipRecipientMismatch`] (86).
+    /// Returned by both tip sends.
+    ErrorShieldedTipRecipientChanged = 97,
+
     /// The named thing does not exist.
     ///
     /// Originally (and still mostly) the code for every `Option` returned as an
@@ -1723,6 +1746,18 @@ impl PlatformWalletFFIResult {
             // to another identity than the contact it was started from.
             PlatformWalletError::ShieldedTipRecipientMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
+            }
+            // A shielded tip refused, nothing sent: the name does not exist,
+            // its profile publishes no valid shielded address, or it now
+            // resolves to another address than the one reviewed.
+            PlatformWalletError::ShieldedTipNameNotFound { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedTipNameNotFound
+            }
+            PlatformWalletError::ShieldedTipNoShieldedAddress { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedTipNoShieldedAddress
+            }
+            PlatformWalletError::ShieldedTipRecipientChanged => {
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientChanged
             }
             // A bounded balance read that found the shielded store held:
             // nothing failed, and the host reads again later.
@@ -4063,6 +4098,45 @@ mod private_contact_request_error_tests {
             .to_owned();
         assert!(message.contains("in progress"), "{message}");
         unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// The tip's typed refusals of a missing name, a profile with no valid
+    /// shielded address and a recipient that changed since the review keep
+    /// their own codes through the blanket conversion, classed not sent and
+    /// not retryable as the same call.
+    #[test]
+    fn should_report_the_tips_typed_recipient_refusals_by_their_own_codes() {
+        for (error, code, raw) in [
+            (
+                PlatformWalletError::ShieldedTipNameNotFound {
+                    username: "alice".to_string(),
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedTipNameNotFound,
+                95,
+            ),
+            (
+                PlatformWalletError::ShieldedTipNoShieldedAddress {
+                    username: "alice".to_string(),
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedTipNoShieldedAddress,
+                96,
+            ),
+            (
+                PlatformWalletError::ShieldedTipRecipientChanged,
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientChanged,
+                97,
+            ),
+        ] {
+            let mut result = PlatformWalletFFIResult::from(error);
+            assert_eq!(result.code, code);
+            assert_eq!(result.code as u32, raw);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(!result.retryable);
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
     }
 
     /// A shielded tip refused while an earlier payment to its recipient is
