@@ -45,3 +45,24 @@ fn should_hold_a_role_where_in_to_30_values_without_the_validation_feature() {
         "{refusal}"
     );
 }
+
+/// The members of a role's `in` are one value however an integer is written: `1` and `1.0`
+/// repeat, as the reference parse reads them.
+#[test]
+fn should_refuse_a_role_where_in_repeating_a_value_written_two_ways() {
+    let role: ContractRole = dpp::platform_value::from_value(platform_value!({
+        "$formatVersion": "0",
+        "documentType": "admin",
+        "findBy": { "identityId": "$actorId" },
+        "where": { "rank": { "in": [Value::U64(1), Value::Float(1.0)] } }
+    }))
+    .expect("the role reads");
+    let refusal = compile_role(role.declaration(), &TEST_PLATFORM_V5)
+        .expect("the mock selects a role compiler")
+        .expect_err("a value written twice is refused");
+    assert!(
+        refusal
+            .contains("breaks the shape of a reference at where.rank.in: two entries are the same"),
+        "{refusal}"
+    );
+}

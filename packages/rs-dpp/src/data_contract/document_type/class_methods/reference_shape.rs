@@ -11,7 +11,9 @@
 use crate::data_contract::document_type::definition::v0::reference::{
     ContractId, LookupFunction, LookupSource, Reference, WhereComparison, WhereCondition,
 };
-use crate::data_contract::document_type::definition::v0::support::{NameOrConstant, Scalar};
+use crate::data_contract::document_type::definition::v0::support::{
+    Integer, NameOrConstant, Scalar,
+};
 use crate::data_contract::document_type::permissions::ACTOR_ID;
 
 /// The longest property path, a `findBy` or `where` name and the other short strings.
@@ -247,11 +249,12 @@ fn where_comparison(comparison: &WhereComparison, at: &str) -> Refused {
                 "the members are all integers, all booleans or all texts".to_string()
             })?;
             count(members.len(), 2, MAX_WHERE_IN, &at)?;
-            // At most 30 members, compared pairwise
-            let repeated = members
-                .iter()
-                .enumerate()
-                .any(|(index, member)| members[..index].contains(member));
+            // At most 30 members, compared pairwise by value
+            let repeated = members.iter().enumerate().any(|(index, member)| {
+                members[..index]
+                    .iter()
+                    .any(|earlier| same_value(earlier, member))
+            });
             ensure(!repeated, &at, || "two entries are the same".to_string())
         }
         WhereComparison::GreaterThan(bound)
@@ -285,5 +288,27 @@ fn where_comparison(comparison: &WhereComparison, at: &str) -> Refused {
                 format!("\"{text}\" is not a property path")
             })
         }
+    }
+}
+
+/// Whether two members of an `in` are one value, as the reference parse compares the literals it
+/// reads: an integer by its value however it is written (`1`, `1.0` and `1e0` are one value, so
+/// are `0` and `-0.0`), a boolean or a text as itself.
+fn same_value(left: &Scalar, right: &Scalar) -> bool {
+    match (left, right) {
+        (Scalar::Integer(left), Scalar::Integer(right)) => {
+            integer_value(left) == integer_value(right)
+        }
+        _ => left == right,
+    }
+}
+
+/// The integer `integer` is. A whole number written with a fraction or an exponent is within
+/// the range of a 128-bit integer and has no fraction, so the conversion is exact.
+fn integer_value(integer: &Integer) -> i128 {
+    match integer {
+        Integer::Unsigned(value) => i128::from(*value),
+        Integer::Signed(value) => i128::from(value.get()),
+        Integer::Whole(value) => value.get() as i128,
     }
 }

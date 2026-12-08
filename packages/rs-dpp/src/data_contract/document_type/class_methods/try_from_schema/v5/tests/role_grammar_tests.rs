@@ -1406,6 +1406,8 @@ fn should_hold_a_role_leaf_to_the_shape_limits_of_a_reference() {
         ),
         ("where", json!({ "rank": { "in": [1, "two"] } })),
         ("where", json!({ "rank": { "in": [1, 1] } })),
+        // One value written two ways
+        ("where", json!({ "rank": { "in": [1, 1.0] } })),
         ("where", Value::Object(entries(11))),
         ("where", json!({ long_name.clone(): { "const": 1 } })),
         ("where", json!({ "rank": long_name.clone() })),
