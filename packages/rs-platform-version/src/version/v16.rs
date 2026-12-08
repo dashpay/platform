@@ -582,6 +582,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       than the limit ever gets: a 4000 Dash withdrawal fits only while Core's credit pool holds
 ///       about 26,667 Dash or received as much inside the window. Until then it stays queued; a
 ///       queued withdrawal cannot be cancelled.
+///     - `validate_large_withdrawal_total_credits` `Some(0)` (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`)
+///       therefore accepts a withdrawal that reserves more than that 1500 Dash floor only while
+///       Platform holds at least 50,000 Dash of credits
+///       (`SYSTEM_LIMITS_V6.large_withdrawal_min_total_credits`), on the identity, the address
+///       and the shielded path alike. Platform's total credits drop when a withdrawal is
+///       accepted, so they are what Core's credit pool keeps once every accepted withdrawal is
+///       paid, less what Core holds that Platform has not credited yet. 15% of 50,000 Dash is
+///       7500 Dash: a withdrawal accepted there stays within the Core-anchored limit until
+///       withdrawals accepted after it have taken 23,333 Dash more out of the pool ahead of it.
+///       The refusal is `LargeWithdrawalTotalCreditsTooLowError` (41500), without a fee: check
+///       tx gives it, a proposer leaves the withdrawal out and a block holding it is rejected.
+///       A withdrawal of 1500 Dash or less is accepted whatever Platform holds.
 ///     - `pool_withdrawals_into_transactions_queue` 3 (`DRIVE_ABCI_METHOD_VERSIONS_V12`, the
 ///       generation of note 2) keeps such a withdrawal from holding the queue. It reads the first
 ///       16 queued withdrawals (`SYSTEM_LIMITS_V6.withdrawal_pooling_candidates_per_block_limit`)
@@ -600,7 +612,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 18)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 18); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
@@ -613,6 +625,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash and pooling considers 16 queued withdrawals per block (note 18)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 18)
     ..PLATFORM_V15
 };

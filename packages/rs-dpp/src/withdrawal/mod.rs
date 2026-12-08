@@ -3,9 +3,11 @@ mod core_dust_threshold;
 pub mod daily_withdrawal_limit;
 #[cfg(all(feature = "withdrawals-contract", feature = "system_contracts"))]
 mod document_try_into_asset_unlock_base_transaction_info;
+mod large_withdrawal_requirement;
 mod max_withdrawal_amount_with_core_fee;
 
 pub use core_dust_threshold::core_dust_threshold_duffs;
+pub use large_withdrawal_requirement::{large_withdrawal_requirement, LargeWithdrawalRequirement};
 pub use max_withdrawal_amount_with_core_fee::max_withdrawal_amount_with_core_fee;
 
 use bincode::{Decode, DecodeUntrusted, Encode};

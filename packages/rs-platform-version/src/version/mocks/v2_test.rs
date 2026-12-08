@@ -659,6 +659,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         daily_withdrawal_limit_percent: None,
         core_credit_pool_unlock_limit_percent: None,
         core_credit_pool_unlock_limit_floor: None,
+        large_withdrawal_min_total_credits: None,
         core_credit_pool_window_blocks: None,
         regtest_core_credit_pool_window_blocks: None,
         min_withdrawal_amount: 190_000,

@@ -566,6 +566,9 @@ impl ErrorWithCode for StateError {
             Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
             Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
             Self::EmergencySwitchAlreadyOffError(_) => 41406,
+
+            // Withdrawal Errors: 41500-41549
+            Self::LargeWithdrawalTotalCreditsTooLowError(_) => 41500,
         }
     }
 }

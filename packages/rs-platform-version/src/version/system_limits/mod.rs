@@ -400,6 +400,18 @@ pub struct SystemLimits {
     /// pooling passes over a withdrawal that does not fit instead. `None` for the protocol
     /// versions that predate the Core-anchored limit.
     pub core_credit_pool_unlock_limit_floor: Option<u64>,
+    /// The total credits (in credits) Platform must hold for a large withdrawal to be accepted:
+    /// one that reserves more than `core_credit_pool_unlock_limit_floor`, the amount the
+    /// Core-anchored limit admits whatever Core's credit pool holds. Read through
+    /// `dpp::withdrawal::min_total_credits_for_withdrawal` by
+    /// `validate_large_withdrawal_total_credits` in drive-abci, on the identity, the address
+    /// and the shielded path alike. 50,000 Dash from `SYSTEM_LIMITS_V6` (protocol version 16),
+    /// where the largest withdrawal rises above that floor: `core_credit_pool_unlock_limit_percent`
+    /// (15) of it is 7500 Dash, so the largest withdrawal (4000 Dash) still fits the
+    /// Core-anchored limit after the pool has lost 23,333 Dash more. A smaller withdrawal is
+    /// accepted whatever Platform holds. `None` for the protocol versions whose largest
+    /// withdrawal is not above the floor.
+    pub large_withdrawal_min_total_credits: Option<u64>,
     /// Core's credit pool window on mainnet, testnet and devnets (`CreditPoolPeriodBlocks` in
     /// Dash Core's chain parameters): how many Core blocks before an asset unlock's block lies
     /// the balance Core v24 measures the unlock limit from. The Core-anchored withdrawal limit
@@ -965,6 +977,70 @@ mod tests {
                 platform_version.protocol_version,
                 floor,
                 platform_version.system_limits.max_withdrawal_amount
+            );
+        }
+    }
+
+    /// A version whose largest withdrawal is above the floor of its Core-anchored limit has
+    /// withdrawals that fit only a large enough credit pool, and a queued withdrawal cannot be
+    /// cancelled. Such a version holds them to a minimum of Platform's total credits
+    /// (`large_withdrawal_min_total_credits`, checked where
+    /// `validate_large_withdrawal_total_credits` is active), and the Core-anchored percent of
+    /// that minimum covers the largest withdrawal with room to spare.
+    #[test]
+    fn should_hold_withdrawals_above_the_core_credit_pool_floor_to_a_minimum_of_total_credits() {
+        let above_the_floor: Vec<_> = PLATFORM_VERSIONS
+            .iter()
+            .filter(|platform_version| {
+                platform_version
+                    .system_limits
+                    .core_credit_pool_unlock_limit_floor
+                    .is_some_and(|floor| {
+                        platform_version.system_limits.max_withdrawal_amount > floor
+                    })
+            })
+            .collect();
+        assert!(
+            !above_the_floor.is_empty(),
+            "no protocol version lets a withdrawal above its Core credit pool floor; this test \
+             would assert nothing"
+        );
+        for platform_version in above_the_floor {
+            let system_limits = &platform_version.system_limits;
+            let protocol_version = platform_version.protocol_version;
+            let min_total_credits = system_limits
+                .large_withdrawal_min_total_credits
+                .unwrap_or_else(|| {
+                    panic!(
+                        "protocol version {protocol_version} lets a withdrawal above its Core \
+                         credit pool floor and sets no minimum of total credits for it"
+                    )
+                });
+            assert!(
+                platform_version
+                    .drive_abci
+                    .validation_and_processing
+                    .validate_large_withdrawal_total_credits
+                    .is_some(),
+                "protocol version {protocol_version} sets a minimum of total credits for large \
+                 withdrawals and does not check it"
+            );
+            let core_percent = system_limits
+                .core_credit_pool_unlock_limit_percent
+                .unwrap_or_else(|| {
+                    panic!("protocol version {protocol_version} sets no Core-anchored percent")
+                });
+            let core_anchored_share =
+                u128::from(min_total_credits) * u128::from(core_percent) / 100;
+            assert!(
+                core_anchored_share > u128::from(system_limits.max_withdrawal_amount),
+                "protocol version {} holds large withdrawals to {} total credits, {}% of which \
+                 ({} credits) does not cover one maximal withdrawal ({} credits)",
+                protocol_version,
+                min_total_credits,
+                core_percent,
+                core_anchored_share,
+                system_limits.max_withdrawal_amount
             );
         }
     }

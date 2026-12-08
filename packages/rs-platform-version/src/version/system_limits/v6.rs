@@ -35,6 +35,9 @@ use crate::version::system_limits::SystemLimits;
 ///   `core_credit_pool_unlock_limit_percent` (15) of Core's credit pool, and than
 ///   `core_credit_pool_unlock_limit_floor` (1500 Dash, which may not rise above Core's 2000),
 ///   only once the pool has grown: a 4000 Dash withdrawal needs a pool of about 26,667 Dash.
+///   A withdrawal that reserves more than that floor is therefore accepted only while Platform
+///   holds at least 50,000 Dash of credits (`large_withdrawal_min_total_credits`, `None`
+///   before), and refused without a fee otherwise.
 ///   `pool_withdrawals_into_transactions_queue` 3 passes over a withdrawal that does not fit
 ///   and pools the ones behind it, among the first 16 queued withdrawals it reads per block
 ///   (`withdrawal_pooling_candidates_per_block_limit`, `None` before): the 4 it may pool
@@ -47,5 +50,6 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)
     withdrawal_pooling_candidates_per_block_limit: Some(16), // changed: pooling reads the first 16 queued withdrawals and passes over one that does not fit
+    large_withdrawal_min_total_credits: Some(5_000_000_000_000_000), // changed: a withdrawal above 1500 Dash is accepted only while Platform holds 50,000 Dash
     ..SYSTEM_LIMITS_V5
 };

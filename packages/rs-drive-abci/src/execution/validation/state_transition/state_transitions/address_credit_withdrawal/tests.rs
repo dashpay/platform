@@ -4,7 +4,7 @@ mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
         create_dummy_witness, create_output_address_for, create_p2pqkh_address,
-        create_platform_address,
+        create_platform_address, raise_total_credits_to_large_withdrawal_minimum,
         setup_address_with_balance_and_system_credits as setup_address_with_balance,
         TestAddressSigner, TestScriptBuf as ScriptBuf, OP_RETURN,
     };
@@ -4013,6 +4013,51 @@ mod tests {
             .await;
 
             let result = transition.serialize_to_bytes().expect("should serialize");
+
+            // A withdrawal above the floor of the Core-anchored limit (1500 Dash) is accepted
+            // only while Platform holds 50,000 Dash of credits. One credit short of that,
+            // check tx refuses it and a block refuses it without a fee.
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 1);
+
+            assert_matches!(
+                run_check_tx(&platform, &result, platform_version)
+                    .errors
+                    .as_slice(),
+                [ConsensusError::StateError(
+                    StateError::LargeWithdrawalTotalCreditsTooLowError(error)
+                )] if error.amount() == max_withdrawal
+                    && error.total_credits() == dash_to_credits!(50000) - 1
+                    && error.min_total_credits() == dash_to_credits!(50000)
+            );
+
+            {
+                let platform_state = platform.state.load();
+                let transaction = platform.drive.grove.start_transaction();
+
+                let processing_result = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &vec![result.clone()],
+                        &platform_state,
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("expected to process state transition");
+
+                assert_matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::StateError(
+                            StateError::LargeWithdrawalTotalCreditsTooLowError(_)
+                        )
+                    )]
+                );
+            }
+
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 0);
 
             assert!(
                 check_tx_is_valid(&platform, &result, platform_version),
