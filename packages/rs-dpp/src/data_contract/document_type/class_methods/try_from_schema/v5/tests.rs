@@ -1865,11 +1865,12 @@ fn should_hold_the_totals_of_a_condition_to_the_types_they_count() {
     accepted(&indexed);
 }
 
-/// `$actorId` is an operand of a permission condition alone: at every shipped protocol version
-/// a `propertyConstraints` rule naming it is refused as it was before permissions existed, and
-/// the shipped parse reads it as no identifier, where it reads `$ownerId` as one.
+/// `$actorId` is an operand of a permission condition alone: at protocol versions 14 and 15,
+/// which shipped, and at 16 as its tables stand, a `propertyConstraints` rule naming it is
+/// refused as it was before permissions existed, and the parse those versions select reads it
+/// as no identifier, where it reads `$ownerId` as one.
 #[test]
-fn should_keep_refusing_the_actor_in_property_constraints_at_every_shipped_protocol_version() {
+fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_versions_14_to_16() {
     use crate::data_contract::document_type::property_constraints::{
         parse_property_constraint_condition, EqualityKind, PropertyConstraint,
     };
@@ -1927,12 +1928,13 @@ fn should_keep_refusing_the_actor_in_property_constraints_at_every_shipped_proto
     }
 }
 
-/// A raw schema declaring `permissions` is refused at every shipped protocol version, each with
-/// the refusal it gave before the keyword existed, and the same contract without it registers.
+/// A raw schema declaring `permissions` is refused at protocol versions 14 and 15, which shipped,
+/// and at 16 as its tables stand, each with the refusal it gave before the keyword existed, and
+/// the same contract without it registers.
 /// Transitions carry schemas at protocol versions 14 and 15, so the keyword reaches the shipped
 /// checks there.
 #[test]
-fn should_refuse_permissions_in_a_schema_at_every_shipped_protocol_version() {
+fn should_refuse_permissions_in_a_schema_at_protocol_versions_14_to_16() {
     let mut with_permissions = tasks();
     with_permissions["config"] = json!({ "$formatVersion": "2" });
     let mut plain = with_permissions.clone();
