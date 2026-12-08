@@ -555,7 +555,43 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - It is not a key type of platform addresses (note 12): a `P2pqkh` address and a
 ///       `P2pqsh` set take an ML-DSA key of the ML-DSA-65 parameter set only.
 ///
-/// 18. **Largest withdrawal 4000 Dash**: the output of one withdrawal is at most 4000 Dash
+/// 18. **An integer property names its type**: from this version a property that holds a
+///     whole number declares the type it is stored as, `"type": "u8"`, `"u16"`, `"u32"`,
+///     `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` (`integer_type_names` `Some(0)`,
+///     `CONTRACT_VERSIONS_V8`). Before, it declared `"type": "integer"`, and the type was read
+///     off its bounds: the narrowest that holds its `minimum` and `maximum`, or the integers
+///     of its `enum`, in a contract whose config sets `sizedIntegerTypes`, and a 64-bit signed
+///     integer in any other.
+///     - A typed definition, the form a contract transition carries from this version (note
+///       3), holds the name. The type is the one named: nothing is read off the bounds, and
+///       the contract's `sizedIntegerTypes` is not read for a contract held as definitions.
+///       A definition that says `"type": "integer"` for a value its document type stores, a
+///       property, a member of an object or an element of a typed array, is refused
+///       (`InvalidDocumentTypeDefinitionError` under the rules of registration). Inside a
+///       `contains`, which stores nothing, `integer` stays any whole number.
+///     - Registration holds the `minimum`, `maximum`, `enum` and `const` of a property that
+///       names its type to whole numbers inside that type.
+///     - A key id property (`refersTo` with `identityProperty`) names `u32`, the 32 bits it
+///       was always stored in, with the bounds it had to declare before.
+///     - The document validator holds a value to the type named: an integer, in any of the
+///       forms a document carries one in, inside the range of the type. A value outside it,
+///       and a number written with a fraction, fails the property's `type`
+///       (`JsonSchemaError`, 10101). Before, such a value passed the document's schema, which
+///       knew `integer` alone, and was refused where the document was encoded for storage.
+///     - The first block of this version names the types of the contracts already in state
+///       when it rewrites them as definitions (note 6): each integer property names the type
+///       it is stored as (`DataContract::naming_integer_types`), and is stored as that type
+///       still. The system contracts, whose sources say `"type": "integer"` for the protocol
+///       versions below this one, are loaded with their types named the same way, so a chain
+///       born at this version stores them as an upgraded one does.
+///     - A contract the rewrite keeps as stored still says `"type": "integer"` and is read as
+///       before: the schema parser, the schema check and the builder of the document
+///       validator read both forms from this version. An update of such a contract names
+///       the type each integer property is stored as (`validate_update` 3).
+///     - Only the eight types the bounds could give are named: there is no `u128` or `i128`
+///       property.
+///
+/// 19. **Largest withdrawal 4000 Dash**: the output of one withdrawal is at most 4000 Dash
 ///     (`SYSTEM_LIMITS_V6.max_withdrawal_amount`), the collateral of an evonode, where protocol
 ///     versions 1 to 15 let a withdrawal carry 500 Dash.
 ///     - The limit applies after the Core fee. From protocol version 14 that fee is carved out of
@@ -611,13 +647,13 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 18)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 18); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11)
-        methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 18)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18)
+        methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
@@ -625,6 +661,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 18)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

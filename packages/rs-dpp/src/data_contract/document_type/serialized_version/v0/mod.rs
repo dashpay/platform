@@ -155,6 +155,16 @@ pub struct DocumentTypeInSerializationFormatV0 {
 }
 
 impl DocumentTypeInSerializationFormatV0 {
+    /// This compiled type with each name of an integer type in what its documents are
+    /// checked against read as `integer` (`StoredValidation::with_integer_type_names_as_integer`).
+    #[cfg(feature = "validation")]
+    pub(in crate::data_contract::document_type::serialized_version) fn with_integer_type_names_as_integer(
+        mut self,
+    ) -> Result<Self, ProtocolError> {
+        self.validation = self.validation.with_integer_type_names_as_integer()?;
+        Ok(self)
+    }
+
     /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled. A
     /// type parsed by an earlier generation into an earlier structure is compiled as the latest
     /// structure holds it. Refuses a protocol version whose index structure builder

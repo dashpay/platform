@@ -5891,7 +5891,7 @@ mod tests {
         use dpp::data_contract::errors::DataContractError;
         use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
         use dpp::platform_value::string_encoding::Encoding;
-        use dpp::tests::json_document::json_document_to_json_value;
+        use dpp::tests::json_document::{json_document_to_json_value, written_for_protocol_version};
         use drive::util::storage_flags::StorageFlags;
         use drive::util::test_helpers::setup_contract;
         use serde_json::json;
@@ -5984,6 +5984,10 @@ mod tests {
                 platform_version,
             )
             .expect("expected to get json based contract");
+            // The fixtures say `"type": "integer"`; a contract registered from protocol
+            // version 16 names the type each integer property is stored as
+            let data_contract = written_for_protocol_version(data_contract, platform_version)
+                .expect("expected the contract to name its integer types");
 
             let data_contract_create_transition =
                 DataContractCreateTransition::new_from_data_contract(
