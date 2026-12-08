@@ -4935,6 +4935,14 @@ impl DocumentPropertyType {
     ) -> Result<Self, DataContractError> {
         let type_value = value_map.get_str(property_names::TYPE)?;
 
+        // A name of an integer type is the type the property is stored as, whatever the
+        // contract's `sizedIntegerTypes` says
+        if options.integer_type_names {
+            if let Some(named) = Self::of_integer_type_name(type_value) {
+                return Ok(named);
+            }
+        }
+
         let property_type = match type_value {
             "integer" => {
                 if options.sized_integer_types {
@@ -4990,22 +4998,62 @@ impl DocumentPropertyType {
 
 #[derive(Debug, Clone)]
 pub struct DocumentPropertyTypeParsingOptions {
+    /// Whether a property of `"type": "integer"` is stored as the type its bounds give
+    /// (`minimum`, `maximum`, `enum`), and not as a 64-bit signed integer: the contract's
+    /// `sizedIntegerTypes`.
     pub sized_integer_types: bool,
+    /// Whether a schema's `type` may name the integer type a property is stored as (`u8` to
+    /// `i64`): `integer_type_names` of the protocol version, `false` before protocol version
+    /// 16, where such a name is no type.
+    pub integer_type_names: bool,
 }
 
 impl Default for DocumentPropertyTypeParsingOptions {
     fn default() -> Self {
         Self {
             sized_integer_types: true,
+            integer_type_names: false,
         }
     }
 }
 
+/// The options of a contract read where no protocol version is at hand: a schema's `type`
+/// names no integer type. A parse of a schema takes
+/// [`DocumentPropertyTypeParsingOptions::of_contract`].
 impl From<&DataContractConfig> for DocumentPropertyTypeParsingOptions {
     fn from(config: &DataContractConfig) -> Self {
         Self {
             sized_integer_types: config.sized_integer_types(),
+            integer_type_names: false,
         }
+    }
+}
+
+impl DocumentPropertyTypeParsingOptions {
+    /// The options a schema of a contract with `config` is parsed with at `platform_version`.
+    pub fn of_contract(
+        config: &DataContractConfig,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, DataContractError> {
+        let integer_type_names = match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .integer_type_names
+        {
+            None => false,
+            Some(0) => true,
+            Some(version) => {
+                return Err(DataContractError::InvalidContractStructure(format!(
+                    "unknown version {version} of integer_type_names, known versions: 0"
+                )))
+            }
+        };
+        Ok(Self {
+            sized_integer_types: config.sized_integer_types(),
+            integer_type_names,
+        })
     }
 }
 
@@ -5016,7 +5064,7 @@ fn get_field_type_matching_error(value: &Value) -> DataContractError {
     ))
 }
 
-fn find_integer_type_for_subschema_value(
+pub(crate) fn find_integer_type_for_subschema_value(
     value: &BTreeMap<String, &Value>,
 ) -> Result<DocumentPropertyType, DataContractError> {
     let minimum = value.get_optional_integer::<i64>(property_names::MINIMUM)?;
@@ -5038,6 +5086,11 @@ fn find_integer_type_for_subschema_value(
 /// where it declares neither, the integers among its `enum`'s values, which `enum_integers`
 /// reads only then (`None` where the property has no `enum`). A 64-bit signed integer where
 /// nothing bounds it.
+///
+/// This is how a property of `"type": "integer"` is sized, in a contract that sizes its
+/// integers (`sizedIntegerTypes`): through protocol version 15 for every contract, and from
+/// protocol version 16 for the contracts a node keeps as JSON schemas. A typed definition
+/// names the type instead, and nothing is inferred for one.
 fn integer_type_for_bounds(
     minimum: Option<i64>,
     maximum: Option<i64>,
@@ -5107,13 +5160,92 @@ pub(crate) fn defined_size(size: Option<u64>) -> Result<Option<u16>, DataContrac
         .transpose()
 }
 
+/// The names of the integer types a property is stored as, as a refusal lists them.
+pub(crate) fn integer_type_names() -> String {
+    DefinedValueType::INTEGER_TYPES
+        .iter()
+        .map(|integer_type| format!("`{}`", integer_type.name()))
+        .join(", ")
+}
+
+/// The integer type the bounds of `property`, an integer property of a typed definition,
+/// gave it through protocol version 15 in a contract that sizes its integers
+/// (`sizedIntegerTypes`), as [`find_integer_type_for_subschema_value`] reads them off its
+/// schema. `None` where they give none: a bound that is no 64-bit integer. For the refusal of
+/// a property that names no type, which says the type to name.
+pub(crate) fn integer_type_bounds_gave(property: &DefinedProperty) -> Option<DefinedValueType> {
+    let bound =
+        |bound: &Option<DefinedNumber>| bound.as_ref().map(defined_integer::<i64>).transpose().ok();
+    integer_type_for_bounds(bound(&property.minimum)?, bound(&property.maximum)?, || {
+        Ok(property.allowed_values.as_ref().map(|allowed| {
+            allowed
+                .iter()
+                .filter_map(|literal| match literal {
+                    DefinedLiteral::Unsigned(integer) => i64::try_from(*integer).ok(),
+                    DefinedLiteral::Signed(integer) => Some(integer.get()),
+                    _ => None,
+                })
+                .collect()
+        }))
+    })
+    .ok()?
+    .integer_type_name()
+}
+
 impl DocumentPropertyType {
+    /// The integer type the kind `value_type` of a definition names, `None` for a kind that
+    /// names none (`integer` among them).
+    pub(crate) fn of_integer_type(value_type: DefinedValueType) -> Option<Self> {
+        match value_type {
+            DefinedValueType::U8 => Some(DocumentPropertyType::U8),
+            DefinedValueType::U16 => Some(DocumentPropertyType::U16),
+            DefinedValueType::U32 => Some(DocumentPropertyType::U32),
+            DefinedValueType::U64 => Some(DocumentPropertyType::U64),
+            DefinedValueType::I8 => Some(DocumentPropertyType::I8),
+            DefinedValueType::I16 => Some(DocumentPropertyType::I16),
+            DefinedValueType::I32 => Some(DocumentPropertyType::I32),
+            DefinedValueType::I64 => Some(DocumentPropertyType::I64),
+            DefinedValueType::String
+            | DefinedValueType::Integer
+            | DefinedValueType::Number
+            | DefinedValueType::Boolean
+            | DefinedValueType::Array
+            | DefinedValueType::Object
+            | DefinedValueType::Null => None,
+        }
+    }
+
+    /// The integer type `name` names as a schema's `type`, `None` for any other text.
+    pub(crate) fn of_integer_type_name(name: &str) -> Option<Self> {
+        DefinedValueType::integer_type_named(name).and_then(Self::of_integer_type)
+    }
+
+    /// The kind a definition names this type by, where it is one of the integer types a
+    /// property names: a key id is stored as the `u32` it is. `None` for every other type,
+    /// the 128-bit integers among them, which no schema declares.
+    pub(crate) fn integer_type_name(&self) -> Option<DefinedValueType> {
+        match self {
+            DocumentPropertyType::U8 => Some(DefinedValueType::U8),
+            DocumentPropertyType::U16 => Some(DefinedValueType::U16),
+            DocumentPropertyType::U32 | DocumentPropertyType::KeyIdWithReference(_) => {
+                Some(DefinedValueType::U32)
+            }
+            DocumentPropertyType::U64 => Some(DefinedValueType::U64),
+            DocumentPropertyType::I8 => Some(DefinedValueType::I8),
+            DocumentPropertyType::I16 => Some(DefinedValueType::I16),
+            DocumentPropertyType::I32 => Some(DefinedValueType::I32),
+            DocumentPropertyType::I64 => Some(DefinedValueType::I64),
+            _ => None,
+        }
+    }
+
     /// The type of a property a typed definition declares, where it is not a typed array:
     /// what [`Self::try_from_value_map`] decides from the property's schema, from the same
-    /// keywords in the same order.
+    /// keywords in the same order. An integer property is the type it names; one of
+    /// `"type": "integer"`, which names none, is refused, since a definition is never sized by
+    /// its bounds.
     pub(crate) fn try_from_definition(
         property: &DefinedProperty,
-        options: &DocumentPropertyTypeParsingOptions,
     ) -> Result<Self, DataContractError> {
         let value_type = match &property.value_type {
             Some(DefinedValueTypes::One(value_type)) => *value_type,
@@ -5133,36 +5265,19 @@ impl DocumentPropertyType {
             }
         };
 
+        // The name of an integer type is the type the property is stored as. Nothing is
+        // inferred from its bounds, and the contract's `sizedIntegerTypes` is not read
+        if let Some(named) = Self::of_integer_type(value_type) {
+            return Ok(named);
+        }
+
         let property_type = match value_type {
             DefinedValueType::Integer => {
-                if options.sized_integer_types {
-                    let minimum = property
-                        .minimum
-                        .as_ref()
-                        .map(defined_integer::<i64>)
-                        .transpose()?;
-                    let maximum = property
-                        .maximum
-                        .as_ref()
-                        .map(defined_integer::<i64>)
-                        .transpose()?;
-                    integer_type_for_bounds(minimum, maximum, || {
-                        Ok(property.allowed_values.as_ref().map(|allowed| {
-                            allowed
-                                .iter()
-                                .filter_map(|literal| match literal {
-                                    DefinedLiteral::Unsigned(integer) => {
-                                        i64::try_from(*integer).ok()
-                                    }
-                                    DefinedLiteral::Signed(integer) => Some(integer.get()),
-                                    _ => None,
-                                })
-                                .collect()
-                        }))
-                    })?
-                } else {
-                    DocumentPropertyType::I64
-                }
+                return Err(DataContractError::InvalidContractStructure(format!(
+                    "a property names the integer type it is stored as ({}), and `integer` \
+                     names none",
+                    integer_type_names()
+                )))
             }
             DefinedValueType::String => DocumentPropertyType::String(StringPropertySizes {
                 min_length: defined_size(property.min_length)?,
@@ -7971,6 +8086,7 @@ mod tests {
         map.insert("maximum".to_string(), &max_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: true,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         assert_eq!(result, DocumentPropertyType::U8);
@@ -7983,6 +8099,7 @@ mod tests {
         map.insert("type".to_string(), &type_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: false,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         assert_eq!(result, DocumentPropertyType::I64);
@@ -10140,6 +10257,7 @@ mod tests {
         map.insert("minimum".to_string(), &min_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: true,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         assert_eq!(result, DocumentPropertyType::U64);
@@ -10155,6 +10273,7 @@ mod tests {
         map.insert("minimum".to_string(), &min_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: true,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         assert_eq!(result, DocumentPropertyType::I64);
@@ -10170,6 +10289,7 @@ mod tests {
         map.insert("maximum".to_string(), &max_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: true,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         assert_eq!(result, DocumentPropertyType::U8);
@@ -10183,6 +10303,7 @@ mod tests {
         map.insert("type".to_string(), &type_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: true,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         assert_eq!(result, DocumentPropertyType::I64);
@@ -10198,6 +10319,7 @@ mod tests {
         map.insert("enum".to_string(), &enum_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: true,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         // min=0, max=255 => U8
@@ -10214,6 +10336,7 @@ mod tests {
         map.insert("enum".to_string(), &enum_val);
         let options = DocumentPropertyTypeParsingOptions {
             sized_integer_types: true,
+            integer_type_names: false,
         };
         let result = DocumentPropertyType::try_from_value_map(&map, &options).unwrap();
         // 300 => U16

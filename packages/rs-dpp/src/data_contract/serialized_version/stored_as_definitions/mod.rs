@@ -56,6 +56,12 @@ pub enum ContractKeptAsStored {
     #[error("no contract is read from the stored bytes: {0}")]
     DoesNotLoad(String),
 
+    /// An integer property of the contract is given no name for the type it is stored as: its
+    /// bounds are ones the schema parser reads no type from, or its schemas, with the types
+    /// named, build no contract.
+    #[error("an integer property of the contract names no type it is stored as: {0}")]
+    NamesNoIntegerType(String),
+
     /// A schema of the contract, a document type's or one of its `$defs`, reads as no typed
     /// definition.
     #[error("a schema of the contract reads as no typed definition: {0}")]
@@ -136,7 +142,10 @@ impl DataContract {
     /// does not ([`ContractKeptAsStored`]):
     ///
     /// 1. The bytes decode, and a contract is read from them as a node reads its state.
-    /// 2. Each of its schemas reads as a typed definition.
+    /// 2. Each of its schemas reads as a typed definition, once each integer property names
+    ///    the type the contract stores it as ([`DataContract::naming_integer_types`]): a
+    ///    schema stored before this version says `"type": "integer"` and leaves the type to
+    ///    its bounds, and a definition names it.
     /// 3. The definitions' bytes are within `max_serialized_size`, which needs nothing
     ///    built and comes before anything is. They are not held to the bytes of `stored`.
     ///    Definitions take about half the bytes of the schemas they stand for, and more only
@@ -153,7 +162,11 @@ impl DataContract {
     /// 6. Each document type of the contract read back compiles to what the one of the
     ///    stored contract compiles to, in the stored form of a document type, which holds
     ///    everything a node derives from a declaration: properties, indexes, rules, and what
-    ///    the type's documents are checked against. The constraints of a typed array's
+    ///    the type's documents are checked against. A property is stored as the same type in
+    ///    both, which the definition names and the stored schema left to its bounds; what
+    ///    the documents are checked against differs in that name alone, which is compared as
+    ///    the `integer` the stored schema wrote. The name holds a value to the range of the
+    ///    type it is stored as, outside which no document could be stored. The constraints of a typed array's
     ///    elements (`minimum`, `maximum`, `enum`) are compared as the numbers they are: a
     ///    schema may hold the bound of unsigned elements as a signed integer, where a
     ///    definition holds a number of zero or more as unsigned, and nothing reads the kind.
@@ -212,8 +225,13 @@ fn rewritten(
     )
     .map_err(|error| ContractKeptAsStored::DoesNotLoad(error.to_string()))?;
 
+    // The contract with each integer property naming the type it is stored as, which a
+    // definition holds and a schema stored before this version left to its bounds
+    let named = loaded
+        .naming_integer_types(platform_version)
+        .map_err(|error| ContractKeptAsStored::NamesNoIntegerType(error.to_string()))?;
     let definitions = DataContractInSerializationFormatV3::try_from_data_contract_for_storage(
-        &loaded,
+        &named,
         platform_version,
     )
     .map_err(|error| ContractKeptAsStored::ReadsAsNoDefinition(error.to_string()))?;
@@ -252,11 +270,14 @@ fn rewritten(
             platform_version,
         )
         .map_err(|error| another(Some(error)))?;
+        // The type read back names its integer types, where the stored one wrote `integer`:
+        // what its documents are checked against is compared with the names read as that
         let read_back_compiled = DocumentTypeInSerializationFormat::try_from_document_type(
             read_back_type.as_ref(),
             read_back.contract_definitions(),
             platform_version,
         )
+        .and_then(DocumentTypeInSerializationFormat::with_integer_type_names_as_integer)
         .map_err(|error| another(Some(error)))?;
         if read_back_compiled != compiled {
             // A number among the constraints of a typed array's elements is the same one in
@@ -271,6 +292,7 @@ fn rewritten(
                     contract.contract_definitions(),
                     platform_version,
                 )
+                .and_then(DocumentTypeInSerializationFormat::with_integer_type_names_as_integer)
                 .map_err(|error| another(Some(error)))
             };
             if compiled_in_one_kind(read_back_type, &read_back)?
@@ -280,7 +302,9 @@ fn rewritten(
             }
         }
     }
-    if !read_back.declares_the_same_as(&loaded, platform_version) {
+    // Against the stored contract with its integer types named: a schema that leaves one to
+    // its bounds reads as no definition
+    if !read_back.declares_the_same_as(&named, platform_version) {
         return Err(ContractKeptAsStored::HoldsAnotherContract);
     }
 

@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn should_count_each_reference_at_the_size_its_definition_expands_to() {
         let shared = definitions(json!({
-            "leaf": object(json!({ "v": { "type": "integer", "position": 0 } })),
+            "leaf": object(json!({ "v": { "type": "i64", "position": 0 } })),
             "twice": object(json!({ "a": referring("leaf", 0), "b": referring("leaf", 1) })),
         }));
         let leaf = own_size(&shared, "leaf");
@@ -292,7 +292,7 @@ mod tests {
                 let properties = if link + 1 < count {
                     json!({ "next": referring(&format!("d{}", link + 1), 0) })
                 } else {
-                    json!({ "end": { "type": "integer", "position": 0 } })
+                    json!({ "end": { "type": "i64", "position": 0 } })
                 };
                 (format!("d{link}"), object(properties))
             })
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn should_count_the_references_the_build_follows_and_no_literal() {
         let shared = definitions(json!({
-            "leaf": object(json!({ "v": { "type": "integer", "position": 0 } })),
+            "leaf": object(json!({ "v": { "type": "i64", "position": 0 } })),
         }));
         let leaf = own_size(&shared, "leaf");
         let followed = document_type(object(json!({
@@ -342,7 +342,7 @@ mod tests {
         let exemplified = document_type(object(json!({
             "example": {
                 "type": "object",
-                "properties": { "v": { "type": "integer", "position": 0 } },
+                "properties": { "v": { "type": "i64", "position": 0 } },
                 "additionalProperties": false,
                 "examples": [{ "$ref": "#/$defs/leaf" }],
                 "position": 0,
@@ -394,7 +394,7 @@ mod tests {
             .max_expanded_definitions_size
             .expect("expected the latest version to cap expanded definitions");
         let shared = definitions(json!({
-            "leaf": object(json!({ "v": { "type": "integer", "position": 0 } })),
+            "leaf": object(json!({ "v": { "type": "i64", "position": 0 } })),
         }));
         let referring_type = document_type(object(json!({ "p": referring("leaf", 0) })));
         let document_definitions: BTreeMap<DocumentName, DocumentTypeDefinition> =

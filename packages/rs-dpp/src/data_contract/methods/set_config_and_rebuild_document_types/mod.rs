@@ -26,7 +26,9 @@ impl DataContract {
     /// it was.
     ///
     /// A document type is compiled from the contract's config as well as from its own
-    /// declaration: `sizedIntegerTypes` picks the type of each integer property, and the
+    /// declaration: `sizedIntegerTypes` picks the type of each integer property a schema
+    /// declares as `"type": "integer"` (a property that names its type, as every one of a
+    /// typed definition does, keeps the type named whatever the config says), and the
     /// contract defaults (`documentsKeepHistoryContractDefault`,
     /// `documentsMutableContractDefault`, `documentsCanBeDeletedContractDefault`, ...) fill in
     /// what a document type does not declare. [`DataContractV0Setters::set_config`] assigns

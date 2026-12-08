@@ -33,6 +33,32 @@ type Built = (
     Vec<ProtocolValidationOperation>,
 );
 
+/// `defs`, the `$defs` of a contract that sizes its integers, with each `"type": "integer"`
+/// naming the type its bounds give (`DocumentType::schema_defs_naming_integer_types`).
+fn naming_integer_types(defs: JsonValue) -> JsonValue {
+    let defs: BTreeMap<String, Value> = defs
+        .as_object()
+        .expect("expected `$defs` to be an object")
+        .iter()
+        .map(|(name, schema)| (name.clone(), Value::from(schema.clone())))
+        .collect();
+    let named =
+        DocumentType::schema_defs_naming_integer_types(&defs, true, PlatformVersion::latest())
+            .expect("expected the integer types to be named")
+            .unwrap_or(defs);
+    JsonValue::Object(
+        named
+            .into_iter()
+            .map(|(name, schema)| {
+                let schema = schema
+                    .try_into_validating_json()
+                    .expect("expected a definition to convert to JSON");
+                (name, schema)
+            })
+            .collect(),
+    )
+}
+
 fn schema_defs(contract: &Contract) -> Option<BTreeMap<String, Value>> {
     contract.defs.as_ref().map(|defs| {
         defs.as_object()
@@ -320,10 +346,11 @@ fn contracts() -> Vec<Contract> {
         contracts.push(one(
             what,
             schema,
-            json!({
-                "aside": { "type": "integer", "minimum": -1, "maximum": 1 },
+            // `amount` names the type these bounds gave it before a property named one
+            naming_integer_types(json!({
+                "aside": { "type": "i8", "minimum": -1, "maximum": 1 },
                 "amount": { "type": "integer", "minimum": minimum, "maximum": maximum },
-            }),
+            })),
             config(),
         ));
     }
@@ -456,7 +483,7 @@ fn decoys() -> Vec<written_back_decoy::Decoy> {
                 ),
                 (
                     "amount".to_string(),
-                    Value::from(json!({ "type": "integer", "minimum": -1, "maximum": 1 })),
+                    Value::from(json!({ "type": "i8", "minimum": -1, "maximum": 1 })),
                 ),
             ])),
         ),

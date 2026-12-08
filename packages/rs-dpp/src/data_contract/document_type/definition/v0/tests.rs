@@ -82,7 +82,7 @@ fn schema() -> Value {
                 }
             },
             "weight": {
-                "type": "integer",
+                "type": "i8",
                 "minimum": -5,
                 "maximum": 5,
                 "position": 3
@@ -371,7 +371,7 @@ fn should_refuse_a_rule_that_is_not_one_condition() {
     ] {
         let error = refusal(platform_value!({
             "type": "object",
-            "properties": { "a": { "type": "integer", "position": 0 } },
+            "properties": { "a": { "type": "i64", "position": 0 } },
             "propertyConstraints": { "rule": rule.clone() },
             "additionalProperties": false
         }));
@@ -950,7 +950,7 @@ fn should_keep_a_whole_number_a_rule_writes_as_a_float() {
     // A number with a fraction is no integer, there as elsewhere, and neither is a whole number
     // past the 128 bits a rule reads an integer in
     for operand in [3.5, 1e300] {
-        let mut schema = with_property(platform_value!({ "type": "integer", "position": 0 }));
+        let mut schema = with_property(platform_value!({ "type": "i64", "position": 0 }));
         schema
             .set_value(
                 "propertyConstraints",
@@ -1155,7 +1155,7 @@ fn should_say_where_a_value_does_not_read() {
         "{error}"
     );
 
-    schema = with_property(platform_value!({ "type": "integer", "position": 0 }));
+    schema = with_property(platform_value!({ "type": "i64", "position": 0 }));
     schema
         .set_value(
             "indices",

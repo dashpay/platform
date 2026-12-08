@@ -130,6 +130,8 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::held_definition::record_definitions_written_back;
 #[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::property::{integer_type_bounds_gave, integer_type_names};
+#[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::DocumentType;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::errors::DataContractError;
@@ -154,6 +156,8 @@ use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use v0::property::Property;
+#[cfg(feature = "json-conversion")]
+use v0::property::{ValueType, ValueTypes};
 use v0::support::{OrderedMap, SortedMap};
 pub use v0::DocumentTypeDefinitionV0;
 #[cfg(feature = "json-conversion")]
@@ -571,10 +575,77 @@ fn written_back<T: Serialize>(
     }
 }
 
+/// Refuses `properties`, read from a schema, where a value that is stored says `"type":
+/// "integer"`: a property, a member of an object or an element of a typed array, at any
+/// depth. From protocol version 16 such a value names the integer type it is stored as, and
+/// `integer`, which names none, is written only inside a `contains`, which stores nothing.
+/// The refusal says where the first one is and what to name it: the type its bounds gave it
+/// before.
+#[cfg(feature = "json-conversion")]
+fn ensure_integer_types_named<'p>(
+    what: &str,
+    properties: impl Iterator<Item = (&'p str, &'p Property)>,
+) -> Result<(), ProtocolError> {
+    for (name, property) in properties {
+        let Some((mut path, unnamed)) = first_unnamed_integer(property) else {
+            continue;
+        };
+        path.push(name);
+        path.reverse();
+        let sized = match integer_type_bounds_gave(unnamed) {
+            Some(integer_type) => format!("`{}`", integer_type.name()),
+            None => "no type, its bounds being no 64-bit integers,".to_string(),
+        };
+        return Err(shape_error(
+            what,
+            format!(
+                "`{}` declares `\"type\": \"integer\"`, which names no type a value is stored \
+                 as. From protocol version 16 a property names its integer type, one of {}. \
+                 Before, this one was stored as {sized} in a contract that sets \
+                 `sizedIntegerTypes` and as `i64` in one that does not; \
+                 `DataContract::naming_integer_types` names the types of a contract written \
+                 before",
+                path.join("."),
+                integer_type_names()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The first value `property` stores that says `"type": "integer"`, itself included, with
+/// the keywords and names that lead to it from `property`, the last first. A `contains` is
+/// not searched. Recursive, one level per object or array of a definition, which nests
+/// within its bound.
+#[cfg(feature = "json-conversion")]
+fn first_unnamed_integer(property: &Property) -> Option<(Vec<&str>, &Property)> {
+    if property.value_type == Some(ValueTypes::One(ValueType::Integer)) {
+        return Some((Vec::new(), property));
+    }
+    for (name, member) in property
+        .properties
+        .iter()
+        .flat_map(|members| members.iter())
+    {
+        if let Some((mut path, unnamed)) = first_unnamed_integer(&member.0) {
+            path.extend([name, "properties"]);
+            return Some((path, unnamed));
+        }
+    }
+    let (mut path, unnamed) = first_unnamed_integer(&property.items.as_ref()?.0)?;
+    path.push("items");
+    Some((path, unnamed))
+}
+
 #[cfg(feature = "json-conversion")]
 impl DocumentTypeDefinition {
     /// The definition of the document type `schema` declares, a document schema as a contract
     /// holds it: without `$schema` and without the contract's `$defs`.
+    ///
+    /// An integer property names the type it is stored as (`"type": "u16"`): a schema that
+    /// says `"type": "integer"` for a value its document type stores, as a schema of protocol
+    /// version 15 and below does, is refused, with the type to name. Inside a `contains`,
+    /// which stores nothing, `integer` stays any whole number.
     ///
     /// The property type shorthands `platform_version` reads (`"type": "identifier"`,
     /// `"type": "bytes"` with a `size`) are written out in the definition as the byte arrays
@@ -603,6 +674,7 @@ impl DocumentTypeDefinition {
         let definition = DocumentTypeDefinitionV0::deserialize(&json)
             .map_err(|error| shape_error(what, error))?;
         written_back(what, &definition, &json)?;
+        ensure_integer_types_named(what, definition.properties.iter())?;
         Ok(DocumentTypeDefinition::V0(definition))
     }
 
@@ -669,6 +741,10 @@ impl SchemaDefinitions {
                 let property =
                     Property::deserialize(&json).map_err(|error| shape_error(&what, error))?;
                 written_back(&what, &property, &json)?;
+                ensure_integer_types_named(
+                    "the contract's `$defs`",
+                    std::iter::once((name.as_str(), &property)),
+                )?;
                 Ok((name.clone(), property))
             })
             .collect::<Result<BTreeMap<_, _>, ProtocolError>>()

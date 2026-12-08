@@ -58,7 +58,7 @@
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::property::{Property, ValueType};
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::held_definition::DeclaredRef;
@@ -104,7 +104,8 @@ pub(crate) use validate::{equal_json, is_unique};
 pub(crate) use validate::{format_admits, is_multiple_of, num_gt, num_lt, Num};
 pub use validate::{DocumentSchemaValidator, EnumViolationListing};
 
-/// A JSON Schema simple type.
+/// A JSON Schema simple type, or the name of the integer type a value is stored as, which a
+/// schema writes from protocol version 16 (`integer_type_names`).
 #[derive(
     Debug,
     Clone,
@@ -125,7 +126,24 @@ pub enum JsonType {
     Array,
     Number,
     String,
+    /// A whole number of any size, a float with no fraction among them.
     Integer,
+    /// An integer from 0 to 255.
+    U8,
+    /// An integer from 0 to 65,535.
+    U16,
+    /// An integer from 0 to 4,294,967,295.
+    U32,
+    /// An integer from 0 to 18,446,744,073,709,551,615.
+    U64,
+    /// An integer from -128 to 127.
+    I8,
+    /// An integer from -32,768 to 32,767.
+    I16,
+    /// An integer from -2,147,483,648 to 2,147,483,647.
+    I32,
+    /// An integer from -9,223,372,036,854,775,808 to 9,223,372,036,854,775,807.
+    I64,
 }
 
 impl JsonType {
@@ -136,6 +154,29 @@ impl JsonType {
 
     fn from_name(name: &str) -> Option<Self> {
         name.parse().ok()
+    }
+
+    /// The least and the most a value of the integer type the name stands for may be, `None`
+    /// for a JSON type, `integer` among them.
+    pub fn integer_range(self) -> Option<(i128, i128)> {
+        let integer_type = match self {
+            JsonType::U8 => ValueType::U8,
+            JsonType::U16 => ValueType::U16,
+            JsonType::U32 => ValueType::U32,
+            JsonType::U64 => ValueType::U64,
+            JsonType::I8 => ValueType::I8,
+            JsonType::I16 => ValueType::I16,
+            JsonType::I32 => ValueType::I32,
+            JsonType::I64 => ValueType::I64,
+            JsonType::Null
+            | JsonType::Boolean
+            | JsonType::Object
+            | JsonType::Array
+            | JsonType::Number
+            | JsonType::String
+            | JsonType::Integer => return None,
+        };
+        integer_type.integer_range()
     }
 }
 
@@ -357,9 +398,10 @@ impl ValidationSchema {
     /// parser does not resolve, or resolves to another schema.
     ///
     /// This is generation 0 of the builder ([`Self::try_from_root_v0`]), with no version
-    /// check: consensus builds through [`Self::build`].
+    /// check, reading a `type` that names an integer type as protocol version 16 does:
+    /// consensus builds through [`Self::build`].
     pub(crate) fn try_from_root(root: &Value) -> Result<Self, DataContractError> {
-        Self::try_from_root_v0(root)
+        Self::try_from_root_v0(root, true)
     }
 
     /// The validation schema of `root`, built by the generation of the builder
@@ -371,7 +413,10 @@ impl ValidationSchema {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         match builder_generation(platform_version)? {
-            0 => Ok(Self::try_from_root_v0(root)?),
+            0 => Ok(Self::try_from_root_v0(
+                root,
+                reads_integer_type_names(platform_version)?,
+            )?),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "ValidationSchema::build".to_string(),
                 known_versions: vec![0],
@@ -590,6 +635,29 @@ impl DocumentSchemaValidator {
         let schema =
             ValidationSchema::build_from_definition(definition, definitions, platform_version)?;
         Self::with_patterns(Arc::new(schema), builder_generation(platform_version)?)
+    }
+}
+
+/// Whether a schema's `type` may name the integer type a value is stored as at
+/// `platform_version` (`integer_type_names`): not before protocol version 16, where such a
+/// name is no type and the builder refuses it.
+pub(crate) fn reads_integer_type_names(
+    platform_version: &PlatformVersion,
+) -> Result<bool, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .integer_type_names
+    {
+        None => Ok(false),
+        Some(0) => Ok(true),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "integer_type_names".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
     }
 }
 

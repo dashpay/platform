@@ -209,7 +209,7 @@ mod tests {
             Some(json!({
                 "shared": {
                     "type": "object",
-                    "properties": { "v": { "type": "integer", "position": 0 } },
+                    "properties": { "v": { "type": "i64", "position": 0 } },
                     "additionalProperties": false,
                 },
             })),
@@ -292,7 +292,7 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let leaf = json!({
             "type": "object",
-            "properties": { "v": { "type": "integer", "position": 0 } },
+            "properties": { "v": { "type": "i64", "position": 0 } },
             "additionalProperties": false,
         });
         let referring = |name: &str, position: u32| json!({ "$ref": format!("#/$defs/{name}"), "position": position });
@@ -344,7 +344,7 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let leaf = json!({
             "type": "object",
-            "properties": { "v": { "type": "integer", "position": 0 } },
+            "properties": { "v": { "type": "i64", "position": 0 } },
             "additionalProperties": false,
         });
         let definitions: serde_json::Map<_, _> = (0..60)
@@ -359,7 +359,7 @@ mod tests {
                         if document_type % 2 == 0 {
                             json!({ "$ref": format!("#/$defs/d{document_type}"), "position": position })
                         } else {
-                            json!({ "type": "integer", "position": position })
+                            json!({ "type": "i64", "position": position })
                         }
                     };
                     let mut properties = serde_json::Map::new();

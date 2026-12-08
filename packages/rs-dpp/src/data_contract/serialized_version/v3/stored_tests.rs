@@ -65,7 +65,8 @@ const CORPUS_CONTRACTS: usize = 749;
 
 // ---- the contracts ----
 
-/// Every contract of the mainnet and testnet corpus, as Drive loads it.
+/// Every contract of the mainnet and testnet corpus, as Drive loads it, its integer types
+/// named ([`DataContract::naming_integer_types`]).
 fn corpus_contracts() -> Vec<(String, DataContract)> {
     let platform_version = PlatformVersion::latest();
     include_str!("../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
@@ -84,9 +85,13 @@ fn corpus_contracts() -> Vec<(String, DataContract)> {
                 Encoding::Base64,
             )
             .expect("expected base64 contract bytes");
+            // With each integer property naming the type it is stored as, which the corpus,
+            // registered before protocol version 16, left to its bounds
             let contract =
                 DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
-                    .expect("expected a corpus contract to load");
+                    .expect("expected a corpus contract to load")
+                    .naming_integer_types(platform_version)
+                    .expect("expected a corpus contract to name its integer types");
             (format!("{network} {id}"), contract)
         })
         .collect()
@@ -176,17 +181,17 @@ fn written_contracts() -> Vec<(String, DataContract)> {
             "option0": { "type": "string", "minLength": 1, "maxLength": 100, "position": 1 },
             "option1": { "type": "string", "minLength": 1, "maxLength": 100, "position": 2 },
             "multiChoice": { "type": "boolean", "position": 3 },
-            "endsAt": { "type": "integer", "minimum": 10, "maximum": 9007199254740991u64, "position": 4 },
+            "endsAt": { "type": "u64", "minimum": 10, "maximum": 9007199254740991u64, "position": 4 },
             "status": { "type": "string", "enum": ["open", "closed"], "maxLength": 10, "position": 5 },
             "kind": { "$ref": "#/$defs/kind", "position": 6 },
             "round": { "$ref": "#/$defs/round", "position": 7 },
-            "weight": { "type": "integer", "position": 8 },
+            "weight": { "type": "i64", "position": 8 },
             "curatorId": identifier(9, None),
             "payload": { "type": "array", "byteArray": true, "minItems": 2, "maxItems": 4, "position": 10 },
             "details": {
                 "type": "object",
                 "properties": {
-                    "level": { "type": "integer", "minimum": -5, "maximum": 5, "position": 0 },
+                    "level": { "type": "i8", "minimum": -5, "maximum": 5, "position": 0 },
                     "tag": { "type": "string", "enum": ["a", "b"], "maxLength": 3, "position": 1 }
                 },
                 "additionalProperties": false,
@@ -203,7 +208,7 @@ fn written_contracts() -> Vec<(String, DataContract)> {
         "properties": {
             "pollId": identifier(0, Some(json!({ "type": "deletableDocument", "documentType": "poll" }))),
             "pollOwnerId": identifier(1, None),
-            "choice": { "type": "integer", "minimum": 0, "maximum": 9, "position": 2 },
+            "choice": { "type": "u8", "minimum": 0, "maximum": 9, "position": 2 },
             "label": { "type": "string", "maxLength": 20, "position": 3 },
         },
         "required": ["pollId", "pollOwnerId", "choice", "$createdAt", "$updatedAt"],
@@ -241,9 +246,9 @@ fn written_contracts() -> Vec<(String, DataContract)> {
     });
     let definitions = json!({
         "kind": { "type": "string", "enum": ["public", "private"], "maxLength": 10 },
-        "round": { "type": "integer", "minimum": 1, "maximum": 3 },
-        "amount": { "type": "integer", "minimum": -100, "maximum": 100 },
-        "wideAmount": { "type": "integer", "minimum": -1, "maximum": 9007199254740991u64 },
+        "round": { "type": "u8", "minimum": 1, "maximum": 3 },
+        "amount": { "type": "i8", "minimum": -100, "maximum": 100 },
+        "wideAmount": { "type": "i64", "minimum": -1, "maximum": 9007199254740991u64 },
     });
     let summing = |amount: JsonValue| {
         json!({
@@ -276,22 +281,22 @@ fn written_contracts() -> Vec<(String, DataContract)> {
                     (
                         "within",
                         summing(
-                            json!({ "type": "integer", "minimum": -1000, "maximum": 1000, "position": 0 }),
+                            json!({ "type": "i16", "minimum": -1000, "maximum": 1000, "position": 0 }),
                         ),
                     ),
                     (
                         "past",
                         summing(
-                            json!({ "type": "integer", "minimum": -1, "maximum": 9007199254740991u64, "position": 0 }),
+                            json!({ "type": "i64", "minimum": -1, "maximum": 9007199254740991u64, "position": 0 }),
                         ),
                     ),
                     (
                         "halfBounded",
-                        summing(json!({ "type": "integer", "minimum": -5, "position": 0 })),
+                        summing(json!({ "type": "i64", "minimum": -5, "position": 0 })),
                     ),
                     (
                         "unbounded",
-                        summing(json!({ "type": "integer", "position": 0 })),
+                        summing(json!({ "type": "i64", "position": 0 })),
                     ),
                     (
                         "referredWithin",
@@ -1337,7 +1342,7 @@ fn floor_contracts() -> Vec<(String, DataContract)> {
     let mut nested = json!({
         "type": "object",
         "properties": {
-            "a": { "type": "integer", "position": 0 },
+            "a": { "type": "i64", "position": 0 },
             "list": {
                 "type": "array",
                 "items": { "type": "string", "maxLength": 8, "enum": ["one", "two", "three"] },
@@ -1369,12 +1374,12 @@ fn floor_contracts() -> Vec<(String, DataContract)> {
         },
         "additionalProperties": false,
     });
-    nested["properties"][long_name.as_str()] = json!({ "type": "integer", "position": 6 });
+    nested["properties"][long_name.as_str()] = json!({ "type": "i64", "position": 6 });
     let shared = json!({
         "shared": {
             "type": "object",
             "properties": {
-                "x": { "type": "integer", "position": 0 },
+                "x": { "type": "i64", "position": 0 },
                 "y": { "type": "string", "maxLength": 4, "position": 1 }
             },
             "additionalProperties": false

@@ -17,6 +17,7 @@ use crate::data_contract::config::moderation::{
     ContractModerationConfig, ContractModerators, ElectedModerators, InterimModerators,
     ModerationAbility, DEFAULT_ELECTION_WINDOW_SECONDS,
 };
+use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::v0::property::referred_definition_name;
@@ -94,6 +95,55 @@ pub(super) struct Case {
 }
 
 impl Case {
+    /// This case as a client of protocol version 16 writes it: each integer property naming
+    /// the type it is stored as, the one its bounds gave it under the case's config
+    /// (`DocumentType::schema_naming_integer_types`). The cases are written as schemas of
+    /// protocol version 15 and below, which say `"type": "integer"`, the form the meta-schema
+    /// check reads; a typed definition holds the name. A case whose integer types cannot be
+    /// named (its `$defs` are no map, a bound is no integer) is returned as it is.
+    pub(super) fn naming_integer_types(&self) -> Case {
+        let platform_version = PlatformVersion::latest();
+        let sized = self.config.sized_integer_types();
+        let Some(schema_defs) = self.schema_defs() else {
+            return self.clone();
+        };
+        let schema = Value::from(self.schema.clone());
+        let Ok(named_schema) = DocumentType::schema_naming_integer_types(
+            &schema,
+            schema_defs.as_ref(),
+            sized,
+            platform_version,
+        ) else {
+            return self.clone();
+        };
+        let named_defs = match &schema_defs {
+            Some(defs) => {
+                match DocumentType::schema_defs_naming_integer_types(defs, sized, platform_version)
+                {
+                    Ok(named) => named,
+                    Err(_) => return self.clone(),
+                }
+            }
+            None => None,
+        };
+        let json = |value: Value| value.try_into_validating_json().ok();
+        let mut named = self.clone();
+        if let Some(schema) = named_schema.and_then(json) {
+            named.schema = schema;
+        }
+        if let Some(defs) = named_defs {
+            let Some(defs) = defs
+                .into_iter()
+                .map(|(name, schema)| Some((name, json(schema)?)))
+                .collect::<Option<serde_json::Map<String, JsonValue>>>()
+            else {
+                return self.clone();
+            };
+            named.defs = Some(JsonValue::Object(defs));
+        }
+        named
+    }
+
     pub(super) fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
         match &self.defs {
             None => Some(None),
@@ -1039,6 +1089,8 @@ fn registers(case: &Case) -> bool {
 /// not read back. `None` when registration refuses the type, which the definition's reader is
 /// not held to: it reads the shape of a schema, and registration's rules decide the rest.
 fn definition_difference(case: &Case) -> Option<String> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     if !registers(case) {
@@ -2516,6 +2568,8 @@ fn should_read_the_definition_a_schema_reads_as_from_the_schema_it_writes_back()
         }
     };
     for case in &cases {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
         let schema = Value::from(case.schema.clone());
         if let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version) {
             read += 1;
@@ -2734,6 +2788,8 @@ fn refused_from_its_definition(
     case: &Case,
     full_validation: bool,
 ) -> Option<Result<ProtocolError, String>> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let schema_defs = case.schema_defs()?;
     let definition = DocumentTypeDefinition::try_from_schema(
@@ -2780,6 +2836,8 @@ fn refused_from_its_definition(
 /// schema holds them in its author's: the refusal of the definition is the refusal of the schema
 /// the definition writes back to, which holds them in the definition's order.
 fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<String>)> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     let schema_defs = case.schema_defs()?;
@@ -5451,6 +5509,8 @@ enum ValidationSchemaVerdict {
 /// `$defs` its definitions write back to and the base schema added. `None` for a case that does
 /// not read as a definition, or whose definition does not write back.
 fn validation_schema_both_ways(case: &Case) -> Option<ValidationSchemaVerdict> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     let schema_defs = case.schema_defs()?;
@@ -6551,6 +6611,8 @@ fn should_take_for_each_closed_keyword_the_values_the_schema_check_takes() {
     case.defs = None;
     case.schema = closed_keywords_schema();
     let verdicts = |case: &Case| {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
         let root = case
             .validating_root(platform_version)
             .expect("expected a root");
@@ -7645,6 +7707,8 @@ fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_i
     let mut reached: BTreeMap<&str, usize> = BTreeMap::new();
     let mut differences: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for case in &cases {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
         let schema = Value::from(case.schema.clone());
         let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
         else {
@@ -7739,7 +7803,9 @@ fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_i
             .join("\n\n")
     );
     assert!(compared > corpus.len() + written.len() + 300, "{compared}");
-    assert_eq!(compared, 1856);
+    // Two generated cases give an integer property a bound that is no 64-bit integer: such a
+    // property is given no type to name, and its schema reads as no definition
+    assert_eq!(compared, 1854);
     assert_eq!(
         reached,
         BTreeMap::from([
@@ -8006,6 +8072,8 @@ fn written_back_cases() -> (Vec<Case>, String) {
 /// The definition `case` reads as, and the contract's definitions: `None` where its schema does
 /// not read as a definition.
 fn read_as_definitions(case: &Case) -> Option<(DocumentTypeDefinition, Option<SchemaDefinitions>)> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let schema_defs = case.schema_defs()?;
     let definition = DocumentTypeDefinition::try_from_schema(
@@ -8043,7 +8111,7 @@ fn should_refuse_a_contract_as_one_definition_where_no_generation_walks_a_defini
     let definition = DocumentTypeDefinition::try_from_schema(
         &Value::from(json!({
             "type": "object",
-            "properties": { "a": { "type": "integer", "position": 0 } },
+            "properties": { "a": { "type": "i64", "position": 0 } },
             "additionalProperties": false,
         })),
         PlatformVersion::latest(),

@@ -19,7 +19,9 @@ impl DataContract {
     /// definitions of the contract the update carries write back to, which are written here.
     /// Generation 2 also
     /// refuses an update of a stored schema that names a key twice, which only a stored
-    /// schema can do. This case ends when the contracts stored before protocol version 16
+    /// schema can do. The stored schemas are read with each integer property naming the type
+    /// it is stored as ([`DataContract::naming_integer_types`]), as the contract an update
+    /// carries names it: an update keeps an integer property by naming the type it has. This case ends when the contracts stored before protocol version 16
     /// are rewritten as definitions, at which point generation 2 is no longer reached from
     /// here.
     ///
@@ -74,7 +76,36 @@ impl DataContract {
                     }
                 }
             }
-            (None, _) => self.validate_update_v2(new_data_contract, block_info, platform_version),
+            // The stored schemas say `"type": "integer"` where the contract an update carries,
+            // built from definitions, names the type each integer property is stored as. The
+            // update is judged against the stored contract with those types named, so that a
+            // property naming the type it has is the property unchanged, and one naming
+            // another type is a change of type, refused as one always was. A stored contract
+            // whose integer types cannot be named is judged as it is stored
+            (None, Some(_)) => match self.naming_integer_types(platform_version) {
+                Ok(named) => {
+                    named.validate_update_v2(new_data_contract, block_info, platform_version)
+                }
+                Err(_) => self.validate_update_v2(new_data_contract, block_info, platform_version),
+            },
+            // Two contracts held as schemas, which a node never holds: a client checking one
+            // it built from JSON against one it read as JSON. The transition it then builds
+            // carries definitions, which name the type of each integer property, so both are
+            // judged with those types named, as the node will judge them: a schema that
+            // says `"type": "integer"` beside one that names the type the first is stored as
+            // declares the same property. A contract whose integer types cannot be named is
+            // judged as it is written
+            (None, None) => {
+                let named = self.naming_integer_types(platform_version).ok();
+                let new_named = new_data_contract
+                    .naming_integer_types(platform_version)
+                    .ok();
+                named.as_ref().unwrap_or(self).validate_update_v2(
+                    new_named.as_ref().unwrap_or(new_data_contract),
+                    block_info,
+                    platform_version,
+                )
+            }
         }
     }
 }

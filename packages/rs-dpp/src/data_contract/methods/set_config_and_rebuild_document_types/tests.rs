@@ -85,6 +85,11 @@ fn schema_map(schemas: JsonValue) -> BTreeMap<String, Value> {
 #[cfg(feature = "json-conversion")]
 fn held_as_definitions(contract: &DataContract) -> DataContract {
     let platform_version = PlatformVersion::latest();
+    // A definition names the type of each integer property, which these schemas leave to
+    // their bounds
+    let contract = &contract
+        .naming_integer_types(platform_version)
+        .expect("expected the contract to name its integer types");
     let contract = DataContract::try_from_platform_versioned(
         DataContractInSerializationFormat::try_from_data_contract_with_definitions(
             contract,
@@ -265,8 +270,9 @@ fn should_carry_a_contract_default_to_the_document_types_that_do_not_declare_it(
 }
 
 /// A contract held as typed definitions is rebuilt from them: it stays held as them, writes
-/// no schema back, and is given to a client as them still (format version 3), its integer
-/// property sized as the contract read back from those bytes holds it.
+/// no schema back, and is given to a client as them still (format version 3). Its integer
+/// property keeps the type its definition names, whatever the config's `sizedIntegerTypes`
+/// says, as the contract read back from those bytes holds it.
 #[cfg(feature = "json-conversion")]
 #[test]
 fn should_keep_a_contract_held_as_definitions_held_as_them_and_its_bytes_in_their_format() {
@@ -290,7 +296,7 @@ fn should_keep_a_contract_held_as_definitions_held_as_them_and_its_bytes_in_thei
     assert_eq!(client_format_version(&contract, platform_version), 3);
     assert_eq!(
         property_type(&contract, "note", "count"),
-        DocumentPropertyType::U8
+        DocumentPropertyType::I64
     );
     assert_eq!(contract, read_back(&contract, platform_version));
 }
@@ -610,12 +616,16 @@ fn should_rebuild_a_contract_of_mixed_forms_as_the_contract_its_bytes_read_back_
 
     assert!(!contract.is_held_as_definitions());
     assert_eq!(client_format_version(&contract, platform_version), 1);
-    for name in ["note", "tally"] {
-        assert_eq!(
-            property_type(&contract, name, "count"),
-            DocumentPropertyType::U8
-        );
-    }
+    // The schema that replaced `note` says `"type": "integer"`, sized by its bounds once the
+    // config sizes integers; `tally` is written back from a definition, which names its type
+    assert_eq!(
+        property_type(&contract, "note", "count"),
+        DocumentPropertyType::U8
+    );
+    assert_eq!(
+        property_type(&contract, "tally", "count"),
+        DocumentPropertyType::I64
+    );
     assert_eq!(contract, read_back(&contract, platform_version));
 }
 

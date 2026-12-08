@@ -582,9 +582,14 @@ fn should_rewrite_a_contract_whose_typed_array_constraints_are_written_as_signed
         Some(vec![Value::U64(1), Value::U64(5), Value::U64(10)])
     );
 
-    // The two are one contract, whichever is asked
-    assert!(read_back.declares_the_same_as(&loaded, latest));
-    assert!(loaded.declares_the_same_as(&read_back, latest));
+    // The two are one contract, whichever is asked, once the stored one names the types its
+    // integer properties are stored as, which its schemas left to their bounds
+    let named = loaded
+        .naming_integer_types(latest)
+        .expect("expected the stored contract to name its integer types");
+    assert!(read_back.declares_the_same_as(&named, latest));
+    assert!(named.declares_the_same_as(&read_back, latest));
+    assert!(!read_back.declares_the_same_as(&loaded, latest));
 
     // And a document is admitted by both or refused by both
     let judged = |contract: &DataContract, properties: Value| {
@@ -632,4 +637,103 @@ fn should_rewrite_a_contract_whose_typed_array_constraints_are_written_as_signed
             .expect("expected a node to read the stored contract");
     assert!(!read_back.declares_the_same_as(&with_another_minimum, latest));
     assert!(!with_another_minimum.declares_the_same_as(&read_back, latest));
+}
+
+/// The integer properties of `properties`, by path, each with the type it is stored as: a
+/// property, a member of an object at any depth, and the elements of a typed array.
+fn integer_types(
+    properties: &indexmap::IndexMap<String, crate::data_contract::document_type::DocumentProperty>,
+    prefix: &str,
+    found: &mut Vec<(String, DocumentPropertyType)>,
+) {
+    for (name, property) in properties {
+        let path = format!("{prefix}{name}");
+        match &property.property_type {
+            DocumentPropertyType::Object(members) => {
+                integer_types(members, &format!("{path}."), found)
+            }
+            DocumentPropertyType::TypedArray(array) => {
+                if array.item_type.integer_type_name().is_some() {
+                    found.push((format!("{path}[]"), (*array.item_type).clone()));
+                }
+            }
+            integer if integer.integer_type_name().is_some() => found.push((path, integer.clone())),
+            _ => {}
+        }
+    }
+}
+
+/// Every contract registered on mainnet and testnet before protocol version 16 says `"type":
+/// "integer"` and leaves the type to its bounds. The rewrite to typed definitions names each
+/// type, and keeps none of these contracts as stored for it: each of their integer
+/// properties is stored, in the contract read back from the definitions, as the type it was
+/// stored as before, which the definition now names.
+#[test]
+fn should_rewrite_every_corpus_contract_naming_the_type_each_integer_is_stored_as() {
+    use platform_value::string_encoding::{decode, Encoding};
+
+    let latest = PlatformVersion::latest();
+    let lines = include_str!("../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
+        .lines()
+        .map(|line| ("mainnet", line))
+        .chain(
+            include_str!("../../../../tests/fixtures/contract_corpus/testnet.jsonl")
+                .lines()
+                .map(|line| ("testnet", line)),
+        );
+    let (mut contracts, mut rewritten, mut integers, mut with_integers) = (0, 0, 0, 0);
+    let mut kept_as_stored: BTreeMap<String, usize> = BTreeMap::new();
+    for (network, line) in lines {
+        let line: serde_json::Value = serde_json::from_str(line).expect("expected a corpus line");
+        let id = line["id"].as_str().expect("expected a contract id");
+        let stored = decode(
+            line["data"].as_str().expect("expected contract bytes"),
+            Encoding::Base64,
+        )
+        .expect("expected base64 contract bytes");
+        contracts += 1;
+        let bytes = match outcome_of(&stored) {
+            StoredContractAsDefinitions::Rewritten(bytes) => bytes,
+            StoredContractAsDefinitions::Kept(kept) => {
+                let reason: String = kept.to_string().chars().take(60).collect();
+                *kept_as_stored.entry(reason).or_default() += 1;
+                continue;
+            }
+            StoredContractAsDefinitions::AlreadyDefinitions => {
+                panic!("{network} {id}: the corpus holds no contract stored as definitions")
+            }
+        };
+        rewritten += 1;
+        let loaded = DataContract::versioned_deserialize_trusted(&stored, false, latest)
+            .expect("expected a corpus contract to load");
+        let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, latest)
+            .expect("expected the rewritten contract to load");
+        assert!(read_back.is_held_as_definitions(), "{network} {id}");
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for (name, document_type) in loaded.document_types() {
+            integer_types(document_type.properties(), &format!("{name}."), &mut before);
+            integer_types(
+                read_back.document_types()[name].properties(),
+                &format!("{name}."),
+                &mut after,
+            );
+        }
+        assert_eq!(before, after, "{network} {id}");
+        integers += before.len();
+        if !before.is_empty() {
+            with_integers += 1;
+        }
+    }
+    eprintln!(
+        "{contracts} contracts, {rewritten} rewritten ({with_integers} with {integers} integer \
+         properties), kept as stored: {kept_as_stored:?}"
+    );
+    assert!(
+        kept_as_stored.is_empty(),
+        "kept as stored: {kept_as_stored:?}"
+    );
+    // The corpus as it is: every contract rewritten, 523 of them declaring an integer
+    assert_eq!((contracts, rewritten), (749, 749));
+    assert_eq!((with_integers, integers), (523, 2377));
 }

@@ -8,7 +8,14 @@ impl ValidationSchema {
     /// Generation 0 of the builder: [`Self::try_from_root`]. It reads each `pattern`'s syntax
     /// and compiles none: the native validator compiles a pattern the first time a value
     /// reaches it.
-    pub(super) fn try_from_root_v0(root: &Value) -> Result<Self, DataContractError> {
+    ///
+    /// `integer_type_names` says whether a `type` may name the integer type a value is stored
+    /// as (`u8` to `i64`), which a schema writes from protocol version 16: where it may not,
+    /// such a name is refused as any text that names no type is.
+    pub(super) fn try_from_root_v0(
+        root: &Value,
+        integer_type_names: bool,
+    ) -> Result<Self, DataContractError> {
         // The document validator converts the whole schema before it compiles it, so a value
         // JSON cannot hold anywhere, even one the validator would then ignore or drop as a
         // shadowed entry of a repeated key, leaves it nothing to compile
@@ -18,7 +25,10 @@ impl ValidationSchema {
                  compiles: {error}"
             ))
         })?;
-        let mut reached = Reached::default();
+        let mut reached = Reached {
+            integer_type_names,
+            ..Default::default()
+        };
         let root_node = build_node(root, Reading::Document, &mut reached)?;
         refuse_identifiers_that_may_move_a_reference(root)?;
         let mut references = BTreeMap::new();
@@ -89,6 +99,8 @@ static URI_REFERENCE: Lazy<regex::Regex> = Lazy::new(|| {
 struct Reached {
     /// Every `$ref` met, with the reading of the schema it reaches, to build.
     pending: VecDeque<(String, Reading)>,
+    /// Whether a `type` may name the integer type a value is stored as.
+    integer_type_names: bool,
 }
 
 /// How consensus reads a schema node, for the three keywords the module documentation says
@@ -488,8 +500,12 @@ fn number(value: &Value, keyword: &str) -> Result<Value, DataContractError> {
     }
 }
 
-fn types(value: &Value) -> Result<JsonTypes, DataContractError> {
-    let json_type = |name: &str| JsonType::from_name(name).ok_or_else(|| unknown_type(name));
+fn types(value: &Value, integer_type_names: bool) -> Result<JsonTypes, DataContractError> {
+    let json_type = |name: &str| {
+        JsonType::from_name(name)
+            .filter(|json_type| integer_type_names || json_type.integer_range().is_none())
+            .ok_or_else(|| unknown_type(name))
+    };
     match value {
         Value::Text(name) => Ok(JsonTypes::One(json_type(name)?)),
         Value::Array(names) => Ok(JsonTypes::AnyOf(
@@ -629,7 +645,7 @@ fn build_node(
                     reached.pending.push_back((reference.clone(), below));
                     node.reference = Some(reference);
                 }
-                AnyKeyword::Type => node.types = Some(types(value)?),
+                AnyKeyword::Type => node.types = Some(types(value, reached.integer_type_names)?),
                 AnyKeyword::Enum => {
                     let Value::Array(values) = as_validated(value, name)? else {
                         return Err(structure_error("`enum` must be an array".to_string()));

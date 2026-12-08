@@ -500,6 +500,9 @@ struct Checker<'a> {
     /// The longest string a slot's `when` is written with, in characters
     /// (`max_document_type_requirement_condition_text_length`).
     max_requirement_condition_text_length: usize,
+    /// Whether a `type` may name the integer type a value is stored as, `u8` to `i64`
+    /// (`integer_type_names`, from protocol version 16).
+    integer_type_names: bool,
 }
 
 type Checked = Result<(), ProtocolError>;
@@ -519,6 +522,13 @@ impl Checker<'_> {
                     .system_limits
                     .max_document_type_requirement_condition_text_length,
             ),
+            integer_type_names: platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .integer_type_names
+                == Some(0),
         }
     }
 
@@ -544,6 +554,7 @@ impl Checker<'_> {
             rules: self.rules,
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
+            integer_type_names: self.integer_type_names,
         })
     }
 

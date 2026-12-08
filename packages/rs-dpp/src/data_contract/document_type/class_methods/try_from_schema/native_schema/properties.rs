@@ -2,6 +2,7 @@
 //! objects and the contract's `$defs`), and the element schemas of typed arrays.
 
 use super::*;
+use crate::data_contract::document_type::definition::v0::property::ValueType;
 use crate::data_contract::document_type::property::generated_from::SystemFunction;
 
 /// The regex size limit the meta-schema check read a `pattern` under, and the JSON Schema
@@ -105,8 +106,56 @@ impl Checker<'_> {
         for (key, keyword) in map {
             self.at(key, |c| c.property_keyword(key, keyword))?;
         }
+        self.named_integer_type(map)?;
         self.property_dependencies(map)?;
         self.property_conditions(map)
+    }
+
+    /// The integer type `map`, a property schema or the element schema of a typed array,
+    /// names as its `type`, where a `type` may name one (`integer_type_names`).
+    fn integer_type_named(&self, map: &JsonMap<String, JsonValue>) -> Option<ValueType> {
+        if !self.integer_type_names {
+            return None;
+        }
+        map.get("type")
+            .and_then(JsonValue::as_str)
+            .and_then(ValueType::integer_type_named)
+    }
+
+    /// A property, or the element of a typed array, that names the integer type it is stored
+    /// as: its `minimum`, `maximum`, `enum` and `const` are whole numbers inside that type,
+    /// as the check of a typed definition asks (`typed_schema_check`).
+    fn named_integer_type(&self, map: &JsonMap<String, JsonValue>) -> Checked {
+        let Some(integer_type) = self.integer_type_named(map) else {
+            return Ok(());
+        };
+        let inside = |c: &Checker<'_>, value: &JsonValue| {
+            if value
+                .as_number()
+                .is_some_and(|number| integer_type.holds_whole_number(number))
+            {
+                Ok(())
+            } else {
+                Err(c.fail_with(
+                    "type",
+                    format!(
+                        "{value} is not a whole number of the type {}",
+                        integer_type.integer_type_description()
+                    ),
+                    json!({ "type": integer_type.name() }),
+                    "",
+                ))
+            }
+        };
+        for bound in ["minimum", "maximum", "const"] {
+            self.member(map, bound, inside)?;
+        }
+        self.member(map, "enum", |c, members| {
+            for (index, member) in members.as_array().into_iter().flatten().enumerate() {
+                c.at(index, |c| inside(c, member))?;
+            }
+            Ok(())
+        })
     }
 
     fn property_keyword(&self, key: &str, value: &JsonValue) -> Checked {
@@ -247,15 +296,21 @@ impl Checker<'_> {
         const SIMPLE_TYPES: [&str; 7] = [
             "array", "boolean", "integer", "null", "number", "object", "string",
         ];
+        // From protocol version 16 a `type` may also name the integer type a value is stored
+        // as
+        let mut types = SIMPLE_TYPES.to_vec();
+        if self.integer_type_names {
+            types.extend(ValueType::INTEGER_TYPES.map(ValueType::name));
+        }
         self.within("anyOf", value, |c| {
             if let JsonValue::Array(items) = value {
                 for (index, item) in items.iter().enumerate() {
-                    c.at(index, |c| c.one_of_strings(item, &SIMPLE_TYPES))?;
+                    c.at(index, |c| c.one_of_strings(item, &types))?;
                 }
                 c.item_count(items, Some(1), None)?;
                 c.unique(items)
             } else {
-                c.one_of_strings(value, &SIMPLE_TYPES)
+                c.one_of_strings(value, &types)
             }
         })
     }
@@ -298,15 +353,19 @@ impl Checker<'_> {
                 .and_then(SystemFunction::from_wire_name)
                 .is_some_and(|function| function.generates_an_integer());
             self.required(map, &["type"])?;
-            self.member_constant(
-                map,
-                "type",
-                json!(if generates_an_integer {
-                    "integer"
-                } else {
-                    "string"
-                }),
-            )?;
+            // An integer property is of `integer`, or names its integer type where a `type`
+            // may
+            if !(generates_an_integer && self.integer_type_named(map).is_some()) {
+                self.member_constant(
+                    map,
+                    "type",
+                    json!(if generates_an_integer {
+                        "integer"
+                    } else {
+                        "string"
+                    }),
+                )?;
+            }
             if has("$ref") {
                 return Err(self.not_error(
                     json!({ "required": ["$ref"] }),
@@ -320,7 +379,11 @@ impl Checker<'_> {
             let names = |key: &str| refers_to.is_none_or(|refers_to| refers_to.contains_key(key));
             if names("identityProperty") {
                 self.required(map, &["type", "minimum", "maximum"])?;
-                self.member_constant(map, "type", json!("integer"))?;
+                // A key id is of `integer`, or names the `u32` it is stored as where a
+                // `type` may
+                if self.integer_type_named(map) != Some(ValueType::U32) {
+                    self.member_constant(map, "type", json!("integer"))?;
+                }
                 self.member_constant(map, "minimum", json!(0))?;
                 self.member_constant(map, "maximum", json!(u32::MAX))?;
             } else if names("findBy") {
@@ -454,10 +517,13 @@ impl Checker<'_> {
         self.closed(map, &ARRAY_ITEM_KEYS)?;
         for (key, keyword) in map {
             self.at(key, |c| match key.as_str() {
-                "type" => c.one_of_strings(
-                    keyword,
-                    &["integer", "number", "string", "boolean", "array"],
-                ),
+                "type" => {
+                    let mut types = vec!["integer", "number", "string", "boolean", "array"];
+                    if c.integer_type_names {
+                        types.extend(ValueType::INTEGER_TYPES.map(ValueType::name));
+                    }
+                    c.one_of_strings(keyword, &types)
+                }
                 "enum" => {
                     let items = c.array(keyword)?;
                     c.item_count(items, Some(1), None)?;
@@ -505,7 +571,12 @@ impl Checker<'_> {
                 c.integer(value, Some(0), Some(50000))
             })?;
         }
-        let element_type = map.get("type").and_then(JsonValue::as_str);
+        self.named_integer_type(map)?;
+        // An element that names its integer type is an integer one
+        let element_type = match self.integer_type_named(map) {
+            Some(_) => Some("integer"),
+            None => map.get("type").and_then(JsonValue::as_str),
+        };
         if element_type == Some("array") {
             self.absent(map, "enum")?;
             self.required(map, &["byteArray"])?;

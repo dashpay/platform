@@ -77,15 +77,19 @@ fn compiled(document_type: &DocumentType) -> DocumentTypeInSerializationFormat {
 }
 
 /// A document type is built from a definition from protocol version 16 on. At 15 the same
-/// definition is not supported, while its schema registers as before.
+/// definition is not supported, while its schema registers as before: one that leaves the
+/// type of an integer property to its bounds, where a definition names it.
 #[test]
 fn should_build_from_a_definition_from_protocol_version_16_only() {
     let latest = PlatformVersion::latest();
-    let schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    let schema = note_schema(platform_value!({ "type": "i64", "position": 1 }));
     let definition = DocumentTypeDefinition::try_from_schema(&schema, latest).expect("reads");
 
     let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
-    from_schema(&schema, version_15).expect("expected the schema to register at 15");
+    let schema_of_15 = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    from_schema(&schema_of_15, version_15).expect("expected the schema to register at 15");
+    from_schema(&schema, version_15)
+        .expect_err("expected a schema naming an integer type to be refused at 15");
     let error = from_definition(&definition, version_15)
         .expect_err("expected no definition to build at 15");
     assert!(
@@ -161,7 +165,7 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
                 );
                 property = object;
             }
-            let schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+            let schema = note_schema(platform_value!({ "type": "i64", "position": 1 }));
             let DocumentTypeDefinition::V0(mut definition) =
                 DocumentTypeDefinition::try_from_schema(&schema, platform_version).expect("reads");
             definition.properties =
@@ -289,7 +293,7 @@ fn should_refuse_permissions_in_definition_build_0_whatever_the_schema_parser_se
         .document_type_versions
         .class_method_versions
         .try_from_definition = Some(0);
-    let mut schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    let mut schema = note_schema(platform_value!({ "type": "i64", "position": 1 }));
     schema
         .set_value(
             "permissions",
@@ -472,7 +476,7 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
             .try_from_schema,
         4
     );
-    let mut schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    let mut schema = note_schema(platform_value!({ "type": "i64", "position": 1 }));
     schema
         .set_value(
             "permissions",
@@ -777,7 +781,7 @@ fn should_bill_a_definition_the_bytes_it_and_the_definitions_encode_to() {
     assert_eq!(others(&of_the_schema), others(&of_the_definition));
 
     // Without definitions, the definition's bytes alone
-    let plain = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    let plain = note_schema(platform_value!({ "type": "i64", "position": 1 }));
     let plain_bytes = encoded(
         DocumentTypeDefinition::try_from_schema(&plain, platform_version)
             .expect("expected the schema to read as a definition")
