@@ -395,6 +395,24 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * Code 94 (`ErrorAssetLockFeeAboveCeiling`): the asset lock's inputs
+         * would pay a Core miner fee of [feeDuffs], above the [maxFeeDuffs]
+         * the caller passed as the fee the user approved. Refused before
+         * anything was tracked or sent, with the inputs released: show the
+         * fee and call again with it as the ceiling once the user accepts it.
+         * ← Swift `PlatformWalletError.assetLockFeeAboveCeiling`.
+         */
+        class AssetLockFeeAboveCeiling(
+            val feeDuffs: ULong,
+            val maxFeeDuffs: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The asset lock would pay a miner fee of $feeDuffs duffs, above the approved " +
+                "$maxFeeDuffs duffs.",
+            cause,
+        )
+
+        /**
          * Code 63: a key of the DashPay invitation claim is already
          * registered to another identity ([identityId], base58; `null` when
          * Platform refused the broadcast without naming it). Definitive for
@@ -1398,6 +1416,15 @@ sealed class DashSdkError(
             89 -> PlatformWallet.AssetLockRecipientUnknown(message, cause) // ErrorAssetLockRecipientUnknown
             90 -> PlatformWallet.AssetLockConsumptionUnknown(message, cause) // ErrorAssetLockConsumptionUnknown
             93 -> PlatformWallet.AssetLockAbandonedBeforeSend(message, cause) // ErrorAssetLockAbandonedBeforeSend
+            94 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.AssetLockFeeAboveCeiling(
+                        feeDuffs = detail.requiredULong("feeDuffs"),
+                        maxFeeDuffs = detail.requiredULong("maxFeeDuffs"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             63 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.InvitationKeysAlreadyRegistered(

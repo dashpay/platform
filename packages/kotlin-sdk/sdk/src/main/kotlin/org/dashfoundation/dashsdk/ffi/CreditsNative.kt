@@ -17,6 +17,13 @@ package org.dashfoundation.dashsdk.ffi
 internal object CreditsNative {
 
     /**
+     * The `maxFeeDuffs` that sets no Core miner fee ceiling: -1, which the
+     * JNI passes on as the export's `u64::MAX`. Any other negative value is
+     * refused.
+     */
+    const val NO_FEE_CEILING: Long = -1L
+
+    /**
      * Resume an identity top-up from the exact tracked Core outpoint.
      *
      * JNI symbol:
@@ -165,7 +172,10 @@ internal object CreditsNative {
     /**
      * Top up [identityId] (32 bytes), an identity this wallet does not
      * manage, from a new Core asset lock whose row records the identity.
-     * Returns its proved post-transition balance. Descriptor `(J[BJIJ[B)J`.
+     * Returns its proved post-transition balance. Descriptor `(J[BJJIJ[B)J`.
+     *
+     * [maxFeeDuffs] is the Core miner fee ceiling, non-negative, or
+     * [NO_FEE_CEILING] for none.
      *
      * [outOutpoint] (36 bytes) receives the built lock's outpoint
      * (`txid[32] ‖ vout_le[4]`) on every outcome, before any exception is
@@ -178,6 +188,7 @@ internal object CreditsNative {
         walletHandle: Long,
         identityId: ByteArray,
         amountDuffs: Long,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
         outOutpoint: ByteArray,

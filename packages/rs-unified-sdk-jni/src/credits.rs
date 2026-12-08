@@ -508,6 +508,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
     })
 }
 
+/// Kotlin's `maxFeeDuffs` as the export's ceiling: -1 (`NO_FEE_CEILING`)
+/// is `u64::MAX`, no ceiling; another negative value is `None`, refused.
+fn fee_ceiling_arg(max_fee_duffs: jlong) -> Option<u64> {
+    match max_fee_duffs {
+        -1 => Some(u64::MAX),
+        fee if fee >= 0 => Some(fee as u64),
+        _ => None,
+    }
+}
+
 /// Top up an identity this wallet does NOT manage by building and
 /// broadcasting a new Core asset lock from the wallet's balance. The lock's
 /// row records `identityId` before the broadcast, so an interrupted top-up
@@ -529,6 +539,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
 /// persistence error when the host does not keep identity recipients, and
 /// `ErrorTransactionBroadcastUnconfirmed` (20) when the lock may have been
 /// sent or its row may survive: resume that outpoint, never re-send.
+/// `max_fee_duffs` is the miner fee ceiling (-1 for none); a lock that would
+/// pay more is refused with `ErrorAssetLockFeeAboveCeiling` (94) and a zeroed
+/// outpoint.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpExternalIdentityFromCore(
     mut env: JNIEnv,
@@ -536,6 +549,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
     wallet_handle: jlong,
     identity_id: JByteArray,
     amount_duffs: jlong,
+    max_fee_duffs: jlong,
     account_index: jint,
     core_signer_handle: jlong,
     out_outpoint: JByteArray,
@@ -547,6 +561,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
             throw_sdk_exception(env, 1, "amountDuffs must be non-negative");
             return 0;
         }
+        let Some(max_fee_duffs) = fee_ceiling_arg(max_fee_duffs) else {
+            throw_sdk_exception(
+                env,
+                1,
+                "maxFeeDuffs must be non-negative, or -1 for no ceiling",
+            );
+            return 0;
+        };
         if account_index < 0 {
             throw_sdk_exception(env, 1, "accountIndex must be non-negative");
             return 0;
@@ -575,9 +597,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
                 wallet_handle as Handle,
                 &id,
                 amount_duffs as u64,
-                // No fee ceiling: Kotlin hosts pass none on any funding path
-                // yet (code 94 has no Kotlin mirror).
-                u64::MAX,
+                max_fee_duffs,
                 account_index as u32,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_balance,
@@ -819,4 +839,19 @@ fn decode_inputs_blob(env: &mut JNIEnv, arr: &JByteArray) -> Option<Vec<Identity
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fee_ceiling_arg;
+
+    #[test]
+    fn should_pass_a_fee_ceiling_through_and_read_minus_one_as_none() {
+        assert_eq!(fee_ceiling_arg(-1), Some(u64::MAX));
+        assert_eq!(fee_ceiling_arg(0), Some(0));
+        assert_eq!(fee_ceiling_arg(22_600), Some(22_600));
+        assert_eq!(fee_ceiling_arg(i64::MAX), Some(i64::MAX as u64));
+        assert_eq!(fee_ceiling_arg(-2), None);
+        assert_eq!(fee_ceiling_arg(i64::MIN), None);
+    }
 }

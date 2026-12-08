@@ -157,6 +157,26 @@ class DashSdkErrorTest {
     }
 
     @Test
+    fun shouldTypeAFeeAboveTheCeilingAsAssetLockFeeAboveCeiling() {
+        val mapped = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 94,
+                """{"feeDuffs":37400,"maxFeeDuffs":22600}""",
+            ),
+        )
+        assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling)
+        mapped as DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling
+        assertEquals(37_400uL, mapped.feeDuffs)
+        assertEquals(22_600uL, mapped.maxFeeDuffs)
+        assertFalse(mapped.isRetryable)
+
+        val malformed = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 94, "not json"),
+        )
+        assertTrue(malformed is DashSdkError.PlatformWallet.Generic)
+    }
+
+    @Test
     fun shouldTypeAnUnknownConsumptionAsAssetLockConsumptionUnknown() {
         val native = DashSDKException(
             DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 90,

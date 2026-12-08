@@ -263,7 +263,8 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * `V026__asset_lock_identity_recipient`). NULL for every pre-existing lock:
  * a lock tracked before recipients were recorded pays no recorded identity,
  * and an unbound one must be assigned before it can be resumed. A trigger
- * refuses changing a stored recipient (see `createIdentityRecipientTrigger`).
+ * refuses changing a stored recipient, and triggers refuse storing one that
+ * is not 32 bytes (see `createIdentityRecipientTrigger`).
  */
 @Database(
     version = 23,
@@ -940,16 +941,30 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
-         * A lock's identity recipient is permanent once stored: an UPDATE
-         * that changes a non-NULL `asset_locks.identityRecipientId` aborts,
-         * as the SQLite store's `V026__asset_lock_identity_recipient`
-         * trigger does (packages/rs-platform-wallet-storage/migrations). The
-         * handler refuses a different identity before it gets here; this
-         * stops any other writer. Room does not describe triggers in its
-         * schema, so [MIGRATION_22_23] creates it for an upgraded database
-         * and [identityRecipientTriggerCallback] for a new one.
+         * A lock's identity recipient is a 32-byte identity id, permanent
+         * once stored, as the SQLite store's
+         * `V026__asset_lock_identity_recipient` column check and trigger make
+         * it (packages/rs-platform-wallet-storage/migrations). An INSERT or
+         * UPDATE storing anything else (another width, or not a blob) aborts,
+         * so a malformed first value can never be frozen; an UPDATE that
+         * changes a non-NULL `asset_locks.identityRecipientId` aborts. The
+         * handler checks both before it gets here; these stop any other
+         * writer, the public DAO's included. Room does not describe triggers
+         * in its schema, so [MIGRATION_22_23] creates them for an upgraded
+         * database and [identityRecipientTriggerCallback] for a new one.
          */
         internal fun createIdentityRecipientTrigger(db: SupportSQLiteDatabase) {
+            for (event in listOf("INSERT", "UPDATE OF `identityRecipientId`")) {
+                val name = if (event == "INSERT") "insert" else "update"
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `asset_locks_identityRecipientId_width_$name` " +
+                        "BEFORE $event ON `asset_locks` " +
+                        "WHEN NEW.`identityRecipientId` IS NOT NULL " +
+                        "AND (typeof(NEW.`identityRecipientId`) != 'blob' " +
+                        "OR length(NEW.`identityRecipientId`) != 32) " +
+                        "BEGIN SELECT RAISE(ABORT, 'asset lock identity recipient must be 32 bytes'); END",
+                )
+            }
             db.execSQL(
                 "CREATE TRIGGER IF NOT EXISTS `asset_locks_identityRecipientId_immutable` " +
                     "BEFORE UPDATE OF `identityRecipientId` ON `asset_locks` " +

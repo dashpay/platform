@@ -20,6 +20,7 @@ internal open class UnexpectedTopUpNative : TopUpNative {
         walletHandle: Long,
         identityId: ByteArray,
         amountDuffs: Long,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
         outOutpoint: ByteArray,

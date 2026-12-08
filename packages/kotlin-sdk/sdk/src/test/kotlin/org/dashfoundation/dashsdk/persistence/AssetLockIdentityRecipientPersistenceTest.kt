@@ -157,15 +157,33 @@ class AssetLockIdentityRecipientPersistenceTest {
         assertArrayEquals(recipient, requireNotNull(row(op)).identityRecipientId)
     }
 
+    /**
+     * No writer stores a recipient that is not 32 bytes, the public DAO
+     * included, so a malformed first value can never be frozen by the
+     * immutability trigger: the row keeps none, and the right identity can
+     * still be assigned.
+     */
     @Test
-    fun shouldFailTheLoadOnAStoredRecipientOfTheWrongSize() = runTest {
+    fun shouldRefuseAnyWriterStoringARecipientOfTheWrongSize() = runTest {
         val op = outpoint(5)
         round { upsert(op, status = 1) }
-        db.assetLockDao().upsert(requireNotNull(row(op)).copy(identityRecipientId = ByteArray(31)))
+        val hex = encodeOutPointHex(op)
 
-        assertThrows(IllegalStateException::class.java) {
-            handler.onLoadAssetLockIdentityRecipient(walletId, op)
+        for (wrong in listOf(ByteArray(31), ByteArray(33), ByteArray(0))) {
+            assertThrows(SQLiteConstraintException::class.java) {
+                runBlocking {
+                    db.assetLockDao().upsert(requireNotNull(row(op)).copy(identityRecipientId = wrong))
+                }
+            }
+            assertThrows(SQLiteConstraintException::class.java) {
+                runBlocking { db.assetLockDao().setIdentityRecipient(hex, wrong) }
+            }
         }
+        assertNull(requireNotNull(row(op)).identityRecipientId)
+        assertNull(handler.onLoadAssetLockIdentityRecipient(walletId, op))
+
+        assertEquals(1, db.assetLockDao().setIdentityRecipient(hex, recipient))
+        assertArrayEquals(recipient, handler.onLoadAssetLockIdentityRecipient(walletId, op))
     }
 
     @Test

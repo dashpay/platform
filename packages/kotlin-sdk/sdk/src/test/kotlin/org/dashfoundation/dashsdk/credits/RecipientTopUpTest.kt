@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.CreditsNative
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -60,11 +61,12 @@ class RecipientTopUpTest {
             walletHandle: Long,
             identityId: ByteArray,
             amountDuffs: Long,
+            maxFeeDuffs: Long,
             accountIndex: Int,
             coreSignerHandle: Long,
             outOutpoint: ByteArray,
         ): Long {
-            calls += listOf("external", walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle)
+            calls += listOf("external", walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, maxFeeDuffs)
             built?.copyInto(outOutpoint)
             failure?.let { throw it }
             return 9_000L
@@ -115,6 +117,74 @@ class RecipientTopUpTest {
         assertEquals(60_000L, call[3])
         assertEquals(0, call[4])
         assertEquals(2L, call[5])
+        assertEquals("no ceiling by default", CreditsNative.NO_FEE_CEILING, call[6])
+    }
+
+    /** The fee the user approved reaches native unchanged; Rust enforces it. */
+    @Test
+    fun shouldForwardTheApprovedFeeCeiling() = runTest {
+        val native = FakeNative()
+
+        IdentityCredits(native = native).topUpExternalIdentityFromCore(
+            1L,
+            ByteArray(32) { 3 },
+            60_000L,
+            0,
+            2L,
+            maxFeeDuffs = 22_600L,
+        ) { fail("nothing was built") }
+
+        assertEquals(22_600L, native.calls.single()[6])
+    }
+
+    /** A negative ceiling is refused before native is called. */
+    @Test
+    fun shouldRefuseANegativeFeeCeiling() = runTest {
+        val native = FakeNative()
+
+        val failure = runCatching {
+            IdentityCredits(native = native).topUpExternalIdentityFromCore(
+                1L,
+                ByteArray(32) { 3 },
+                60_000L,
+                0,
+                2L,
+                maxFeeDuffs = -1L,
+            ) {}
+        }.exceptionOrNull()
+
+        assertTrue(failure is IllegalArgumentException)
+        assertTrue(native.calls.isEmpty())
+    }
+
+    /**
+     * A refusal over the ceiling builds nothing, so no outpoint is reported,
+     * and it reaches the host typed with the fee it would have paid.
+     */
+    @Test
+    fun shouldTypeAFeeAboveTheCeilingAndReportNoLock() = runTest {
+        val native = FakeNative(
+            failure = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 94,
+                """{"feeDuffs":37400,"maxFeeDuffs":22600}""",
+            ),
+        )
+
+        val failure = runCatching {
+            IdentityCredits(native = native).topUpExternalIdentityFromCore(
+                1L,
+                ByteArray(32) { 3 },
+                60_000L,
+                0,
+                2L,
+                maxFeeDuffs = 22_600L,
+            ) { fail("nothing was built") }
+        }.exceptionOrNull()
+
+        assertTrue(failure is DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling)
+        failure as DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling
+        assertEquals(37_400uL, failure.feeDuffs)
+        assertEquals(22_600uL, failure.maxFeeDuffs)
     }
 
     /**
@@ -360,6 +430,7 @@ class RecipientTopUpTest {
             walletHandle: Long,
             identityId: ByteArray,
             amountDuffs: Long,
+            maxFeeDuffs: Long,
             accountIndex: Int,
             coreSignerHandle: Long,
             outOutpoint: ByteArray,

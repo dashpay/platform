@@ -35,6 +35,7 @@ internal interface TopUpNative {
         walletHandle: Long,
         identityId: ByteArray,
         amountDuffs: Long,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
         outOutpoint: ByteArray,
@@ -77,6 +78,7 @@ internal interface TopUpNative {
             walletHandle: Long,
             identityId: ByteArray,
             amountDuffs: Long,
+            maxFeeDuffs: Long,
             accountIndex: Int,
             coreSignerHandle: Long,
             outOutpoint: ByteArray,
@@ -84,6 +86,7 @@ internal interface TopUpNative {
             walletHandle,
             identityId,
             amountDuffs,
+            maxFeeDuffs,
             accountIndex,
             coreSignerHandle,
             outOutpoint,
@@ -587,6 +590,13 @@ class IdentityCredits internal constructor(
      * The callback runs off the main thread, inside the call; an exception
      * it throws replaces the call's outcome.
      *
+     * [maxFeeDuffs] is the highest Core miner fee the lock may pay, the fee
+     * the user approved; `null` sets no ceiling. A lock whose inputs would
+     * cost more is refused before anything is tracked or sent, with
+     * [AssetLockFeeAboveCeiling][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling]
+     * carrying the fee it would pay; nothing was built, so a new call with
+     * that fee approved is safe.
+     *
      * The native call cannot observe cancellation, so a top-up can complete
      * after the caller was cancelled; its balance is then still returned
      * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]),
@@ -599,10 +609,14 @@ class IdentityCredits internal constructor(
         amountDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
         onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
     ): Long = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"
+        }
+        require(maxFeeDuffs == null || maxFeeDuffs >= 0) {
+            "maxFeeDuffs must be non-negative, got $maxFeeDuffs"
         }
         val outOutpoint = ByteArray(OUTPOINT_SIZE)
         try {
@@ -611,6 +625,7 @@ class IdentityCredits internal constructor(
                     walletHandle,
                     identityId,
                     amountDuffs,
+                    maxFeeDuffs ?: CreditsNative.NO_FEE_CEILING,
                     accountIndex,
                     coreSignerHandle,
                     outOutpoint,

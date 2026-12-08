@@ -1044,7 +1044,8 @@ class DashDatabaseMigrationTest {
      * nullable `asset_locks.identityRecipientId` column. A lock stored before
      * the migration keeps its operation id and shielded recipient and records
      * no identity recipient: an unbound one must be assigned before it can be
-     * resumed.
+     * resumed. Only a 32-byte blob is stored there, and once stored it does
+     * not change.
      */
     @Test
     fun migrate22To23AddsTheAssetLockIdentityRecipientColumn() {
@@ -1070,15 +1071,34 @@ class DashDatabaseMigrationTest {
             assertTrue(byteArrayOf(0x0B).contentEquals(c.getBlob(2)))
             assertTrue("no identity recipient is recorded before the migration", c.isNull(3))
         }
-        db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0C' WHERE outPointHex = 'aa:0'")
+        val recipient = "0C".repeat(32)
+        val other = "0D".repeat(32)
+        // Nothing but a 32-byte blob is stored, so a malformed first
+        // recipient can never be frozen by the trigger below.
+        for (malformed in listOf("x'0C'", "x'${"0C".repeat(33)}'", "'${recipient}'", "12")) {
+            assertThrows(malformed, SQLException::class.java) {
+                db.execSQL(
+                    "UPDATE asset_locks SET identityRecipientId = $malformed WHERE outPointHex = 'aa:0'",
+                )
+            }
+            assertThrows(malformed, SQLException::class.java) {
+                db.execSQL(
+                    "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, " +
+                        "fundingTypeRaw, identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, " +
+                        "createdAt, updatedAt, identityRecipientId) " +
+                        "VALUES ('bb:0', x'01', x'0102', 2, 0, 0, 100000, 1, 0, 0, $malformed)",
+                )
+            }
+        }
+        db.execSQL("UPDATE asset_locks SET identityRecipientId = x'$recipient' WHERE outPointHex = 'aa:0'")
         db.query("SELECT identityRecipientId FROM asset_locks WHERE outPointHex = 'aa:0'").use { c ->
             assertTrue(c.moveToFirst())
-            assertTrue(byteArrayOf(0x0C).contentEquals(c.getBlob(0)))
+            assertArrayEquals(ByteArray(32) { 0x0C }, c.getBlob(0))
         }
         // Rewriting the same recipient is allowed; changing it is not.
-        db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0C' WHERE outPointHex = 'aa:0'")
+        db.execSQL("UPDATE asset_locks SET identityRecipientId = x'$recipient' WHERE outPointHex = 'aa:0'")
         assertThrows(SQLException::class.java) {
-            db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0D' WHERE outPointHex = 'aa:0'")
+            db.execSQL("UPDATE asset_locks SET identityRecipientId = x'$other' WHERE outPointHex = 'aa:0'")
         }
         assertThrows(SQLException::class.java) {
             db.execSQL("UPDATE asset_locks SET identityRecipientId = NULL WHERE outPointHex = 'aa:0'")
