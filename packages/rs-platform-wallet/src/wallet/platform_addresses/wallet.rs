@@ -235,19 +235,29 @@ impl PlatformAddressWallet {
     /// `recorded`, the rows of the proven states a write just recorded,
     /// and with them the row of every other address whose state an earlier
     /// write did not get into the store.
+    ///
+    /// A row that awaits storage goes whole. A write can record a used
+    /// marker alone for such an address (a proof older than the state the
+    /// wallet holds shows that the address was used): that entry is
+    /// replaced by the address's row, with its state. The store would
+    /// otherwise take the marker, the address would leave the awaiting
+    /// set, and the state would never be stored.
     pub(crate) fn with_rows_awaiting_storage(
         &self,
         mut recorded: Vec<P2pqkhAddressEntry>,
     ) -> Vec<P2pqkhAddressEntry> {
-        let mut earlier = self.p2pqkh_unstored().clone();
-        for entry in &recorded {
-            earlier.remove(&entry.hash);
+        let awaiting = self.p2pqkh_unstored().clone();
+        if awaiting.is_empty() {
+            return recorded;
         }
-        if !earlier.is_empty() {
-            let book = self.p2pqkh_book();
-            let rows = book.entries(self.wallet_id);
-            recorded.extend(rows.into_iter().filter(|row| earlier.contains(&row.hash)));
-        }
+        recorded.retain(|entry| entry.funds.is_some() || !awaiting.contains(&entry.hash));
+        let carried: BTreeSet<P2pqkhAddressHash> =
+            recorded.iter().map(|entry| entry.hash).collect();
+        let rows = self.p2pqkh_book().entries(self.wallet_id);
+        recorded.extend(
+            rows.into_iter()
+                .filter(|row| awaiting.contains(&row.hash) && !carried.contains(&row.hash)),
+        );
         recorded
     }
 
@@ -584,8 +594,11 @@ impl PlatformAddressWallet {
     /// the spend.
     ///
     /// Every other early-return path (no provider, nothing resolved,
-    /// nothing changed) leaves memory untouched, so there is no
-    /// memory-vs-disk divergence and `persisted` is `true` there.
+    /// nothing changed) leaves memory untouched, so this proof adds no
+    /// memory-vs-disk divergence and `persisted` is `true` there. It
+    /// speaks for this proof only: the cursor of an earlier sync pass
+    /// that the store refused can still await storage, and goes with the
+    /// next write that has something of its own to store.
     pub(super) async fn reconcile_address_infos_with_persistence(
         &self,
         address_infos: &AddressInfos,

@@ -1045,6 +1045,110 @@ async fn should_send_the_latest_cursor_that_awaits_storage() {
     assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
 }
 
+/// A `P2pkh` row the store refused is not sent again (#6696). So when the store refuses a
+/// pass that changed a `P2pkh` balance, the cursor of that pass must not reach the store as
+/// a current one, with a later write of `P2pqkh` rows: the store would hold a cursor past
+/// a balance it never got. A scan is owed, and the cursor is stored saying so.
+#[tokio::test]
+async fn should_owe_a_scan_when_the_store_refused_a_pass_with_p2pkh_rows() {
+    let (wallet, store) = registered_wallet().await;
+    wallet
+        .platform()
+        .run_pass(None, async |provider, _, _| {
+            scan_finding_the_first_of_each_kind(provider).await
+        })
+        .await
+        .expect("the pass ends well");
+    assert_eq!(store.stored().cursor, (6, NOW, 0));
+    let balance_of_the_row = |store: &ModelStore| store.stored().p2pkh_rows[0].funds.balance;
+    assert_eq!(balance_of_the_row(&store), 70);
+
+    // The next pass sees the `P2pkh` address paid, and the store refuses its write.
+    store.refuse_next_write.store(true, Ordering::SeqCst);
+    wallet
+        .platform()
+        .run_pass(None, async |provider, _, _| {
+            let mut result = AddressSyncResult::new();
+            result.new_sync_height = 9;
+            result.new_sync_timestamp = NOW + 60;
+            let (tag, address, funds) = provider
+                .current_balances()
+                .find(|(tag, _, _)| matches!(tag, ScanTag::P2pkh(_)))
+                .expect("the P2pkh address the first pass found");
+            let paid = AddressFunds {
+                balance: funds.balance + 30,
+                as_of_height: 8,
+                ..funds
+            };
+            result.found.insert((tag, address), paid);
+            provider.on_address_found(tag, &address, paid).await;
+            provider.sync_finished().await;
+            Ok(result)
+        })
+        .await
+        .expect("the pass ends well");
+    assert_eq!(
+        cursor_of(&wallet).await,
+        (9, 0, 0),
+        "the wallet owes a scan"
+    );
+    assert_eq!(store.stored().cursor, (6, NOW, 0));
+
+    // A proof's write of a `P2pqkh` row carries the cursor, and the store learns of the scan
+    // with it. The row it never got is still the old one.
+    let any_p2pqkh = wallet.platform().p2pqkh_addresses()[1].hash;
+    let chain = Chain {
+        tip: 8,
+        ..Default::default()
+    };
+    prove(&wallet, &chain, any_p2pqkh, 8).await;
+    assert_eq!(store.stored().cursor, (9, 0, 0));
+    assert_eq!(balance_of_the_row(&store), 70);
+}
+
+/// A row that awaits storage goes whole with the next write, also when that write records
+/// a used marker alone for its address: a proof older than the state the wallet holds shows
+/// that the address was used, and changes no state.
+#[tokio::test]
+async fn should_store_the_state_that_awaits_with_a_used_marker_recorded_later() {
+    let (wallet, store, mut chain) = at_the_start().await;
+    pay(&mut chain, address(0), 9);
+    chain.tip += 1;
+    chain
+        .changes
+        .entry(address(0))
+        .or_default()
+        .insert(chain.tip, Change::Spend(0));
+
+    // A scan after the address was emptied proves it absent, and the store refuses the write.
+    // Its catch-up fails, so the pass sees no change of the address and does not mark it
+    // used.
+    store.refuse_next_write.store(true, Ordering::SeqCst);
+    let without_catch_up = Plan {
+        catch_up_fails: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        run_pass(&wallet, &chain, NOW, without_catch_up).await,
+        Some(true)
+    );
+    assert!(!held_by(&wallet).await.rows[&address(0)].used);
+    let emptied = Some(AddressFunds {
+        balance: 0,
+        nonce: 0,
+        as_of_height: 12,
+    });
+    assert_eq!(held_by(&wallet).await.rows[&address(0)].funds, emptied);
+    assert_eq!(store.stored().rows[&address(0)].funds, None);
+
+    // A node that lags proves what the address held in block 11.
+    prove(&wallet, &chain, address(0), 11).await;
+    let held = held_by(&wallet).await.rows[&address(0)];
+    assert_eq!((held.funds, held.used), (emptied, true));
+    assert_eq!(store.stored().rows[&address(0)], held);
+    assert!(nothing_awaits_storage(&wallet).await);
+}
+
 /// A scan that cannot resolve a `P2pqkh` address returns no time of a scan, and the wallet
 /// and the store take that: the next pass scans. The result the caller gets says so too,
 /// and names no unresolved address, because it only names `P2pkh` ones. The address keeps
