@@ -2117,14 +2117,35 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         // its recipient once, and the fence ends on its spend.
                         // A wallet replaced meanwhile gets nothing back (the
                         // generation check in `track_asset_lock`).
+                        //
+                        // A row carrying its recipient is made durable again
+                        // before it is visible, as at its build: a resume may
+                        // send it at once, and the recipient exists nowhere
+                        // else. If that cannot be done, it stays out.
                         let kept = match kept_on_uncertain_removal {
                             Some(row) => {
-                                let kept = self
-                                    .track_asset_lock(row, in_broadcast_pin.generation())
-                                    .await;
-                                let tracked_again = kept.asset_locks.contains_key(&out_point);
-                                self.queue_asset_lock_changeset(kept);
-                                tracked_again
+                                let restored = !recipient_must_be_durable || {
+                                    let mut again = AssetLockChangeSet::default();
+                                    again.asset_locks.insert(out_point, (&row).into());
+                                    self.persister
+                                        .store_durably(PlatformWalletChangeSet {
+                                            asset_locks: Some(again),
+                                            ..Default::default()
+                                        })
+                                        .is_ok()
+                                };
+                                if restored {
+                                    let kept = self
+                                        .track_asset_lock(row, in_broadcast_pin.generation())
+                                        .await;
+                                    let tracked_again = kept.asset_locks.contains_key(&out_point);
+                                    if !recipient_must_be_durable {
+                                        self.queue_asset_lock_changeset(kept);
+                                    }
+                                    tracked_again
+                                } else {
+                                    false
+                                }
                             }
                             None => false,
                         };
@@ -5425,6 +5446,54 @@ mod tests {
             "the resume sent the kept lock"
         );
         assert_eq!(tracked[0].identity_recipient, Some(identity));
+    }
+
+    /// A rejected lock carrying its recipient is put back only once it is
+    /// durable again: when no flush commits after its removal, the restored
+    /// row would be resumable with nothing on disk to recover its recipient,
+    /// so it stays out and the outcome says the row may survive a restart.
+    #[tokio::test]
+    async fn should_not_put_back_a_recipient_row_that_cannot_be_made_durable_again() {
+        use crate::changeset::AssetLockRecipient;
+
+        let persistence = Arc::new(CapturingPersistence {
+            records_identity_recipients: true,
+            commits_inline: false,
+            ..Default::default()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::new(AlwaysRejectedBroadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+        // From the removal on, every flush fails.
+        let weak = Arc::downgrade(&persistence);
+        *persistence.before_remove.lock().unwrap() = Some(Box::new(move || {
+            if let Some(persistence) = weak.upgrade() {
+                persistence
+                    .fail_flushes
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }));
+
+        let result = fund_unbound_top_up(
+            &manager,
+            &signer,
+            Some(AssetLockRecipient::Identity(
+                dpp::prelude::Identifier::from([0x58; 32]),
+            )),
+        )
+        .await;
+
+        assert!(
+            matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                if message.contains("may survive a restart")),
+            "{result:?}"
+        );
+        assert!(
+            manager.list_tracked_locks().await.is_empty(),
+            "not resumable before it is durable"
+        );
     }
 
     /// Every funding type removes a rejected lock's row durably before it
