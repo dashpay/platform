@@ -25,7 +25,6 @@ use crate::wallet::persister::WalletPersister;
 use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash};
 use super::provider::PlatformPaymentAddressProvider;
 
-use dash_sdk::platform::address_sync::AddressProvider;
 use dash_sdk::query_types::AddressInfos;
 
 /// Merge transient derived addresses with persisted, hydrated balance keys.
@@ -594,11 +593,8 @@ impl PlatformAddressWallet {
     /// the spend.
     ///
     /// Every other early-return path (no provider, nothing resolved,
-    /// nothing changed) leaves memory untouched, so this proof adds no
-    /// memory-vs-disk divergence and `persisted` is `true` there. It
-    /// speaks for this proof only: the cursor of an earlier sync pass
-    /// that the store refused can still await storage, and goes with the
-    /// next write that has something of its own to store.
+    /// nothing changed) leaves memory untouched, so there is no
+    /// memory-vs-disk divergence and `persisted` is `true` there.
     pub(super) async fn reconcile_address_infos_with_persistence(
         &self,
         address_infos: &AddressInfos,
@@ -793,14 +789,6 @@ impl PlatformAddressWallet {
                  identical to) the committed sync seed"
             );
         }
-        // A first state says what the address held at its height. A pass
-        // that only follows balance changes starts at the cursor, so when
-        // the state is older than the block before the cursor, the changes
-        // between the two are never fetched for it: a scan is owed, and
-        // the write below tells the store.
-        if p2pqkh.first_state && as_of_height.saturating_add(1) < provider.last_sync_height() {
-            provider.owe_scan();
-        }
         // The rows of earlier proven states that did not reach the store go
         // with this write, so the wallet keeps trying until one write
         // takes them.
@@ -818,28 +806,17 @@ impl PlatformAddressWallet {
         // must not re-enter wallet APIs (the pre-existing contract —
         // stores already run under the wallet-manager write lock
         // elsewhere).
-        let mut cs = crate::PlatformAddressChangeSet {
+        let cs = crate::PlatformAddressChangeSet {
             addresses: outcome.entries,
             p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
-        // A cursor the store does not hold goes with this write, like the
-        // rows above: the store then holds what the wallet does. A cursor
-        // only ever awaits storage with a scan owed on it (`owe_scan`): a
-        // proof's write never tells the store that its rows are current.
-        if let Some((height, timestamp, recent_block)) = provider.cursor_awaiting_storage() {
-            cs.sync_height = Some(height);
-            cs.sync_timestamp = Some(timestamp);
-            cs.last_known_recent_block = Some(recent_block);
-        }
-
         let Ok(stored) = self.store_registered(&wm, |persister| persister.store(cs.clone().into()))
         else {
             return Err(not_registered());
         };
         let persisted = match stored {
             Ok(()) => {
-                provider.cursor_stored();
                 let mut unstored = self.p2pqkh_unstored();
                 for entry in &cs.p2pqkh_addresses {
                     unstored.remove(&entry.hash);

@@ -76,9 +76,11 @@ impl PlatformAddressWallet {
     /// them while the wallet runs), one a transition of another part of the wallet paid
     /// without telling the address book, one it handed out and expects a payment at, or the
     /// addresses of a wallet after a reset. The balance sync
-    /// ([`sync_balances`](Self::sync_balances)) covers these addresses too, without
-    /// naming them to a node; this is for a host that does not want to wait for its next
-    /// pass.
+    /// ([`sync_balances`](Self::sync_balances)) covers these addresses too, and asks a node
+    /// for less: a scan asks for the parts of the address tree the wallet's addresses lie
+    /// in, each a part of at least `min_privacy_count` addresses where the tree has one
+    /// that large, and so shows a node which parts interest the wallet, not which
+    /// addresses. This is for a host that does not want to wait for its next pass.
     ///
     /// The wallet never calls this itself. It names exactly the addresses passed, and no
     /// others, to the node it asks: that node learns that they belong together. The answer

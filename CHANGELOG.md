@@ -18,6 +18,17 @@
   the scan left an address unresolved, which `unresolved` does not list when
   the address is a `P2pqkh` one. The scan writes the balances as they are and
   a cursor that fits them.
+- **platform-wallet:** `sync_balances` covers a wallet's `P2pqkh` platform
+  addresses, on a store that keeps them (the SQLite store). The first pass
+  after every start of a wallet that holds such addresses scans the address
+  tree, whatever its configuration says, and so does the pass after an address
+  was derived, a stored state was loaded or replayed, or a reset. The passes
+  after it follow balance changes as before, and a wallet without `P2pqkh`
+  addresses syncs as it did. Nothing stored says that the `P2pqkh` balances fit
+  the stored cursor, so a wallet stored by an earlier development build needs
+  no repair of them: its first pass scans. A result's `new_sync_timestamp` can
+  be zero while its `unresolved` is empty: the address the scan could not
+  resolve was a `P2pqkh` one.
 
 - **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
   updated to `546138ac`, where the Core RPC client gives a masternode payout as

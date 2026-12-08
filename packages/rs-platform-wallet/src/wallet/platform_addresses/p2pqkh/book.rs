@@ -144,8 +144,6 @@ pub(crate) struct P2pqkhReconciliation {
     pub(crate) stale_skipped: usize,
     /// How many of them the book held this state for already.
     pub(crate) unchanged_skipped: usize,
-    /// Whether an address no proof had spoken for got its first state.
-    pub(crate) first_state: bool,
 }
 
 /// What a balance sync pass learned of the wallet's `P2pqkh` addresses.
@@ -161,6 +159,13 @@ pub(crate) struct P2pqkhPass {
     pub(crate) seen_used: BTreeSet<P2pqkhAddressHash>,
     /// The height of the scan's checkpoint.
     pub(crate) checkpoint_height: u64,
+    /// The cursor the pass left: the height the next pass follows changes from.
+    pub(crate) cursor_height: u64,
+    /// Whether the pass resolved every address it was asked for and reported a time: a scan
+    /// that left an address unresolved, and a pass that did no work, did not.
+    pub(crate) complete: bool,
+    /// [`P2pqkhAddressBook::brought_in`] of the book when the pass began.
+    pub(crate) began_at: u64,
 }
 
 /// Whether a proven state shows that its address holds credits or has spent some.
@@ -182,10 +187,27 @@ struct BranchAddresses {
 
 /// The `P2pqkh` platform addresses a wallet owns, by where their keys are derived, and the
 /// proven state of each.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// Two books are equal when they hold the same addresses, states and used markers.
+#[derive(Debug, Clone, Default)]
 pub struct P2pqkhAddressBook {
     branches: BTreeMap<P2pqkhAddressBranch, BranchAddresses>,
+    /// The cursor the states are current up to, when a sync pass has said so in this
+    /// session: see [`Self::is_current_up_to`]. Never stored and never restored.
+    current_up_to: Option<u64>,
+    /// How many times [`Self::current_up_to`] was taken back. A pass sets it only when this
+    /// is what it was when the pass began: a state that came into the book while the pass ran
+    /// is one the pass was not asked for.
+    brought_in: u64,
 }
+
+impl PartialEq for P2pqkhAddressBook {
+    fn eq(&self, other: &Self) -> bool {
+        self.branches == other.branches
+    }
+}
+
+impl Eq for P2pqkhAddressBook {}
 
 impl P2pqkhAddressBook {
     /// The addresses a wallet that still holds its seed derives for itself: the first
@@ -311,6 +333,38 @@ impl P2pqkhAddressBook {
         self.records().any(|record| record.funds.is_none())
     }
 
+    /// Whether a sync pass that starts at `cursor_height` may follow balance changes only:
+    /// every address has a state, and the last pass that ended well left exactly this
+    /// cursor and recorded its states here.
+    ///
+    /// A pass that only follows changes takes each state as what the address held up to the
+    /// block before the cursor. Only a pass makes that true, so only
+    /// [`Self::apply_pass`] says so, and whatever else writes a state that may be older than
+    /// the cursor takes it back: a state read from storage or replayed, and a first state
+    /// from a proof older than the cursor. A reset leaves no address with a state. It is not
+    /// kept across a restart, and a cursor that was replaced (a provider rebuilt, a stored
+    /// or replayed cursor) is another cursor. In each case the next pass scans.
+    pub(crate) fn is_current_up_to(&self, cursor_height: u64) -> bool {
+        self.current_up_to == Some(cursor_height) && !self.has_unproven()
+    }
+
+    /// The cursor a pass said the states are current up to, when nothing has taken it back.
+    #[cfg(test)]
+    pub(crate) fn current_up_to(&self) -> Option<u64> {
+        self.current_up_to
+    }
+
+    /// See the field.
+    pub(crate) fn brought_in(&self) -> u64 {
+        self.brought_in
+    }
+
+    /// The states are no longer known to be current up to a cursor.
+    fn no_longer_current(&mut self) {
+        self.current_up_to = None;
+        self.brought_in += 1;
+    }
+
     /// The lowest address of `branch` that is not known to have held credits: the address to
     /// receive at next. `None` when every derived address of the branch is used, or none is
     /// derived: the wallet then needs its seed to derive more
@@ -428,8 +482,11 @@ impl P2pqkhAddressBook {
         if used {
             self.mark_used(slot, hash);
         }
+        // A state from elsewhere says nothing of the blocks after it.
         if let Some(funds) = funds {
-            self.apply_proven(&hash, funds);
+            if let ProvenStateOutcome::Applied(_) = self.apply_proven(&hash, funds) {
+                self.no_longer_current();
+            }
         }
         true
     }
@@ -513,32 +570,31 @@ impl P2pqkhAddressBook {
     }
 
     /// Records `funds` for the address with `hash` ([`Self::apply_proven`]) and notes in
-    /// `reconciliation` what became of it.
+    /// `reconciliation` what became of it. Returns whether it was the address's first state.
     fn record_proven(
         &mut self,
         wallet_id: WalletId,
         hash: &P2pqkhAddressHash,
         funds: AddressFunds,
         reconciliation: &mut P2pqkhReconciliation,
-    ) {
-        let first_state = self.funds_of(hash).is_none();
+    ) -> bool {
+        let had_none = self.funds_of(hash).is_none();
         let (stale, unchanged, entry) = match self.apply_proven(hash, funds) {
-            ProvenStateOutcome::NotOwned => return,
+            ProvenStateOutcome::NotOwned => return false,
             ProvenStateOutcome::Stale => (1, 0, None),
             ProvenStateOutcome::StaleButMarkedUsed(slot) => (1, 0, Some((slot, None))),
             ProvenStateOutcome::Unchanged => (0, 1, None),
-            ProvenStateOutcome::Applied(slot) => {
-                reconciliation.first_state |= first_state;
-                (0, 0, Some((slot, Some(funds))))
-            }
+            ProvenStateOutcome::Applied(slot) => (0, 0, Some((slot, Some(funds)))),
         };
         reconciliation.resolved += 1;
         reconciliation.stale_skipped += stale;
         reconciliation.unchanged_skipped += unchanged;
+        let first_state = had_none && entry.is_some_and(|(_, funds)| funds.is_some());
         if let Some((slot, funds)) = entry {
             let entry = self.entry(wallet_id, slot, *hash, funds);
             reconciliation.entries.push(entry);
         }
+        first_state
     }
 
     /// Records what a state transition's proof attests, as of `as_of_height`, for the
@@ -561,7 +617,17 @@ impl P2pqkhAddressBook {
                 nonce: info.as_ref().map_or(0, |info| info.nonce),
                 as_of_height,
             };
-            self.record_proven(wallet_id, hash, funds, &mut reconciliation);
+            // A first state says what the address held at its height, and nothing of the
+            // blocks from there to the cursor: a pass that starts at the cursor never
+            // fetches them. A state the book replaces was current up to the cursor, so the
+            // later one that replaces it is too.
+            let first_state = self.record_proven(wallet_id, hash, funds, &mut reconciliation);
+            let older_than_the_cursor = self
+                .current_up_to
+                .is_some_and(|cursor| as_of_height.saturating_add(1) < cursor);
+            if first_state && older_than_the_cursor {
+                self.no_longer_current();
+            }
         }
         reconciliation
     }
@@ -573,6 +639,10 @@ impl P2pqkhAddressBook {
     /// address the scan proved absent, and the catch-up did not see paid since, holds nothing
     /// as of the checkpoint: that is its state, and the address no longer counts as one no
     /// proof has spoken for. An address the pass saw used is marked used.
+    ///
+    /// A pass that resolved every address it was asked for leaves the states current up to
+    /// its cursor ([`Self::is_current_up_to`]), unless a state came into the book from
+    /// elsewhere while it ran: the pass was not asked for that one.
     pub(crate) fn apply_pass(
         &mut self,
         wallet_id: WalletId,
@@ -611,6 +681,9 @@ impl P2pqkhAddressBook {
             if !entries.iter().any(|entry| entry.hash == hash) {
                 entries.push(self.entry(wallet_id, slot, hash, None));
             }
+        }
+        if pass.complete && pass.began_at == self.brought_in {
+            self.current_up_to = Some(pass.cursor_height);
         }
         entries
     }

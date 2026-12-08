@@ -132,9 +132,15 @@ impl PlatformAddressWallet {
     /// scan again) while `unresolved` is empty: the address the scan could
     /// not resolve was a `P2pqkh` one.
     ///
-    /// A pass scans the tree, whatever the configuration says, while a
-    /// `P2pqkh` address has no proven state: one derived since the last
-    /// pass, or every one after a reset. A pass cannot derive further
+    /// A pass follows balance changes only when the states of the `P2pqkh`
+    /// addresses are current up to the cursor it starts at, and only a
+    /// pass of this session that ended well and resolved every address it
+    /// was asked for makes them so. Otherwise the pass scans the tree,
+    /// whatever the configuration says: the first pass after every start,
+    /// and the pass after an address was derived, a stored state was
+    /// loaded or replayed, a proof older than the cursor gave an address
+    /// its first state, the cursor was replaced, or a reset. A wallet
+    /// without `P2pqkh` addresses syncs as it did. A pass cannot derive further
     /// `P2pqkh` addresses, which takes the seed: after a pass that found
     /// one used,
     /// [`p2pqkh_addresses_to_derive`](Self::p2pqkh_addresses_to_derive)
@@ -207,13 +213,17 @@ impl PlatformAddressWallet {
                 .collect();
 
         // The wallet's `P2pqkh` addresses join the pass: the ones it holds
-        // now. One derived while the pass runs is not asked for, has no
-        // state after it, and so has the next pass scan (`config_for`).
+        // now. The pass follows balance changes only when their states are
+        // current up to the cursor it starts at, and scans otherwise
+        // (`config_for`). An address derived while the pass runs is not
+        // asked for, has no state after it, and so has the next pass scan.
         let p2pqkh = self.p2pqkh_book().clone();
-        let config = config_for(config, &p2pqkh);
+        let began_at = p2pqkh.brought_in();
+        let config = config_for(config, &p2pqkh, provider.last_sync_height());
         let mut both = ScanProvider::new(provider, p2pqkh);
         let result = pass(&mut both, config, last_sync_timestamp).await?;
-        let (result, p2pqkh) = split(result);
+        let (result, mut p2pqkh) = split(result);
+        p2pqkh.began_at = began_at;
 
         // The provider lock has been held since `before` was read, so
         // `before` is still what the wallet holds.
@@ -291,20 +301,18 @@ impl PlatformAddressWallet {
             cs.sync_timestamp = Some(result.new_sync_timestamp);
             cs.last_known_recent_block = Some(result.last_known_recent_block);
             provider.update_sync_state(result);
-        } else if let Some((height, timestamp, recent_block)) = provider.cursor_awaiting_storage() {
-            cs.sync_height = Some(height);
-            cs.sync_timestamp = Some(timestamp);
-            cs.last_known_recent_block = Some(recent_block);
         }
-        let carries_cursor = cs.sync_height.is_some();
 
         // What the pass learned of the `P2pqkh` addresses, into their book,
-        // and their rows into the same write as the cursor. With them go
-        // the rows an earlier write did not get into the store: the cursor
-        // this write stores says that every balance in the store is
-        // current up to it, which those rows are only once they are there.
+        // and their rows into the same write as the `P2pkh` rows and the
+        // cursor. With them go the rows an earlier write did not get into
+        // the store.
+        //
+        // Nothing here depends on the store having taken a cursor or a
+        // row: whether the next pass may follow changes only is asked of
+        // the book (`P2pqkhAddressBook::is_current_up_to`), which this
+        // pass has just written, and a wallet opened from the store scans.
         let recorded = self.p2pqkh_book_mut().apply_pass(self.wallet_id, p2pqkh);
-        let holds_p2pqkh = !self.p2pqkh_book().is_empty();
         cs.p2pqkh_addresses = self.with_rows_awaiting_storage(recorded);
 
         // Persist BEFORE releasing the provider lock. The reconciliation
@@ -318,7 +326,6 @@ impl PlatformAddressWallet {
             // Registered: checked above, under this hold of the lock.
             match self.store_registered(&wm, |persister| persister.store(cs.into())) {
                 Ok(Ok(())) => {
-                    provider.cursor_stored();
                     let mut awaiting = self.p2pqkh_unstored();
                     for hash in &rows {
                         awaiting.remove(hash);
@@ -326,23 +333,6 @@ impl PlatformAddressWallet {
                 }
                 Ok(Err(e)) => {
                     tracing::error!("Failed to persist address sync changeset: {}", e);
-                    // A pass the store refused does not count as a scan:
-                    // one is owed. The store holds neither the rows nor
-                    // the cursor of this pass, and a `P2pkh` row it
-                    // refused is not sent again (#6696), so nothing later
-                    // may tell the store that its rows are current up to
-                    // this cursor. The `P2pqkh` rows and the cursor go
-                    // with the next write, which may be a proof's, and the
-                    // cursor says that a scan is owed. A wallet opened
-                    // from the store then scans, and a scan compares with
-                    // the rows the store gave it.
-                    //
-                    // Only for a wallet that holds `P2pqkh` addresses: a
-                    // wallet without them writes no cursor outside a pass,
-                    // and is left as it was.
-                    if carries_cursor && holds_p2pqkh {
-                        provider.owe_scan();
-                    }
                     self.await_storage_of(rows);
                 }
                 Err(_) => {}

@@ -29,17 +29,20 @@ pub(crate) enum ScanTag {
     P2pqkh(P2pqkhAddressSlot),
 }
 
-/// The configuration of a pass of a wallet whose `P2pqkh` addresses are `book`.
+/// The configuration of a pass that starts at `cursor_height`, for a wallet whose `P2pqkh`
+/// addresses are `book`.
 ///
 /// A pass that only follows balance changes knows what an address holds from the state it is
-/// handed plus the changes since. For an address no proof has spoken for there is no such
-/// state, so the pass has to scan the tree: it is the scan that says what the address holds,
-/// or that it holds nothing.
+/// handed plus the changes from the cursor on. That is right only for states that are
+/// current up to the cursor ([`P2pqkhAddressBook::is_current_up_to`]). Otherwise the pass
+/// has to scan the tree: it is the scan that says what each address holds, or that it holds
+/// nothing.
 pub(crate) fn config_for(
     config: Option<AddressSyncConfig>,
     book: &P2pqkhAddressBook,
+    cursor_height: u64,
 ) -> Option<AddressSyncConfig> {
-    if !book.has_unproven() {
+    if book.is_empty() || book.is_current_up_to(cursor_height) {
         return config;
     }
     Some(AddressSyncConfig {
@@ -179,6 +182,10 @@ pub(crate) fn split(
     let mut p2pkh = AddressSyncResult::new();
     let mut p2pqkh = P2pqkhPass {
         checkpoint_height: result.checkpoint_height,
+        cursor_height: result.new_sync_height,
+        // The SDK reports no time for a scan that left an address unresolved, and for a
+        // pass that did no work.
+        complete: result.new_sync_timestamp > 0,
         ..Default::default()
     };
     for (key, funds) in result.found {
