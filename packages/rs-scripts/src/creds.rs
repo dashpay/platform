@@ -3,15 +3,27 @@
 //! so that what it locked or registered stays recoverable whatever happens next.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
 /// Append `KEY=value` lines to the mode-600 credentials file. Creates
 /// the file if absent; never truncates.
 pub fn append_creds(path: &str, lines: &[(String, String)]) -> Result<(), String> {
+    append_creds_from(path, |_| Ok((lines.to_vec(), ())))
+}
+
+/// Append to the mode-600 credentials file the lines `lines_of` makes from what the file
+/// holds, and give back what it gives with them. The file is locked from the read to the
+/// write, so that two runs never make their lines from the same contents: a number one run
+/// takes for a record is not taken by another. Creates the file if absent; never truncates.
+pub fn append_creds_from<T>(
+    path: &str,
+    lines_of: impl FnOnce(&BTreeMap<String, String>) -> Result<(Vec<(String, String)>, T), String>,
+) -> Result<T, String> {
     use std::os::unix::fs::PermissionsExt;
     let mut f = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .mode(0o600)
         .open(path)
@@ -22,10 +34,17 @@ pub fn append_creds(path: &str, lines: &[(String, String)]) -> Result<(), String
     // silently keep exposing the keys we are about to append.
     f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("failed to enforce mode 600 on {path}: {e}"))?;
-    for (k, v) in lines {
-        writeln!(f, "{k}={v}").map_err(|e| format!("failed to write creds file: {e}"))?;
-    }
-    Ok(())
+    // Held until the file is closed, when this function returns
+    f.lock()
+        .map_err(|e| format!("failed to lock creds file {path}: {e}"))?;
+    let mut contents = String::new();
+    f.read_to_string(&mut contents)
+        .map_err(|e| format!("failed to read creds file {path}: {e}"))?;
+    let (lines, value) = lines_of(&parse_creds(&contents))?;
+    let text: String = lines.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("failed to write creds file: {e}"))?;
+    Ok(value)
 }
 
 /// Read the last value for `key` from a `KEY=value` credentials file.
@@ -46,9 +65,13 @@ pub fn read_creds_value(path: &str, key: &str) -> Result<Option<String>, String>
 pub fn read_creds(path: &str) -> Result<BTreeMap<String, String>, String> {
     let contents = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read creds file {path}: {e}"))?;
-    Ok(contents
+    Ok(parse_creds(&contents))
+}
+
+fn parse_creds(contents: &str) -> BTreeMap<String, String> {
+    contents
         .lines()
         .filter_map(|line| line.split_once('='))
         .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect())
+        .collect()
 }

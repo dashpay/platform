@@ -110,9 +110,20 @@ cargo run -p rs-scripts --bin register-contract -- \
 
 ## protocol-16-features
 
-Exercises what protocol version 16 adds, one scenario at a time, against a running network: a devnet, or a local network after its upgrade. Each scenario prints what it sends and what the network answered (`ACCEPTED`, or `REFUSED` with the consensus error code), and exits with zero when the answer is the expected one.
+Exercises what protocol version 16 adds, one scenario at a time, against a running network: a devnet, or a local network after its upgrade. Each scenario prints what it sends and what the network answered: `ACCEPTED`, or `REFUSED` with the consensus error code where the refusal carries one.
 
-It works on an identity `register-identity` registered, read from that script's credentials file. From protocol version 16 `register-identity` registers the identity with ML_DSA_65 keys, since a new identity cannot hold classical ones, and writes each key's seed to the credentials file as `IDENTITY_KEY_<id>_SEED_HEX`.
+The answer is the network's. A transition is built with DPP and sent to one node as it is, with none of the SDK's checks before the broadcast, so a refusal is a node's and never the client's. What the client's own structure check says of the transition is printed, and decides nothing.
+
+| Exit status | Meaning |
+|-------------|---------|
+| 0 | The network's answer is the expected one |
+| 1 | The script could not run the scenario: a bad argument, no identity, no key |
+| 2 | The network answered, and not as expected |
+| 3 | The network gave no answer: the transition could not be made (`NOT SENT`), or it was sent and its result is not known (`UNKNOWN`). After `UNKNOWN`, check what the network holds before sending again |
+
+It works on an identity `register-identity` registered, read from that script's credentials file. From protocol version 16 `register-identity` registers the identity with ML_DSA_65 keys, since a new identity cannot hold classical ones, and writes the seed of each ML_DSA_65 key to the credentials file as `IDENTITY_KEY_<id>_SEED_HEX`; a key of any other type keeps its `IDENTITY_KEY_<id>_WIF` line. A private key the file holds is used only when it is the private key of the identity's key of that id.
+
+That identity has no transfer key, which a transfer from it needs: add one with `add-key --purpose transfer` before the first `fund-address`.
 
 ### Usage
 
@@ -120,7 +131,7 @@ It works on an identity `register-identity` registered, read from that script's 
 export CORE_RPC_PASSWORD=...
 cargo run -p rs-scripts --bin protocol-16-features -- \
   --address https://127.0.0.1:2443 --network regtest --creds identity.env \
-  [--expect-error-code <CODE>] <SCENARIO> [OPTIONS]
+  [--expect-error-code <CODE> | --expect-refusal] <SCENARIO> [OPTIONS]
 ```
 
 | Option | Required | Description |
@@ -129,7 +140,8 @@ cargo run -p rs-scripts --bin protocol-16-features -- \
 | `-n, --network` | no | `mainnet`, `testnet`, `devnet` or `regtest` (default: `regtest`) |
 | `--core-host`, `--core-port`, `--core-rpc-user` | no | Dash Core RPC, which the SDK reads quorum public keys from. The password is read from `CORE_RPC_PASSWORD` |
 | `--creds` | yes | The credentials file `register-identity` wrote. Keys this script generates are appended to it before they are used, and never printed |
-| `--expect-error-code` | no | The consensus error code the network is expected to refuse with. Without it the transition is expected to be accepted |
+| `--expect-error-code` | no | The consensus error code the network is expected to refuse with |
+| `--expect-refusal` | no | The network is expected to refuse, with any consensus error code or with none. A node turns away a transition over the size limit before any consensus check, so that refusal carries no code. With neither option the transition is expected to be accepted |
 
 ### Scenarios
 
@@ -137,9 +149,13 @@ cargo run -p rs-scripts --bin protocol-16-features -- \
 |----------|---------------|
 | `status` | Nothing: prints the protocol version and where each emergency switch stands |
 | `add-key --key-type <N>` | An identity update adding one key of key type `N`, with its proof of possession where the type has one. `--purpose`, `--security-level` and `--expires-in-seconds` (a temporary key) choose the rest |
-| `fund-address` | A credit transfer from the identity to new addresses: `--kind p2pqkh` (with `--count` for several in one transition), `--kind p2pqsh` (a set of `--keys` keys with a `--threshold`), or `--kind p2pkh`, a classical address |
-| `spend-addresses --from <N,...>` | A transfer from addresses `fund-address` created, with the `--witness` form of a `P2pqkh` input: `carry` (the public key), `store` (the public key, with the request to store it) or `stored` (no public key, verified with the stored one). `--to p2pkh` pays a classical address |
+| `fund-address` | A credit transfer from the identity to new addresses: `--kind p2pqkh` (with `--count` for several in one transition), `--kind p2pqsh` (a set of `--keys` keys with a `--threshold`), or `--kind p2pkh`, a classical address. Signed with the identity's first transfer key, or with `--signing-key-id` |
+| `spend-addresses --from <N,...>` | A transfer from addresses this script made, with the `--witness` form of a `P2pqkh` input: `carry` (the public key), `store` (the public key, with the request to store it) or `stored` (no public key, verified with the stored one). The credits go to a new `P2pqkh` address, or with `--to p2pkh` to a classical address |
 | `emergency-switch --switch <ID> --pro-tx-hash <HEX>` | A masternode's flip of an emergency switch, or with `--withdraw` the withdrawal of its flip. The voting key is read from `MASTERNODE_VOTING_KEY_WIF` |
+
+Every address the script makes gets a number, the next after the last the credentials file holds, and the command that made it prints it: `fund-address` for each address it funds, and `spend-addresses` for the new address it pays. Two runs on one credentials file never take the same number.
+
+A classical address is sent to only where the network refuses it as a receiver. Nobody holds the key of the one the script makes, so on a network that still takes one (protocol version 15) the script sends nothing.
 
 ### Examples
 
@@ -155,21 +171,28 @@ protocol-16-features ... add-key --key-type 10 --security-level medium
 protocol-16-features ... --expect-error-code 10541 add-key --key-type 0
 protocol-16-features ... add-key --key-type 10 --expires-in-seconds 3600
 
-# A P2pqkh address: funded, spent with its key carried and stored, then with the stored key
+# A transfer key, which every fund-address below signs with
+protocol-16-features ... add-key --key-type 5 --purpose transfer --security-level critical
+
+# A P2pqkh address: funded (address 1), spent with its key carried and stored, then with the
+# stored key. Each spend pays a new address (2, then 3)
 protocol-16-features ... fund-address
 protocol-16-features ... spend-addresses --from 1 --witness store
 protocol-16-features ... spend-addresses --from 1 --witness stored
 
-# A key set, and a classical receiver, which is refused
+# A key set (address 4, its spend paying address 5), and a classical receiver, which is refused
 protocol-16-features ... fund-address --kind p2pqsh --keys 3 --threshold 2
-protocol-16-features ... spend-addresses --from 3
+protocol-16-features ... spend-addresses --from 4
 protocol-16-features ... --expect-error-code 10830 fund-address --kind p2pkh
 
-# Twelve inputs fit a transition; thirteen pass the 65,535 byte limit
+# Thirteen addresses (6 to 18). Twelve inputs fit a transition; thirteen pass the 65,535 byte
+# limit, and the node turns the transition away with no consensus error code
 protocol-16-features ... fund-address --count 13
-protocol-16-features ... spend-addresses --from 4,5,6,7,8,9,10,11,12,13,14,15
-protocol-16-features ... --expect-error-code 10602 spend-addresses --from 4,5,6,7,8,9,10,11,12,13,14,15,16
+protocol-16-features ... spend-addresses --from 6,7,8,9,10,11,12,13,14,15,16,17
+protocol-16-features ... --expect-refusal spend-addresses --from 6,7,8,9,10,11,12,13,14,15,16,17,18
 ```
+
+The address numbers above are those of a credentials file that held no address before. Read each from what the command before printed.
 
 ### What it does not cover
 

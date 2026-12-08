@@ -3,9 +3,15 @@
 //!
 //! Every scenario works on the identity `register-identity` registered, read from the
 //! credentials file that script wrote (`--creds`). Each prints what it sends, then what the
-//! network answered: `ACCEPTED`, or `REFUSED` with the consensus error code. The exit status
-//! is zero when the answer is the expected one: accepted, or, with `--expect-error-code`,
-//! refused with that code.
+//! network answered: `ACCEPTED`, or `REFUSED` with the consensus error code where the refusal
+//! carries one. The exit status is zero when the answer is the expected one: accepted, or,
+//! with `--expect-error-code`, refused with that code, or, with `--expect-refusal`, refused
+//! with any code or none. It is 2 for another answer and 3 for no answer: a transition that
+//! could not be made here, or was sent and not answered.
+//!
+//! The answer is the network's. A transition is built with DPP and sent as it is, with none
+//! of the SDK's checks before the broadcast, so that what a node refuses is refused by the
+//! node. What the client's own structure check says of it is printed, and decides nothing.
 //!
 //! | Scenario | What it sends |
 //! |---|---|
@@ -34,21 +40,22 @@ mod creds;
 
 use async_trait::async_trait;
 use clap::{Parser, Subcommand};
-use creds::{append_creds, read_creds};
+use creds::{append_creds, append_creds_from, read_creds};
+use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
+use dapi_grpc::tonic::Code;
 use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::masternode_vote_keys::{
-    put_masternode_vote, voter_identity_voting_key, MasternodeVoteFailure,
+    diagnose_voting_key_failure, voter_identity_id, voter_identity_voting_key,
 };
-use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
-use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddresses;
 use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
 use dash_sdk::platform::types::epoch::Epoch;
 use dash_sdk::platform::{Fetch, Identifier, Identity};
 use dash_sdk::{Sdk, SdkBuilder};
 use dpp::address_funds::{
-    AddressFundsFeeStrategyStep, AddressKeySet, AddressKeySetKey, AddressPublicKey, AddressWitness,
-    P2pqshSigningKey, PlatformAddress,
+    validate_credited_address_types, AddressFundsFeeStrategyStep, AddressKeySet, AddressKeySetKey,
+    AddressPublicKey, AddressWitness, P2pqshSigningKey, PlatformAddress,
 };
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::dashcore::{Network, PrivateKey, ProTxHash};
@@ -61,15 +68,26 @@ use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::BinaryData;
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
+use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::methods::IdentityCreditTransferToAddressesTransitionMethodsV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
+use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::{StateTransition, StateTransitionStructureValidation};
 use dpp::version::PlatformVersion;
 use dpp::voting::emergency_switch::EmergencySwitch;
 use dpp::ProtocolError;
 use rand::rngs::StdRng;
 use rand::{RngCore, SeedableRng};
-use rs_dapi_client::{Address as DapiAddress, AddressList};
+use rs_dapi_client::transport::TransportError;
+use rs_dapi_client::{
+    Address as DapiAddress, AddressList, DapiClientError, DapiRequestExecutor, ExecutionError,
+    RequestSettings,
+};
 use simple_signer::signer::SimpleSigner;
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
@@ -109,9 +127,14 @@ struct Args {
     creds: String,
 
     /// The consensus error code the network is expected to refuse the transition with.
-    /// Without it the transition is expected to be accepted
-    #[arg(long = "expect-error-code")]
+    /// Without it, and without --expect-refusal, the transition is expected to be accepted
+    #[arg(long = "expect-error-code", conflicts_with = "expect_refusal")]
     expect_error_code: Option<u32>,
+
+    /// The network is expected to refuse the transition, with any consensus error code or
+    /// with none: a node refuses a transition over the size limit before any consensus check
+    #[arg(long = "expect-refusal")]
+    expect_refusal: bool,
 
     #[command(subcommand)]
     scenario: Scenario,
@@ -169,16 +192,17 @@ enum Scenario {
         #[arg(long = "credits", default_value = "2000000000")]
         credits: Credits,
 
-        /// The identity key that signs the transfer; the SDK chooses one when absent
+        /// The identity key that signs the transfer. Without it, the identity's first
+        /// transfer key the credentials file holds the private key of
         #[arg(long = "signing-key-id")]
         signing_key_id: Option<KeyID>,
     },
 
     /// Spend from addresses this script funded
     SpendAddresses {
-        /// The numbers of the addresses to spend from, as `fund-address` printed them, comma
-        /// separated. Twelve ML_DSA_65 inputs carrying their keys make a transition of about
-        /// 63,300 bytes; thirteen pass the 65,535 byte limit
+        /// The numbers of the addresses to spend from, as the command that made each printed
+        /// it, comma separated. Twelve ML_DSA_65 inputs carrying their keys make a transition
+        /// of about 63,300 bytes; thirteen pass the 65,535 byte limit
         #[arg(long = "from", value_delimiter = ',', required = true)]
         from: Vec<u32>,
 
@@ -364,31 +388,22 @@ impl AddressEntry {
         }
     }
 
-    fn decode(line: &str) -> Result<Self, String> {
-        let malformed = || {
-            format!(
-                "malformed address entry '{}...'",
-                &line[..line.len().min(12)]
-            )
-        };
-        let key_type = |number: &str| {
-            number
-                .parse::<u8>()
-                .map_err(|_| malformed())
-                .and_then(parse_key_type)
-        };
-        let private_key = |text: &str| hex::decode(text).map_err(|_| malformed());
+    /// The entry a line of the credentials file holds, or `None` for a line that holds
+    /// none. Nothing of the line is given back with a failure: it holds private keys.
+    fn decode(line: &str) -> Option<Self> {
+        let key_type = |number: &str| parse_key_type(number.parse::<u8>().ok()?).ok();
+        let private_key = |text: &str| hex::decode(text).ok();
         match line.split(':').collect::<Vec<_>>().as_slice() {
-            ["p2pqkh", number, key] => Ok(AddressEntry::P2pqkh {
+            ["p2pqkh", number, key] => Some(AddressEntry::P2pqkh {
                 key_type: key_type(number)?,
                 private_key: private_key(key)?,
             }),
-            ["p2pqsh", threshold, number, keys] => Ok(AddressEntry::P2pqsh {
-                threshold: threshold.parse().map_err(|_| malformed())?,
+            ["p2pqsh", threshold, number, keys] => Some(AddressEntry::P2pqsh {
+                threshold: threshold.parse().ok()?,
                 key_type: key_type(number)?,
-                private_keys: keys.split(',').map(private_key).collect::<Result<_, _>>()?,
+                private_keys: keys.split(',').map(private_key).collect::<Option<_>>()?,
             }),
-            _ => Err(malformed()),
+            _ => None,
         }
     }
 
@@ -517,24 +532,113 @@ impl Signer<PlatformAddress> for AddressSigner {
     }
 }
 
-/// What the network, or the client before it, answered.
+/// What became of a transition.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
+    /// The network executed it, and proved what it left.
     Accepted,
-    /// Refused, with the consensus error code where the refusal carries one.
-    Refused(Option<u32>),
+    /// A node refused it, at its own check or in a block, with the consensus error code
+    /// where the refusal carries one.
+    RefusedByNetwork(Option<u32>),
+    /// It could not be made here, so nothing was sent and the network gave no answer.
+    NotSent,
+    /// It was sent, or may have been, and no answer settles whether it was executed.
+    Unknown,
 }
 
-/// Whether `verdict` is the one expected: accepted, or refused with `expected_code`.
-fn is_expected(verdict: &Verdict, expected_code: Option<u32>) -> bool {
-    match (verdict, expected_code) {
-        (Verdict::Accepted, None) => true,
-        (Verdict::Refused(Some(code)), Some(expected)) => *code == expected,
-        _ => false,
+/// The answer a run expects of the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expectation {
+    Accepted,
+    /// Refused with this consensus error code.
+    RefusedWithCode(u32),
+    /// Refused, with any consensus error code or with none.
+    Refused,
+}
+
+fn expectation(expect_error_code: Option<u32>, expect_refusal: bool) -> Expectation {
+    match (expect_error_code, expect_refusal) {
+        (Some(code), _) => Expectation::RefusedWithCode(code),
+        (None, true) => Expectation::Refused,
+        (None, false) => Expectation::Accepted,
     }
 }
 
-fn verdict_of_sdk<T: Debug>(result: Result<T, dash_sdk::Error>) -> Verdict {
+/// The exit status of a run: 0 when the network's answer is the expected one, 2 when it is
+/// another, 3 when the network gave none. Only a network's answer meets an expectation: a
+/// transition this client could not make is never counted as refused.
+fn exit_status(verdict: &Verdict, expected: Expectation) -> u8 {
+    match (verdict, expected) {
+        (Verdict::Accepted, Expectation::Accepted) => 0,
+        (Verdict::RefusedByNetwork(_), Expectation::Refused) => 0,
+        (Verdict::RefusedByNetwork(Some(code)), Expectation::RefusedWithCode(expected))
+            if *code == expected =>
+        {
+            0
+        }
+        (Verdict::Accepted | Verdict::RefusedByNetwork(_), _) => 2,
+        (Verdict::NotSent | Verdict::Unknown, _) => 3,
+    }
+}
+
+/// What a node's answer to the broadcast says. `consensus_code` is the code of the consensus
+/// error the answer carries, `status` the gRPC status it came with.
+///
+/// An answer after which the transition may still have been delivered settles nothing. A
+/// consensus error is the node's check refusing the transition. With no consensus error, an
+/// `InvalidArgument` or `FailedPrecondition` status is still the node's refusal: it is how
+/// a node answers a transition over the size limit, which it turns away before any consensus
+/// check. Any other failure (no connection, a timeout, an unavailable node) is no answer.
+fn broadcast_verdict(
+    possibly_accepted: bool,
+    consensus_code: Option<u32>,
+    status: Option<Code>,
+) -> Verdict {
+    if possibly_accepted {
+        return Verdict::Unknown;
+    }
+    match (consensus_code, status) {
+        (Some(code), _) => Verdict::RefusedByNetwork(Some(code)),
+        (None, Some(Code::InvalidArgument | Code::FailedPrecondition)) => {
+            Verdict::RefusedByNetwork(None)
+        }
+        _ => Verdict::Unknown,
+    }
+}
+
+fn verdict_of_broadcast(error: ExecutionError<DapiClientError>) -> Verdict {
+    let status = match &error.inner {
+        DapiClientError::Transport(TransportError::Grpc(status)) => Some(status.code()),
+        _ => None,
+    };
+    let node = error
+        .address
+        .as_ref()
+        .map_or("no node".to_string(), |address| address.to_string());
+    let possibly_accepted = error.possibly_accepted;
+    let error = dash_sdk::Error::from(error.inner);
+    let code = error.consensus_error().map(|consensus| consensus.code());
+    let verdict = broadcast_verdict(possibly_accepted, code, status);
+    match (&verdict, code) {
+        (Verdict::RefusedByNetwork(_), Some(code)) => {
+            println!("REFUSED by {node} with consensus error {code}: {error}")
+        }
+        (Verdict::RefusedByNetwork(_), None) => {
+            println!("REFUSED by {node} with no consensus error: {error}")
+        }
+        _ if possibly_accepted => println!(
+            "UNKNOWN: {node} gave no answer, and the transition may have reached it: {error}. \
+             Check what the network holds before sending again"
+        ),
+        _ => println!("UNKNOWN: no answer from {node}: {error}"),
+    }
+    verdict
+}
+
+/// What the wait for a sent transition's result says. A refusal here is one a block made,
+/// as the node waited on reports it. Anything else that is not a proved result leaves the
+/// transition sent and unanswered.
+fn verdict_of_wait(result: Result<StateTransitionProofResult, dash_sdk::Error>) -> Verdict {
     match result {
         Ok(value) => {
             let mut shown = format!("{value:?}");
@@ -542,37 +646,91 @@ fn verdict_of_sdk<T: Debug>(result: Result<T, dash_sdk::Error>) -> Verdict {
             println!("ACCEPTED: {shown}");
             Verdict::Accepted
         }
+        Err(dash_sdk::Error::StateTransitionBroadcastError(refusal)) => {
+            println!(
+                "REFUSED in a block with consensus error {}: {}",
+                refusal.code, refusal.message
+            );
+            Verdict::RefusedByNetwork(Some(refusal.code))
+        }
         Err(error) => {
-            let code = error.consensus_error().map(|consensus| consensus.code());
-            match code {
-                Some(code) => println!("REFUSED with consensus error {code}: {error}"),
-                None => println!("REFUSED: {error}"),
-            }
-            Verdict::Refused(code)
+            println!(
+                "UNKNOWN: the transition was sent, and the wait for its result failed: {error}. \
+                 Check what the network holds before sending again"
+            );
+            Verdict::Unknown
         }
     }
 }
 
-/// A refusal the client made before anything was sent.
-fn verdict_of_client(error: ProtocolError) -> Verdict {
-    let code = match &error {
-        ProtocolError::ConsensusError(consensus) => Some(consensus.code()),
-        _ => None,
-    };
-    match code {
-        Some(code) => {
-            println!("REFUSED by the client, nothing sent, consensus error {code}: {error}")
-        }
-        None => println!("REFUSED by the client, nothing sent: {error}"),
+/// A transition DPP could not make: nothing was sent.
+fn not_sent(error: ProtocolError) -> Verdict {
+    match &error {
+        ProtocolError::ConsensusError(consensus) => println!(
+            "NOT SENT: the client could not make the transition, consensus error {}: {error}",
+            consensus.code()
+        ),
+        _ => println!("NOT SENT: the client could not make the transition: {error}"),
     }
-    Verdict::Refused(code)
+    Verdict::NotSent
+}
+
+/// Sends `transition` to one node as it is, and waits for what the network made of it.
+///
+/// None of the SDK's checks run before the broadcast, so a refusal is a node's. What the
+/// client's structure check says is printed for the record.
+async fn send(
+    sdk: &Sdk,
+    transition: StateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<Verdict, String> {
+    let bytes = transition
+        .serialize_to_bytes()
+        .map_err(|e| format!("failed to serialize the transition: {e}"))?;
+    println!("the transition takes {} bytes", bytes.len());
+    for error in transition.validate_structure(platform_version).errors {
+        println!(
+            "note: the client's structure check would refuse it with consensus error {}: {error}",
+            error.code()
+        );
+    }
+    let request = BroadcastStateTransitionRequest {
+        state_transition: bytes,
+    };
+    // One attempt at one node: another node's answer to the same bytes would not say what
+    // the first made of them
+    let settings = RequestSettings {
+        retries: Some(0),
+        ..Default::default()
+    };
+    match sdk.execute(request, settings).await {
+        Ok(response) => println!("sent to {}", response.address),
+        Err(error) => return Ok(verdict_of_broadcast(error)),
+    }
+    Ok(verdict_of_wait(
+        transition
+            .wait_for_affected_state::<StateTransitionProofResult>(sdk, None)
+            .await,
+    ))
+}
+
+/// Whether `private_key` is the private key of the identity key `key`.
+fn is_the_private_key_of(key: &IdentityPublicKey, private_key: &[u8], network: Network) -> bool {
+    key.key_type()
+        .public_key_data_from_private_key_slice(private_key, network)
+        .is_ok_and(|data| data.as_slice() == key.data().as_slice())
 }
 
 /// The identity of the credentials file, as the network holds it, and a signer holding the
 /// private key of each of its keys the file has.
+///
+/// A private key the file holds under a key's id is taken only when it is that key's: a
+/// file that names another identity's keys, or a key an earlier refused `add-key` wrote,
+/// gives the signer nothing to sign wrongly with.
 async fn load_identity(
     sdk: &Sdk,
     creds: &BTreeMap<String, String>,
+    network: Network,
 ) -> Result<(Identity, SimpleSigner), String> {
     let id = creds
         .get("IDENTITY_ID")
@@ -588,6 +746,14 @@ async fn load_identity(
         let Some(private_key) = identity_private_key(creds, key.id())? else {
             continue;
         };
+        if !is_the_private_key_of(key, &private_key, network) {
+            eprintln!(
+                "warning: what the credentials file holds for identity key {} is not that \
+                 key's private key: left out",
+                key.id()
+            );
+            continue;
+        }
         match <[u8; 32]>::try_from(private_key.as_slice()) {
             Ok(private_key) => signer.add_identity_public_key(key.clone(), private_key),
             Err(_) => {
@@ -596,6 +762,91 @@ async fn load_identity(
         }
     }
     Ok((identity, signer))
+}
+
+/// The key that signs a credit transfer from the identity: the one asked for, or its first
+/// transfer key in use, and in both cases one `signer` holds the private key of.
+fn transfer_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &SimpleSigner,
+    asked: Option<KeyID>,
+) -> Result<&'a IdentityPublicKey, String> {
+    let holds = |key: &IdentityPublicKey| Signer::<IdentityPublicKey>::can_sign_with(signer, key);
+    match asked {
+        Some(id) => {
+            let key = identity
+                .public_keys()
+                .get(&id)
+                .ok_or(format!("the identity holds no key {id}"))?;
+            if !holds(key) {
+                return Err(format!(
+                    "the credentials file holds no private key of identity key {id}"
+                ));
+            }
+            Ok(key)
+        }
+        None => identity
+            .public_keys()
+            .values()
+            .find(|key| key.purpose() == Purpose::TRANSFER && !key.is_disabled() && holds(key))
+            .ok_or_else(|| {
+                "the identity holds no transfer key the credentials file has the private key \
+                 of. Add one first: add-key --key-type 5 --purpose transfer --security-level \
+                 critical"
+                    .to_string()
+            }),
+    }
+}
+
+/// The time, in milliseconds since the epoch, `seconds` after `now_ms`.
+fn expiry_at(now_ms: u64, seconds: u64) -> Result<u64, String> {
+    seconds
+        .checked_mul(1_000)
+        .and_then(|ms| now_ms.checked_add(ms))
+        .ok_or_else(|| "--expires-in-seconds is past the last time a key can expire".to_string())
+}
+
+/// A `P2pkh` address nobody holds the key of, to send to a network that refuses it as a
+/// receiver. A network that still takes one would keep the credits there for good, so none
+/// is made for it.
+fn refused_p2pkh_receiver(
+    rng: &mut StdRng,
+    platform_version: &PlatformVersion,
+) -> Result<PlatformAddress, String> {
+    let mut hash = [0u8; 20];
+    rng.fill_bytes(&mut hash);
+    let address = PlatformAddress::P2pkh(hash);
+    if validate_credited_address_types([&address], platform_version).is_valid() {
+        return Err(format!(
+            "protocol version {} takes a P2pkh address as a receiver, and nobody holds the key \
+             of the one this scenario makes: nothing sent",
+            platform_version.protocol_version
+        ));
+    }
+    Ok(address)
+}
+
+/// Writes `entries` to the credentials file under the numbers after the last it holds, and
+/// gives each its number. The file is locked from the read to the write, so two runs never
+/// take the same number.
+fn reserve_addresses(path: &str, entries: &[AddressEntry]) -> Result<Vec<u32>, String> {
+    append_creds_from(path, |creds| {
+        let first = creds
+            .keys()
+            .filter_map(|key| key.strip_prefix("ADDRESS_")?.parse::<u32>().ok())
+            .max()
+            .map_or(Some(1), |last| last.checked_add(1));
+        let numbers = (0..entries.len())
+            .map(|position| first?.checked_add(u32::try_from(position).ok()?))
+            .collect::<Option<Vec<u32>>>()
+            .ok_or("the credentials file holds no room for another address number")?;
+        let lines = numbers
+            .iter()
+            .zip(entries)
+            .map(|(number, entry)| (format!("ADDRESS_{number}"), entry.encode()))
+            .collect();
+        Ok((lines, numbers))
+    })
 }
 
 /// The private key the credentials file holds for the identity key `id`: a WIF for a
@@ -627,7 +878,11 @@ fn address_entries(
         .iter()
         .filter_map(|(key, value)| {
             let number = key.strip_prefix("ADDRESS_")?.parse::<u32>().ok()?;
-            Some(AddressEntry::decode(value).map(|entry| (number, entry)))
+            Some(
+                AddressEntry::decode(value)
+                    .map(|entry| (number, entry))
+                    .ok_or(format!("{key} of the credentials file is no address entry")),
+            )
         })
         .collect()
 }
@@ -649,10 +904,17 @@ async fn network_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion,
 #[tokio::main]
 async fn main() -> ExitCode {
     match run().await {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => {
-            eprintln!("the answer is not the expected one");
-            ExitCode::from(2)
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!(
+                "{}",
+                if status == 2 {
+                    "the network's answer is not the expected one"
+                } else {
+                    "the network gave no answer to hold to the expected one"
+                }
+            );
+            ExitCode::from(status)
         }
         Err(error) => {
             eprintln!("error: {error}");
@@ -661,7 +923,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<bool, String> {
+async fn run() -> Result<u8, String> {
     let args = Args::parse();
     let network = parse_network(&args.network)?;
     let core_password = std::env::var("CORE_RPC_PASSWORD")
@@ -699,7 +961,8 @@ async fn run() -> Result<bool, String> {
                     entry.status()
                 );
             }
-            Verdict::Accepted
+            // Nothing was sent, so there is no answer to hold to an expectation
+            return Ok(0);
         }
 
         Scenario::AddKey {
@@ -711,12 +974,17 @@ async fn run() -> Result<bool, String> {
             let key_type = parse_key_type(key_type)?;
             let purpose = parse_purpose(&purpose)?;
             let security_level = parse_security_level(&security_level)?;
-            let (identity, mut signer) = load_identity(&sdk, &creds).await?;
+            let (identity, mut signer) = load_identity(&sdk, &creds, network).await?;
             let private_key = random_private_key(key_type, &mut rng);
             let data = key_type
                 .public_key_data_from_private_key_slice(&private_key, network)
                 .map_err(|e| format!("no public key of the generated private key: {e}"))?;
-            let id = identity.public_keys().keys().max().map_or(0, |id| id + 1);
+            let id = identity
+                .public_keys()
+                .keys()
+                .max()
+                .map_or(Some(0), |id| id.checked_add(1))
+                .ok_or("the identity holds no room for another key id")?;
             let mut key: IdentityPublicKey = IdentityPublicKeyV0 {
                 id,
                 purpose,
@@ -732,8 +1000,9 @@ async fn run() -> Result<bool, String> {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_err(|e| e.to_string())?
-                    .as_millis() as u64;
-                key = key.with_limits(None, Some(now + seconds * 1_000));
+                    .as_millis();
+                let now = u64::try_from(now).map_err(|e| e.to_string())?;
+                key = key.with_limits(None, Some(expiry_at(now, seconds)?));
             }
             append_creds(
                 &args.creds,
@@ -785,19 +1054,8 @@ async fn run() -> Result<bool, String> {
             )
             .await;
             match transition {
-                Err(error) => verdict_of_client(error),
-                Ok(transition) => {
-                    let size = transition
-                        .serialize_to_bytes()
-                        .map_err(|e| format!("failed to serialize the transition: {e}"))?
-                        .len();
-                    println!("the transition takes {size} bytes");
-                    verdict_of_sdk(
-                        transition
-                            .broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
-                            .await,
-                    )
-                }
+                Err(error) => not_sent(error),
+                Ok(transition) => send(&sdk, transition, platform_version).await?,
             }
         }
 
@@ -811,47 +1069,44 @@ async fn run() -> Result<bool, String> {
             signing_key_id,
         } => {
             let key_type = parse_key_type(key_type)?;
-            let (identity, signer) = load_identity(&sdk, &creds).await?;
-            let next_number = address_entries(&creds)?
-                .keys()
-                .max()
-                .map_or(1, |number| number + 1);
+            let (identity, signer) = load_identity(&sdk, &creds, network).await?;
+            // Before any address is made: a transfer nothing here can sign leaves no record
+            let signing_key = transfer_signing_key(&identity, &signer, signing_key_id)?;
             let mut recipients = BTreeMap::new();
             match kind.to_lowercase().as_str() {
                 "p2pkh" => {
-                    // Nothing can be received at it, so no key is generated for it
-                    let mut hash = [0u8; 20];
-                    rng.fill_bytes(&mut hash);
-                    recipients.insert(PlatformAddress::P2pkh(hash), credits);
+                    recipients.insert(refused_p2pkh_receiver(&mut rng, platform_version)?, credits);
                     println!("SENDING {credits} credits from the identity to a P2pkh address");
                 }
                 kind @ ("p2pqkh" | "p2pqsh") => {
-                    let count = if kind == "p2pqsh" { 1 } else { count };
-                    let mut lines = Vec::new();
-                    for number in next_number..next_number + u32::from(count) {
-                        let entry = if kind == "p2pqsh" {
-                            AddressEntry::P2pqsh {
-                                threshold,
-                                key_type,
-                                private_keys: (0..keys)
-                                    .map(|_| random_private_key(key_type, &mut rng))
-                                    .collect(),
-                            }
-                        } else {
-                            AddressEntry::P2pqkh {
+                    let entries: Vec<AddressEntry> = if kind == "p2pqsh" {
+                        vec![AddressEntry::P2pqsh {
+                            threshold,
+                            key_type,
+                            private_keys: (0..keys)
+                                .map(|_| random_private_key(key_type, &mut rng))
+                                .collect(),
+                        }]
+                    } else {
+                        (0..count)
+                            .map(|_| AddressEntry::P2pqkh {
                                 key_type,
                                 private_key: random_private_key(key_type, &mut rng),
-                            }
-                        };
-                        let address = entry.address(platform_version)?;
+                            })
+                            .collect()
+                    };
+                    let addresses = entries
+                        .iter()
+                        .map(|entry| entry.address(platform_version))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let numbers = reserve_addresses(&args.creds, &entries)?;
+                    for ((number, entry), address) in numbers.iter().zip(&entries).zip(addresses) {
                         println!(
                             "address {number}: {entry:?} {}",
                             address.to_bech32m_string(network)
                         );
-                        lines.push((format!("ADDRESS_{number}"), entry.encode()));
                         recipients.insert(address, credits);
                     }
-                    append_creds(&args.creds, &lines)?;
                     println!(
                         "SENDING {credits} credits from the identity to each of {} address(es)",
                         recipients.len()
@@ -859,23 +1114,30 @@ async fn run() -> Result<bool, String> {
                 }
                 other => return Err(format!("unknown kind '{other}': p2pqkh, p2pqsh or p2pkh")),
             }
-            let signing_key = match signing_key_id {
-                Some(id) => Some(
-                    identity
-                        .public_keys()
-                        .get(&id)
-                        .ok_or(format!("the identity holds no key {id}"))?,
-                ),
-                None => None,
-            };
-            if let Some(key) = signing_key {
-                println!("signed with key {} ({:?})", key.id(), key.key_type());
-            }
-            verdict_of_sdk(
-                identity
-                    .transfer_credits_to_addresses(&sdk, recipients, signing_key, &signer, None)
-                    .await,
+            println!(
+                "signed with key {} ({:?})",
+                signing_key.id(),
+                signing_key.key_type()
+            );
+            let nonce = sdk
+                .get_identity_nonce(identity.id(), true, None)
+                .await
+                .map_err(|e| format!("failed to fetch the identity nonce: {e}"))?;
+            let transition = IdentityCreditTransferToAddressesTransition::try_from_identity(
+                &identity,
+                recipients,
+                0,
+                &signer,
+                Some(signing_key),
+                nonce,
+                platform_version,
+                None,
             )
+            .await;
+            match transition {
+                Err(error) => not_sent(error),
+                Ok(transition) => send(&sdk, transition, platform_version).await?,
+            }
         }
 
         Scenario::SpendAddresses {
@@ -887,35 +1149,43 @@ async fn run() -> Result<bool, String> {
             let form = parse_witness_form(&witness)?;
             let held = address_entries(&creds)?;
             let mut entries = BTreeMap::new();
-            let mut inputs = BTreeMap::new();
+            let mut amounts = BTreeMap::new();
             for number in &from {
                 let entry = held
                     .get(number)
                     .ok_or(format!("the credentials file holds no address {number}"))?;
                 let address = entry.address(platform_version)?;
-                inputs.insert(address, credits);
+                amounts.insert(address, credits);
                 entries.insert(address, entry.clone());
             }
-            let total = credits * inputs.len() as Credits;
+            let total = Credits::try_from(amounts.len())
+                .ok()
+                .and_then(|inputs| credits.checked_mul(inputs))
+                .ok_or("--credits times the inputs is more credits than there can be")?;
+            // What the network holds of each input, read before the destination is made
+            let inputs: BTreeMap<_, _> = fetch_inputs_with_nonce(&sdk, &amounts)
+                .await
+                .map_err(|e| format!("failed to read the inputs: {e}"))?
+                .into_iter()
+                .map(|(address, (nonce, credits))| {
+                    nonce
+                        .checked_add(1)
+                        .map(|next| (address, (next, credits)))
+                        .ok_or("an input's nonce is the last one")
+                })
+                .collect::<Result<_, _>>()?;
             let recipient = match to.to_lowercase().as_str() {
-                "p2pkh" => {
-                    let mut hash = [0u8; 20];
-                    rng.fill_bytes(&mut hash);
-                    PlatformAddress::P2pkh(hash)
-                }
+                "p2pkh" => refused_p2pkh_receiver(&mut rng, platform_version)?,
                 "new" => {
-                    let number = held.keys().max().map_or(1, |number| number + 1);
                     let entry = AddressEntry::P2pqkh {
                         key_type: KeyType::ML_DSA_65,
                         private_key: random_private_key(KeyType::ML_DSA_65, &mut rng),
                     };
                     let address = entry.address(platform_version)?;
-                    append_creds(
-                        &args.creds,
-                        &[(format!("ADDRESS_{number}"), entry.encode())],
-                    )?;
+                    let numbers = reserve_addresses(&args.creds, std::slice::from_ref(&entry))?;
                     println!(
-                        "address {number}: {entry:?} {}",
+                        "address {}: {entry:?} {}",
+                        numbers[0],
                         address.to_bech32m_string(network)
                     );
                     address
@@ -929,17 +1199,20 @@ async fn run() -> Result<bool, String> {
                 recipient.to_bech32m_string(network)
             );
             let signer = AddressSigner { entries, form };
-            verdict_of_sdk(
-                sdk.transfer_address_funds(
-                    inputs,
-                    BTreeMap::from([(recipient, total)]),
-                    // The fee comes out of what the first input keeps
-                    vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-                    &signer,
-                    None,
-                )
-                .await,
+            let transition = AddressFundsTransferTransition::try_from_inputs_with_signer(
+                inputs,
+                BTreeMap::from([(recipient, total)]),
+                // The fee comes out of what the first input keeps
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                &signer,
+                0,
+                platform_version,
             )
+            .await;
+            match transition {
+                Err(error) => not_sent(error),
+                Ok(transition) => send(&sdk, transition, platform_version).await?,
+            }
         }
 
         Scenario::EmergencySwitch {
@@ -965,15 +1238,17 @@ async fn run() -> Result<bool, String> {
             let PlatformAddress::P2pkh(voting_address) = PlatformAddress::from(&voting_key) else {
                 return Err("a secp256k1 key gives a P2pkh address".to_string());
             };
+            let voting_public_key = voter_identity_voting_key(&voting_address);
             let mut signer = SimpleSigner::default();
-            signer.add_identity_public_key(
-                voter_identity_voting_key(&voting_address),
-                *voting_key.inner.to_bytes(),
-            );
+            signer.add_identity_public_key(voting_public_key.clone(), *voting_key.inner.to_bytes());
             let vote = sdk
                 .emergency_switch_vote(switch, !withdraw)
                 .await
                 .map_err(|e| format!("no emergency switch vote: {e}"))?;
+            let nonce = sdk
+                .get_identity_nonce(voter_identity_id(pro_tx_hash, &voting_address), true, None)
+                .await
+                .map_err(|e| format!("failed to fetch the voter identity's nonce: {e}"))?;
             println!(
                 "SENDING a masternode vote: masternode {pro_tx_hash} {} emergency switch {} {switch}",
                 if withdraw {
@@ -983,25 +1258,44 @@ async fn run() -> Result<bool, String> {
                 },
                 switch.id()
             );
-            match put_masternode_vote(&sdk, &vote, pro_tx_hash, &voting_address, &signer, None)
-                .await
-            {
-                Ok(recorded) => verdict_of_sdk(Ok(recorded)),
-                Err(MasternodeVoteFailure::Broadcast(error)) => verdict_of_sdk::<()>(Err(*error)),
-                Err(failure) => {
-                    println!("REFUSED: {failure:?}");
-                    Verdict::Refused(None)
+            let transition = MasternodeVoteTransition::try_from_vote_with_signer(
+                vote,
+                &signer,
+                Identifier::new(pro_tx_hash.to_byte_array()),
+                &voting_public_key,
+                nonce,
+                platform_version,
+                None,
+            )
+            .await;
+            match transition {
+                Err(error) => not_sent(error),
+                Ok(transition) => {
+                    let verdict = send(&sdk, transition, platform_version).await?;
+                    if matches!(verdict, Verdict::RefusedByNetwork(_)) {
+                        // Says why, where the voter identity explains the refusal
+                        if let Some(problem) =
+                            diagnose_voting_key_failure(&sdk, pro_tx_hash, &voting_address).await
+                        {
+                            println!("the voting key: {problem:?}");
+                        }
+                    }
+                    verdict
                 }
             }
         }
     };
-    Ok(is_expected(&verdict, args.expect_error_code))
+    Ok(exit_status(
+        &verdict,
+        expectation(args.expect_error_code, args.expect_refusal),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use dpp::identity::accessors::IdentitySettersV0;
 
     fn version_16() -> &'static PlatformVersion {
         PlatformVersion::get(16).expect("expected protocol version 16")
@@ -1037,6 +1331,22 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(add.expect_error_code, Some(10541));
+        assert_eq!(
+            expectation(add.expect_error_code, add.expect_refusal),
+            Expectation::RefusedWithCode(10541)
+        );
+        let refused = parse(&["--expect-refusal", "spend-addresses", "--from", "1"]).unwrap();
+        assert_eq!(
+            expectation(refused.expect_error_code, refused.expect_refusal),
+            Expectation::Refused
+        );
+        let accepted = parse(&["status"]).unwrap();
+        assert_eq!(
+            expectation(accepted.expect_error_code, accepted.expect_refusal),
+            Expectation::Accepted
+        );
+        // One expectation at a time
+        assert!(parse(&["--expect-refusal", "--expect-error-code", "10541", "status"]).is_err());
         assert_eq!(
             add.scenario,
             Scenario::AddKey {
@@ -1122,15 +1432,25 @@ mod tests {
             },
         ] {
             let line = entry.encode();
-            assert_eq!(AddressEntry::decode(&line), Ok(entry.clone()));
+            assert_eq!(AddressEntry::decode(&line), Some(entry.clone()));
             // A key is never printed
             let shown = format!("{entry:?}");
             assert!(!line
                 .split(':')
                 .any(|part| part.len() > 16 && shown.contains(part)));
         }
-        assert!(AddressEntry::decode("p2pkh:00").is_err());
-        assert!(AddressEntry::decode("p2pqkh:5:zz").is_err());
+        assert_eq!(AddressEntry::decode("p2pkh:00"), None);
+        assert_eq!(AddressEntry::decode("p2pqkh:5:zz"), None);
+        // A line that is no entry is named by its field, and nothing of it is shown, whatever
+        // it holds: here a character of several bytes where a cut would fall
+        let secret = "p2pqkh:5:0707070707\u{e9}0707";
+        let error = address_entries(&BTreeMap::from([(
+            "ADDRESS_4".to_string(),
+            secret.to_string(),
+        )]))
+        .expect_err("expected a refusal");
+        assert!(error.contains("ADDRESS_4"));
+        assert!(!error.contains("0707"));
     }
 
     /// The signer makes the witness form asked for of a `P2pqkh` address (the public key
@@ -1199,14 +1519,260 @@ mod tests {
         assert!(signer.sign_create_witness(&unknown, data).await.is_err());
     }
 
+    /// Only a network's answer meets an expectation. A transition that could not be made,
+    /// or was sent and not answered, meets none, the expectation of a refusal included.
     #[test]
-    fn should_hold_an_answer_to_the_one_expected() {
-        assert!(is_expected(&Verdict::Accepted, None));
-        assert!(!is_expected(&Verdict::Accepted, Some(10541)));
-        assert!(is_expected(&Verdict::Refused(Some(10541)), Some(10541)));
-        assert!(!is_expected(&Verdict::Refused(Some(10830)), Some(10541)));
-        assert!(!is_expected(&Verdict::Refused(Some(10541)), None));
-        assert!(!is_expected(&Verdict::Refused(None), Some(10541)));
+    fn should_hold_only_an_answer_of_the_network_to_the_one_expected() {
+        let coded = Expectation::RefusedWithCode(10541);
+        assert_eq!(exit_status(&Verdict::Accepted, Expectation::Accepted), 0);
+        assert_eq!(exit_status(&Verdict::Accepted, coded), 2);
+        assert_eq!(exit_status(&Verdict::Accepted, Expectation::Refused), 2);
+        assert_eq!(
+            exit_status(&Verdict::RefusedByNetwork(Some(10541)), coded),
+            0
+        );
+        assert_eq!(
+            exit_status(&Verdict::RefusedByNetwork(Some(10830)), coded),
+            2
+        );
+        assert_eq!(exit_status(&Verdict::RefusedByNetwork(None), coded), 2);
+        assert_eq!(
+            exit_status(
+                &Verdict::RefusedByNetwork(Some(10541)),
+                Expectation::Accepted
+            ),
+            2
+        );
+        for refusal in [None, Some(10602)] {
+            assert_eq!(
+                exit_status(&Verdict::RefusedByNetwork(refusal), Expectation::Refused),
+                0
+            );
+        }
+        for expected in [Expectation::Accepted, coded, Expectation::Refused] {
+            assert_eq!(exit_status(&Verdict::NotSent, expected), 3);
+            assert_eq!(exit_status(&Verdict::Unknown, expected), 3);
+        }
+    }
+
+    #[test]
+    fn should_take_a_refusal_only_from_an_answer_that_settles_it() {
+        // The node's check refused the transition
+        assert_eq!(
+            broadcast_verdict(false, Some(10541), Some(Code::InvalidArgument)),
+            Verdict::RefusedByNetwork(Some(10541))
+        );
+        // A node turns away a transition over the size limit with no consensus error
+        assert_eq!(
+            broadcast_verdict(false, None, Some(Code::InvalidArgument)),
+            Verdict::RefusedByNetwork(None)
+        );
+        // No answer, or an answer that is not about the transition
+        for status in [
+            None,
+            Some(Code::Unavailable),
+            Some(Code::DeadlineExceeded),
+            Some(Code::ResourceExhausted),
+            Some(Code::Internal),
+            Some(Code::AlreadyExists),
+        ] {
+            assert_eq!(broadcast_verdict(false, None, status), Verdict::Unknown);
+        }
+        // An earlier attempt may have delivered it, whatever a later answer says
+        assert_eq!(
+            broadcast_verdict(true, Some(10541), Some(Code::InvalidArgument)),
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn should_read_the_verdict_of_what_the_node_answered() {
+        let refusal = |status| ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(status)),
+            retries: 0,
+            address: None,
+        };
+        assert_eq!(
+            verdict_of_broadcast(refusal(dapi_grpc::tonic::Status::invalid_argument(
+                "State Transition exceeds maximum size of 65535 bytes"
+            ))),
+            Verdict::RefusedByNetwork(None)
+        );
+        assert_eq!(
+            verdict_of_broadcast(refusal(dapi_grpc::tonic::Status::unavailable("down"))),
+            Verdict::Unknown
+        );
+        assert_eq!(
+            verdict_of_broadcast(ExecutionError {
+                possibly_accepted: false,
+                inner: DapiClientError::NoAvailableAddresses,
+                retries: 0,
+                address: None,
+            }),
+            Verdict::Unknown
+        );
+        // A refusal a block made, and a wait that ended with none
+        assert_eq!(
+            verdict_of_wait(Err(dash_sdk::Error::StateTransitionBroadcastError(
+                dash_sdk::error::StateTransitionBroadcastError {
+                    code: 40212,
+                    message: "refused".to_string(),
+                    cause: None,
+                }
+            ))),
+            Verdict::RefusedByNetwork(Some(40212))
+        );
+        assert_eq!(
+            verdict_of_wait(Err(dash_sdk::Error::Generic("no result".to_string()))),
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn should_refuse_an_expiry_past_the_last_time() {
+        assert_eq!(expiry_at(1_000, 3_600), Ok(3_601_000));
+        assert!(expiry_at(1_000, u64::MAX / 1_000 + 1).is_err());
+        assert!(expiry_at(u64::MAX, 1).is_err());
+    }
+
+    /// A `P2pkh` receiver is made only for a network that refuses one: on protocol version
+    /// 15 the credits would stay at an address nobody holds the key of.
+    #[test]
+    fn should_make_a_p2pkh_receiver_only_where_the_network_refuses_one() {
+        let mut rng = StdRng::seed_from_u64(19);
+        assert!(matches!(
+            refused_p2pkh_receiver(&mut rng, version_16()),
+            Ok(PlatformAddress::P2pkh(_))
+        ));
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let error = refused_p2pkh_receiver(&mut rng, version_15).expect_err("expected a refusal");
+        assert!(error.contains("nothing sent"));
+    }
+
+    fn scratch_creds(name: &str) -> String {
+        let path = std::env::temp_dir().join(format!(
+            "protocol-16-features-{}-{name}.env",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Runs that reserve address numbers at the same time each get their own, following the
+    /// last the file held.
+    #[test]
+    fn should_give_each_address_its_own_number_across_runs() {
+        let path = scratch_creds("numbers");
+        append_creds(
+            &path,
+            &[("ADDRESS_7".to_string(), "p2pqkh:5:07".to_string())],
+        )
+        .expect("expected to write");
+        let runs: Vec<_> = (0..8u8)
+            .map(|run| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let entries: Vec<AddressEntry> = (0..3u8)
+                        .map(|position| AddressEntry::P2pqkh {
+                            key_type: KeyType::ML_DSA_65,
+                            private_key: vec![run, position],
+                        })
+                        .collect();
+                    (
+                        reserve_addresses(&path, &entries).expect("expected numbers"),
+                        entries,
+                    )
+                })
+            })
+            .collect();
+        let mut taken = BTreeMap::new();
+        for run in runs {
+            let (numbers, entries) = run.join().expect("expected the run to end");
+            // A run's numbers follow one another
+            assert!(numbers.windows(2).all(|pair| pair[1] == pair[0] + 1));
+            for (number, entry) in numbers.into_iter().zip(entries) {
+                assert!(
+                    taken.insert(number, entry).is_none(),
+                    "{number} taken twice"
+                );
+            }
+        }
+        assert_eq!(
+            taken.keys().copied().collect::<Vec<_>>(),
+            (8..32).collect::<Vec<_>>()
+        );
+        // Each number holds what its run wrote
+        let held = address_entries(&read_creds(&path).expect("expected to read"))
+            .expect("expected the entries");
+        for (number, entry) in &taken {
+            assert_eq!(held.get(number), Some(entry));
+        }
+        std::fs::remove_file(&path).expect("expected to remove the scratch file");
+    }
+
+    fn identity_key(id: KeyID, purpose: Purpose, private_key: &[u8; 32]) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            read_only: false,
+            data: KeyType::ML_DSA_65
+                .public_key_data_from_private_key_slice(private_key, Network::Regtest)
+                .expect("expected a public key")
+                .into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    #[test]
+    fn should_take_a_private_key_only_for_the_key_it_is_of() {
+        let key = identity_key(1, Purpose::AUTHENTICATION, &[1; 32]);
+        assert!(is_the_private_key_of(&key, &[1; 32], Network::Regtest));
+        // Another identity's key under the same id, and bytes that are no key of the type
+        assert!(!is_the_private_key_of(&key, &[2; 32], Network::Regtest));
+        assert!(!is_the_private_key_of(&key, &[1; 7], Network::Regtest));
+    }
+
+    /// A transfer is signed with a transfer key the signer holds, and where the identity has
+    /// none, as one `register-identity` just made has none, it says so before anything else
+    /// is done.
+    #[test]
+    fn should_sign_a_transfer_with_a_transfer_key_the_signer_holds() {
+        let authentication = identity_key(0, Purpose::AUTHENTICATION, &[1; 32]);
+        let unheld = identity_key(1, Purpose::TRANSFER, &[2; 32]);
+        let transfer = identity_key(2, Purpose::TRANSFER, &[3; 32]);
+        let mut signer = SimpleSigner::default();
+        signer.add_identity_public_key(authentication.clone(), [1; 32]);
+        let identity_of = |keys: &[&IdentityPublicKey]| {
+            let mut identity =
+                Identity::create_basic_identity(Identifier::new([5; 32]), version_16())
+                    .expect("expected an identity");
+            identity.set_public_keys(keys.iter().map(|key| (key.id(), (*key).clone())).collect());
+            identity
+        };
+
+        let without = identity_of(&[&authentication, &unheld]);
+        let error = transfer_signing_key(&without, &signer, None).expect_err("expected none");
+        assert!(error.contains("add-key --key-type 5 --purpose transfer"));
+        assert!(transfer_signing_key(&without, &signer, Some(1)).is_err());
+        assert!(transfer_signing_key(&without, &signer, Some(9)).is_err());
+
+        signer.add_identity_public_key(transfer.clone(), [3; 32]);
+        let with = identity_of(&[&authentication, &unheld, &transfer]);
+        assert_eq!(
+            transfer_signing_key(&with, &signer, None).map(|key| key.id()),
+            Ok(2)
+        );
+        // The key asked for signs, whatever its purpose: what the network makes of it is
+        // the network's to say
+        assert_eq!(
+            transfer_signing_key(&with, &signer, Some(0)).map(|key| key.id()),
+            Ok(0)
+        );
     }
 
     #[test]

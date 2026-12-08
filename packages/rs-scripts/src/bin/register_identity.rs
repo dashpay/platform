@@ -874,24 +874,24 @@ fn with_keys_the_network_accepts(
     Ok((identity, accepted))
 }
 
-/// The credentials file line of an identity key: `IDENTITY_KEY_<id>_WIF` for a secp256k1
-/// key, as before, and `IDENTITY_KEY_<id>_SEED_HEX` for a key of another type, whose 32
-/// bytes are no secp256k1 private key (the seed of an ML_DSA_65 key).
+/// The credentials file line of an identity key: `IDENTITY_KEY_<id>_SEED_HEX` for an
+/// ML_DSA_65 key, whose 32 bytes are a seed and no secp256k1 private key, and
+/// `IDENTITY_KEY_<id>_WIF` for every other, as it was before there were ML_DSA_65 keys.
 fn identity_key_credential(
     key: &IdentityPublicKey,
     secret: &[u8; 32],
     network: Network,
 ) -> Result<(String, String), String> {
-    if key.key_type() == KeyType::ECDSA_SECP256K1 {
-        let wif = PrivateKey::from_byte_array(secret, network)
-            .map(|k| k.to_wif())
-            .map_err(|e| format!("failed to encode identity key {} as WIF: {e}", key.id()))?;
-        Ok((format!("IDENTITY_KEY_{}_WIF", key.id()), wif))
-    } else {
+    if key.key_type() == KeyType::ML_DSA_65 {
         Ok((
             format!("IDENTITY_KEY_{}_SEED_HEX", key.id()),
             hex::encode(secret),
         ))
+    } else {
+        let wif = PrivateKey::from_byte_array(secret, network)
+            .map(|k| k.to_wif())
+            .map_err(|e| format!("failed to encode identity key {} as WIF: {e}", key.id()))?;
+        Ok((format!("IDENTITY_KEY_{}_WIF", key.id()), wif))
     }
 }
 
@@ -1055,11 +1055,12 @@ mod tests {
     }
 
     #[test]
-    fn should_write_a_wif_for_a_secp256k1_key_and_a_seed_for_any_other() {
+    fn should_write_a_seed_for_an_ml_dsa_65_key_and_a_wif_for_any_other() {
         let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
         let mut rng = StdRng::seed_from_u64(17);
         for (key_type, suffix) in [
             (KeyType::ECDSA_SECP256K1, "WIF"),
+            (KeyType::ECDSA_HASH160, "WIF"),
             (KeyType::ML_DSA_65, "SEED_HEX"),
         ] {
             let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
@@ -1075,7 +1076,7 @@ mod tests {
             let (name, value) =
                 identity_key_credential(&key, &secret, Network::Regtest).expect("expected a line");
             assert_eq!(name, format!("IDENTITY_KEY_7_{suffix}"));
-            if key_type == KeyType::ECDSA_SECP256K1 {
+            if key_type != KeyType::ML_DSA_65 {
                 assert_eq!(
                     PrivateKey::from_wif(&value)
                         .expect("expected a WIF")
