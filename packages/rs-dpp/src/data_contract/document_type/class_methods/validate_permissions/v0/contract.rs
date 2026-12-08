@@ -477,8 +477,9 @@ struct SourceContract<'a> {
 /// The steps the contract-wide checks of roles may take, `max_role_classification_steps`,
 /// counted in the order the checks run: one per leaf of a role on each pass over it (reading
 /// it, checking it against its source, judging it with each type naming it, collecting its
-/// scope keys, reading its scope-owner form), and one per role, leaf and subject the
-/// [`Classifier`] judges, an answer it remembers included. Past the bound the contract is
+/// scope keys, reading its scope-owner form, classifying it globally and relative to each scope
+/// key), one per role, leaf and subject the [`Classifier`] judges, an answer it remembers
+/// included, and one per scope key a remembered answer hands out. Past the bound the contract is
 /// refused.
 struct StepBudget {
     steps: u32,
@@ -596,11 +597,13 @@ impl<'a> Classifier<'a> {
 
     /// The scope keys the leaves of `role` read: the id property of a by-id leaf, and the
     /// acted-on property a lookup binds a key to. Read once, a step per leaf, then a step per
-    /// answer remembered.
+    /// answer remembered and one per key it holds.
     fn scope_keys(&mut self, role: &str) -> Result<BTreeSet<String>, DataContractError> {
         if let Some(keys) = self.scope_keys_memo.get(role) {
             let keys = keys.clone();
+            // A step for the answer, and one for each key it hands out
             self.step()?;
+            self.budget.charge(keys.len())?;
             return Ok(keys);
         }
         let mut keys = BTreeSet::new();
@@ -660,7 +663,8 @@ impl<'a> Classifier<'a> {
     }
 
     /// The chain the role `role` is closed through, globally (`key` `None`) or relative to the
-    /// scope key `key`; `None` when it is not.
+    /// scope key `key`; `None` when it is not. A step, and a step per leaf of the role for the
+    /// pass that lists them, the first time a pair is judged.
     fn height(&mut self, role: &str, key: Option<&str>) -> Result<Option<u16>, DataContractError> {
         self.step()?;
         let memo_key = (role.to_string(), key.map(str::to_string));
@@ -675,6 +679,8 @@ impl<'a> Classifier<'a> {
         let height = match roles.get(role) {
             None => None,
             Some(target) => {
+                // The pass lists every leaf before it judges the first
+                self.budget.charge(target.leaf_count())?;
                 let mut highest = Some(0u16);
                 for (leaf_path, leaf) in target.leaves_with_paths() {
                     let leaf_height = self.leaf_height(leaf, leaf_path.is_empty(), key)?;
