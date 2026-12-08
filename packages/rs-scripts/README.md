@@ -117,13 +117,13 @@ The answer is the network's. A transition is built with DPP and sent to one node
 | Exit status | Meaning |
 |-------------|---------|
 | 0 | The network's answer is the expected one |
-| 1 | The script could not run the scenario: a bad argument, no identity, no key |
+| 1 | The script could not run the scenario: a usage error, a bad argument, no identity, no key |
 | 2 | The network answered, and not as expected |
 | 3 | The network gave no answer: the transition could not be made (`NOT SENT`), or it was sent and its result is not known (`UNKNOWN`). After `UNKNOWN`, check what the network holds before sending again |
 
 It works on an identity `register-identity` registered, read from that script's credentials file. From protocol version 16 `register-identity` registers the identity with ML_DSA_65 keys, since a new identity cannot hold classical ones, and writes the seed of each ML_DSA_65 key to the credentials file as `IDENTITY_KEY_<id>_SEED_HEX`; a key of any other type keeps its `IDENTITY_KEY_<id>_WIF` line. A private key the file holds is used only when it is the private key of the identity's key of that id.
 
-That identity has no transfer key, which a transfer from it needs: add one with `add-key --purpose transfer` before the first `fund-address`.
+That identity has no transfer key, which a transfer from it needs: add one with `add-key --purpose transfer` before the first `fund-address`, of a key type the network takes: `--key-type 5` (ML_DSA_65) from protocol version 16, `--key-type 0` (secp256k1) before it. `fund-address` prints the command for the network's version when the key is missing.
 
 ### Usage
 
@@ -155,7 +155,7 @@ cargo run -p rs-scripts --bin protocol-16-features -- \
 
 Every address the script makes gets a number, the next after the last the credentials file holds, and the command that made it prints it: `fund-address` for each address it funds, and `spend-addresses` for the new address it pays. Two runs on one credentials file never take the same number.
 
-A classical (`P2pkh`) address the script makes is the hash of a secp256k1 key it writes to the credentials file like any other, under a number. Protocol version 16 refuses it as a receiver; where a network does take it (protocol version 15), the credits are spent with `spend-addresses --from <N>`: with `--to p2pkh` while the network still runs protocol version 15, which knows no `P2pqkh` receiver, and as it is once the network runs 16.
+A classical (`P2pkh`) address the script makes is the hash of a secp256k1 key it writes to the credentials file like any other, under a number. Protocol version 16 refuses it as a receiver; where a network does take it (protocol version 15, with a transfer key added by `add-key --key-type 0 --purpose transfer --security-level critical`), the credits are spent with `spend-addresses --from <N>`: with `--to p2pkh` while the network still runs protocol version 15, which knows no `P2pqkh` receiver, and as it is once the network runs 16.
 
 A transfer is `ACCEPTED` when the proved state shows it: each new address holding what was sent to it, and each input at the nonce the transfer spent it at.
 

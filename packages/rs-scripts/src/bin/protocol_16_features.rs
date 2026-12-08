@@ -701,7 +701,7 @@ fn shows(result: &StateTransitionProofResult, shown: &Shown) -> Result<(), Strin
 }
 
 /// What the wait for a sent transition's result says. A refusal here is one a block made,
-/// as the node waited on reports it. A proved result that does not show the transfer, and
+/// as the node waited on reports it with the consensus error that made it. A proved result that does not show the transfer, and
 /// anything else that is no proved result, leaves the transition sent and unanswered.
 fn verdict_of_wait(
     result: Result<StateTransitionProofResult, dash_sdk::Error>,
@@ -725,12 +725,21 @@ fn verdict_of_wait(
                 }
             }
         }
-        Err(dash_sdk::Error::StateTransitionBroadcastError(refusal)) => {
+        // A refusal in a block carries the consensus error that refused the transition. The
+        // same envelope with no consensus error is the node's wait failing (a timeout comes
+        // back as code 13), which says nothing of what became of the transition
+        Err(dash_sdk::Error::StateTransitionBroadcastError(
+            dash_sdk::error::StateTransitionBroadcastError {
+                cause: Some(cause),
+                message,
+                ..
+            },
+        )) => {
             println!(
-                "REFUSED in a block with consensus error {}: {}",
-                refusal.code, refusal.message
+                "REFUSED in a block with consensus error {}: {message}",
+                cause.code()
             );
-            Verdict::RefusedByNetwork(Some(refusal.code))
+            Verdict::RefusedByNetwork(Some(cause.code()))
         }
         Err(error) => {
             println!(
@@ -855,6 +864,7 @@ fn transfer_signing_key<'a>(
     identity: &'a Identity,
     signer: &SimpleSigner,
     asked: Option<KeyID>,
+    platform_version: &PlatformVersion,
 ) -> Result<&'a IdentityPublicKey, String> {
     let holds = |key: &IdentityPublicKey| Signer::<IdentityPublicKey>::can_sign_with(signer, key);
     match asked {
@@ -875,10 +885,20 @@ fn transfer_signing_key<'a>(
             .values()
             .find(|key| key.purpose() == Purpose::TRANSFER && !key.is_disabled() && holds(key))
             .ok_or_else(|| {
-                "the identity holds no transfer key the credentials file has the private key \
-                 of. Add one first: add-key --key-type 5 --purpose transfer --security-level \
-                 critical"
-                    .to_string()
+                // A key of a type the network takes: ML_DSA_65 where classical keys are
+                // refused, secp256k1 before
+                let key_type =
+                    if IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
+                        KeyType::ML_DSA_65
+                    } else {
+                        KeyType::ECDSA_SECP256K1
+                    };
+                format!(
+                    "the identity holds no transfer key the credentials file has the private key \
+                     of. Add one first: add-key --key-type {} --purpose transfer \
+                     --security-level critical",
+                    key_type as u8
+                )
             }),
     }
 }
@@ -984,9 +1004,23 @@ async fn network_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion,
     })
 }
 
+/// The exit status of an argument clap does not take: 0 for help and the version, which are
+/// asked for, and 1 for a usage error, which is the script's and never an answer of the
+/// network.
+fn usage_exit_status(error: &clap::Error) -> u8 {
+    u8::from(error.use_stderr())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => {
+            let _ = error.print();
+            return ExitCode::from(usage_exit_status(&error));
+        }
+    };
+    match run(args).await {
         Ok(0) => ExitCode::SUCCESS,
         Ok(status) => {
             eprintln!(
@@ -1006,8 +1040,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<u8, String> {
-    let args = Args::parse();
+async fn run(args: Args) -> Result<u8, String> {
     let network = parse_network(&args.network)?;
     let core_password = std::env::var("CORE_RPC_PASSWORD")
         .map_err(|_| "CORE_RPC_PASSWORD is not set".to_string())?;
@@ -1157,7 +1190,8 @@ async fn run() -> Result<u8, String> {
             let key_type = parse_key_type(key_type)?;
             let (identity, signer) = load_identity(&sdk, &creds, network).await?;
             // Before any address is made: a transfer nothing here can sign leaves no record
-            let signing_key = transfer_signing_key(&identity, &signer, signing_key_id)?;
+            let signing_key =
+                transfer_signing_key(&identity, &signer, signing_key_id, platform_version)?;
             let entries: Vec<AddressEntry> = match kind.to_lowercase().as_str() {
                 "p2pkh" => vec![AddressEntry::P2pkh {
                     private_key: random_private_key(KeyType::ECDSA_SECP256K1, &mut rng),
@@ -1387,6 +1421,8 @@ async fn run() -> Result<u8, String> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use dpp::consensus::basic::state_transition::TransitionNoOutputsError;
+    use dpp::consensus::ConsensusError;
     use dpp::identity::accessors::IdentitySettersV0;
 
     fn version_16() -> &'static PlatformVersion {
@@ -1439,6 +1475,11 @@ mod tests {
         );
         // One expectation at a time
         assert!(parse(&["--expect-refusal", "--expect-error-code", "10541", "status"]).is_err());
+        // A usage error exits 1, never 2, which is an answer of the network; help exits 0
+        let usage = parse(&["add-key"]).expect_err("expected a usage error");
+        assert_eq!(usage_exit_status(&usage), 1);
+        let help = parse(&["--help"]).expect_err("expected help");
+        assert_eq!(usage_exit_status(&help), 0);
         assert_eq!(
             add.scenario,
             Scenario::AddKey {
@@ -1705,18 +1746,28 @@ mod tests {
             Verdict::Unknown
         );
         // A refusal a block made, and a wait that ended with none
+        // A refusal a block made carries its consensus error; the code is the consensus
+        // error's
+        let cause = ConsensusError::from(TransitionNoOutputsError::new());
+        let code = cause.code();
+        let wait_error = |code, cause| {
+            Err(dash_sdk::Error::StateTransitionBroadcastError(
+                dash_sdk::error::StateTransitionBroadcastError {
+                    code,
+                    message: "the node's answer".to_string(),
+                    cause,
+                },
+            ))
+        };
         assert_eq!(
-            verdict_of_wait(
-                Err(dash_sdk::Error::StateTransitionBroadcastError(
-                    dash_sdk::error::StateTransitionBroadcastError {
-                        code: 40212,
-                        message: "refused".to_string(),
-                        cause: None,
-                    }
-                )),
-                &Shown::default()
-            ),
-            Verdict::RefusedByNetwork(Some(40212))
+            verdict_of_wait(wait_error(code, Some(cause)), &Shown::default()),
+            Verdict::RefusedByNetwork(Some(code))
+        );
+        // The same envelope without one is the node's wait failing: a timed out wait comes back
+        // as gRPC code 13 (Internal), which says nothing of what became of the transition
+        assert_eq!(
+            verdict_of_wait(wait_error(13, None), &Shown::default()),
+            Verdict::Unknown
         );
         assert_eq!(
             verdict_of_wait(
@@ -1942,21 +1993,27 @@ mod tests {
         };
 
         let without = identity_of(&[&authentication, &unheld]);
-        let error = transfer_signing_key(&without, &signer, None).expect_err("expected none");
+        let error =
+            transfer_signing_key(&without, &signer, None, version_16()).expect_err("expected none");
         assert!(error.contains("add-key --key-type 5 --purpose transfer"));
-        assert!(transfer_signing_key(&without, &signer, Some(1)).is_err());
-        assert!(transfer_signing_key(&without, &signer, Some(9)).is_err());
+        // Before protocol version 16 the key to add is a classical one
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let error =
+            transfer_signing_key(&without, &signer, None, version_15).expect_err("expected none");
+        assert!(error.contains("add-key --key-type 0 --purpose transfer"));
+        assert!(transfer_signing_key(&without, &signer, Some(1), version_16()).is_err());
+        assert!(transfer_signing_key(&without, &signer, Some(9), version_16()).is_err());
 
         signer.add_identity_public_key(transfer.clone(), [3; 32]);
         let with = identity_of(&[&authentication, &unheld, &transfer]);
         assert_eq!(
-            transfer_signing_key(&with, &signer, None).map(|key| key.id()),
+            transfer_signing_key(&with, &signer, None, version_16()).map(|key| key.id()),
             Ok(2)
         );
         // The key asked for signs, whatever its purpose: what the network makes of it is
         // the network's to say
         assert_eq!(
-            transfer_signing_key(&with, &signer, Some(0)).map(|key| key.id()),
+            transfer_signing_key(&with, &signer, Some(0), version_16()).map(|key| key.id()),
             Ok(0)
         );
     }
