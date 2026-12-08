@@ -2,6 +2,56 @@
 
 ### Changed
 
+- **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
+  held a document type's schema and its documents to JSON Schema, are behind
+  the new feature `legacy-schema-validation`. A node's features turn it on
+  (`abci`, and drive's `server`). A build with `validation` alone, as the SDKs
+  build dpp, gives no verdict at those versions: validating a document
+  (`validate_document`, `validate_document_properties`) and building a
+  contract under full validation (`full_validation: true`) each return
+  `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`. `DataContract::reopen_untrusted` refuses a contract of
+  JSON schemas at those versions in that build, as not supported.
+  `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
+  build it got.
+- **platform-wallet (breaking for a persister of your own):** the platform
+  address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
+  `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
+  that is `Some` replaces the stored one, also when it is lower or zero; a part
+  that is `None` leaves it. `Merge` and the SQLite store kept the larger of each
+  part before, and a sync pass left a zero part out; a pass now writes all
+  three, and `sync_timestamp: Some(0)` says that the next pass has to scan the
+  address tree again. A persister that keeps the larger value has to keep the
+  value it is given, in the order the changesets were written. A cursor such a
+  persister already holds ahead of its balance rows is not repaired by this:
+  open that wallet with the changed persister and run one `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
+  they are and a cursor that fits them.
+
+- **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
+  updated to `546138ac`, where the Core RPC client gives a masternode payout as
+  the address Dash Core printed instead of its 20 bytes
+  (dashpay/rust-dashcore#1580). In the re-exported `dashcore_rpc` types,
+  `DMNState::payout_address`, `DMNState::operator_payout_address` and
+  `DMNStateDiff::payout_address` are `Option<Address<NetworkUnchecked>>`,
+  `DMNStateDiff::operator_payout_address` is
+  `Option<Option<Address<NetworkUnchecked>>>`, and `DMNPayout::address` is
+  `Option<Address<NetworkUnchecked>>`, `None` for an entry printed without one.
+  Code that needs the 20 bytes takes them from the address
+  (`address.payload_to_vec()`). The JSON these types serialize to changes with
+  them: a present payout was an array of 20 bytes, which the client itself did
+  not read back, and is now the base58 address string Dash Core prints, which
+  it does. A caller that publishes or keeps `DMNState` or `DMNPayout` JSON for
+  consumers that expect the arrays serializes its own type holding the
+  extracted bytes. Dash Core's RPC output is unchanged. What Platform stores
+  and which keys it gives masternode identities is unchanged. The masternode
+  lists of drive-abci's
+  platform state hold the 20 bytes of a payout address and of an operator
+  payout address, not the address Core pays: read them with
+  `platform_types::masternode::payout_address::payout_hash`.
+
 - **platform-wallet (breaking):** reloading stored state into a running wallet
   (`PlatformWallet::load_and_apply_persisted`, C ABI
   `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
@@ -63,7 +113,8 @@
   platformVersion)` reads them, as a copy of the contract, its document types
   included. (Through protocol version 14 a contract built with full validation
   checks documents with the schema as it was compiled then until it is copied;
-  the bytes are those of a copy.) Before protocol version 9 the format has no tokens, groups,
+  the bytes are those of a copy.) Before protocol version 9 the format has no
+  tokens, groups,
   keywords or description and the config no `sizedIntegerTypes`; moderation
   needs protocol version 14; and an earlier version's parser builds another
   document type from a keyword it does not read. The error has

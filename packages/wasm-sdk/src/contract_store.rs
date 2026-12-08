@@ -29,6 +29,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use dash_sdk::dpp::dashcore::Network;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::data_contract::full_validation_is_built_in;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 use dash_sdk::dpp::version::PlatformVersion;
@@ -67,7 +68,14 @@ impl StoredContract {
             return None;
         }
         let bytes = BASE64.decode(&self.bytes).ok()?;
-        DataContract::versioned_deserialize_trusted(&bytes, true, platform_version).ok()
+        // A contract this SDK stored itself: checked wherever this build of dpp makes the
+        // check, and loaded as stored where it does not (protocol versions 1 to 14)
+        DataContract::versioned_deserialize_trusted(
+            &bytes,
+            full_validation_is_built_in(platform_version),
+            platform_version,
+        )
+        .ok()
     }
 }
 
