@@ -73,6 +73,7 @@ use super::token_pool::{
     from_sql_u64, insert_watch, storage, to_sql_u64, ShieldedTokenPoolWatch, TokenPoolConnection,
 };
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::SigningAttempts;
 use crate::wallet::platform_wallet::WalletId;
 
 /// The name a token shield goes by in logs and in an unconfirmed outcome.
@@ -705,7 +706,10 @@ fn expect_pool_balance_proof(
 /// Buy `token_count` of `depositor`'s token at its direct purchase price straight into the
 /// token's shielded pool (`TokenTransition::DirectPurchaseToPool`), as one note to the default
 /// Orchard address of `keys`. The identity signs with `signing_key` through `signer` and pays
-/// the price and the fee in credits; its token balance does not change.
+/// the price and the fee in credits; its token balance does not change. A key `signer` reports
+/// unavailable when asked to sign produced no signature, so nothing was written down or sent
+/// with it: the purchase is built again on the same nonce with the next key `select` chooses
+/// through `signer` ([`SigningAttempts::sign_with_a_usable_key_after`]).
 ///
 /// `total_agreed_price` is the most the buyer agrees to pay for the whole count. It is sent as
 /// given: Platform alone resolves the price from the token's current schedule, charges that
@@ -721,23 +725,32 @@ fn expect_pool_balance_proof(
 /// ([`submit_identity_signed_token_pool_deposit`]) and, once a scan has found the note, a
 /// further call is a new purchase (see the module docs).
 #[allow(clippy::too_many_arguments)]
-pub(in crate::wallet) async fn token_direct_purchase_to_pool_from_identity<S, Sig, P>(
+pub(in crate::wallet) async fn token_direct_purchase_to_pool_from_identity<
+    S,
+    Sig,
+    Select,
+    Selected,
+    P,
+>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
     keys: &AccountViewingKeys,
-    signing_key: &IdentityPublicKey,
+    signing_key: IdentityPublicKey,
+    select: Select,
     token_count: TokenAmount,
     total_agreed_price: Credits,
-    signer: &Sig,
+    signer: &SigningAttempts<'_, Sig>,
     prover: &P,
 ) -> Result<(), PlatformWalletError>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,
+    Select: Fn() -> Selected,
+    Selected: Future<Output = Result<IdentityPublicKey, PlatformWalletError>>,
     P: OrchardProver,
 {
-    let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
+    let recipient = &default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
     let (proved, _) = submit_identity_signed_token_pool_deposit(
         sdk,
         store,
@@ -745,25 +758,29 @@ where
         total_agreed_price,
         TOKEN_PURCHASE_TO_POOL_OPERATION,
         |nonce| async move {
-            build_token_direct_purchase_to_pool_transition(
-                depositor.token_id(),
-                depositor.identity_id,
-                depositor.data_contract_id,
-                depositor.token_contract_position,
-                &recipient,
-                token_count,
-                total_agreed_price,
-                [0u8; 36],
-                Some(keys.outgoing_viewing_key.clone()),
-                signing_key,
-                nonce,
-                0, // user_fee_increase
-                signer,
-                prover,
-                sdk.version(),
-            )
-            .await
-            .map_err(map_shield_from_identity_build_error)
+            signer
+                .sign_with_a_usable_key_after(signing_key, select, |signing_key| async move {
+                    build_token_direct_purchase_to_pool_transition(
+                        depositor.token_id(),
+                        depositor.identity_id,
+                        depositor.data_contract_id,
+                        depositor.token_contract_position,
+                        recipient,
+                        token_count,
+                        total_agreed_price,
+                        [0u8; 36],
+                        Some(keys.outgoing_viewing_key.clone()),
+                        &signing_key,
+                        nonce,
+                        0, // user_fee_increase
+                        signer,
+                        prover,
+                        sdk.version(),
+                    )
+                    .await
+                    .map_err(map_shield_from_identity_build_error)
+                })
+                .await
         },
     )
     .await?;

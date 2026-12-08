@@ -143,6 +143,13 @@ mod seed_binding;
 mod signing_key;
 pub use seed_binding::SeedBindingVerification;
 pub(crate) use signing_key::credit_signing_key;
+#[cfg(feature = "shielded")]
+pub(crate) use signing_key::SigningAttempts;
+// The signing-key fixtures, for the shielded tests outside this module.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) use signing_key::tests::{
+    wallet_with_signing_keys_on, MismatchedStoredKeys, FIXTURE_WALLET_SEED,
+};
 
 // Token state-transition operations (same `IdentityWallet` impl blocks).
 // Bookkeeping (watch / sync / balance) lives on
