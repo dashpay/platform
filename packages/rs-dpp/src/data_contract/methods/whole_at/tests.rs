@@ -12,10 +12,12 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
+use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
 use crate::data_contract::document_type::DocumentPropertyType;
 use crate::data_contract::errors::{
     DataContractNotWholeError, DataContractPartNotWhole, DocumentTypeBuiltOtherwise,
 };
+use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -65,6 +67,18 @@ fn contract_at(
     schema_defs: Option<JsonValue>,
     platform_version: &PlatformVersion,
 ) -> DataContract {
+    contract_built_at(config, schemas, schema_defs, true, platform_version)
+}
+
+/// [`contract_at`], under the rules of registration (`full_validation`) or as a contract is
+/// read without them.
+fn contract_built_at(
+    config: DataContractConfig,
+    schemas: JsonValue,
+    schema_defs: Option<JsonValue>,
+    full_validation: bool,
+    platform_version: &PlatformVersion,
+) -> DataContract {
     let format = DataContractInSerializationFormatV1 {
         id: Identifier::new([70; 32]),
         config,
@@ -83,8 +97,13 @@ fn contract_at(
         keywords: Default::default(),
         description: None,
     };
-    DataContract::try_from_platform_versioned(format.into(), true, &mut vec![], platform_version)
-        .expect("expected the contract to build from its schemas")
+    DataContract::try_from_platform_versioned(
+        format.into(),
+        full_validation,
+        &mut vec![],
+        platform_version,
+    )
+    .expect("expected the contract to build from its schemas")
 }
 
 /// A contract of `schemas` under the default config of `platform_version`, built there.
@@ -976,6 +995,73 @@ fn should_refuse_a_schema_registration_compiled_against_other_defs_at_protocol_v
         .expect("expected a copy of the contract whole");
 }
 
+/// A reader that cannot compile the schema registration compiled is not a reader that checks
+/// documents alike. The contract, read without the rules of registration, holds a `$defs`
+/// entry whose `$id` is no URL, which no schema compiles beside; its schemas are then
+/// replaced under those rules against `$defs` without it. The type keeps the schema compiled
+/// then and checks documents, and a reader of the bytes, with the `$defs` the contract holds,
+/// compiles none and refuses every document.
+#[test]
+fn should_refuse_a_schema_a_reader_does_not_compile_at_protocol_version_14() {
+    let version_14 = version(14);
+    let schemas = json!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "data": { "$ref": "#/$defs/shared", "position": 0 },
+            },
+            "additionalProperties": false,
+        },
+    });
+    let text = json!({ "type": "string", "maxLength": 8 });
+    let config =
+        DataContractConfig::default_for_version(version_14).expect("expected the default config");
+    let mut contract = contract_built_at(
+        config,
+        schemas.clone(),
+        Some(json!({ "shared": text, "unnamed": { "$id": "http://[no" } })),
+        false,
+        version_14,
+    );
+    contract
+        .serialize_whole_to_bytes(version_14)
+        .expect("expected the contract whole as read");
+
+    contract
+        .set_document_schemas(
+            schema_map(schemas),
+            Some(schema_map(json!({ "shared": text }))),
+            true,
+            &mut vec![],
+            version_14,
+        )
+        .expect("expected the schemas to compile against the definitions given");
+    let check = |contract: &DataContract| {
+        contract.validate_document_properties(
+            "note",
+            Value::from([("data", Value::Text("abc".to_string()))]),
+            &DocumentSystemValues::default(),
+            version_14,
+        )
+    };
+    let checked = check(&contract).expect("expected the contract as held to check a document");
+    assert!(checked.is_valid(), "{:?}", checked.errors);
+
+    assert_eq!(
+        part_not_whole(contract.serialize_whole_to_bytes(version_14)),
+        (
+            14,
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::ValidationRules,
+            }
+        )
+    );
+    // What the refusal keeps out of a save: a copy, like a reader, compiles no schema
+    let refused = check(&contract.clone()).expect_err("expected a copy to refuse the schema");
+    assert!(refused.to_string().contains("is not a URL"), "{refused}");
+}
+
 /// Two things a document type holds that equality passes over, and a reader of the bytes
 /// builds from the `$defs` the contract holds: the order of an object's members, which a
 /// document is written in, and the rules a document is checked against. A type compiled
@@ -1053,6 +1139,53 @@ fn should_name_the_bounds_of_a_property_a_reader_holds_as_the_same_type() {
                 name: "note".to_string(),
                 difference: DocumentTypeBuiltOtherwise::PropertyBounds {
                     property: "label".to_string(),
+                },
+            }
+        )
+    );
+}
+
+/// A reader that builds a property as the same type without what its value must refer to is
+/// named for the reference, not for a size: protocol version 13 reads no `refersTo`.
+#[test]
+fn should_name_the_reference_of_a_property_a_reader_holds_as_the_same_type() {
+    let schemas = json!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "author": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "refersTo": { "type": "identity" },
+                    "position": 0,
+                },
+            },
+            "additionalProperties": false,
+        },
+    });
+    let contract = default_contract_at(schemas, version(14));
+
+    let refusal = contract
+        .serialize_whole_to_bytes(version(13))
+        .expect_err("expected the contract refused at protocol version 13");
+    assert!(
+        refusal.to_string().contains(
+            "it does not hold what property `author` must refer to as the contract does, a \
+             `refersTo` it does not read from the declaration"
+        ),
+        "{refusal}"
+    );
+    assert_eq!(
+        part_not_whole::<()>(Err(refusal)),
+        (
+            13,
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::PropertyReference {
+                    property: "author".to_string(),
                 },
             }
         )

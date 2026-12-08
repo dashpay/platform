@@ -1210,7 +1210,11 @@ fn should_preserve_durable_authority_when_an_independent_stale_context_inserts()
         persisted.contains(&existing),
         "lower and equal internal writes preserve the durable body"
     );
+    // A fresh SDK reads the rows written at the protocol version it runs at: the one the
+    // SDKs above stored them at
     let fresh = crate::sdk::WasmSdkBuilder::new_testnet()
+        .with_version(PlatformVersion::latest().protocol_version)
+        .expect("the latest protocol version")
         .with_trusted_context(&WasmTrustedContext::for_testing(vec![]))
         .build()
         .expect("fresh SDK from persisted contract");
@@ -1220,4 +1224,16 @@ fn should_preserve_durable_authority_when_an_independent_stale_context_inserts()
             .expect("fresh authenticated body"),
         existing
     );
+
+    // One that starts at another protocol version does not read them, and fetches the
+    // contract again
+    let at_another_version = crate::sdk::WasmSdkBuilder::new_testnet()
+        .with_version(PlatformVersion::latest().protocol_version - 1)
+        .expect("the protocol version before the latest")
+        .with_trusted_context(&WasmTrustedContext::for_testing(vec![]))
+        .build()
+        .expect("fresh SDK at another protocol version");
+    assert!(at_another_version
+        .get_cached_contract(&CONTRACT_ID.into())
+        .is_none());
 }

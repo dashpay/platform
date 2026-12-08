@@ -334,8 +334,8 @@ fn checks_documents_alike(
     compiled(contract, document_type) == compiled(read_contract, read_document_type)
 }
 
-/// Whether the schema the document type `name` of `as_given` holds compiled, for its
-/// documents through protocol version 14, is the one `read_back` compiles for them.
+/// Whether the document type `name` of `as_given` holds its documents, through protocol
+/// version 14, to what `read_back` holds them to.
 ///
 /// Through protocol version 14 a document is held to its type's schema compiled with the
 /// contract's `$defs`. Registration leaves the schema it compiled on the type, for the
@@ -344,10 +344,17 @@ fn checks_documents_alike(
 /// contract's bytes does. So a type registered against other `$defs` than the ones the
 /// contract holds checks documents otherwise than every copy of itself, and than a reader.
 ///
-/// `read_back` is made to compile its own by a document with no property, checked as any
-/// document is; what the check says of that document is not looked at. A type that holds no
-/// compiled schema is alike, and so is one at a protocol version that does not check
-/// documents this way (15 and later), where `read_back` compiles none.
+/// A type has one of three outcomes there: a compiled schema, the refusal of a schema that
+/// does not compile, which every document then gets, or nothing compiled yet. `read_back` is
+/// brought to one of the first two by a document with no property, checked as any document
+/// is; what the check says of that document is not looked at. The two types are alike when
+/// `read_back` has the very outcome `as_given` has: the same schema, or the same refusal. A
+/// reader that compiles another schema is not, nor one that refuses a schema `as_given`
+/// compiled, nor one that fails before it compiles any.
+///
+/// A type of `as_given` with nothing compiled yet is alike: its first document compiles what
+/// a reader's does, from the same schema and `$defs`. So is every type at a protocol version
+/// that does not hold documents to this schema (15 and later).
 #[cfg(feature = "validation")]
 fn keeps_the_schema_a_reader_compiles(
     as_given: &DataContract,
@@ -355,18 +362,25 @@ fn keeps_the_schema_a_reader_compiles(
     name: &str,
     platform_version: &PlatformVersion,
 ) -> bool {
-    let root = |contract: &DataContract| {
-        contract
+    // Generations 0 and 1 of document validation hold a document to the compiled schema
+    if platform_version
+        .dpp
+        .contract_versions
+        .methods
+        .validate_document
+        > 1
+    {
+        return true;
+    }
+    let outcome = |contract: &DataContract| {
+        let outcome = contract
             .document_types()
-            .get(name)
-            .and_then(|document_type| {
-                document_type
-                    .json_schema_validator_ref()
-                    .legacy_schema_root()
-            })
-            .cloned()
+            .get(name)?
+            .json_schema_validator_ref()
+            .legacy_schema_outcome()?;
+        Some(outcome.cloned().map_err(Clone::clone))
     };
-    let Some(compiled_at_registration) = root(as_given) else {
+    let Some(held_to) = outcome(as_given) else {
         return true;
     };
     let _ = read_back.validate_document_properties(
@@ -375,8 +389,7 @@ fn keeps_the_schema_a_reader_compiles(
         &DocumentSystemValues::default(),
         platform_version,
     );
-    root(read_back)
-        .is_none_or(|compiled_by_a_reader| compiled_by_a_reader == compiled_at_registration)
+    outcome(read_back) == Some(held_to)
 }
 
 #[cfg(not(feature = "validation"))]
@@ -585,20 +598,26 @@ fn how_built_otherwise(
                 property.property_type != read_property.property_type
             });
     if let Some(((path, property), read_property)) = held_otherwise {
-        let (held, read) = (
-            property.property_type.name(),
-            read_property.property_type.name(),
-        );
-        // Two types of one name differ in what they bound, not in what they are
-        if held == read {
-            return DocumentTypeBuiltOtherwise::PropertyBounds {
-                property: path.clone(),
+        let (held, read) = (&property.property_type, &read_property.property_type);
+        let property = path.clone();
+        if held.name() != read.name() {
+            return DocumentTypeBuiltOtherwise::PropertyType {
+                property,
+                held: held.name(),
+                read: read.name(),
             };
         }
-        return DocumentTypeBuiltOtherwise::PropertyType {
-            property: path.clone(),
-            held,
-            read,
+        // Two types of one name: they differ in what the value refers to, in a size, or in
+        // something neither names
+        if held.reference() != read.reference() {
+            return DocumentTypeBuiltOtherwise::PropertyReference { property };
+        }
+        return match (held, read) {
+            (DocumentPropertyType::String(_), DocumentPropertyType::String(_))
+            | (DocumentPropertyType::ByteArray(_), DocumentPropertyType::ByteArray(_)) => {
+                DocumentTypeBuiltOtherwise::PropertyBounds { property }
+            }
+            _ => DocumentTypeBuiltOtherwise::PropertyRules { property },
         };
     }
     if held.indexes() != read_back.indexes() {
