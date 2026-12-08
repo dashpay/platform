@@ -1695,4 +1695,28 @@ mod nonce_cache_tests {
         assert_eq!(current_nonce(&cache).await, 6);
         assert_eq!(reserve(&cache, 6).await.nonce, 7);
     }
+
+    /// A reconciliation ends what a reservation made before it may give back even when the
+    /// reserved nonce is still above the one Platform holds. With the window full, a nonce
+    /// handed out past it (30) is out when a read without a bump learns Platform moved (5 to
+    /// 6): that read counts the nonces past the old window as handed out now, holding off
+    /// their reuse for a minute. Giving 30 back would undo that hold and hand out 30 again
+    /// while it may be on its way; the next builder is handed 31.
+    #[tokio::test]
+    async fn should_not_give_back_a_nonce_past_the_window_once_platform_moved() {
+        let platform = 5;
+        let full = highest_accepted_nonce(platform);
+        let cache = seeded_cache(1, full, now_s(), platform);
+        set_last_reservation(&cache, Some(Instant::now())).await;
+
+        let past_the_window = reserve(&cache, platform).await;
+        assert_eq!(past_the_window.nonce, full + 1);
+        assert_eq!(
+            fetch(&cache, false, &never_stale(), platform + 1).await,
+            full + 1
+        );
+
+        assert!(!NonceCache::release(&cache, 1u32, past_the_window).await);
+        assert_eq!(reserve(&cache, platform + 1).await.nonce, full + 2);
+    }
 }
