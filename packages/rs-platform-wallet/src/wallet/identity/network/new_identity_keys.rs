@@ -159,10 +159,11 @@ fn ecdsa_new_identity_key(
 /// documents. The TRANSFER key signs credit transfers and withdrawals.
 ///
 /// A new identity registers the first [`CLASSICAL_NEW_IDENTITY_KEY_COUNT`] of them where the
-/// network does not admit the SDK's set yet ([`new_identity_keys`]). An identity index of 2^31
-/// or more is refused, and so is a `key_count` whose last key would be at a key index of 2^31
-/// or more: that one is refused before any key is derived, so a count up to `u32::MAX` derives
-/// and holds nothing. A `key_count` of zero gives no keys.
+/// network does not admit the SDK's set yet ([`new_identity_keys`]). A `key_count` whose last
+/// key would be at a key index of 2^31 or more is refused before any key is derived, so a count
+/// up to `u32::MAX` derives and holds nothing. An identity index of 2^31 or more is refused when
+/// the first key is derived; a `key_count` of zero derives no key, so it gives no keys and does
+/// not check the identity index.
 pub fn classical_new_identity_keys(
     seed: &[u8; 64],
     network: Network,
