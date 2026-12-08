@@ -155,7 +155,9 @@ cargo run -p rs-scripts --bin protocol-16-features -- \
 
 Every address the script makes gets a number, the next after the last the credentials file holds, and the command that made it prints it: `fund-address` for each address it funds, and `spend-addresses` for the new address it pays. Two runs on one credentials file never take the same number.
 
-A classical address is sent to only where the network refuses it as a receiver. Nobody holds the key of the one the script makes, so on a network that still takes one (protocol version 15) the script sends nothing.
+A classical (`P2pkh`) address the script makes is the hash of a secp256k1 key it writes to the credentials file like any other, under a number. Protocol version 16 refuses it as a receiver; where a network does take it (protocol version 15), the credits are spent with `spend-addresses --from <N>`.
+
+A transfer is `ACCEPTED` when the proved state shows it: each new address holding what was sent to it, and each input at the nonce the transfer spent it at.
 
 ### Examples
 
@@ -180,16 +182,17 @@ protocol-16-features ... fund-address
 protocol-16-features ... spend-addresses --from 1 --witness store
 protocol-16-features ... spend-addresses --from 1 --witness stored
 
-# A key set (address 4, its spend paying address 5), and a classical receiver, which is refused
+# A key set (address 4, its spend paying address 5), and a classical receiver (address 6),
+# which is refused
 protocol-16-features ... fund-address --kind p2pqsh --keys 3 --threshold 2
 protocol-16-features ... spend-addresses --from 4
 protocol-16-features ... --expect-error-code 10830 fund-address --kind p2pkh
 
-# Thirteen addresses (6 to 18). Twelve inputs fit a transition; thirteen pass the 65,535 byte
+# Thirteen addresses (7 to 19). Twelve inputs fit a transition; thirteen pass the 65,535 byte
 # limit, and the node turns the transition away with no consensus error code
 protocol-16-features ... fund-address --count 13
-protocol-16-features ... spend-addresses --from 6,7,8,9,10,11,12,13,14,15,16,17
-protocol-16-features ... --expect-refusal spend-addresses --from 6,7,8,9,10,11,12,13,14,15,16,17,18
+protocol-16-features ... spend-addresses --from 7,8,9,10,11,12,13,14,15,16,17,18
+protocol-16-features ... --expect-refusal spend-addresses --from 7,8,9,10,11,12,13,14,15,16,17,18,19
 ```
 
 The address numbers above are those of a credentials file that held no address before. Read each from what the command before printed.
@@ -198,4 +201,4 @@ The address numbers above are those of a credentials file that held no address b
 
 - A transition signed with one of the new keys other than the identity's master key: `add-key` shows that the network verifies the new key's proof of possession, which is a signature of its scheme, and `fund-address --signing-key-id` signs the transfer with a key added for the `transfer` purpose. An ECDSA_P384 key is allowed for authentication only, so no scenario signs with one.
 - A masternode vote on a contested name or a yes/no poll. `emergency-switch` is a masternode vote.
-- Spending from a `P2pkh` address funded before protocol version 16.
+- Spending, after the upgrade, from a `P2pkh` address funded before it. The script can send both halves (`fund-address --kind p2pkh` while the network runs protocol version 15, `spend-addresses --from <N>` once it runs 16), and nothing here runs them across an upgrade.

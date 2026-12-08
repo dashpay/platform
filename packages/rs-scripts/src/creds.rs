@@ -44,6 +44,10 @@ pub fn append_creds_from<T>(
     let text: String = lines.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
     f.write_all(text.as_bytes())
         .map_err(|e| format!("failed to write creds file: {e}"))?;
+    // On disk before the caller sends anything that needs these lines: a secret left in the
+    // page cache is lost with the host
+    f.sync_all()
+        .map_err(|e| format!("failed to sync creds file {path}: {e}"))?;
     Ok(value)
 }
 

@@ -54,19 +54,20 @@ use dash_sdk::platform::types::epoch::Epoch;
 use dash_sdk::platform::{Fetch, Identifier, Identity};
 use dash_sdk::{Sdk, SdkBuilder};
 use dpp::address_funds::{
-    validate_credited_address_types, AddressFundsFeeStrategyStep, AddressKeySet, AddressKeySetKey,
-    AddressPublicKey, AddressWitness, P2pqshSigningKey, PlatformAddress,
+    AddressFundsFeeStrategyStep, AddressKeySet, AddressKeySetKey, AddressPublicKey, AddressWitness,
+    P2pqshSigningKey, PlatformAddress,
 };
 use dpp::consensus::codes::ErrorWithCode;
-use dpp::dashcore::{Network, PrivateKey, ProTxHash};
+use dpp::dashcore::{signer, Network, PrivateKey, ProTxHash};
 use dpp::fee::Credits;
-use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::BinaryData;
+use dpp::prelude::AddressNonce;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
@@ -167,7 +168,8 @@ enum Scenario {
     /// Send credits from the identity to new platform addresses
     FundAddress {
         /// p2pqkh: the hash of one post-quantum key. p2pqsh: a set of keys with a threshold.
-        /// p2pkh: a classical address, which protocol version 16 refuses as a receiver
+        /// p2pkh: a classical address, which protocol version 16 refuses as a receiver. Its
+        /// key is kept like any other, so credits a network takes there can be spent
         #[arg(long = "kind", default_value = "p2pqkh")]
         kind: String,
 
@@ -330,9 +332,13 @@ fn random_private_key(key_type: KeyType, rng: &mut StdRng) -> Vec<u8> {
     private_key
 }
 
-/// An address this script funded, with what spends from it.
+/// An address this script made, with what spends from it.
 #[derive(Clone, PartialEq, Eq)]
 enum AddressEntry {
+    /// The hash of a secp256k1 key: a classical address, which protocol version 16 refuses
+    /// as a receiver. Its key is kept like any other, so that credits a network does take
+    /// there can be spent.
+    P2pkh { private_key: Vec<u8> },
     /// The hash of one post-quantum key.
     P2pqkh {
         key_type: KeyType,
@@ -350,6 +356,7 @@ enum AddressEntry {
 impl Debug for AddressEntry {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            AddressEntry::P2pkh { .. } => write!(f, "P2pkh"),
             AddressEntry::P2pqkh { key_type, .. } => write!(f, "P2pqkh({key_type:?})"),
             AddressEntry::P2pqsh {
                 threshold,
@@ -368,6 +375,7 @@ impl AddressEntry {
     /// The line of the credentials file that holds the entry.
     fn encode(&self) -> String {
         match self {
+            AddressEntry::P2pkh { private_key } => format!("p2pkh:{}", hex::encode(private_key)),
             AddressEntry::P2pqkh {
                 key_type,
                 private_key,
@@ -394,6 +402,9 @@ impl AddressEntry {
         let key_type = |number: &str| parse_key_type(number.parse::<u8>().ok()?).ok();
         let private_key = |text: &str| hex::decode(text).ok();
         match line.split(':').collect::<Vec<_>>().as_slice() {
+            ["p2pkh", key] => Some(AddressEntry::P2pkh {
+                private_key: private_key(key)?,
+            }),
             ["p2pqkh", number, key] => Some(AddressEntry::P2pqkh {
                 key_type: key_type(number)?,
                 private_key: private_key(key)?,
@@ -420,6 +431,12 @@ impl AddressEntry {
 
     fn address(&self, platform_version: &PlatformVersion) -> Result<PlatformAddress, String> {
         match self {
+            AddressEntry::P2pkh { private_key } => <[u8; 32]>::try_from(private_key.as_slice())
+                .ok()
+                // The network is not part of the address's hash
+                .and_then(|key| PrivateKey::from_byte_array(&key, Network::Regtest).ok())
+                .map(|key| PlatformAddress::from(&key))
+                .ok_or("no P2pkh address of the key".to_string()),
             AddressEntry::P2pqkh {
                 key_type,
                 private_key,
@@ -486,6 +503,11 @@ impl Signer<PlatformAddress> for AddressSigner {
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
         match self.entries.get(key) {
+            Some(AddressEntry::P2pkh { private_key }) => signer::sign(data, private_key)
+                .map(|signature| AddressWitness::P2pkh {
+                    signature: signature.to_vec().into(),
+                })
+                .map_err(|e| ProtocolError::Generic(e.to_string())),
             Some(AddressEntry::P2pqkh {
                 key_type,
                 private_key,
@@ -635,16 +657,72 @@ fn verdict_of_broadcast(error: ExecutionError<DapiClientError>) -> Verdict {
     verdict
 }
 
+/// What the proved result of a transfer has to show before the transfer is called accepted:
+/// the credits each new address holds, and the nonce each input is left at. Empty for a
+/// transition whose proof is checked against the transition itself.
+#[derive(Debug, Default)]
+struct Shown {
+    credited: BTreeMap<PlatformAddress, Credits>,
+    spent: BTreeMap<PlatformAddress, AddressNonce>,
+}
+
+/// Whether `result` shows what `shown` asks. A transfer's result is a proved snapshot of
+/// its addresses, which names an address the network holds nothing for as well as one it
+/// credited: the snapshot is held to the transfer here.
+fn shows(result: &StateTransitionProofResult, shown: &Shown) -> Result<(), String> {
+    if shown.credited.is_empty() && shown.spent.is_empty() {
+        return Ok(());
+    }
+    let infos = match result {
+        StateTransitionProofResult::VerifiedAddressInfos(infos)
+        | StateTransitionProofResult::VerifiedIdentityWithAddressInfos(_, infos)
+        | StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(_, infos) => infos,
+        other => return Err(format!("the result holds no addresses: {other}")),
+    };
+    for (address, credits) in &shown.credited {
+        match infos.get(address).copied().flatten() {
+            Some((_, balance)) if balance == *credits => {}
+            Some((_, balance)) => {
+                return Err(format!(
+                    "a new address holds {balance} credits, not the {credits} sent to it"
+                ))
+            }
+            None => return Err("the network holds nothing for a new address".to_string()),
+        }
+    }
+    for (address, nonce) in &shown.spent {
+        match infos.get(address).copied().flatten() {
+            Some((held, _)) if held == *nonce => {}
+            _ => return Err(format!("an input is not at nonce {nonce}")),
+        }
+    }
+    Ok(())
+}
+
 /// What the wait for a sent transition's result says. A refusal here is one a block made,
-/// as the node waited on reports it. Anything else that is not a proved result leaves the
-/// transition sent and unanswered.
-fn verdict_of_wait(result: Result<StateTransitionProofResult, dash_sdk::Error>) -> Verdict {
+/// as the node waited on reports it. A proved result that does not show the transfer, and
+/// anything else that is no proved result, leaves the transition sent and unanswered.
+fn verdict_of_wait(
+    result: Result<StateTransitionProofResult, dash_sdk::Error>,
+    shown: &Shown,
+) -> Verdict {
     match result {
         Ok(value) => {
-            let mut shown = format!("{value:?}");
-            shown.truncate(400);
-            println!("ACCEPTED: {shown}");
-            Verdict::Accepted
+            let mut text = format!("{value:?}");
+            text.truncate(400);
+            match shows(&value, shown) {
+                Ok(()) => {
+                    println!("ACCEPTED: {text}");
+                    Verdict::Accepted
+                }
+                Err(missing) => {
+                    println!(
+                        "UNKNOWN: the transition was sent, and the proved state does not show \
+                         it: {missing}. Proved: {text}"
+                    );
+                    Verdict::Unknown
+                }
+            }
         }
         Err(dash_sdk::Error::StateTransitionBroadcastError(refusal)) => {
             println!(
@@ -678,10 +756,12 @@ fn not_sent(error: ProtocolError) -> Verdict {
 /// Sends `transition` to one node as it is, and waits for what the network made of it.
 ///
 /// None of the SDK's checks run before the broadcast, so a refusal is a node's. What the
-/// client's structure check says is printed for the record.
+/// client's structure check says is printed for the record. The transition is accepted when
+/// its proved result shows `shown`.
 async fn send(
     sdk: &Sdk,
     transition: StateTransition,
+    shown: &Shown,
     platform_version: &PlatformVersion,
 ) -> Result<Verdict, String> {
     let bytes = transition
@@ -711,6 +791,7 @@ async fn send(
         transition
             .wait_for_affected_state::<StateTransitionProofResult>(sdk, None)
             .await,
+        shown,
     ))
 }
 
@@ -724,9 +805,9 @@ fn is_the_private_key_of(key: &IdentityPublicKey, private_key: &[u8], network: N
 /// The identity of the credentials file, as the network holds it, and a signer holding the
 /// private key of each of its keys the file has.
 ///
-/// A private key the file holds under a key's id is taken only when it is that key's: a
-/// file that names another identity's keys, or a key an earlier refused `add-key` wrote,
-/// gives the signer nothing to sign wrongly with.
+/// The file is appended to and never rewritten, so under one key id it may hold the private
+/// keys of several identities, or one an earlier refused `add-key` wrote. The one taken is
+/// the one that is the fetched key's private key, and none where the file holds no such.
 async fn load_identity(
     sdk: &Sdk,
     creds: &BTreeMap<String, String>,
@@ -743,22 +824,25 @@ async fn load_identity(
         .ok_or("the network holds no such identity")?;
     let mut signer = SimpleSigner::default();
     for key in identity.public_keys().values() {
-        let Some(private_key) = identity_private_key(creds, key.id())? else {
-            continue;
-        };
-        if !is_the_private_key_of(key, &private_key, network) {
+        let held = identity_private_keys(creds, key.id())?;
+        let Some(private_key) = held
+            .iter()
+            .find(|private_key| is_the_private_key_of(key, private_key, network))
+        else {
+            if held.is_empty() {
+                continue;
+            }
             eprintln!(
                 "warning: what the credentials file holds for identity key {} is not that \
                  key's private key: left out",
                 key.id()
             );
             continue;
-        }
+        };
         match <[u8; 32]>::try_from(private_key.as_slice()) {
             Ok(private_key) => signer.add_identity_public_key(key.clone(), private_key),
-            Err(_) => {
-                signer.add_identity_public_key_with_private_key_bytes(key.clone(), private_key)
-            }
+            Err(_) => signer
+                .add_identity_public_key_with_private_key_bytes(key.clone(), private_key.clone()),
         }
     }
     Ok((identity, signer))
@@ -806,24 +890,18 @@ fn expiry_at(now_ms: u64, seconds: u64) -> Result<u64, String> {
         .ok_or_else(|| "--expires-in-seconds is past the last time a key can expire".to_string())
 }
 
-/// A `P2pkh` address nobody holds the key of, to send to a network that refuses it as a
-/// receiver. A network that still takes one would keep the credits there for good, so none
-/// is made for it.
-fn refused_p2pkh_receiver(
-    rng: &mut StdRng,
-    platform_version: &PlatformVersion,
-) -> Result<PlatformAddress, String> {
-    let mut hash = [0u8; 20];
-    rng.fill_bytes(&mut hash);
-    let address = PlatformAddress::P2pkh(hash);
-    if validate_credited_address_types([&address], platform_version).is_valid() {
-        return Err(format!(
-            "protocol version {} takes a P2pkh address as a receiver, and nobody holds the key \
-             of the one this scenario makes: nothing sent",
-            platform_version.protocol_version
-        ));
-    }
-    Ok(address)
+/// `identity` at its next revision, which an update of it is signed for: the network takes
+/// an update whose revision is one past the stored one, and DPP signs the revision of the
+/// identity it is given.
+fn at_next_revision(identity: &Identity) -> Result<Identity, String> {
+    let mut next = identity.clone();
+    next.set_revision(
+        identity
+            .revision()
+            .checked_add(1)
+            .ok_or("the identity is at its last revision")?,
+    );
+    Ok(next)
 }
 
 /// Writes `entries` to the credentials file under the numbers after the last it holds, and
@@ -849,25 +927,29 @@ fn reserve_addresses(path: &str, entries: &[AddressEntry]) -> Result<Vec<u32>, S
     })
 }
 
-/// The private key the credentials file holds for the identity key `id`: a WIF for a
-/// secp256k1 key `register-identity` generated, hex for any other.
-fn identity_private_key(
+/// Every private key the credentials file holds for the identity key `id`, in the forms it
+/// is written in: hex for a key `add-key` made, the seed of an ML_DSA_65 key and the WIF
+/// of any other key `register-identity` made.
+fn identity_private_keys(
     creds: &BTreeMap<String, String>,
     id: KeyID,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut held = Vec::new();
     for suffix in ["PRIVATE_KEY_HEX", "SEED_HEX"] {
         if let Some(text) = creds.get(&format!("IDENTITY_KEY_{id}_{suffix}")) {
-            return hex::decode(text)
-                .map(Some)
-                .map_err(|_| format!("IDENTITY_KEY_{id}_{suffix} is not hex"));
+            held.push(
+                hex::decode(text).map_err(|_| format!("IDENTITY_KEY_{id}_{suffix} is not hex"))?,
+            );
         }
     }
-    match creds.get(&format!("IDENTITY_KEY_{id}_WIF")) {
-        Some(wif) => PrivateKey::from_wif(wif)
-            .map(|key| Some(key.inner.to_bytes().to_vec()))
-            .map_err(|_| format!("IDENTITY_KEY_{id}_WIF is no WIF")),
-        None => Ok(None),
+    if let Some(wif) = creds.get(&format!("IDENTITY_KEY_{id}_WIF")) {
+        held.push(
+            PrivateKey::from_wif(wif)
+                .map(|key| key.inner.to_bytes().to_vec())
+                .map_err(|_| format!("IDENTITY_KEY_{id}_WIF is no WIF"))?,
+        );
     }
+    Ok(held)
 }
 
 /// The addresses of the credentials file, by the number `fund-address` gave each.
@@ -1042,7 +1124,7 @@ async fn run() -> Result<u8, String> {
                 master_key.key_type(),
             );
             let transition = IdentityUpdateTransition::try_from_identity_with_signer(
-                &identity,
+                &at_next_revision(&identity)?,
                 &master_key.id(),
                 vec![key],
                 vec![],
@@ -1055,7 +1137,10 @@ async fn run() -> Result<u8, String> {
             .await;
             match transition {
                 Err(error) => not_sent(error),
-                Ok(transition) => send(&sdk, transition, platform_version).await?,
+                // The proof is held to the update itself: its revision and the key it adds
+                Ok(transition) => {
+                    send(&sdk, transition, &Shown::default(), platform_version).await?
+                }
             }
         }
 
@@ -1072,48 +1157,42 @@ async fn run() -> Result<u8, String> {
             let (identity, signer) = load_identity(&sdk, &creds, network).await?;
             // Before any address is made: a transfer nothing here can sign leaves no record
             let signing_key = transfer_signing_key(&identity, &signer, signing_key_id)?;
-            let mut recipients = BTreeMap::new();
-            match kind.to_lowercase().as_str() {
-                "p2pkh" => {
-                    recipients.insert(refused_p2pkh_receiver(&mut rng, platform_version)?, credits);
-                    println!("SENDING {credits} credits from the identity to a P2pkh address");
-                }
-                kind @ ("p2pqkh" | "p2pqsh") => {
-                    let entries: Vec<AddressEntry> = if kind == "p2pqsh" {
-                        vec![AddressEntry::P2pqsh {
-                            threshold,
-                            key_type,
-                            private_keys: (0..keys)
-                                .map(|_| random_private_key(key_type, &mut rng))
-                                .collect(),
-                        }]
-                    } else {
-                        (0..count)
-                            .map(|_| AddressEntry::P2pqkh {
-                                key_type,
-                                private_key: random_private_key(key_type, &mut rng),
-                            })
-                            .collect()
-                    };
-                    let addresses = entries
-                        .iter()
-                        .map(|entry| entry.address(platform_version))
-                        .collect::<Result<Vec<_>, String>>()?;
-                    let numbers = reserve_addresses(&args.creds, &entries)?;
-                    for ((number, entry), address) in numbers.iter().zip(&entries).zip(addresses) {
-                        println!(
-                            "address {number}: {entry:?} {}",
-                            address.to_bech32m_string(network)
-                        );
-                        recipients.insert(address, credits);
-                    }
-                    println!(
-                        "SENDING {credits} credits from the identity to each of {} address(es)",
-                        recipients.len()
-                    );
-                }
+            let entries: Vec<AddressEntry> = match kind.to_lowercase().as_str() {
+                "p2pkh" => vec![AddressEntry::P2pkh {
+                    private_key: random_private_key(KeyType::ECDSA_SECP256K1, &mut rng),
+                }],
+                "p2pqsh" => vec![AddressEntry::P2pqsh {
+                    threshold,
+                    key_type,
+                    private_keys: (0..keys)
+                        .map(|_| random_private_key(key_type, &mut rng))
+                        .collect(),
+                }],
+                "p2pqkh" => (0..count)
+                    .map(|_| AddressEntry::P2pqkh {
+                        key_type,
+                        private_key: random_private_key(key_type, &mut rng),
+                    })
+                    .collect(),
                 other => return Err(format!("unknown kind '{other}': p2pqkh, p2pqsh or p2pkh")),
+            };
+            let addresses = entries
+                .iter()
+                .map(|entry| entry.address(platform_version))
+                .collect::<Result<Vec<_>, String>>()?;
+            let numbers = reserve_addresses(&args.creds, &entries)?;
+            let mut recipients = BTreeMap::new();
+            for ((number, entry), address) in numbers.iter().zip(&entries).zip(addresses) {
+                println!(
+                    "address {number}: {entry:?} {}",
+                    address.to_bech32m_string(network)
+                );
+                recipients.insert(address, credits);
             }
+            println!(
+                "SENDING {credits} credits from the identity to each of {} address(es)",
+                recipients.len()
+            );
             println!(
                 "signed with key {} ({:?})",
                 signing_key.id(),
@@ -1123,6 +1202,10 @@ async fn run() -> Result<u8, String> {
                 .get_identity_nonce(identity.id(), true, None)
                 .await
                 .map_err(|e| format!("failed to fetch the identity nonce: {e}"))?;
+            let shown = Shown {
+                credited: recipients.clone(),
+                spent: BTreeMap::new(),
+            };
             let transition = IdentityCreditTransferToAddressesTransition::try_from_identity(
                 &identity,
                 recipients,
@@ -1136,7 +1219,7 @@ async fn run() -> Result<u8, String> {
             .await;
             match transition {
                 Err(error) => not_sent(error),
-                Ok(transition) => send(&sdk, transition, platform_version).await?,
+                Ok(transition) => send(&sdk, transition, &shown, platform_version).await?,
             }
         }
 
@@ -1174,24 +1257,23 @@ async fn run() -> Result<u8, String> {
                         .ok_or("an input's nonce is the last one")
                 })
                 .collect::<Result<_, _>>()?;
-            let recipient = match to.to_lowercase().as_str() {
-                "p2pkh" => refused_p2pkh_receiver(&mut rng, platform_version)?,
-                "new" => {
-                    let entry = AddressEntry::P2pqkh {
-                        key_type: KeyType::ML_DSA_65,
-                        private_key: random_private_key(KeyType::ML_DSA_65, &mut rng),
-                    };
-                    let address = entry.address(platform_version)?;
-                    let numbers = reserve_addresses(&args.creds, std::slice::from_ref(&entry))?;
-                    println!(
-                        "address {}: {entry:?} {}",
-                        numbers[0],
-                        address.to_bech32m_string(network)
-                    );
-                    address
-                }
+            let entry = match to.to_lowercase().as_str() {
+                "p2pkh" => AddressEntry::P2pkh {
+                    private_key: random_private_key(KeyType::ECDSA_SECP256K1, &mut rng),
+                },
+                "new" => AddressEntry::P2pqkh {
+                    key_type: KeyType::ML_DSA_65,
+                    private_key: random_private_key(KeyType::ML_DSA_65, &mut rng),
+                },
                 other => return Err(format!("unknown recipient '{other}': new or p2pkh")),
             };
+            let recipient = entry.address(platform_version)?;
+            let numbers = reserve_addresses(&args.creds, std::slice::from_ref(&entry))?;
+            println!(
+                "address {}: {entry:?} {}",
+                numbers[0],
+                recipient.to_bech32m_string(network)
+            );
             println!(
                 "SENDING an address funds transfer of {total} credits from {} input(s) {from:?}, \
                  witness form {form:?}, to {}",
@@ -1199,6 +1281,13 @@ async fn run() -> Result<u8, String> {
                 recipient.to_bech32m_string(network)
             );
             let signer = AddressSigner { entries, form };
+            let shown = Shown {
+                credited: BTreeMap::from([(recipient, total)]),
+                spent: inputs
+                    .iter()
+                    .map(|(address, (nonce, _))| (*address, *nonce))
+                    .collect(),
+            };
             let transition = AddressFundsTransferTransition::try_from_inputs_with_signer(
                 inputs,
                 BTreeMap::from([(recipient, total)]),
@@ -1211,7 +1300,7 @@ async fn run() -> Result<u8, String> {
             .await;
             match transition {
                 Err(error) => not_sent(error),
-                Ok(transition) => send(&sdk, transition, platform_version).await?,
+                Ok(transition) => send(&sdk, transition, &shown, platform_version).await?,
             }
         }
 
@@ -1271,7 +1360,9 @@ async fn run() -> Result<u8, String> {
             match transition {
                 Err(error) => not_sent(error),
                 Ok(transition) => {
-                    let verdict = send(&sdk, transition, platform_version).await?;
+                    // The proof is held to the vote itself
+                    let verdict =
+                        send(&sdk, transition, &Shown::default(), platform_version).await?;
                     if matches!(verdict, Verdict::RefusedByNetwork(_)) {
                         // Says why, where the voter identity explains the refusal
                         if let Some(problem) =
@@ -1439,7 +1530,7 @@ mod tests {
                 .split(':')
                 .any(|part| part.len() > 16 && shown.contains(part)));
         }
-        assert_eq!(AddressEntry::decode("p2pkh:00"), None);
+        assert_eq!(AddressEntry::decode("p2sh:00"), None);
         assert_eq!(AddressEntry::decode("p2pqkh:5:zz"), None);
         // A line that is no entry is named by its field, and nothing of it is shown, whatever
         // it holds: here a character of several bytes where a cut would fall
@@ -1614,19 +1705,95 @@ mod tests {
         );
         // A refusal a block made, and a wait that ended with none
         assert_eq!(
-            verdict_of_wait(Err(dash_sdk::Error::StateTransitionBroadcastError(
-                dash_sdk::error::StateTransitionBroadcastError {
-                    code: 40212,
-                    message: "refused".to_string(),
-                    cause: None,
-                }
-            ))),
+            verdict_of_wait(
+                Err(dash_sdk::Error::StateTransitionBroadcastError(
+                    dash_sdk::error::StateTransitionBroadcastError {
+                        code: 40212,
+                        message: "refused".to_string(),
+                        cause: None,
+                    }
+                )),
+                &Shown::default()
+            ),
             Verdict::RefusedByNetwork(Some(40212))
         );
         assert_eq!(
-            verdict_of_wait(Err(dash_sdk::Error::Generic("no result".to_string()))),
+            verdict_of_wait(
+                Err(dash_sdk::Error::Generic("no result".to_string())),
+                &Shown::default()
+            ),
             Verdict::Unknown
         );
+    }
+
+    /// A transfer is accepted when the proved snapshot of its addresses shows it: the new
+    /// address holding what was sent, and each input at the nonce the transfer spent it at.
+    /// A snapshot that names the new address with nothing in it is no acceptance.
+    #[test]
+    fn should_call_a_transfer_accepted_only_when_the_proved_state_shows_it() {
+        let receiver = PlatformAddress::P2pqkh([1; 32]);
+        let input = PlatformAddress::P2pqkh([2; 32]);
+        let shown = Shown {
+            credited: BTreeMap::from([(receiver, 700)]),
+            spent: BTreeMap::from([(input, 3)]),
+        };
+        let proved = |receiver_info, input_info| {
+            Ok(StateTransitionProofResult::VerifiedAddressInfos(
+                BTreeMap::from([(receiver, receiver_info), (input, input_info)]),
+            ))
+        };
+        assert_eq!(
+            verdict_of_wait(proved(Some((0, 700)), Some((3, 50))), &shown),
+            Verdict::Accepted
+        );
+        for (receiver_info, input_info) in [
+            // Nothing held for the new address
+            (None, Some((3, 50))),
+            // Another amount
+            (Some((0, 699)), Some((3, 50))),
+            // The input not spent, or gone
+            (Some((0, 700)), Some((2, 550))),
+            (Some((0, 700)), None),
+        ] {
+            assert_eq!(
+                verdict_of_wait(proved(receiver_info, input_info), &shown),
+                Verdict::Unknown
+            );
+        }
+        // A snapshot that leaves the addresses out shows nothing of the transfer
+        assert_eq!(
+            verdict_of_wait(
+                Ok(StateTransitionProofResult::VerifiedAddressInfos(
+                    BTreeMap::new()
+                )),
+                &shown
+            ),
+            Verdict::Unknown
+        );
+        // A transition that names no address is held to its own proof
+        assert_eq!(
+            verdict_of_wait(
+                Ok(StateTransitionProofResult::VerifiedAddressInfos(
+                    BTreeMap::new()
+                )),
+                &Shown::default()
+            ),
+            Verdict::Accepted
+        );
+    }
+
+    /// An identity update is signed for the revision after the stored one, which is the one
+    /// the network takes.
+    #[test]
+    fn should_sign_an_identity_update_for_the_next_revision() {
+        let mut identity = Identity::create_basic_identity(Identifier::new([5; 32]), version_16())
+            .expect("expected an identity");
+        identity.set_revision(4);
+        let next = at_next_revision(&identity).expect("expected the next revision");
+        assert_eq!(next.revision(), 5);
+        assert_eq!(next.id(), identity.id());
+        identity.set_revision(u64::MAX);
+        assert!(at_next_revision(&identity).is_err());
     }
 
     #[test]
@@ -1636,18 +1803,36 @@ mod tests {
         assert!(expiry_at(u64::MAX, 1).is_err());
     }
 
-    /// A `P2pkh` receiver is made only for a network that refuses one: on protocol version
-    /// 15 the credits would stay at an address nobody holds the key of.
-    #[test]
-    fn should_make_a_p2pkh_receiver_only_where_the_network_refuses_one() {
+    /// A `P2pkh` address the script makes is the hash of a key it keeps, and spends with
+    /// that key's signature.
+    #[tokio::test]
+    async fn should_keep_the_key_of_a_p2pkh_address_and_sign_with_it() {
         let mut rng = StdRng::seed_from_u64(19);
+        let entry = AddressEntry::P2pkh {
+            private_key: random_private_key(KeyType::ECDSA_SECP256K1, &mut rng),
+        };
+        let address = entry.address(version_16()).expect("expected an address");
+        assert!(matches!(address, PlatformAddress::P2pkh(_)));
+        assert_eq!(AddressEntry::decode(&entry.encode()), Some(entry.clone()));
+        assert_eq!(format!("{entry:?}"), "P2pkh");
+        let signer = AddressSigner {
+            entries: BTreeMap::from([(address, entry)]),
+            form: WitnessForm::Carry,
+        };
+        let witness = signer
+            .sign_create_witness(&address, b"the signable bytes of a transition")
+            .await
+            .expect("expected a witness");
         assert!(matches!(
-            refused_p2pkh_receiver(&mut rng, version_16()),
-            Ok(PlatformAddress::P2pkh(_))
+            witness,
+            AddressWitness::P2pkh { signature } if signature.len() == 65
         ));
-        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
-        let error = refused_p2pkh_receiver(&mut rng, version_15).expect_err("expected a refusal");
-        assert!(error.contains("nothing sent"));
+        // Bytes that are no secp256k1 key give no address
+        assert!(AddressEntry::P2pkh {
+            private_key: vec![7; 31]
+        }
+        .address(version_16())
+        .is_err());
     }
 
     fn scratch_creds(name: &str) -> String {
@@ -1793,10 +1978,29 @@ mod tests {
             ),
             ("ADDRESS_3".to_string(), "p2pqkh:5:0707".to_string()),
         ]);
-        assert_eq!(identity_private_key(&creds, 0), Ok(Some(secret.to_vec())));
-        assert_eq!(identity_private_key(&creds, 1), Ok(Some(vec![1u8; 32])));
-        assert_eq!(identity_private_key(&creds, 2), Ok(Some(vec![2u8; 80])));
-        assert_eq!(identity_private_key(&creds, 3), Ok(None));
+        assert_eq!(identity_private_keys(&creds, 0), Ok(vec![secret.to_vec()]));
+        assert_eq!(identity_private_keys(&creds, 1), Ok(vec![vec![1u8; 32]]));
+        assert_eq!(identity_private_keys(&creds, 2), Ok(vec![vec![2u8; 80]]));
+        assert_eq!(identity_private_keys(&creds, 3), Ok(vec![]));
+        // A file reused for another identity holds a key id in more than one form: each is
+        // given, for the caller to take the one that is the fetched key's
+        let mut reused = creds.clone();
+        reused.insert(
+            "IDENTITY_KEY_0_SEED_HEX".to_string(),
+            hex::encode([9u8; 32]),
+        );
+        assert_eq!(
+            identity_private_keys(&reused, 0),
+            Ok(vec![vec![9u8; 32], secret.to_vec()])
+        );
+        let key = identity_key(0, Purpose::AUTHENTICATION, &secret);
+        assert_eq!(
+            identity_private_keys(&reused, 0)
+                .expect("expected the keys")
+                .iter()
+                .position(|held| is_the_private_key_of(&key, held, Network::Regtest)),
+            Some(1)
+        );
         assert_eq!(
             address_entries(&creds)
                 .expect("expected the entries")
