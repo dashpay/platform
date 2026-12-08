@@ -643,6 +643,11 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// [`CoreFundsAwaitingFinality`](PlatformWalletError::CoreFundsAwaitingFinality)
     /// and not an insufficient-funds one.
     ///
+    /// A seeded coin is judged by the finality its copy carried when it was
+    /// passed to `add_inputs`: key-wallet keeps that copy and does not read the
+    /// account's coin again. Seed it just before this call, and after a waiting
+    /// refusal seed a fresh copy on a new builder.
+    ///
     /// The builder keeps its own fee rate. Start it from
     /// [`core_transaction_builder`](super::fee::core_transaction_builder) to pay
     /// the wallet's Core fee rate; `TransactionBuilder::new` pays key-wallet's
