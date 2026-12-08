@@ -1004,9 +1004,8 @@ async fn network_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion,
     })
 }
 
-/// The exit status of an argument clap does not take: 0 for help and the version, which are
-/// asked for, and 1 for a usage error, which is the script's and never an answer of the
-/// network.
+/// The exit status of an argument clap does not take: 0 for `--help`, which is asked for, and
+/// 1 for a usage error, which is the script's and never an answer of the network.
 fn usage_exit_status(error: &clap::Error) -> u8 {
     u8::from(error.use_stderr())
 }
