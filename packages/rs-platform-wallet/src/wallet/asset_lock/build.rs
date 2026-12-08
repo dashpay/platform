@@ -1757,6 +1757,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             shielded_recipient,
             identity_recipient,
         };
+        // Put back if a rejection's removal cannot be made durable (below).
+        // A drain's row is not: its operation context recovers it.
+        let kept_on_uncertain_removal = operation.is_none().then(|| tracked.clone());
         if let Some(operation) = operation {
             operation.retain_checkpoint(tracked.clone());
             // No await separates the successful build, pool checkpoint and row
@@ -2090,25 +2093,57 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         "asset-lock"
                     };
                     if let Err(error) = self.store_lock_removal_durably(cs_untrack) {
-                        // The durable removal is unknown. Keep the context
-                        // and input fence pending, but do NOT re-expose the row:
-                        // the removal may have committed, and a generic resume
-                        // must never dispatch a row with uncertain durability.
-                        // A failed flush lands here only on a buffered backend,
-                        // which may not have committed the removal; on one
-                        // that commits each store inline the removal is
-                        // already durable, and a failed notification must not
-                        // strand the context or the inputs.
+                        // The durable removal is unknown. A failed flush lands
+                        // here only on a buffered backend, which may not have
+                        // committed the removal; on one that commits each
+                        // store inline the removal is already durable, and a
+                        // failed notification must not strand the context or
+                        // the inputs.
                         //
-                        // The unknown outcome, not `Persistence`: the row may
-                        // come back after a restart and be resumed, so a retry
-                        // funded from other coins could pay twice.
+                        // The row may come back after a restart, so the inputs
+                        // stay reserved and fenced, and the outcome is unknown
+                        // rather than a retry-safe rejection: a retry funded
+                        // from other coins could pay twice.
+                        //
+                        // A drain's row stays out of memory: a generic resume
+                        // must never dispatch it, and its operation context,
+                        // still `Pending` with this outpoint, recovers it.
+                        // Any other row is put back, `Built`, and stored again
+                        // behind the removal, so memory and the store agree it
+                        // is kept: the unknown outcome's "resume this
+                        // outpoint" finds it now, a resume re-broadcasts it
+                        // (`Rejected` with the production broadcaster means
+                        // only that this send never left the device) and pays
+                        // its recipient once, and the fence ends on its spend.
+                        // A wallet replaced meanwhile gets nothing back (the
+                        // generation check in `track_asset_lock`).
+                        let kept = match kept_on_uncertain_removal {
+                            Some(row) => {
+                                let kept = self
+                                    .track_asset_lock(row, in_broadcast_pin.generation())
+                                    .await;
+                                let tracked_again = kept.asset_locks.contains_key(&out_point);
+                                self.queue_asset_lock_changeset(kept);
+                                tracked_again
+                            }
+                            None => false,
+                        };
                         return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
-                            format!(
-                                "asset lock {out_point} was rejected at broadcast, but the \
-                                 removal of its {kind} row could not be made durable, so the \
-                                 row may survive a restart and its inputs stay reserved: {error}"
-                            ),
+                            if kept {
+                                format!(
+                                    "asset lock {out_point} was rejected at broadcast, but the \
+                                     removal of its {kind} row could not be made durable, so \
+                                     the row is kept, `Built`, with its inputs reserved: resume \
+                                     this outpoint rather than funding another: {error}"
+                                )
+                            } else {
+                                format!(
+                                    "asset lock {out_point} was rejected at broadcast, but the \
+                                     removal of its {kind} row could not be made durable, so the \
+                                     row may survive a restart and its inputs stay reserved: \
+                                     {error}"
+                                )
+                            },
                         ));
                     }
                 } else {
@@ -5271,13 +5306,14 @@ mod tests {
                 Arc::clone(&persistence),
             )
             .await;
-            fund_unbound_top_up(
+            let result = fund_unbound_top_up(
                 &manager,
                 &signer,
                 Some(AssetLockRecipient::Identity(identity)),
             )
             .await
-            .map(|_| ())
+            .map(|_| ());
+            (result, manager.list_tracked_locks().await)
         };
 
         let persistence = Arc::new(CapturingPersistence {
@@ -5285,11 +5321,12 @@ mod tests {
             commits_inline: true,
             ..Default::default()
         });
-        let result = fund(Arc::clone(&persistence)).await;
+        let (result, tracked) = fund(Arc::clone(&persistence)).await;
         assert!(
             matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
             "the row is gone and the inputs free, so the rejection is retry-safe: {result:?}"
         );
+        assert!(tracked.is_empty());
         assert_eq!(persistence.removed_outpoints().len(), 1);
         assert_eq!(
             persistence
@@ -5308,15 +5345,86 @@ mod tests {
             fail_on_flush: Some(2),
             ..Default::default()
         });
-        let result = fund(Arc::clone(&persistence)).await;
+        let (result, tracked) = fund(Arc::clone(&persistence)).await;
         // The row may survive, so the outcome is unknown rather than a
-        // retry-safe persistence failure, and the outpoint is named.
+        // retry-safe persistence failure. The row is kept, so the "resume
+        // this outpoint" the outcome asks for finds it, to the same identity.
         assert!(
             matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
                 if message.contains("could not be made durable")
-                    && message.contains("may survive a restart")),
+                    && message.contains("the row is kept")),
             "{result:?}"
         );
+        let [row] = tracked.as_slice() else {
+            panic!("the rejected row is tracked again: {tracked:?}");
+        };
+        assert_eq!(row.status, AssetLockStatus::Built);
+        assert_eq!(row.identity_recipient, Some(identity));
+        // Stored again behind the removal, so the store keeps it too.
+        let stored = persistence.stored.lock().unwrap();
+        let removal = stored
+            .iter()
+            .rposition(|cs| {
+                cs.asset_locks
+                    .as_ref()
+                    .is_some_and(|locks| locks.removed.contains(&row.out_point))
+            })
+            .expect("the removal was stored");
+        assert!(
+            stored[removal + 1..].iter().any(|cs| cs
+                .asset_locks
+                .as_ref()
+                .is_some_and(|locks| locks.asset_locks.contains_key(&row.out_point))),
+            "the row is stored again after its removal"
+        );
+    }
+
+    /// A rejected lock whose removal is not durable is kept tracked, so the
+    /// unknown outcome's "resume this outpoint" works: the resume re-sends
+    /// the same lock (`Rejected` meant only that the first send never left
+    /// the device), and no second lock is funded.
+    #[tokio::test]
+    async fn should_resume_a_rejected_lock_whose_removal_was_not_durable() {
+        use crate::changeset::AssetLockRecipient;
+
+        let identity = dpp::prelude::Identifier::from([0x57; 32]);
+        let persistence = Arc::new(CapturingPersistence {
+            records_identity_recipients: true,
+            commits_inline: false,
+            fail_on_flush: Some(2),
+            ..Default::default()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::new(crate::test_support::RejectFirstBroadcaster::new()),
+            Arc::clone(&persistence),
+        )
+        .await;
+        let result = fund_unbound_top_up(
+            &manager,
+            &signer,
+            Some(AssetLockRecipient::Identity(identity)),
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                if message.contains("the row is kept")),
+            "{result:?}"
+        );
+        let out_point = manager.list_tracked_locks().await[0].out_point;
+
+        // The resume sends the kept lock; its proof wait then expires.
+        let _ = manager
+            .resume_asset_lock(&out_point, Some(Duration::from_millis(50)))
+            .await;
+
+        let tracked = manager.list_tracked_locks().await;
+        assert_eq!(tracked.len(), 1, "still the one lock: {tracked:?}");
+        assert_eq!(
+            tracked[0].status,
+            AssetLockStatus::Broadcast,
+            "the resume sent the kept lock"
+        );
+        assert_eq!(tracked[0].identity_recipient, Some(identity));
     }
 
     /// Every funding type removes a rejected lock's row durably before it
@@ -5369,8 +5477,19 @@ mod tests {
                 if flush_fails {
                     assert!(
                         matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
-                            if message.contains("could not be made durable")),
+                            if message.contains("could not be made durable")
+                                && message.contains("the row is kept")),
                         "{funding_type:?}: {result:?}"
+                    );
+                    assert_eq!(
+                        manager
+                            .list_tracked_locks()
+                            .await
+                            .iter()
+                            .map(|row| row.status.clone())
+                            .collect::<Vec<_>>(),
+                        vec![AssetLockStatus::Built],
+                        "{funding_type:?}: the row is kept, so a resume finds it"
                     );
                     let retry = manager
                         .broadcast_funded_asset_lock_tracked(
