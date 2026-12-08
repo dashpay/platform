@@ -783,7 +783,8 @@ impl PlatformAddressWallet {
         // A first state says what the address held at its height. A pass
         // that only follows balance changes starts at the cursor, so when
         // the state is older than the block before the cursor, the changes
-        // between the two are never fetched for it: a scan is owed.
+        // between the two are never fetched for it: a scan is owed, and
+        // the write below tells the store.
         if p2pqkh.first_state && as_of_height.saturating_add(1) < provider.last_sync_height() {
             provider.owe_scan();
         }
@@ -809,15 +810,13 @@ impl PlatformAddressWallet {
             p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
-        // While a scan is owed, a write of `P2pqkh` rows tells the store
-        // so: the rows are current up to the cursor only once that scan
-        // has run, and a wallet opened from the store has to know it.
-        if let (false, Some((height, recent_block))) = (
-            cs.p2pqkh_addresses.is_empty(),
-            provider.cursor_owing_a_scan(),
-        ) {
+        // A cursor the store does not hold goes with this write, like the
+        // rows above: the store then holds what the wallet does. It is
+        // the cursor of a pass whose write failed, or one a scan became
+        // owed on just now.
+        if let Some((height, timestamp, recent_block)) = provider.cursor_awaiting_storage() {
             cs.sync_height = Some(height);
-            cs.sync_timestamp = Some(0);
+            cs.sync_timestamp = Some(timestamp);
             cs.last_known_recent_block = Some(recent_block);
         }
 
@@ -827,6 +826,7 @@ impl PlatformAddressWallet {
         };
         let persisted = match stored {
             Ok(()) => {
+                provider.set_cursor_awaits_storage(false);
                 let mut unstored = self.p2pqkh_unstored();
                 for entry in &cs.p2pqkh_addresses {
                     unstored.remove(&entry.hash);
@@ -1080,8 +1080,16 @@ impl PlatformAddressWallet {
         // Under the wallet-manager write lock, which `total_credits`
         // reads both kinds of balances under: a reader sees both
         // cleared or neither.
-        self.p2pqkh_book_mut().clear_funds();
-        self.p2pqkh_unstored().clear();
+        //
+        // A used marker the store has not taken stays awaiting storage:
+        // the markers outlive a reset, in the wallet and in the store.
+        let used: BTreeSet<P2pqkhAddressHash> = {
+            let mut book = self.p2pqkh_book_mut();
+            book.clear_funds();
+            let used = book.records().filter(|record| record.used);
+            used.map(|record| record.hash).collect()
+        };
+        self.p2pqkh_unstored().retain(|hash| used.contains(hash));
         drop(wm);
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();

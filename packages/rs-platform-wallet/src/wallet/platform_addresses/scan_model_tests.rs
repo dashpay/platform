@@ -5,7 +5,7 @@
 //! through random steps: a block, a transition's proof (read at the tip or from a node that
 //! lags), a sync pass, a derivation of further addresses, a write the store refuses, a reset,
 //! and a restart from the store. After every step the wallet and the store are checked
-//! against the chain.
+//! against the chain, and against each other.
 //!
 //! A pass runs through the wallet's own code
 //! ([`run_pass`](super::PlatformAddressWallet::run_pass)) with [`pass_over`] in the place of
@@ -502,6 +502,13 @@ async fn held_by(wallet: &PlatformWallet) -> Stored {
     }
 }
 
+/// Whether the wallet holds nothing the store did not take: no row and no cursor.
+async fn nothing_awaits_storage(wallet: &PlatformWallet) -> bool {
+    let guard = wallet.platform().provider.read().await;
+    let cursor = guard.as_ref().expect("provider").cursor_awaiting_storage();
+    cursor.is_none() && wallet.platform().p2pqkh_unstored().is_empty()
+}
+
 /// The wallet as a restart leaves it: holding what the store holds, and nothing else.
 async fn restart(wallet: &PlatformWallet, stored: &Stored) {
     let mut guard = wallet.platform().provider.write().await;
@@ -549,6 +556,7 @@ const WALKS: u64 = 300;
 struct Reached {
     wallet_checked_against_the_chain: usize,
     store_checked_against_the_chain: usize,
+    store_equal_to_the_wallet: usize,
     restarts: usize,
     credits_held: bool,
 }
@@ -692,6 +700,25 @@ async fn walk(
         reached.credits_held |= credits;
         let (checked, _) = assert_current(&chain, "store", &stored, context);
         reached.store_checked_against_the_chain += usize::from(checked);
+        // The store holds what the wallet does, but for what awaits storage.
+        if nothing_awaits_storage(wallet).await {
+            reached.store_equal_to_the_wallet += 1;
+            let differing: Vec<_> = held
+                .rows
+                .values()
+                .filter(|row| stored.rows.get(&row.hash) != Some(row))
+                .map(|row| (row.slot.address_index, row.funds, row.used))
+                .collect();
+            assert!(
+                stored.cursor == held.cursor
+                    && differing.is_empty()
+                    && stored.rows.len() == held.rows.len(),
+                "seed {seed_of_walk} step {step} ({what}): the store is not the wallet. \
+                 Cursors {:?} and {:?}; rows the wallet holds otherwise: {differing:?}",
+                stored.cursor,
+                held.cursor,
+            );
+        }
         for (hash, row) in &held.rows {
             let earlier = before.rows.get(hash);
             // A used marker says the address was paid or spent from, and stays.
@@ -747,6 +774,7 @@ async fn should_keep_the_wallet_and_the_store_current_up_to_their_cursor() {
         "{reached:?}"
     );
     assert!(reached.store_checked_against_the_chain > 500, "{reached:?}");
+    assert!(reached.store_equal_to_the_wallet > 5_000, "{reached:?}");
     assert!(reached.restarts > 50, "{reached:?}");
     assert!(reached.credits_held, "{reached:?}");
 }
@@ -902,11 +930,11 @@ async fn should_owe_a_scan_after_a_first_state_older_than_the_cursor() {
 
 /// A pass can return a cursor behind the one before it: its scan was answered at an older
 /// checkpoint and its catch-up query failed. When the store refuses that pass's write, it
-/// keeps the cursor it had, which is ahead of the states the pass recorded. Those rows go
-/// with the next write; so that they do not come to stand under the store's cursor, a scan
-/// is owed, and the write that carries them says so.
+/// keeps the cursor it had, which is ahead of the states the pass recorded. The rows and
+/// the cursor of the pass both go with the next write, here a proof's, so the rows never
+/// come to stand under the cursor the store kept.
 #[tokio::test]
-async fn should_owe_a_scan_after_a_pass_the_store_refused() {
+async fn should_store_the_cursor_of_a_refused_pass_with_its_rows() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
     assert_eq!(derive(&wallet).await, 20);
 
@@ -926,11 +954,7 @@ async fn should_owe_a_scan_after_a_pass_the_store_refused() {
         held_and_stored(&wallet, &store, address(20)).await,
         (Some(0), None)
     );
-    assert_eq!(
-        cursor_of(&wallet).await,
-        (11, 0, 0),
-        "the wallet owes a scan"
-    );
+    assert_eq!(cursor_of(&wallet).await, (11, NOW + 60, 0));
     assert_eq!(
         store.stored().cursor,
         (14, NOW, 13),
@@ -954,14 +978,16 @@ async fn should_owe_a_scan_after_a_pass_the_store_refused() {
     );
     assert_eq!(
         store.stored().cursor,
-        (11, 0, 0),
-        "the store knows a scan is owed"
+        (11, NOW + 60, 0),
+        "the store holds the cursor of the pass it refused"
     );
-    assert_current(&chain, "store", &store.stored(), String::new);
+    let (checked, _) = assert_current(&chain, "store", &store.stored(), String::new);
+    assert!(checked);
 
+    // A pass from that cursor fetches the payment in block 12.
     assert_eq!(
         run_pass(&wallet, &chain, NOW + 120, Plan::default()).await,
-        Some(true)
+        Some(false)
     );
     assert_eq!(
         held_and_stored(&wallet, &store, address(20)).await,

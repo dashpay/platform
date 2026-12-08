@@ -245,6 +245,11 @@ pub(crate) struct PlatformPaymentAddressProvider {
     /// registered wallet, as unit tests build them: there is nothing to
     /// compare with.
     registration: Option<Arc<WalletGeneration>>,
+    /// Whether the store does not hold this cursor: a write that carried
+    /// it failed, or it changed without a write. The next write of the
+    /// wallet's address state carries it
+    /// ([`Self::cursor_awaiting_storage`]).
+    cursor_awaits_storage: bool,
 }
 
 impl PlatformPaymentAddressProvider {
@@ -329,6 +334,7 @@ impl PlatformPaymentAddressProvider {
             per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
             registration: None,
+            cursor_awaits_storage: false,
             pending,
             sync_height: 0,
             sync_timestamp: 0,
@@ -413,6 +419,7 @@ impl PlatformPaymentAddressProvider {
             per_wallet: new_per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
             registration: None,
+            cursor_awaits_storage: false,
             pending,
             sync_height,
             sync_timestamp,
@@ -536,21 +543,31 @@ impl PlatformPaymentAddressProvider {
         self.sync_height = height;
         self.sync_timestamp = timestamp;
         self.last_known_recent_block = last_known_recent_block;
+        self.cursor_awaits_storage = false;
     }
 
     /// Has the wallet's next pass scan the address tree, as a pass that
     /// left an address unresolved does: the time of the last scan is
-    /// forgotten, the height and the recent block stay.
+    /// forgotten, the height and the recent block stay. The store does
+    /// not know yet, so the cursor awaits storage.
     pub(crate) fn owe_scan(&mut self) {
         self.sync_timestamp = 0;
+        self.cursor_awaits_storage = true;
     }
 
-    /// The height and the recent block of the cursor while a scan is owed
-    /// on it; `None` when none is owed, and for a wallet no pass has given
-    /// a cursor yet.
-    pub(crate) fn cursor_owing_a_scan(&self) -> Option<(u64, u64)> {
-        (self.sync_timestamp == 0 && self.sync_height > 0)
-            .then_some((self.sync_height, self.last_known_recent_block))
+    /// Says whether the store holds the cursor: `false` after a write
+    /// that carried it, `true` after one that failed.
+    pub(crate) fn set_cursor_awaits_storage(&mut self, awaits: bool) {
+        self.cursor_awaits_storage = awaits;
+    }
+
+    /// The cursor, when the store does not hold it.
+    pub(crate) fn cursor_awaiting_storage(&self) -> Option<(u64, u64, u64)> {
+        self.cursor_awaits_storage.then_some((
+            self.sync_height,
+            self.sync_timestamp,
+            self.last_known_recent_block,
+        ))
     }
 
     /// Binds the provider to `registration`, the generation of the wallet
@@ -588,6 +605,7 @@ impl PlatformPaymentAddressProvider {
         self.sync_height = 0;
         self.sync_timestamp = 0;
         self.last_known_recent_block = 0;
+        self.cursor_awaits_storage = false;
         self.per_wallet_in_sync.clear();
         for state in self.per_wallet.values_mut() {
             for account_state in state.values_mut() {
@@ -1359,6 +1377,7 @@ mod tests {
             per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
             registration: None,
+            cursor_awaits_storage: false,
             pending,
             sync_height: 0,
             sync_timestamp: 0,

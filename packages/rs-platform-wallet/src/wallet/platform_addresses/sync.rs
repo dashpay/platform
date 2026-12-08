@@ -291,7 +291,12 @@ impl PlatformAddressWallet {
             cs.sync_timestamp = Some(result.new_sync_timestamp);
             cs.last_known_recent_block = Some(result.last_known_recent_block);
             provider.update_sync_state(result);
+        } else if let Some((height, timestamp, recent_block)) = provider.cursor_awaiting_storage() {
+            cs.sync_height = Some(height);
+            cs.sync_timestamp = Some(timestamp);
+            cs.last_known_recent_block = Some(recent_block);
         }
+        let carries_cursor = cs.sync_height.is_some();
 
         // What the pass learned of the `P2pqkh` addresses, into their book,
         // and their rows into the same write as the cursor. With them go
@@ -313,6 +318,7 @@ impl PlatformAddressWallet {
             // Registered: checked above, under this hold of the lock.
             match self.store_registered(&wm, |persister| persister.store(cs.into())) {
                 Ok(Ok(())) => {
+                    provider.set_cursor_awaits_storage(false);
                     let mut awaiting = self.p2pqkh_unstored();
                     for hash in &rows {
                         awaiting.remove(hash);
@@ -320,15 +326,18 @@ impl PlatformAddressWallet {
                 }
                 Ok(Err(e)) => {
                     tracing::error!("Failed to persist address sync changeset: {}", e);
-                    // The store keeps the cursor it had, and this pass's
-                    // can lie behind that one. A proof's write carries no
-                    // cursor, so a `P2pqkh` row it stores later would
-                    // stand under the store's cursor, which can be ahead
-                    // of the row. A scan is owed instead, and a write of
-                    // such rows says so to the store
-                    // (`try_reconcile_address_infos`).
-                    if holds_p2pqkh {
-                        provider.owe_scan();
+                    // The store holds neither the rows nor the cursor of
+                    // this pass. Both go with the next write, which may be
+                    // a proof's: the rows alone would come to stand under
+                    // the cursor the store kept, and this pass's can lie
+                    // behind that one.
+                    //
+                    // Only for a wallet that holds `P2pqkh` addresses: a
+                    // `P2pkh` row the store refused is not sent again
+                    // (#6696), and a cursor sent without it would be
+                    // ahead of it.
+                    if carries_cursor && holds_p2pqkh {
+                        provider.set_cursor_awaits_storage(true);
                     }
                     self.await_storage_of(rows);
                 }

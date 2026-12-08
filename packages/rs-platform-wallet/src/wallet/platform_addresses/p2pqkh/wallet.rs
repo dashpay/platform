@@ -52,8 +52,8 @@ impl PlatformAddressWallet {
         self.p2pqkh_book().contains(address)
     }
 
-    /// The `P2pqkh` addresses whose proven state the wallet holds and the store does not: a
-    /// write of it failed. The wallet writes their rows again with its next write of proven
+    /// The `P2pqkh` addresses whose proven state, or whose used marker, the wallet holds and
+    /// the store does not: a write of it failed. The wallet writes their rows again with its next write of proven
     /// states, and [`refresh_p2pqkh_addresses`](Self::refresh_p2pqkh_addresses) writes the
     /// rows of the addresses it is given. Until one of them succeeds, a restart shows what
     /// the store held before.
