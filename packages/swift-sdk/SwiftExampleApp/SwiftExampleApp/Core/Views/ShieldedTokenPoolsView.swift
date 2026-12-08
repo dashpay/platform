@@ -679,11 +679,16 @@ struct ShieldedTokenSendSheet: View {
             }
             .interactiveDismissDisabled(isSubmitting)
             .onChange(of: feePayer) { _, payer in
+                errorMessage = nil
                 // The only identity of the wallet needs no choosing.
                 if payer == .identity, payingIdentityId == nil, identities.count == 1 {
                     payingIdentityId = identities.first?.identityId
                 }
             }
+            // A refusal is about the amount and recipient it was given: it
+            // must not stay beside different ones.
+            .onChange(of: amountText) { _, _ in errorMessage = nil }
+            .onChange(of: recipientText) { _, _ in errorMessage = nil }
         }
     }
 
