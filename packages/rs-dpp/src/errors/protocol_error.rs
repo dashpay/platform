@@ -118,6 +118,11 @@ pub enum ProtocolError {
     #[error(transparent)]
     DataContractError(#[from] DataContractError),
 
+    /// A contract a client holds is not whole at the protocol version it is written or
+    /// registered at. Never raised by a node.
+    #[error(transparent)]
+    DataContractNotWholeError(#[from] DataContractNotWholeError),
+
     #[cfg(feature = "state-transitions")]
     #[error(transparent)]
     StateTransitionError(#[from] StateTransitionError),

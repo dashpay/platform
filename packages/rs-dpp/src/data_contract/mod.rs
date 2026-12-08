@@ -98,8 +98,7 @@ pub const INITIAL_DATA_CONTRACT_VERSION: u32 = 1;
 /// A caller that publishes a contract asks for full validation and takes that error. A
 /// caller that loads a contract it already trusts, one it stored itself, passes this as
 /// `full_validation`: the contract is checked wherever this build checks one, and loaded as
-/// it is where it does not. Bytes a node stored or answered with are reopened
-/// ([`DataContract::reopen_untrusted`]), which makes the same choice within bounds.
+/// it is where it does not.
 pub fn full_validation_is_built_in(platform_version: &PlatformVersion) -> bool {
     cfg!(feature = "validation") && !leaves_out_the_schema_checks_of(platform_version)
 }
@@ -187,6 +186,11 @@ impl PlatformSerializableWithPlatformVersion for DataContract {
     /// ([`DataContractInSerializationFormat::try_from_data_contract_for_client`]): from
     /// protocol version 16 a contract held as typed definitions as them, and read back held
     /// as them.
+    ///
+    /// This is the write a node answers a query with, and it lowers a contract to what
+    /// `platform_version` carries without an error. A client saving a contract it holds calls
+    /// [`DataContract::serialize_whole_to_bytes`] instead, which gives these bytes or refuses
+    /// where they would read back as another contract.
     fn serialize_to_bytes_with_platform_version(
         &self,
         platform_version: &PlatformVersion,
@@ -521,19 +525,20 @@ fn build_untrusted_without_validation(
 }
 
 /// The contract [`DataContract::reopen_untrusted`] builds from `format`: under the rules of
-/// registration where this build has them for the format at `platform_version`, and
-/// otherwise without validation, bounded. A build lacks them for format version 3 without the
-/// `validation` feature, and for a contract of JSON schemas at protocol versions 1 to 14 with
-/// `validation` and without `legacy-schema-validation`
-/// ([`leaves_out_the_schema_checks_of`]).
+/// registration where this build has them for the format, and otherwise without validation,
+/// bounded. The one format a build can lack them for is format version 3, without the
+/// `validation` feature.
+///
+/// A contract of JSON schemas is always built under them. In a build with `validation` and
+/// without `legacy-schema-validation`, at protocol versions 1 to 14, that build is refused as
+/// not supported ([`leaves_out_the_schema_checks_of`]): a contract of schemas is not built
+/// there without the rules of registration, which bound what it is built into.
 fn reopen_untrusted_format(
     format: DataContractInSerializationFormat,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    let has_the_rules_of_registration = match format {
-        DataContractInSerializationFormat::V3(_) => cfg!(feature = "validation"),
-        _ => !leaves_out_the_schema_checks_of(platform_version),
-    };
+    let has_the_rules_of_registration =
+        cfg!(feature = "validation") || !matches!(format, DataContractInSerializationFormat::V3(_));
     if has_the_rules_of_registration {
         build_untrusted_under_registration_rules(format, platform_version)
     } else {
@@ -718,19 +723,16 @@ impl DataContract {
     ///   with the checks such a build has, as that reader reads it too, and a contract of
     ///   typed definitions (format version 3), for which such a build has none, is read
     ///   without validation, held to what a node stores before and while its document types
-    ///   are built, as that reader reads it when asked for no validation;
-    /// * in a build with `validation` and without `legacy-schema-validation`, as an SDK's is,
-    ///   a contract of JSON schemas is read without validation at protocol versions 1 to 14,
-    ///   the same way: the rules of registration hold a schema to JSON Schema there, which
-    ///   such a build leaves out.
+    ///   are built, as that reader reads it when asked for no validation.
     ///
-    /// So the two differ where a build lacks the rules of registration for the contract: one
-    /// of typed definitions without `validation`, and one of JSON schemas at protocol
-    /// versions 1 to 14 without `legacy-schema-validation`.
-    /// [`versioned_deserialize_untrusted`] asked for full validation refuses it there as not
-    /// supported, and this reads it without validation. Everywhere else both read a contract
-    /// the same. A caller that must have a contract validated asks that reader, and a caller
-    /// that wants no validation of any format asks it for none.
+    /// So the two differ for one format in one build: a contract of typed definitions, in a
+    /// build without the rules of registration. [`versioned_deserialize_untrusted`] asked
+    /// for full validation refuses it there as not supported, and this reads it without
+    /// validation. A contract of JSON schemas is read the same by both, in every build: in a
+    /// build with `validation` and without `legacy-schema-validation`, as an SDK's is, both
+    /// refuse one at protocol versions 1 to 14 as not supported. A caller that must have a
+    /// contract of definitions validated asks that reader, and a caller that wants no
+    /// validation of any format asks it for none.
     ///
     /// Building a contract of typed definitions takes the `json-conversion` feature: without
     /// it one that declares a document type or `$defs` is refused as not supported, here as
@@ -862,6 +864,9 @@ impl DataContract {
     /// activation of protocol version 16 hashes otherwise than it did before. To tell whether
     /// two contracts are the same, compare their ids and versions, or what they declare
     /// ([`Self::declares_the_same_as`]).
+    ///
+    /// The bytes hashed are the plain write's, lowered to what `platform_version` carries. A
+    /// client hashing a contract it holds calls [`Self::hash_whole`].
     pub fn hash(&self, platform_version: &PlatformVersion) -> Result<Vec<u8>, ProtocolError> {
         Ok(hash_double_to_vec(
             self.serialize_to_bytes_with_platform_version(platform_version)?,

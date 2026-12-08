@@ -158,12 +158,32 @@ fn should_check_a_document_from_protocol_version_15() {
     }
 }
 
-/// Full validation is refused whatever the schema: a schema nothing checked is not handed
-/// back as checked. Without full validation the same schemas build, as a contract read from
-/// the network does.
+/// A schema whose `$ref` names no definition: the checks of protocol versions 1 to 14 that
+/// read a schema before it is held to JSON Schema refuse it.
+fn note_referring_to_no_definition() -> Value {
+    let mut note = note();
+    note.set_value(
+        "properties",
+        platform_value!({ "message": { "$ref": "#/$defs/missing", "position": 0 } }),
+    )
+    .expect("a schema is a map");
+    note
+}
+
+/// Full validation is refused whatever the schema, before any check of it runs: a schema
+/// nothing checked is not handed back as checked, and a schema the earlier checks of those
+/// versions would refuse is refused as not supported, not with their verdict. Without full
+/// validation the same schemas build, as a contract read from the network does, except the
+/// one whose `$ref` names nothing, which no build reads.
 #[test]
 fn should_refuse_full_validation_of_a_contract_through_protocol_version_14() {
     for protocol_version in 1..=LAST_JSON_SCHEMA_VERSION {
+        let checked = contract_at(note_referring_to_no_definition(), true, protocol_version);
+        assert!(
+            is_not_supported(&checked),
+            "protocol version {protocol_version}: {:?}",
+            checked.map(|contract| contract.id())
+        );
         for schema in [note(), note_with_a_bound_no_schema_check_admits()] {
             let checked = contract_at(schema.clone(), true, protocol_version);
             assert!(
@@ -221,11 +241,12 @@ fn should_say_which_protocol_versions_it_validates_a_contract_at() {
     }
 }
 
-/// The bytes of a contract a node stored or answered with are reopened with the checks this
-/// build has: through protocol version 14 it has none for a contract's schemas, and reads the
-/// contract without validation, where the reader asked for full validation refuses it.
+/// The bytes of a contract a node stored or answered with are reopened under the rules of
+/// registration. Through protocol version 14 this build has none for a contract's schemas, and
+/// both readers refuse such a contract as not supported: it is not built there without the
+/// rules that bound what it is built into.
 #[test]
-fn should_reopen_a_stored_contract_at_every_protocol_version() {
+fn should_reopen_a_stored_contract_only_where_it_validates_one() {
     for protocol_version in 1..=LATEST_VERSION {
         let platform_version = version(protocol_version);
         let contract = contract_at(note(), false, protocol_version)
@@ -235,27 +256,23 @@ fn should_reopen_a_stored_contract_at_every_protocol_version() {
             .unwrap_or_else(|error| panic!("protocol version {protocol_version}: {error}"));
 
         let reopened = DataContract::reopen_untrusted(&bytes, platform_version).map_err(Box::new);
-        assert!(
-            matches!(&reopened, Ok(reopened) if reopened.id() == contract.id()),
-            "protocol version {protocol_version}: {:?}",
-            reopened.map(|contract| contract.id())
-        );
-
         let validated =
             DataContract::versioned_deserialize_untrusted(&bytes, true, platform_version)
                 .map_err(Box::new);
-        if protocol_version <= LAST_JSON_SCHEMA_VERSION {
-            assert!(
-                is_not_supported(&validated),
-                "protocol version {protocol_version}: {:?}",
-                validated.map(|contract| contract.id())
-            );
-        } else {
-            assert!(
-                validated.is_ok(),
-                "protocol version {protocol_version}: {:?}",
-                validated.err()
-            );
+        for read in [reopened, validated] {
+            if protocol_version <= LAST_JSON_SCHEMA_VERSION {
+                assert!(
+                    is_not_supported(&read),
+                    "protocol version {protocol_version}: {:?}",
+                    read.map(|contract| contract.id())
+                );
+            } else {
+                assert!(
+                    matches!(&read, Ok(read) if read.id() == contract.id()),
+                    "protocol version {protocol_version}: {:?}",
+                    read.map(|contract| contract.id())
+                );
+            }
         }
     }
 }

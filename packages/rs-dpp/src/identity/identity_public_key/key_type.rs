@@ -1,3 +1,4 @@
+use crate::identity::identity_public_key::v0::methods::validate_private_key_slice_for_key_data;
 #[cfg(feature = "random-public-keys")]
 use crate::util::ecdsa::random_secret_key;
 use crate::util::ecdsa_p384;
@@ -681,6 +682,23 @@ impl KeyType {
                 self.public_key_data_from_private_key_data(private_key, network)
             }
         }
+    }
+
+    /// Whether `private_key` is the private key of a key of this type whose data is
+    /// `public_key_data`: the ownership check `IdentityPublicKey::validate_private_key_slice`
+    /// makes, for a caller that holds a key's type and data but no identity key. An
+    /// `ECDSA_SECP256K1` key is matched by its point, held compressed (33 bytes) or uncompressed
+    /// (65 bytes), an `ECDSA_HASH160` key by the hash of the compressed point, and every other
+    /// type as `validate_private_key_slice` describes. A private key of another size than the
+    /// type takes is `PrivateKeySizeError` or `PrivateKeyWrongSizeError`; a type no private key
+    /// gives (a script hash) is `NotSupported`.
+    pub fn private_key_matches_public_key_data(
+        &self,
+        public_key_data: &[u8],
+        private_key: &[u8],
+        network: Network,
+    ) -> Result<bool, ProtocolError> {
+        validate_private_key_slice_for_key_data(*self, public_key_data, private_key, network)
     }
 
     /// Gets the public key data for a private key depending on the key type

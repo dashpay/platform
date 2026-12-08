@@ -127,6 +127,7 @@ pub(crate) mod test_helpers;
 
 #[cfg(test)]
 pub(in crate::execution) mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::dpns::set_dpns_preorder_hashes;
     use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
@@ -777,7 +778,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(owner_address),
                     voting_address: rng.gen(),
-                    payout_address: Some(payout_address),
+                    payout_address: Some(stored_payout_address(payout_address)),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
@@ -923,7 +924,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(rng.gen()),
                     voting_address,
-                    payout_address: Some(rng.gen()),
+                    payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,

@@ -237,6 +237,7 @@ pub struct RegisterDpnsNameResult {
 }
 
 /// The documents a DPNS registration submits, built against one DPNS contract.
+#[derive(Clone)]
 struct DpnsRegistrationDocuments {
     /// The DPNS contract the network stores now, which the documents were built against.
     dpns_contract: DataContract,
@@ -294,6 +295,10 @@ where
 /// key reads its requirement here, then submits through
 /// [`Sdk::submit_dpns_name_registration`], so the key is judged by the contract the
 /// documents are built against and never by another snapshot of it.
+///
+/// A clone submits the same documents, so a caller that tries the next key when the signer
+/// cannot sign with the first submits the registration it prepared, not another one.
+#[derive(Clone)]
 pub struct DpnsNameRegistration {
     identity_id: Identifier,
     documents: DpnsRegistrationDocuments,

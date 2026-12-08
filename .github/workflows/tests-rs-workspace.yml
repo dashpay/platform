@@ -323,8 +323,12 @@ jobs:
           # Under the release's target, so that a dependency only that target
           # has is read too. `cargo tree` reads a target's cfg and needs no
           # toolchain installed for it.
-          legacy_checks_in -p rs-unified-sdk-ffi --features shielded --target aarch64-apple-ios
-          legacy_checks_in -p rs-unified-sdk-jni --features shielded --target aarch64-linux-android
+          for target in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do
+            legacy_checks_in -p rs-unified-sdk-ffi --features shielded --target "$target"
+          done
+          for target in aarch64-linux-android x86_64-linux-android; do
+            legacy_checks_in -p rs-unified-sdk-jni --features shielded --target "$target"
+          done
           legacy_checks_in -p wasm-sdk --target wasm32-unknown-unknown
           legacy_checks_in -p wasm-dpp2 --target wasm32-unknown-unknown
           # The published wasm-sdk must not enable SDK mocks or the mock transport.

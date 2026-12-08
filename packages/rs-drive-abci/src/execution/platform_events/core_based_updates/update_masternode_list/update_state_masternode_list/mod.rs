@@ -127,6 +127,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use super::{is_basic_re_encoding_of_legacy_key, without_operator_payout_changes};
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
@@ -385,7 +386,7 @@ mod tests {
                     (
                         pro_tx_hash,
                         DMNStateDiff {
-                            operator_payout_address: Some(Some([0x81; 20])),
+                            operator_payout_address: Some(Some(stored_payout_address([0x81; 20]))),
                             ..state_diff
                         },
                     )
@@ -431,7 +432,7 @@ mod tests {
             .remove(&mn_l2)
             .expect("expected MN_L2 in the recording");
         let reported = DMNStateDiff {
-            operator_payout_address: Some(Some([0x81; 20])),
+            operator_payout_address: Some(Some(stored_payout_address([0x81; 20]))),
             ..diff_entry(json!({ "pubKeyOperator": MN_L2_BASIC_KEY, "lastPaidHeight": 401 }))
         };
         for (generation, platform_version) in [
