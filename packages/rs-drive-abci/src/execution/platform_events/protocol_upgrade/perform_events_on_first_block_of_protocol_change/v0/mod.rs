@@ -1102,6 +1102,29 @@ mod tests {
     use drive::grovedb::{PathQuery, Query};
     use drive::util::grove_operations::DirectQueryType;
 
+    /// The hash the root tree `root` authenticates to in committed state: the value hash of
+    /// its element, which commits to the Merk beneath it and so to everything the subtree
+    /// holds and how it is arranged. Read from a raw proof of the element; GroveDB proves
+    /// only committed state.
+    fn committed_subtree_hash(
+        platform: &crate::platform_types::platform::Platform<crate::rpc::core::MockCoreRPCLike>,
+        root: u8,
+        platform_version: &PlatformVersion,
+    ) -> [u8; 32] {
+        let grove_version = &platform_version.drive.grove_version;
+        let query = drive::grovedb::PathQuery::new_single_key(vec![], vec![root]);
+        let proof = platform
+            .drive
+            .grove
+            .get_proved_path_query(&query, None, None, grove_version)
+            .unwrap()
+            .expect("expected to prove the root element");
+        let (_, proved) = drive::grovedb::GroveDb::verify_query_raw(&proof, &query, grove_version)
+            .expect("expected the proof of the root element to verify");
+        assert_eq!(proved.len(), 1, "expected the root element alone");
+        proved[0].proof
+    }
+
     /// Recursively compares the GroveDB subtree rooted at `root_path` between
     /// two platforms and returns a list of human-readable differences (empty ⇒
     /// the two subtrees are byte-identical at every node, including every
@@ -4787,25 +4810,9 @@ mod tests {
             .commit_transaction(txn_b)
             .unwrap()
             .expect("expected to commit the upgrade");
-        let subtree_hash = |platform: &crate::platform_types::platform::Platform<
-            crate::rpc::core::MockCoreRPCLike,
-        >| {
-            let query = drive::grovedb::PathQuery::new_single_key(vec![], vec![root]);
-            let proof = platform
-                .drive
-                .grove
-                .get_proved_path_query(&query, None, None, grove_version)
-                .unwrap()
-                .expect("expected to prove the root element");
-            let (_, proved) =
-                drive::grovedb::GroveDb::verify_query_raw(&proof, &query, grove_version)
-                    .expect("expected the proof of the root element to verify");
-            assert_eq!(proved.len(), 1, "expected the root element alone");
-            proved[0].proof
-        };
         assert_eq!(
-            subtree_hash(&platform_a),
-            subtree_hash(&platform_b),
+            committed_subtree_hash(&platform_a, root, platform_version_16),
+            committed_subtree_hash(&platform_b, root, platform_version_16),
             "CONSENSUS FORK: [AddressBalances] authenticates to a different hash on a fresh \
              genesis-v16 node and an in-place-upgraded one"
         );
@@ -4934,28 +4941,10 @@ mod tests {
             .commit_transaction(txn_b)
             .unwrap()
             .expect("expected to commit the upgrade");
-        let subtree_hash = |platform: &crate::platform_types::platform::Platform<
-            crate::rpc::core::MockCoreRPCLike,
-        >,
-                            root: u8| {
-            let grove_version = &platform_version_16.drive.grove_version;
-            let query = drive::grovedb::PathQuery::new_single_key(vec![], vec![root]);
-            let proof = platform
-                .drive
-                .grove
-                .get_proved_path_query(&query, None, None, grove_version)
-                .unwrap()
-                .expect("expected to prove the root element");
-            let (_, proved) =
-                drive::grovedb::GroveDb::verify_query_raw(&proof, &query, grove_version)
-                    .expect("expected the proof of the root element to verify");
-            assert_eq!(proved.len(), 1, "expected the root element alone");
-            proved[0].proof
-        };
         for root in roots {
             assert_eq!(
-                subtree_hash(&platform_a, root),
-                subtree_hash(&platform_b, root),
+                committed_subtree_hash(&platform_a, root, platform_version_16),
+                committed_subtree_hash(&platform_b, root, platform_version_16),
                 "CONSENSUS FORK: root {root} authenticates to a different hash on a fresh \
                  genesis-v16 node and an in-place-upgraded one"
             );
@@ -5390,23 +5379,9 @@ mod tests {
             .commit_transaction(transaction)
             .unwrap()
             .expect("expected to commit the upgrade");
-        let subtree_hash = |platform: &Platform<MockCoreRPCLike>| {
-            let query = PathQuery::new_single_key(vec![], vec![root]);
-            let proof = platform
-                .drive
-                .grove
-                .get_proved_path_query(&query, None, None, grove_version)
-                .unwrap()
-                .expect("expected to prove the root element");
-            let (_, proved) =
-                drive::grovedb::GroveDb::verify_query_raw(&proof, &query, grove_version)
-                    .expect("expected the proof of the root element to verify");
-            assert_eq!(proved.len(), 1, "expected the root element alone");
-            proved[0].proof
-        };
         assert_eq!(
-            subtree_hash(&born_at_16),
-            subtree_hash(&upgraded),
+            committed_subtree_hash(&born_at_16, root, platform_version_16),
+            committed_subtree_hash(&upgraded, root, platform_version_16),
             "[Votes] authenticates to a different hash on a chain born at version 16 and one \
              upgraded to it"
         );
@@ -5548,10 +5523,16 @@ mod tests {
              upgraded through 15"
         );
 
-        // And that state is the one of 16: every system contract as its definitions, the
-        // token market contract among them
+        // And that state is the one of 16: every system contract that version registers is
+        // in state, the decision proposals contract of 15 and the token market contract of
+        // 16 among them, held as its definitions
+        let mut registered = Vec::new();
         for system_contract in SystemDataContract::ALL {
-            let Some(fetched) = in_one_block
+            // A slot no contract is registered under does not load
+            if load_system_data_contract(system_contract, version_16).is_err() {
+                continue;
+            }
+            let fetched = in_one_block
                 .drive
                 .fetch_contract(
                     system_contract.id().to_buffer(),
@@ -5562,26 +5543,15 @@ mod tests {
                 )
                 .value
                 .expect("expected to fetch the contract")
-            else {
-                continue;
-            };
+                .unwrap_or_else(|| panic!("{system_contract:?} is not in state"));
             assert!(
                 fetched.contract.is_held_as_definitions(),
                 "{system_contract:?}"
             );
+            registered.push(system_contract);
         }
-        assert!(in_one_block
-            .drive
-            .fetch_contract(
-                SystemDataContract::TokenMarket.id().to_buffer(),
-                None,
-                None,
-                None,
-                version_16,
-            )
-            .value
-            .expect("expected to fetch the token market contract")
-            .is_some());
+        assert!(registered.contains(&SystemDataContract::DecisionProposals));
+        assert!(registered.contains(&SystemDataContract::TokenMarket));
     }
 
     /// CONSENSUS-CRITICAL equivalence guard for the v11→v12 boundary.
