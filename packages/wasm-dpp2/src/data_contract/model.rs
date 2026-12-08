@@ -599,6 +599,31 @@ impl DataContractWasm {
         self.to_bytes_internal(platform_version.into())
     }
 
+    /// This contract with each integer property naming the type it is stored
+    /// as, for a contract written before protocol version 16.
+    ///
+    /// From protocol version 16 a property names its integer type (`"type":
+    /// "u16"`), and a contract create or update built from a schema that still
+    /// says `"type": "integer"` for a stored value is refused. A schema written
+    /// before left the type to its `minimum`, `maximum` and `enum`, and to the
+    /// config's `sizedIntegerTypes`. This returns the contract with those types
+    /// named, so that it builds the document types it built before; `toJSON`
+    /// of the result is the contract source to keep. A contract that names its
+    /// types already is returned unchanged.
+    ///
+    /// Throws below protocol version 16, where a name is no type.
+    #[wasm_bindgen(js_name = "namingIntegerTypes")]
+    pub fn naming_integer_types(
+        &self,
+        #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
+    ) -> WasmDppResult<DataContractWasm> {
+        let platform_version = PlatformVersionWasm::try_from(platform_version)?;
+        Ok(self
+            .0
+            .naming_integer_types(&platform_version.into())?
+            .into())
+    }
+
     #[wasm_bindgen(js_name = "toHex")]
     pub fn to_hex(
         &self,

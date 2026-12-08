@@ -707,7 +707,7 @@ mod tests {
                         "position": 0,
                     },
                     "newProp": {
-                        "type": "integer",
+                        "type": "u64",
                         "minimum": 0,
                         "position": 1,
                     }

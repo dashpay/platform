@@ -137,7 +137,7 @@ One key of one identity, which must exist and not be disabled. Identity keys can
 
   ```json
   "senderKeyId": {
-    "type": "integer", "minimum": 0, "maximum": 4294967295,
+    "type": "u32", "minimum": 0, "maximum": 4294967295,
     "refersTo": {
       "type": "identityPublicKey",
       "identityProperty": "$ownerId",

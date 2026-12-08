@@ -2,6 +2,29 @@
 
 ### Changed
 
+- **dpp, drive (breaking, protocol version 16):** an integer property of a
+  data contract names the type it is stored as. Write `"type": "u8"`, `"u16"`,
+  `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` where a schema said
+  `"type": "integer"`. The type is the one named: it is no longer read off
+  `minimum`, `maximum` and `enum`, and the config's `sizedIntegerTypes` does
+  not change it. `minimum`, `maximum`, `enum` and `const` must be whole
+  numbers inside the type, and a document's value must be an integer inside
+  its range (a float such as `5.0` is refused). `"integer"` is still written
+  inside a `contains`, which stores nothing. A contract create or update built
+  at protocol version 16 from a schema that still says `"type": "integer"` for
+  a stored value is refused when the transition is built
+  (`DocumentTypeDefinition::try_from_schema`); the error names the type the
+  bounds gave before. To convert a contract written before, call the new
+  `DataContract::naming_integer_types` (or
+  `DataContractInSerializationFormat::naming_integer_types`, or
+  `DocumentType::schema_naming_integer_types` for one document schema): each
+  integer property names the type it was stored as, so its documents are
+  stored as before. Contracts already registered need nothing: the first block
+  of protocol version 16 names their types, and an update of one names the
+  type each existing integer property has. A schema read back from a contract
+  of protocol version 16 shows the names, so a client that switches on
+  `"integer"` to find integer fields has to take the eight names too. Protocol
+  version 15 and below are unchanged, and refuse the names.
 - **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
   held a document type's schema and its documents to JSON Schema, are behind
   the new feature `legacy-schema-validation`. A node's features turn it on

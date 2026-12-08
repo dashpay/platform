@@ -132,7 +132,7 @@ struct DocumentFieldsView: View {
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .accessibilityIdentifier("createDocument.field.\(property.name)")
 
-            case "number", "integer":
+            case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
                 TextField(placeholderText(for: property), text: binding(for: property.name, in: $numberFields))
                     .keyboardType(.numberPad)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
@@ -217,7 +217,12 @@ struct DocumentFieldsView: View {
             placeholder += " (max \(max) chars)"
         }
 
-        if let min = property.minValue, let max = property.maxValue {
+        if let integerType = DocumentIntegerType(schemaType: property.type) {
+            // A named integer type bounds the value even when the schema
+            // declares no `minimum` / `maximum`
+            let bounds = integerType.bounds(minimum: property.minValue, maximum: property.maxValue)
+            placeholder = "Enter \(integerType.name) between \(bounds.minimum) and \(bounds.maximum)"
+        } else if let min = property.minValue, let max = property.maxValue {
             placeholder = "Enter value between \(min) and \(max)"
         } else if let min = property.minValue {
             placeholder = "Enter value ≥ \(min)"
@@ -258,7 +263,7 @@ struct DocumentFieldsView: View {
                 switch property.type {
                 case "string", "object":
                     textFields[property.name] = ""
-                case "number", "integer":
+                case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
                     numberFields[property.name] = ""
                 case "boolean":
                     boolFields[property.name] = false
@@ -603,11 +608,13 @@ extension DocumentFieldsView {
                 .accessibilityLabel("\(name)[\(index)]")
                 .accessibilityIdentifier(identifier)
 
-            case let .integer(minimum, _, _):
+            case let .integer(minimum, _, _, integerType):
                 TextField("Whole number", text: text)
                     // The number pad has no minus key: offer it only when
                     // the element cannot be negative
-                    .keyboardType((minimum ?? -1) >= 0 ? .numberPad : .numbersAndPunctuation)
+                    .keyboardType(
+                        (minimum ?? integerType.map { Int($0.minimum) } ?? -1) >= 0
+                            ? .numberPad : .numbersAndPunctuation)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .accessibilityIdentifier(identifier)
 
@@ -703,13 +710,17 @@ extension DocumentFieldsView {
 
 extension DocumentTypedArray.Element {
     /// The element kind with its declared bounds and allowed values, for
-    /// captions and schema detail rows: "integer (1 to 10), one of 1, 5, 10".
+    /// captions and schema detail rows: "u8 (1 to 10), one of 1, 5, 10", or
+    /// "integer (1 to 10)" for an element of a contract written before
+    /// protocol version 16.
     var summary: String {
         typealias Value = DocumentTypedArray.ElementValue
         var text: String
         switch self {
-        case let .integer(minimum, maximum, _):
-            text = "integer" + Self.bounds(
+        case let .integer(minimum, maximum, _, integerType):
+            // A named type shows its name and the declared bounds; its own
+            // range is in the name
+            text = (integerType?.name ?? "integer") + Self.bounds(
                 minimum.map { Value.integer($0).inputText },
                 maximum.map { Value.integer($0).inputText },
                 unit: nil)

@@ -27,7 +27,7 @@ The weakest key security level that may sign a transition on documents of the ty
   "signatureSecurityLevelRequirement": 1,
   "properties": {
     "recipient": { "type": "identifier", "position": 0 },
-    "amount": { "type": "integer", "minimum": 1, "position": 1 }
+    "amount": { "type": "u64", "minimum": 1, "position": 1 }
   },
   "required": ["recipient", "amount"],
   "additionalProperties": false
@@ -108,8 +108,8 @@ Trimmed from the DashPay contract's `contactRequest`:
       "maxItems": 96,
       "position": 1
     },
-    "senderKeyIndex": { "type": "integer", "minimum": 0, "position": 2 },
-    "recipientKeyIndex": { "type": "integer", "minimum": 0, "position": 3 }
+    "senderKeyIndex": { "type": "u64", "minimum": 0, "position": 2 },
+    "recipientKeyIndex": { "type": "u64", "minimum": 0, "position": 3 }
   },
   "required": ["toUserId", "encryptedPublicKey", "senderKeyIndex", "recipientKeyIndex"],
   "additionalProperties": false

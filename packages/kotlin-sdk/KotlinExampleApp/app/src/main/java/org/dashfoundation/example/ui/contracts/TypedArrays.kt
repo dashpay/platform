@@ -11,6 +11,52 @@ import kotlinx.serialization.json.doubleOrNull
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.toHex
 
+/** The schema `type` of a whole number that names no type it is stored as. */
+internal const val INTEGER_SCHEMA_TYPE = "integer"
+
+/**
+ * The range of the integer type a schema's `type` names, from protocol
+ * version 16: `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32` or `i64`. `null`
+ * for any other type, `integer` among them, which names none.
+ */
+internal fun integerTypeRange(type: String?): ClosedRange<BigInteger>? {
+    val bits = when (type) {
+        "u8", "i8" -> 8
+        "u16", "i16" -> 16
+        "u32", "i32" -> 32
+        "u64", "i64" -> 64
+        else -> return null
+    }
+    val two = BigInteger.valueOf(2)
+    return if (type!!.startsWith("u")) {
+        BigInteger.ZERO..(two.pow(bits) - BigInteger.ONE)
+    } else {
+        two.pow(bits - 1).negate()..(two.pow(bits - 1) - BigInteger.ONE)
+    }
+}
+
+/**
+ * Whether a schema's `type` is a whole number: `integer`, or the name of an
+ * integer type.
+ */
+internal fun isIntegerSchemaType(type: String?): Boolean =
+    type == INTEGER_SCHEMA_TYPE || integerTypeRange(type) != null
+
+/**
+ * The least and the most a property whose schema is [property] takes: its
+ * `minimum` and `maximum`, narrowed to the range of the integer type it
+ * names. Either is `null` where nothing bounds that side.
+ */
+internal fun integerBounds(property: JsonObject): Pair<BigInteger?, BigInteger?> {
+    val range = integerTypeRange(property.stringField("type"))
+    val minimum = property.bigIntegerField("minimum")
+    val maximum = property.bigIntegerField("maximum")
+    return Pair(
+        listOfNotNull(minimum, range?.start).maxOrNull(),
+        listOfNotNull(maximum, range?.endInclusive).minOrNull(),
+    )
+}
+
 /**
  * What every element of a typed array is (protocol version 14). Mirrors the
  * `DocumentTypedArrayItem` union wasm-dpp2 exposes, read off the property's
@@ -20,12 +66,19 @@ internal sealed interface TypedArrayItem {
     /** Short name for captions: the schema keyword, or byteArray / identifier. */
     val label: String
 
+    /**
+     * [typeName] is the schema's `type`: the integer type the elements are
+     * stored as (`u8` to `i64`, from protocol version 16), or `integer` in a
+     * contract registered before it. [minimum] and [maximum] are the declared
+     * bounds narrowed to the range of a named type.
+     */
     data class IntegerItem(
         val minimum: BigInteger? = null,
         val maximum: BigInteger? = null,
         val allowedValues: List<BigInteger>? = null,
+        val typeName: String = INTEGER_SCHEMA_TYPE,
     ) : TypedArrayItem {
-        override val label: String get() = "integer"
+        override val label: String get() = typeName
     }
 
     data class NumberItem(
@@ -130,13 +183,22 @@ internal fun documentTypedArrays(schema: JsonObject?): List<DocumentTypedArray> 
     return found.sortedBy { it.path }
 }
 
-private fun typedArrayItem(items: JsonObject): TypedArrayItem? = when (items.stringField("type")) {
-    "integer" -> TypedArrayItem.IntegerItem(
-        minimum = items.bigIntegerField("minimum"),
-        maximum = items.bigIntegerField("maximum"),
-        allowedValues = items.arrayField("enum")
-            ?.mapNotNull { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.content?.toBigIntegerOrNull() },
-    )
+private fun typedArrayItem(items: JsonObject): TypedArrayItem? {
+    val type = items.stringField("type")
+    if (isIntegerSchemaType(type)) {
+        val (minimum, maximum) = integerBounds(items)
+        return TypedArrayItem.IntegerItem(
+            minimum = minimum,
+            maximum = maximum,
+            allowedValues = items.arrayField("enum")
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.content?.toBigIntegerOrNull() },
+            typeName = type ?: INTEGER_SCHEMA_TYPE,
+        )
+    }
+    return otherTypedArrayItem(items)
+}
+
+private fun otherTypedArrayItem(items: JsonObject): TypedArrayItem? = when (items.stringField("type")) {
     "number" -> TypedArrayItem.NumberItem(
         minimum = (items["minimum"] as? JsonPrimitive)?.doubleOrNull,
         maximum = (items["maximum"] as? JsonPrimitive)?.doubleOrNull,
@@ -166,7 +228,7 @@ private fun typedArrayItem(items: JsonObject): TypedArrayItem? = when (items.str
     else -> null
 }
 
-private fun JsonObject.bigIntegerField(key: String): BigInteger? =
+internal fun JsonObject.bigIntegerField(key: String): BigInteger? =
     (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toBigIntegerOrNull()
 
 /** The outcome of converting one element's form text into its JSON value. */

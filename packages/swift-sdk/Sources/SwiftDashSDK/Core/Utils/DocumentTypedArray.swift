@@ -8,13 +8,17 @@ import Foundation
 /// ```json
 /// "scores": {
 ///   "type": "array",
-///   "items": { "type": "integer", "minimum": 0, "maximum": 100 },
+///   "items": { "type": "u8", "minimum": 0, "maximum": 100 },
 ///   "minItems": 1,
 ///   "maxItems": 8,
 ///   "uniqueItems": true,
 ///   "position": 0
 /// }
 /// ```
+///
+/// From protocol version 16 an integer element names its type (`"u8"` above,
+/// see `DocumentIntegerType`); a contract kept from before writes
+/// `"type": "integer"`, which is read too.
 ///
 /// A property that declares `byteArray` itself is a byte array (or an
 /// identifier), never a typed array, whatever else it declares.
@@ -137,8 +141,17 @@ extension DocumentTypedArray {
     /// `maxItems`) a byte array element's bytes, and `minimum` / `maximum` an
     /// integer or number element's range. `allowedValues` is the items'
     /// `enum`, in declared order. Each is `nil` when the schema omits it.
+    /// An integer element's `integerType` is the type its schema names
+    /// (protocol version 16), `nil` for one written `"type": "integer"`;
+    /// `minimum` / `maximum` stay as declared, and the type's range applies
+    /// on top of them.
     public enum Element: Equatable, Sendable {
-        case integer(minimum: Int?, maximum: Int?, allowedValues: [Int]?)
+        case integer(
+            minimum: Int?,
+            maximum: Int?,
+            allowedValues: [Int]?,
+            integerType: DocumentIntegerType? = nil
+        )
         case number(minimum: Double?, maximum: Double?, allowedValues: [Double]?)
         case boolean(allowedValues: [Bool]?)
         case string(minLength: Int?, maxLength: Int?, allowedValues: [String]?)
@@ -153,8 +166,9 @@ extension DocumentTypedArray.Element {
     /// The `contentMediaType` that makes a byte array element an identifier.
     static let identifierMediaType = "application/x.dash.dpp.identifier"
 
-    /// Parse an `items` schema the way DPP types an element: an integer,
-    /// number, boolean or string schema, or a `byteArray: true` array, which
+    /// Parse an `items` schema the way DPP types an element: an integer
+    /// (one of the eight named types or `"integer"`), number, boolean or
+    /// string schema, or a `byteArray: true` array, which
     /// the identifier media type makes an identifier. Anything else (an
     /// object, an array of arrays) is not an element DPP admits.
     ///
@@ -165,11 +179,12 @@ extension DocumentTypedArray.Element {
     init?(itemsSchema items: [String: Any]) {
         typealias Reader = DocumentTypedArray
         switch items["type"] as? String {
-        case "integer":
+        case let type where DocumentIntegerType.isInteger(schemaType: type):
             self = .integer(
                 minimum: Reader.jsonInteger(items["minimum"]),
                 maximum: Reader.jsonInteger(items["maximum"]),
-                allowedValues: Reader.members(items["enum"], Reader.jsonInteger)
+                allowedValues: Reader.members(items["enum"], Reader.jsonInteger),
+                integerType: DocumentIntegerType(schemaType: type)
             )
         case "number":
             self = .number(
@@ -459,7 +474,7 @@ extension DocumentTypedArray.Element {
     public var allowedInputs: [String]? {
         typealias Value = DocumentTypedArray.ElementValue
         switch self {
-        case let .integer(_, _, allowedValues):
+        case let .integer(_, _, allowedValues, _):
             return allowedValues?.map { Value.integer($0).inputText }
         case let .number(_, _, allowedValues):
             return allowedValues?.map { Value.number($0).inputText }
@@ -475,7 +490,8 @@ extension DocumentTypedArray.Element {
     /// Convert the text entered for one element into the value to send, or
     /// say why it is not one.
     ///
-    /// - Integer: a whole number within `minimum` / `maximum`.
+    /// - Integer: a whole number within `minimum` / `maximum`, and within
+    ///   the range of the type the schema names (`0...255` for `u8`).
     /// - Number: a finite decimal within `minimum` / `maximum`. A lone comma
     ///   reads as the decimal separator, which the decimal pad shows in some
     ///   locales.
@@ -507,16 +523,20 @@ extension DocumentTypedArray.Element {
             return Self.stringValue(
                 text, minLength: minLength, maxLength: maxLength, allowedValues: allowedValues)
 
-        case let .integer(minimum, maximum, allowedValues):
+        case let .integer(minimum, maximum, allowedValues, integerType):
             guard let value = Int(trimmed) else { return .failure(.notAnInteger(trimmed)) }
+            // A named type's range applies on top of the declared bounds,
+            // and the message names the narrower of each
+            let bounds = integerType?.bounds(minimum: minimum, maximum: maximum)
+            let outsideType = integerType.map { !$0.contains(value) } ?? false
             return Self.checked(
                 Value.integer(value),
                 isAllowed: allowedValues.map { $0.contains(value) },
                 allowed: allowedInputs,
-                isBelowMinimum: minimum.map { value < $0 } ?? false,
-                isAboveMaximum: maximum.map { value > $0 } ?? false,
-                minimum: minimum.map { Value.integer($0).inputText },
-                maximum: maximum.map { Value.integer($0).inputText }
+                isBelowMinimum: (minimum.map { value < $0 } ?? false) || (outsideType && value < 0),
+                isAboveMaximum: (maximum.map { value > $0 } ?? false) || (outsideType && value >= 0),
+                minimum: bounds?.minimum ?? minimum.map { Value.integer($0).inputText },
+                maximum: bounds?.maximum ?? maximum.map { Value.integer($0).inputText }
             )
 
         case let .number(minimum, maximum, allowedValues):

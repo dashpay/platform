@@ -24,11 +24,17 @@
 //! the rules a document type declares beside its schema, such as `propertyConstraints`,
 //! which document validation checks in a step of its own.
 //!
-//! Document storage refuses some values the validation schema accepts: when the contract
-//! uses sized integer types, an integer outside the width the document type parser derives
-//! from `minimum`, `maximum` and `enum`; and wherever the parser stores an integer, a float
-//! or one beyond that width (above `i64::MAX` for an unbounded one). The validation schema
-//! does not model these widths.
+//! Document storage refuses some values the validation schema accepts of a property
+//! declared as `"type": "integer"`: when the contract uses sized integer types, an integer
+//! outside the width the document type parser derives from `minimum`, `maximum` and `enum`;
+//! and wherever the parser stores an integer, a float or one beyond that width (above
+//! `i64::MAX` for an unbounded one). The validation schema does not model these widths.
+//!
+//! From protocol version 16 a property names the integer type it is stored as (`"type":
+//! "u16"`, [`JsonType::integer_range`]), and the validation schema holds a value to it: an
+//! integer inside the range of the type, in whichever form a document carries it, and no
+//! float. What passes is then what storage takes. A schema read as JSON takes the names from
+//! that version only (`integer_type_names`); a typed definition always holds them.
 //!
 //! It follows JSON Schema, not the document type parser, where the two differ:
 //!

@@ -89,7 +89,8 @@ impl DataContract {
     /// the ones it has: a property keeps its type, which it now names.
     ///
     /// A contract held as typed definitions names its types already and is returned as it
-    /// is. Any other is read again from its rewritten schemas, without the rules of
+    /// is, as is one whose schemas hold no `"type": "integer"` to name. Any other is read
+    /// again from its rewritten schemas, without the rules of
     /// registration, at `platform_version`, which reads the names (protocol version 16 and
     /// later: an earlier one refuses a schema naming an integer type).
     pub fn naming_integer_types(
@@ -101,11 +102,11 @@ impl DataContract {
         }
         let format: DataContractInSerializationFormat =
             self.try_into_platform_versioned(platform_version)?;
-        DataContract::try_from_platform_versioned(
-            format.naming_integer_types(platform_version)?,
-            false,
-            &mut vec![],
-            platform_version,
-        )
+        let named = format.clone().naming_integer_types(platform_version)?;
+        // A contract with no `"type": "integer"` left to name is the one it is
+        if named == format {
+            return Ok(self.clone());
+        }
+        DataContract::try_from_platform_versioned(named, false, &mut vec![], platform_version)
     }
 }

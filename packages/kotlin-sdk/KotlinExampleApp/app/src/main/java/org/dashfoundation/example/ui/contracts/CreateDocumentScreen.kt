@@ -412,7 +412,7 @@ internal fun DocumentPropertyField(
                 modifier = Modifier.testTag(tag),
             )
 
-            type == "integer" || type == "number" -> OutlinedTextField(
+            isIntegerSchemaType(type) || type == "number" -> OutlinedTextField(
                 value = textValues[name].orEmpty(),
                 onValueChange = { new ->
                     textValues[name] = new.filter { it.isDigit() || it == '.' || it == '-' }
@@ -609,8 +609,13 @@ internal fun stringHint(prop: JsonObject): String {
 }
 
 internal fun numericHint(prop: JsonObject): String {
-    val min = prop.intField("minimum")
-    val max = prop.intField("maximum")
+    // A property that names its integer type takes the range of the type,
+    // narrowed by the bounds it declares
+    val (min, max) = if (integerTypeRange(prop.stringField("type")) != null) {
+        integerBounds(prop)
+    } else {
+        Pair(prop.intField("minimum"), prop.intField("maximum"))
+    }
     return when {
         min != null && max != null -> "Number ($min–$max)"
         max != null -> "Number (≤ $max)"
@@ -663,6 +668,13 @@ internal fun buildPropertiesJson(
                         raw.toDoubleOrNull()?.let { put(name, it) }
                     }
                 }
+            }
+
+            // A property that names its integer type (protocol version 16)
+            // takes a whole number only: a `u64` may be past a `Long`
+            "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64" -> {
+                val raw = textValues[name]?.trim().orEmpty()
+                raw.toBigIntegerOrNull()?.let { put(name, JsonPrimitive(it)) }
             }
 
             "array" -> {

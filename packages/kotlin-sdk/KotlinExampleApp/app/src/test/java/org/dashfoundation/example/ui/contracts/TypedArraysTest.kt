@@ -127,6 +127,68 @@ class TypedArraysTest {
     private val identifierA = Base58.encode(ByteArray(32) { 1 })
     private val identifierB = Base58.encode(ByteArray(32) { 2 })
 
+    /** A typed array property whose elements are declared as [items]. */
+    private fun arrayOf(items: JsonObject): JsonObject = buildJsonObject {
+        put("type", "array")
+        put("items", items)
+        put("maxItems", 4)
+        put("position", 0)
+    }
+
+    @Test
+    fun shouldReadAnElementThatNamesItsIntegerTypeWithTheRangeOfTheType() {
+        // Protocol version 16: the elements name the type they are stored as
+        val unbounded = documentTypedArray("n", arrayOf(buildJsonObject { put("type", "u8") }))!!
+        assertEquals(
+            TypedArrayItem.IntegerItem(BigInteger.ZERO, BigInteger.valueOf(255), null, "u8"),
+            unbounded.items,
+        )
+        assertEquals("u8", unbounded.items.label)
+
+        // Declared bounds narrow the range of the type, and never widen it
+        val bounded = documentTypedArray(
+            "n",
+            arrayOf(
+                buildJsonObject {
+                    put("type", "i16")
+                    put("minimum", -5)
+                    put("maximum", 40000)
+                },
+            ),
+        )!!
+        assertEquals(
+            TypedArrayItem.IntegerItem(BigInteger.valueOf(-5), BigInteger.valueOf(32767), null, "i16"),
+            bounded.items,
+        )
+
+        assertTrue(typedArrayElement(unbounded.items, "255") is TypedArrayElement.Valid)
+        assertTrue(typedArrayElement(unbounded.items, "256") is TypedArrayElement.Invalid)
+        assertTrue(typedArrayElement(unbounded.items, "-1") is TypedArrayElement.Invalid)
+    }
+
+    @Test
+    fun shouldKnowTheRangeOfEveryIntegerTypeAndNoneForInteger() {
+        assertEquals(
+            BigInteger.ZERO..BigInteger("18446744073709551615"),
+            integerTypeRange("u64"),
+        )
+        assertEquals(
+            BigInteger("-9223372036854775808")..BigInteger("9223372036854775807"),
+            integerTypeRange("i64"),
+        )
+        assertEquals(BigInteger.valueOf(-128)..BigInteger.valueOf(127), integerTypeRange("i8"))
+        assertEquals(BigInteger.ZERO..BigInteger.valueOf(4294967295L), integerTypeRange("u32"))
+        for (name in listOf("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")) {
+            assertTrue(name, isIntegerSchemaType(name))
+        }
+        // A contract registered before protocol version 16 says `integer`, of no type
+        assertTrue(isIntegerSchemaType("integer"))
+        assertEquals(null, integerTypeRange("integer"))
+        assertEquals(null, integerTypeRange("number"))
+        assertTrue(!isIntegerSchemaType("number"))
+        assertTrue(!isIntegerSchemaType(null))
+    }
+
     @Test
     fun shouldReadEveryElementKindWithItsBounds() {
         assertEquals(

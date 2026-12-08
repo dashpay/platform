@@ -59,6 +59,15 @@
 //!   does not know: a `contains`, and the schema of a system property such as `$createdAt`.
 //! * A `contains` inside a `contains`, or a list inside a list of literals, nested deeper than
 //!   [`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH).
+//! * `"type": "integer"` for a value the document type stores: a property, a member of an
+//!   object, an element of a typed array. A definition names the integer type the value is
+//!   stored as (`u8` to `i64`), where a schema of protocol version 15 and below said
+//!   `integer` and left the type to its bounds and to the contract's `sizedIntegerTypes`.
+//!   The schema parser still reads such a schema, for the contracts a node keeps as JSON
+//!   schemas; the reader here refuses it, saying the type to name, and
+//!   [`DataContract::naming_integer_types`](crate::data_contract::DataContract::naming_integer_types)
+//!   rewrites a contract written before into one that names them. Inside a `contains`, which
+//!   stores nothing, `integer` is read as it is.
 //!
 //! A protocol version before 15 also admitted what the document meta-schemas admitted and
 //! registration no longer does (a `contains` of `true`); such a schema is read by the parser of
@@ -592,17 +601,21 @@ fn ensure_integer_types_named<'p>(
         };
         path.push(name);
         path.reverse();
-        let sized = match integer_type_bounds_gave(unnamed) {
-            Some(integer_type) => format!("`{}`", integer_type.name()),
-            None => "no type, its bounds being no 64-bit integers,".to_string(),
+        let before = match integer_type_bounds_gave(unnamed) {
+            Some(ValueType::I64) => "`i64`".to_string(),
+            Some(integer_type) => format!(
+                "`{}` in a contract that sets `sizedIntegerTypes` and as `i64` in one that \
+                 does not",
+                integer_type.name()
+            ),
+            None => "`i64` in a contract that does not set `sizedIntegerTypes`".to_string(),
         };
         return Err(shape_error(
             what,
             format!(
                 "`{}` declares `\"type\": \"integer\"`, which names no type a value is stored \
                  as. From protocol version 16 a property names its integer type, one of {}. \
-                 Before, this one was stored as {sized} in a contract that sets \
-                 `sizedIntegerTypes` and as `i64` in one that does not; \
+                 Before, this one was stored as {before}; \
                  `DataContract::naming_integer_types` names the types of a contract written \
                  before",
                 path.join("."),
