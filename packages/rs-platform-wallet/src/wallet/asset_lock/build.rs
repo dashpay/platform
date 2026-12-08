@@ -1757,9 +1757,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             shielded_recipient,
             identity_recipient,
         };
-        // Put back if a rejection's removal cannot be made durable (below).
-        // A drain's row is not: its operation context recovers it.
-        let kept_on_uncertain_removal = operation.is_none().then(|| tracked.clone());
+        // A rejected lock's row is removed durably only for a drain and for an
+        // unbound top-up recording the identity it pays: a lost removal would
+        // let that row come back after a restart and be resumed, paying a
+        // third party a second time after the user re-sent. Every other row is
+        // removed best-effort, as before #5924; the case where its removal is
+        // lost is tracked in a follow-up issue (#6308).
+        let pays_recorded_identity = operation.is_none() && tracked.identity_recipient.is_some();
+        let removal_must_be_durable = operation.is_some() || pays_recorded_identity;
+        // Put back if that durable removal fails (below). A drain's row is
+        // not: its operation context recovers it.
+        let kept_on_uncertain_removal = pays_recorded_identity.then(|| tracked.clone());
         if let Some(operation) = operation {
             operation.retain_checkpoint(tracked.clone());
             // No await separates the successful build, pool checkpoint and row
@@ -2076,21 +2084,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // still-tracked row would be resumable while its inputs are
                 // re-spendable.
                 let removed_built_row = cs_untrack.removed.contains(&out_point);
-                // Every removed row is removed durably, whatever its funding
-                // type: a row that reached the store (durably for a drain or a
-                // recipient-carrying lock, best-effort for the others) and
-                // whose removal is lost comes back after a restart as a
-                // resumable `Built` lock, while the inputs released below fund
-                // the user's next attempt, so the same payment could be made
-                // twice. The retry verdict is given only once the removal is
-                // durable.
-                if removed_built_row {
+                // A drain's or a recorded-identity top-up's row is removed
+                // durably (see `removal_must_be_durable`): the retry verdict
+                // is given only once its removal is durable.
+                if removed_built_row && removal_must_be_durable {
                     let kind = if operation.is_some() {
                         "drain"
-                    } else if recipient_must_be_durable {
-                        "recipient-carrying"
                     } else {
-                        "asset-lock"
+                        "identity top-up"
                     };
                     if let Err(error) = self.store_lock_removal_durably(cs_untrack) {
                         // The durable removal is unknown. A failed flush lands
@@ -2108,44 +2109,34 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         // A drain's row stays out of memory: a generic resume
                         // must never dispatch it, and its operation context,
                         // still `Pending` with this outpoint, recovers it.
-                        // Any other row is put back, `Built`, and stored again
-                        // behind the removal, so memory and the store agree it
-                        // is kept: the unknown outcome's "resume this
-                        // outpoint" finds it now, a resume re-broadcasts it
+                        // A recorded-identity top-up's row is stored durably
+                        // again, as at its build (a resume may send it at once,
+                        // and the recipient exists nowhere else), then put
+                        // back, `Built`: the unknown outcome's "resume this
+                        // outpoint" finds it, a resume re-broadcasts it
                         // (`Rejected` with the production broadcaster means
                         // only that this send never left the device) and pays
-                        // its recipient once, and the fence ends on its spend.
-                        // A wallet replaced meanwhile gets nothing back (the
-                        // generation check in `track_asset_lock`).
-                        //
-                        // A row carrying its recipient is made durable again
-                        // before it is visible, as at its build: a resume may
-                        // send it at once, and the recipient exists nowhere
-                        // else. If that cannot be done, it stays out.
+                        // the identity once, and the fence ends on its spend.
+                        // If the store fails too, or the wallet was replaced
+                        // meanwhile (the generation check in
+                        // `track_asset_lock`), it stays out.
                         let kept = match kept_on_uncertain_removal {
                             Some(row) => {
-                                let restored = !recipient_must_be_durable || {
-                                    let mut again = AssetLockChangeSet::default();
-                                    again.asset_locks.insert(out_point, (&row).into());
-                                    self.persister
-                                        .store_durably(PlatformWalletChangeSet {
-                                            asset_locks: Some(again),
-                                            ..Default::default()
-                                        })
-                                        .is_ok()
-                                };
-                                if restored {
-                                    let kept = self
+                                let mut again = AssetLockChangeSet::default();
+                                again.asset_locks.insert(out_point, (&row).into());
+                                let restored = self
+                                    .persister
+                                    .store_durably(PlatformWalletChangeSet {
+                                        asset_locks: Some(again),
+                                        ..Default::default()
+                                    })
+                                    .is_ok();
+                                restored
+                                    && self
                                         .track_asset_lock(row, in_broadcast_pin.generation())
-                                        .await;
-                                    let tracked_again = kept.asset_locks.contains_key(&out_point);
-                                    if !recipient_must_be_durable {
-                                        self.queue_asset_lock_changeset(kept);
-                                    }
-                                    tracked_again
-                                } else {
-                                    false
-                                }
+                                        .await
+                                        .asset_locks
+                                        .contains_key(&out_point)
                             }
                             None => false,
                         };
@@ -5496,15 +5487,14 @@ mod tests {
         );
     }
 
-    /// Every funding type removes a rejected lock's row durably before it
-    /// reports the retry-safe rejection, not only the ones whose row was
-    /// stored durably: a best-effort row that reached the store and whose
-    /// removal is lost comes back after a restart, resumable, while the
-    /// released inputs fund the next attempt. A buffered backend that cannot
-    /// flush the removal gets the unknown outcome, and the inputs stay
-    /// reserved.
+    /// Only a drain or a lock recording the identity it pays is removed
+    /// durably on a rejection. Every other funding type keeps its
+    /// best-effort removal and the retry-safe rejection, as on `v5.2-dev`,
+    /// even when the removal cannot be flushed: its row, if it came back,
+    /// pays the wallet's own identity or address (the lost-removal case is
+    /// tracked under #6308).
     #[tokio::test]
-    async fn should_durably_remove_a_rejected_lock_of_every_funding_type() {
+    async fn should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identity() {
         for funding_type in [
             AssetLockFundingType::IdentityRegistration,
             AssetLockFundingType::IdentityTopUp,
@@ -5538,66 +5528,20 @@ mod tests {
                     )
                     .await;
 
+                assert!(
+                    matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
+                    "{funding_type:?}, flush fails={flush_fails}: retry-safe: {result:?}"
+                );
                 assert_eq!(
                     persistence.removed_outpoints().len(),
                     1,
-                    "{funding_type:?}: the removal reached the store"
+                    "{funding_type:?}: the removal was queued"
                 );
-                if flush_fails {
-                    assert!(
-                        matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
-                            if message.contains("could not be made durable")
-                                && message.contains("the row is kept")),
-                        "{funding_type:?}: {result:?}"
-                    );
-                    assert_eq!(
-                        manager
-                            .list_tracked_locks()
-                            .await
-                            .iter()
-                            .map(|row| row.status.clone())
-                            .collect::<Vec<_>>(),
-                        vec![AssetLockStatus::Built],
-                        "{funding_type:?}: the row is kept, so a resume finds it"
-                    );
-                    let retry = manager
-                        .broadcast_funded_asset_lock_tracked(
-                            super::AssetLockBuildAmount::Exact(1_000_000),
-                            &ASSET_LOCK_FUNDING_SOURCES,
-                            0,
-                            funding_type,
-                            0,
-                            None,
-                            &signer,
-                            None,
-                            None,
-                            |_| {},
-                        )
-                        .await;
-                    assert!(
-                        retry.is_err(),
-                        "{funding_type:?}: the inputs stay reserved: {retry:?}"
-                    );
-                    assert_eq!(
-                        broadcaster.calls(),
-                        1,
-                        "{funding_type:?}: the inputs stay reserved, so no second lock is \
-                         built from them and sent: {retry:?}"
-                    );
-                } else {
-                    assert!(
-                        matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
-                        "{funding_type:?}: the removal is durable, so the rejection is \
-                         retry-safe: {result:?}"
-                    );
-                    assert!(
-                        persistence
-                            .flushes
-                            .load(std::sync::atomic::Ordering::SeqCst)
-                            >= 1,
-                        "{funding_type:?}: the removal was flushed"
-                    );
-                }
+                assert!(
+                    manager.list_tracked_locks().await.is_empty(),
+                    "{funding_type:?}: nothing is put back"
+                );
+                assert_eq!(broadcaster.calls(), 1, "{funding_type:?}: sent once");
             }
         }
     }
@@ -7299,12 +7243,8 @@ mod tests {
                 &signer,
             )
             .await;
-        // The rejection proves the broadcaster was reached. Its row's removal
-        // then cannot be flushed either, so the rejection is reported as the
-        // unknown outcome rather than as retry-safe.
         assert!(
-            matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
-                if message.contains("was rejected at broadcast")),
+            matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
             "a registration build must reach the broadcaster despite the flush \
              failure (best-effort persistence), got {result:?}"
         );
