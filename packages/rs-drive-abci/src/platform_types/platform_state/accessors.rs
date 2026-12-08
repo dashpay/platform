@@ -105,10 +105,13 @@ pub trait PlatformStateV0Methods {
     /// Returns quorums used to validate instant locks.
     fn instant_lock_validating_quorums(&self) -> &SignatureVerificationQuorumSet;
 
-    /// Returns the full list of masternodes.
+    /// Returns the full list of masternodes. A payout address and an operator payout address
+    /// in it carry the 20 bytes of the payout and do not name where Core pays (see
+    /// `platform_types::masternode::payout_address`).
     fn full_masternode_list(&self) -> &BTreeMap<ProTxHash, MasternodeListItem>;
 
-    /// Returns the list of high performance masternodes.
+    /// Returns the list of high performance masternodes, whose payout addresses are as in the
+    /// full list.
     fn hpmn_masternode_list(&self) -> &BTreeMap<ProTxHash, MasternodeListItem>;
 
     /// Returns information about the platform initialization state, if it exists.

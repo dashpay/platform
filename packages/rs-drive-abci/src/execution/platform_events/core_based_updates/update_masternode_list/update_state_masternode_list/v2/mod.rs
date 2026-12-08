@@ -2,7 +2,7 @@ use super::is_basic_re_encoding_of_legacy_key;
 use crate::error::Error;
 use crate::execution::types::update_state_masternode_list_outcome;
 use crate::platform_types::masternode::payout_address::{
-    state_with_stored_payout_addresses, with_stored_payout_addresses,
+    payout_hash, stored_payout_address, with_stored_payout_addresses,
 };
 use crate::platform_types::masternode::v0::MasternodeStateV0;
 use crate::platform_types::platform::Platform;
@@ -207,7 +207,7 @@ where
 
         // Inert for every protocol version selecting this generation: Core's RPC client gave
         // the 20 bytes of each payout address before it gave the address, and
-        // `with_stored_payout_addresses` leaves only those, here and in the state read below.
+        // `with_stored_payout_addresses` leaves only those, as does the payout read below.
         let mut masternode_diff = with_stored_payout_addresses(
             self.core_rpc
                 .get_protx_diff_with_masternodes(previous_core_height, core_block_height)?,
@@ -244,8 +244,10 @@ where
                             "could not read the operator payout of a masternode whose operator key changed"
                         )
                     })?;
-                state_diff.operator_payout_address =
-                    Some(state_with_stored_payout_addresses(core_state).operator_payout_address);
+                state_diff.operator_payout_address = Some(
+                    payout_hash(core_state.operator_payout_address.as_ref())
+                        .map(stored_payout_address),
+                );
             }
         }
 

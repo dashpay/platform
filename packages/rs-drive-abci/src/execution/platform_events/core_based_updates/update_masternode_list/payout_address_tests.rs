@@ -399,10 +399,12 @@ fn should_give_a_payout_list_entry_without_an_address_no_transfer_key() {
     }
 }
 
-/// The client now refuses a payout list entry whose address is not the one its script pays,
-/// where it read both before. Core derives the address it prints from the script, so it prints
-/// no such entry; if it did, the list would not decode and the block would fail, where Platform
-/// used to give the entry no withdrawal authority.
+/// The client now refuses a payout list entry whose address is not the one its script pays.
+/// The previous client kept only the 20 bytes of the address, so Platform read an address of
+/// the other kind with the script's own bytes (`P2SH_A1` here) as the script's address and gave
+/// it the TRANSFER key, and gave an address of other bytes (`P2PKH_A2`) none. Core derives the
+/// address it prints from the script, so it prints neither; if it did, the list would not
+/// decode and the block would fail.
 #[test]
 fn should_not_decode_a_payout_list_entry_whose_address_is_not_its_scripts() {
     for address in [P2SH_A1, P2PKH_A2] {
