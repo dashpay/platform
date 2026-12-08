@@ -555,7 +555,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let dashpay_contract = super::dashpay_contract()?;
 
         // 1. Local state first — works offline and feeds SwiftData.
-        let (established_count, identity_index, identity, root_key_id) = {
+        let (established_count, identity_index, root_key_id) = {
             let mut wm = self.wallet_manager.write().await;
             let info = wm
                 .get_wallet_info_mut(&self.wallet_id)
@@ -578,8 +578,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             let established_count = managed.dashpay().established_contacts().len();
             let identity_index = managed.identity_index;
-            // The signing key is chosen below, after the lock: signer callbacks must not hold it.
-            let identity = managed.identity.clone();
             // Shared own-ECDH-root selector (same policy as the
             // contact-request send path); `Option` preserved — a missing
             // key defers the publish rather than erroring here.
@@ -589,7 +587,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 )
                 .ok()
                 .map(|k| k.id());
-            (established_count, identity_index, identity, root_key_id)
+            (established_count, identity_index, root_key_id)
         };
 
         // 2. DIP-15 privacy gate.
@@ -616,6 +614,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // chosen here, so an identity with none refuses before the documents are read.
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
+            // The identity as the wallet holds it when the key is chosen, read after the lock
+            // above is released (signer callbacks must not hold it): a key disabled or added
+            // while the host was signing is judged as it stands.
+            let identity = self.sender_identity_now(identity_id).await?;
             super::usable_authentication_key(
                 &identity,
                 &attempts,

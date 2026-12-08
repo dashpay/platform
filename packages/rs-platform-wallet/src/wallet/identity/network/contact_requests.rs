@@ -1135,6 +1135,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }))
     }
 
+    /// `identity_id`'s identity as the wallet holds it now. A send that tries the next
+    /// signing key when the signer reports one unavailable reads it again for each key it
+    /// chooses, so a key disabled or added while the host was signing is judged as it stands.
+    /// The wallet manager lock is released before the signer is asked.
+    pub(super) async fn sender_identity_now(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<Identity, PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        wm.get_wallet_info(&self.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
+            .identity_manager
+            .managed_identity(identity_id)
+            .map(|managed| managed.identity.clone())
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
+    }
+
     /// The body of [`Self::send_contact_request_with_external_signer`], once
     /// the pair is claimed.
     async fn send_claimed_contact_request<S, C>(
@@ -1243,12 +1260,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
         // A key the signer reports unavailable when asked to sign is passed
         // over and the next eligible key signs (`SigningAttempts`, the
-        // innermost signer, below). The first key is chosen here, so an
-        // identity with none refuses before the ECDH below.
+        // innermost signer, below), chosen from the identity as the wallet
+        // holds it then. The first key is chosen here, so an identity with
+        // none refuses before the ECDH below.
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
+            let identity = self.sender_identity_now(sender_identity_id).await?;
             contact_request_signing_key(
-                &sender_identity,
+                &identity,
                 &attempts,
                 prepared.contact_request_document_type(),
             )?
