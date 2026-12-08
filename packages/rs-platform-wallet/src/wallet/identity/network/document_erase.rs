@@ -306,9 +306,9 @@ impl IdentityWallet {
         let select_key = || async {
             let identity = {
                 let manager = self.wallet_manager.read().await;
-                let info = manager.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
-                })?;
+                // This handle's wallet generation only: a wallet removed and imported again
+                // while the host signed supplies no key.
+                let info = self.current_wallet_info(&manager)?;
                 info.identity_manager
                     .identity(submitting_identity_id)
                     .map(|managed| managed.identity.clone())
