@@ -301,6 +301,15 @@ pub(super) fn parse_permissions(
         |path: &str| property_equality_kind(&document_type.flattened_properties, path);
     let absent_able = |path: &str| may_be_absent(document_type, path);
     let declared_roles = config.roles();
+    // A rule names no subject twice: at most the system subjects and the declared roles
+    let max_subjects = [
+        PermissionSubject::CONTRACT_OWNER,
+        PermissionSubject::OWNER,
+        PermissionSubject::CREATOR,
+        PermissionSubject::AUTHENTICATED,
+    ]
+    .len()
+        + declared_roles.map_or(0, BTreeMap::len);
 
     let mut parsed_rules = BTreeMap::new();
     let mut named_roles = BTreeMap::new();
@@ -343,7 +352,7 @@ pub(super) fn parse_permissions(
                 .into());
             }
         }
-        let subjects = parse_subjects(subjects_value, &rule_error)?;
+        let subjects = parse_subjects(subjects_value, max_subjects, &rule_error)?;
         for role in subjects.iter().filter_map(PermissionSubject::role) {
             let Some(declaration) = declared_roles.and_then(|roles| roles.get(role)) else {
                 return Err(rule_error(format!(
@@ -404,9 +413,12 @@ pub(super) fn parse_permissions(
 }
 
 /// The subjects of a rule, `value` being its `roles`: one subject or a non-empty list of
-/// them, no two alike.
+/// them, no two alike, so at most `max_subjects`, the subjects there are to name. A longer list
+/// is refused by its length before any name is read; the repeats of a shorter one are found by a
+/// set, in one pass.
 fn parse_subjects(
     value: Option<&Value>,
+    max_subjects: usize,
     rule_error: &dyn Fn(String) -> DataContractError,
 ) -> Result<Vec<PermissionSubject>, DataContractError> {
     let Some(value) = value else {
@@ -423,7 +435,19 @@ fn parse_subjects(
             )))
         }
     };
+    if names.len() > max_subjects {
+        return Err(rule_error(format!(
+            "{RULE_ROLES} names {} subjects, but there are {max_subjects} to name: \
+             {}, {}, {}, {} and the roles config.roles declares, each at most once",
+            names.len(),
+            PermissionSubject::CONTRACT_OWNER,
+            PermissionSubject::OWNER,
+            PermissionSubject::CREATOR,
+            PermissionSubject::AUTHENTICATED,
+        )));
+    }
     let mut subjects = Vec::with_capacity(names.len());
+    let mut named = BTreeSet::new();
     for name in names {
         let subject = name
             .as_text()
@@ -439,7 +463,7 @@ fn parse_subjects(
                     PermissionSubject::AUTHENTICATED,
                 ))
             })?;
-        if subjects.contains(&subject) {
+        if !named.insert(subject.clone()) {
             return Err(rule_error(format!("{RULE_ROLES} names {subject} twice")));
         }
         subjects.push(subject);

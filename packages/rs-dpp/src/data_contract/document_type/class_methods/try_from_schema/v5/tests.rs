@@ -158,6 +158,34 @@ fn award_with_rule(rule: Value) -> Value {
     contract
 }
 
+/// A rule names its subjects without repeating one, so it can name at most the four system
+/// subjects and the roles the config declares: a longer list is refused by its length, before any
+/// name of it is read.
+#[test]
+fn should_refuse_a_rule_naming_more_subjects_than_the_contract_has() {
+    // The club declares 2 roles: 6 subjects in all
+    let mut contract = club();
+    let mut subjects = vec![json!("nobody")];
+    subjects.extend((0..6).map(|index| json!(format!("@r{index}"))));
+    contract["documentSchemas"]["event"]["permissions"]["membersPost"]["roles"] =
+        Value::Array(subjects);
+    refused(
+        &contract,
+        "rule \"membersPost\" roles names 7 subjects, but there are 6 to name",
+    );
+    // At 6, each name is read
+    let mut contract = club();
+    contract["documentSchemas"]["event"]["permissions"]["membersPost"]["roles"] = json!([
+        "@member",
+        "@admin",
+        "$contractOwner",
+        "$authenticated",
+        "$owner",
+        "nobody"
+    ]);
+    refused(&contract, "names \"nobody\", which is no subject");
+}
+
 #[test]
 fn should_refuse_a_rule_name_outside_the_rule_name_grammar() {
     let mut contract = grants();
