@@ -997,6 +997,54 @@ async fn should_store_the_cursor_of_a_refused_pass_with_its_rows() {
     assert!(checked);
 }
 
+/// What awaits storage is the cursor the wallet holds when the next write is made, not the
+/// one of the pass whose write failed. After two passes the store refused, the write that
+/// follows carries the cursor of the second. After a pass the store took, nothing awaits,
+/// and a proof's write leaves the stored cursor as that pass left it.
+#[tokio::test]
+async fn should_send_the_latest_cursor_that_awaits_storage() {
+    let (wallet, store, mut chain) = synced_and_paid_at_an_address_not_yet_derived().await;
+
+    store.refuse_next_write.store(true, Ordering::SeqCst);
+    assert_eq!(
+        run_pass(&wallet, &chain, NOW + 60, Plan::default()).await,
+        Some(false)
+    );
+    assert_eq!(cursor_of(&wallet).await, (14, NOW + 60, 0));
+    pay(&mut chain, address(1), 3);
+    store.refuse_next_write.store(true, Ordering::SeqCst);
+    assert_eq!(
+        run_pass(&wallet, &chain, NOW + 120, Plan::default()).await,
+        Some(false)
+    );
+    assert_eq!(cursor_of(&wallet).await, (15, NOW + 120, 14));
+    assert_eq!(
+        store.stored().cursor,
+        (14, NOW, 13),
+        "the store took neither"
+    );
+    assert!(!nothing_awaits_storage(&wallet).await);
+
+    prove(&wallet, &chain, address(0), 14).await;
+    assert_eq!(store.stored().cursor, (15, NOW + 120, 14));
+    assert_eq!(
+        held_and_stored(&wallet, &store, address(1)).await,
+        (Some(3), Some(3)),
+        "the row of the second pass went with it"
+    );
+    assert!(nothing_awaits_storage(&wallet).await);
+
+    pay(&mut chain, address(1), 4);
+    assert_eq!(
+        run_pass(&wallet, &chain, NOW + 180, Plan::default()).await,
+        Some(false)
+    );
+    assert_eq!(store.stored().cursor, (16, NOW + 180, 15));
+    prove(&wallet, &chain, address(0), 15).await;
+    assert_eq!(store.stored().cursor, (16, NOW + 180, 15));
+    assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
+}
+
 /// A scan that cannot resolve a `P2pqkh` address returns no time of a scan, and the wallet
 /// and the store take that: the next pass scans. The result the caller gets says so too,
 /// and names no unresolved address, because it only names `P2pkh` ones. The address keeps
