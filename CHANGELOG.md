@@ -112,9 +112,30 @@
   address tree again. A persister that keeps the larger value has to keep the
   value it is given, in the order the changesets were written. A cursor such a
   persister already holds ahead of its balance rows is not repaired by this:
-  open that wallet with the changed persister and run one `sync_balances` with
-  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
-  they are and a cursor that fits them.
+  open that wallet with the changed persister and run `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set, again if need be, until a result
+  has `scanned` set and a `new_sync_timestamp` above zero. A zero says that
+  the scan left an address unresolved, which `unresolved` does not list when
+  the address is a `P2pqkh` one. The scan writes the balances as they are and
+  a cursor that fits them. Both fields say what the scan found, not that your
+  persister kept the write: a pass whose write is refused logs that and
+  returns its result all the same.
+- **platform-wallet:** `sync_balances` covers a wallet's `P2pqkh` platform
+  addresses, on a store that keeps them (the SQLite store). The first pass
+  after every start of a wallet that holds such addresses scans the address
+  tree, whatever its configuration says, and so does the pass after an address
+  was derived, the wallet took a stored or replayed state later than the one
+  it held, or a reset. Loading or replaying what the wallet already holds does
+  not: set `AddressSyncConfig::force_full_scan` for a scan whatever the wallet
+  holds. The passes after it follow balance changes as before, and a wallet
+  without `P2pqkh` addresses syncs as it did. In a `P2pqkh` row a pass wrote
+  (`P2pqkhAddressEntry::funds`), `as_of_height` speaks for the balance and the
+  nonce is the one the pass started from: ask Platform for the nonce to spend
+  with. Nothing stored says that the `P2pqkh` balances fit
+  the stored cursor, so a wallet stored by an earlier development build needs
+  no repair of them: its first pass scans. A result's `new_sync_timestamp` can
+  be zero while its `unresolved` is empty: the address the scan could not
+  resolve was a `P2pqkh` one.
 
 - **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
   updated to `546138ac`, where the Core RPC client gives a masternode payout as
