@@ -16,13 +16,13 @@ pub enum WasmDppErrorKind {
     Serialization,
     /// Type conversion failure.
     Conversion,
+    /// Catch-all for other failure modes.
+    Generic,
     /// A data contract is not whole at the protocol version it is written, read out or
     /// registered at: a reader of its bytes there would hold another contract. The message
     /// names the part. Write it at a protocol version that carries it whole, or call
-    /// `rebuildAt` first.
+    /// `rebuildAt` first. Added after `Generic`, so the numbers of the earlier kinds stand.
     DataContractNotWhole,
-    /// Catch-all for other failure modes.
-    Generic,
 }
 
 /// Structured error returned by wasm-dpp2 APIs.

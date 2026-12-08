@@ -458,6 +458,9 @@ describe('DataContract', () => {
         }
         expect(thrown?.name).to.equal('DataContractNotWhole');
         expect(thrown?.kind).to.equal(wasm.WasmDppErrorKind.DataContractNotWhole);
+        // The kinds released before it keep their numbers
+        expect(wasm.WasmDppErrorKind.Generic).to.equal(4);
+        expect(wasm.WasmDppErrorKind.DataContractNotWhole).to.equal(5);
         expect(thrown?.message).to.match(/not whole at protocol version 8/);
         expect(thrown?.message).to.match(/sizedIntegerTypes/);
         expect(thrown?.message).to.match(/rebuildAt/);

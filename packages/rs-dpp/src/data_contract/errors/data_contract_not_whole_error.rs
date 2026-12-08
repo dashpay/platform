@@ -77,6 +77,12 @@ pub enum DocumentTypeBuiltOtherwise {
     Declaration,
     /// The properties the type has.
     Properties,
+    /// The order of the type's properties, or of the members of one of its objects.
+    /// Documents are written in that order.
+    PropertyOrder,
+    /// The rules the type's documents are checked against: the validation schema built from
+    /// its declaration and the contract's `$defs`.
+    ValidationRules,
     /// The type's indexes.
     Indexes,
     /// Something else a reader derives from the declaration: a flag, a rule or a reference.
@@ -105,6 +111,15 @@ impl fmt::Display for DocumentTypeBuiltOtherwise {
             DocumentTypeBuiltOtherwise::Properties => {
                 write!(f, "it does not have the same properties")
             }
+            DocumentTypeBuiltOtherwise::PropertyOrder => write!(
+                f,
+                "it holds the type's properties in another order, and documents are written in \
+                 that order"
+            ),
+            DocumentTypeBuiltOtherwise::ValidationRules => write!(
+                f,
+                "it checks the type's documents against other rules than the contract does"
+            ),
             DocumentTypeBuiltOtherwise::Indexes => write!(f, "it does not have the same indexes"),
             DocumentTypeBuiltOtherwise::Other => write!(
                 f,

@@ -8,7 +8,9 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
-use crate::data_contract::document_type::DocumentType;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::{DocumentProperty, DocumentPropertyType, DocumentType};
 use crate::data_contract::errors::{
     DataContractNotWholeError, DataContractPartNotWhole, DocumentTypeBuiltOtherwise,
 };
@@ -21,6 +23,7 @@ use crate::serialization::{
 };
 use crate::util::hash::hash_double_to_vec;
 use crate::ProtocolError;
+use indexmap::IndexMap;
 use platform_version::version::PlatformVersion;
 
 #[cfg(test)]
@@ -68,7 +71,7 @@ impl DataContract {
     ) -> Result<Vec<u8>, ProtocolError> {
         let bytes = client_bytes(self, platform_version)?;
         let read_back = read_back(&bytes, platform_version)?;
-        match first_part_not_whole(self, read_back) {
+        match first_part_not_whole(self, read_back, platform_version) {
             None => Ok(bytes),
             Some(part) => Err(not_whole(part, platform_version)),
         }
@@ -197,21 +200,121 @@ fn with_comparable_config(mut contract: DataContract) -> DataContract {
 /// equal once both hold their declarations as JSON schemas, the form a contract held as
 /// definitions, in part or in whole, may be read back in. The compiled document types are
 /// compared with the rest.
+///
+/// Two contracts that are equal can still handle documents otherwise, in two ways equality
+/// passes over on purpose, as Drive relies on it for the contracts a node reads back: the
+/// order of a type's properties, which documents are written in, and the rules a type checks
+/// its documents against. Both are compared here beside it
+/// ([`document_type_handling_documents_otherwise`]).
 fn first_part_not_whole(
     held: &DataContract,
     read_back: DataContract,
+    platform_version: &PlatformVersion,
 ) -> Option<DataContractPartNotWhole> {
     let held = with_comparable_config(held.clone());
     let read_back = with_comparable_config(read_back);
     if held == read_back {
-        return None;
+        return document_type_handling_documents_otherwise(&held, &read_back, platform_version);
     }
     let held = held.into_schema_holding();
     let read_back = read_back.into_schema_holding();
     if held == read_back {
-        return None;
+        return document_type_handling_documents_otherwise(&held, &read_back, platform_version);
     }
     Some(part_held_otherwise(&held, &read_back))
+}
+
+/// The first document type of `held` that `read_back`, an equal contract, would write or check
+/// documents otherwise than, or `None`: one whose properties are in another order, at any
+/// depth, or whose documents are checked against other rules.
+fn document_type_handling_documents_otherwise(
+    held: &DataContract,
+    read_back: &DataContract,
+    platform_version: &PlatformVersion,
+) -> Option<DataContractPartNotWhole> {
+    let read_document_types = read_back.document_types();
+    held.document_types()
+        .iter()
+        .find_map(|(name, document_type)| {
+            let read_document_type = read_document_types.get(name)?;
+            let difference =
+                if !in_the_same_order(document_type.properties(), read_document_type.properties())
+                    || !in_the_same_order(
+                        document_type.flattened_properties(),
+                        read_document_type.flattened_properties(),
+                    )
+                {
+                    DocumentTypeBuiltOtherwise::PropertyOrder
+                } else if !checks_documents_alike(
+                    (held, document_type),
+                    (read_back, read_document_type),
+                    platform_version,
+                ) {
+                    DocumentTypeBuiltOtherwise::ValidationRules
+                } else {
+                    return None;
+                };
+            Some(DataContractPartNotWhole::DocumentType {
+                name: name.clone(),
+                difference,
+            })
+        })
+}
+
+/// Whether two maps of properties, equal as maps, list their properties in the same order,
+/// the members of an object among them included. A map of properties compares equal whatever
+/// its order, and a document is written in it.
+fn in_the_same_order(
+    properties: &IndexMap<String, DocumentProperty>,
+    read_properties: &IndexMap<String, DocumentProperty>,
+) -> bool {
+    properties.len() == read_properties.len()
+        && properties.iter().zip(read_properties).all(
+            |((name, property), (read_name, read_property))| {
+                name == read_name
+                    && match (&property.property_type, &read_property.property_type) {
+                        (
+                            DocumentPropertyType::Object(members),
+                            DocumentPropertyType::Object(read_members),
+                        ) => in_the_same_order(members, read_members),
+                        _ => true,
+                    }
+            },
+        )
+}
+
+/// Whether two equal document types, each of its contract, check documents against the same
+/// rules: the two are compiled as a node stores a compiled document type, which holds the
+/// validation schema the type's documents are checked against, the one it was built with
+/// where it holds one, and compared. A type neither contract compiles at `platform_version`
+/// is not held against either.
+///
+/// Compiling a document type takes the `validation` feature. A build without it does not
+/// check documents against a validation schema either, and takes the two as alike.
+#[cfg(feature = "validation")]
+fn checks_documents_alike(
+    (contract, document_type): (&DataContract, &DocumentType),
+    (read_contract, read_document_type): (&DataContract, &DocumentType),
+    platform_version: &PlatformVersion,
+) -> bool {
+    let compiled = |contract: &DataContract, document_type: &DocumentType| {
+        DocumentTypeInSerializationFormat::try_from_document_type(
+            document_type.as_ref(),
+            contract.contract_definitions(),
+            platform_version,
+        )
+        .ok()
+    };
+    compiled(contract, document_type) == compiled(read_contract, read_document_type)
+}
+
+#[cfg(not(feature = "validation"))]
+fn checks_documents_alike(
+    _held: (&DataContract, &DocumentType),
+    _read_back: (&DataContract, &DocumentType),
+    _platform_version: &PlatformVersion,
+) -> bool {
+    true
 }
 
 /// The part to name for two contracts that differ, both holding JSON schemas: the first of

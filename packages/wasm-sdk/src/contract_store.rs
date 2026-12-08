@@ -50,10 +50,22 @@ struct StoredContract {
     version: u32,
     /// Platform-serialized contract bytes, base64.
     bytes: String,
+    /// The protocol version the bytes were written at. They are whole at that version, and
+    /// nothing in them names it: read at another, the same bytes build a contract by that
+    /// version's rules. Absent from a row an earlier release wrote.
+    #[serde(default, rename = "protocolVersion")]
+    protocol_version: Option<u32>,
 }
 
 impl StoredContract {
+    /// The contract, when this build reads it and the row was written at `platform_version`.
+    /// A row written at another protocol version, or by a release that did not record one, is
+    /// no contract of this SDK's: it is skipped like one that does not decode, and the
+    /// contract is fetched again.
     fn decode(&self, platform_version: &PlatformVersion) -> Option<DataContract> {
+        if self.protocol_version != Some(platform_version.protocol_version) {
+            return None;
+        }
         let bytes = BASE64.decode(&self.bytes).ok()?;
         DataContract::versioned_deserialize_trusted(&bytes, true, platform_version).ok()
     }
@@ -135,7 +147,9 @@ pub(crate) fn load_all(slot: Slot, platform_version: &PlatformVersion) -> Vec<Da
 /// (`DataContract::serialize_whole_to_bytes`): a contract this SDK's version
 /// cannot carry whole, as one a network at a later version served can be, is
 /// not persisted, so the next load fetches it again instead of seeding the
-/// cache with a reduced contract.
+/// cache with a reduced contract. The row it would have replaced is removed
+/// with it: left in place, the next load would seed the cache with the
+/// revision this one supersedes.
 pub(crate) fn store(slot: Slot, contract: &DataContract, platform_version: &PlatformVersion) {
     store_internal(slot, contract, false, platform_version);
 }
@@ -159,6 +173,12 @@ fn store_internal(
         return;
     };
     let Ok(bytes) = contract.serialize_whole_to_bytes(platform_version) else {
+        // Not persisted, and neither is the row it supersedes
+        if only_if_newer {
+            remove_if_older(slot, &contract.id(), contract.version(), platform_version);
+        } else {
+            remove(slot, &contract.id());
+        }
         return;
     };
     let id = contract.id().to_string(Encoding::Base58);
@@ -181,6 +201,7 @@ fn store_internal(
         StoredContract {
             version: contract.version(),
             bytes: BASE64.encode(bytes),
+            protocol_version: Some(platform_version.protocol_version),
         },
     );
     write(&key, &contracts);
@@ -313,6 +334,73 @@ mod tests {
         assert_eq!(loaded[0].id(), Identifier::new([0x22; 32]));
     }
 
+    /// A contract this SDK's protocol version cannot carry whole is not persisted, and the
+    /// row of the revision it supersedes goes with it: left there, the next load would seed
+    /// the cache with the older revision, which a query on a document type the newer one
+    /// added is then refused against, before anything is fetched.
+    #[test]
+    fn should_remove_the_superseded_row_when_a_newer_contract_does_not_save_whole() {
+        let version_8 = PlatformVersion::get(8).expect("protocol version 8");
+        let id = Identifier::new([0x71; 32]);
+        let revision = |built_at: &PlatformVersion, version: u32| {
+            let mut contract = load_system_data_contract(SystemDataContract::DPNS, built_at)
+                .expect("DPNS fixture");
+            contract.set_id(id);
+            contract.set_version(version);
+            contract
+        };
+        let slot = Slot::trusted(Network::Testnet);
+        // Built at the latest version, it sizes integer properties, which the config of
+        // protocol version 8 has no field for
+        let newer = revision(PlatformVersion::latest(), 2);
+        assert!(newer.serialize_whole_to_bytes(version_8).is_err());
+
+        for store_newer in [store, store_if_newer] {
+            store(slot, &revision(version_8, 1), version_8);
+            assert_eq!(load_all(slot, version_8).len(), 1);
+
+            store_newer(slot, &newer, version_8);
+            assert!(
+                load_all(slot, version_8).is_empty(),
+                "the superseded revision is not seeded back"
+            );
+        }
+
+        // A row that already covers the revision observed is kept by the conditional store
+        let mut older = revision(PlatformVersion::latest(), 1);
+        older.set_version(1);
+        store(slot, &revision(version_8, 3), version_8);
+        store_if_newer(slot, &older, version_8);
+        assert_eq!(load_all(slot, version_8)[0].version(), 3);
+    }
+
+    /// A row is read only at the protocol version it was written at: its bytes are whole
+    /// there, and the same bytes read at another version are built by that version's rules.
+    /// A row an earlier release wrote names no version, and is skipped too.
+    #[test]
+    fn should_skip_a_row_written_at_another_protocol_version() {
+        let latest = PlatformVersion::latest();
+        let earlier = PlatformVersion::get(latest.protocol_version - 1).expect("the version");
+        let slot = Slot::trusted(Network::Testnet);
+
+        store(slot, &contract(0x72, 1), latest);
+        assert_eq!(load_all(slot, latest).len(), 1);
+        assert!(load_all(slot, earlier).is_empty());
+
+        // Stored again at the other version, it replaces the row it could not read
+        store_if_newer(slot, &contract(0x72, 1), earlier);
+        assert_eq!(load_all(slot, earlier).len(), 1);
+        assert!(load_all(slot, latest).is_empty());
+
+        let key = storage_key(slot).expect("persisted testnet");
+        let mut contracts = read(&key);
+        for row in contracts.values_mut() {
+            row.protocol_version = None;
+        }
+        write(&key, &contracts);
+        assert!(load_all(slot, earlier).is_empty());
+    }
+
     #[test]
     fn undecodable_entries_are_skipped_and_garbage_is_ignored() {
         let pv = PlatformVersion::latest();
@@ -331,6 +419,7 @@ mod tests {
             StoredContract {
                 version: 1,
                 bytes: BASE64.encode(b"not a contract"),
+                protocol_version: Some(PlatformVersion::latest().protocol_version),
             },
         );
         write(&key, &contracts);
@@ -376,6 +465,7 @@ mod tests {
                 StoredContract {
                     version,
                     bytes: BASE64.encode(bytes),
+                    protocol_version: Some(PlatformVersion::latest().protocol_version),
                 },
             )]),
         );
@@ -414,6 +504,7 @@ mod tests {
                 StoredContract {
                     version: 99,
                     bytes: BASE64.encode(b"not a contract"),
+                    protocol_version: Some(PlatformVersion::latest().protocol_version),
                 },
             )]),
         );
@@ -492,6 +583,7 @@ mod tests {
                 StoredContract {
                     version: 99,
                     bytes: BASE64.encode(b"not a contract"),
+                    protocol_version: Some(PlatformVersion::latest().protocol_version),
                 },
             )]),
         );

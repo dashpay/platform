@@ -866,3 +866,87 @@ fn should_differ_between_protocol_version_14_and_later_only_in_how_sums_are_kept
         assert_eq!(refused, 9, "read at {read_at}, written at {written_at}");
     }
 }
+
+/// A contract of one document type, `note`, whose property `data` is the `$defs` entry
+/// `shared`, built holding `stored` as that entry and then given document types compiled
+/// against `compiled_against` instead, which the contract does not hold
+/// (`set_document_schemas`).
+fn note_compiled_against_other_defs(
+    stored: JsonValue,
+    compiled_against: JsonValue,
+) -> DataContract {
+    let latest = PlatformVersion::latest();
+    let schemas = json!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "data": { "$ref": "#/$defs/shared", "position": 0 },
+            },
+            "additionalProperties": false,
+        },
+    });
+    let config =
+        DataContractConfig::default_for_version(latest).expect("expected the default config");
+    let mut contract = contract_at(
+        config,
+        schemas.clone(),
+        Some(json!({ "shared": stored })),
+        latest,
+    );
+    contract
+        .serialize_whole_to_bytes(latest)
+        .expect("expected the contract whole as built");
+    contract
+        .set_document_schemas(
+            schema_map(schemas),
+            Some(schema_map(json!({ "shared": compiled_against }))),
+            true,
+            &mut vec![],
+            latest,
+        )
+        .expect("expected the schemas to compile against the definitions given");
+    contract
+}
+
+/// Two things a document type holds that equality passes over, and a reader of the bytes
+/// builds from the `$defs` the contract holds: the order of an object's members, which a
+/// document is written in, and the rules a document is checked against. A type compiled
+/// against other `$defs` that differ in nothing else is refused for each.
+#[test]
+fn should_refuse_document_types_equal_but_for_the_order_or_the_rules_documents_follow() {
+    let latest = PlatformVersion::latest();
+    let pair = |first: &str, second: &str| {
+        json!({
+            "type": "object",
+            "properties": {
+                first: { "type": "string", "maxLength": 8, "position": 0 },
+                second: { "type": "string", "maxLength": 8, "position": 1 },
+            },
+            "additionalProperties": false,
+        })
+    };
+    let reordered = note_compiled_against_other_defs(pair("left", "right"), pair("right", "left"));
+    assert_eq!(
+        part_not_whole(reordered.serialize_whole_to_bytes(latest)),
+        (
+            latest.protocol_version,
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::PropertyOrder,
+            }
+        )
+    );
+
+    let text = |pattern: &str| json!({ "type": "string", "maxLength": 8, "pattern": pattern });
+    let checked_otherwise = note_compiled_against_other_defs(text("^[a-z]+$"), text("^[0-9]+$"));
+    assert_eq!(
+        part_not_whole(checked_otherwise.serialize_whole_to_bytes(latest)),
+        (
+            latest.protocol_version,
+            DataContractPartNotWhole::DocumentType {
+                name: "note".to_string(),
+                difference: DocumentTypeBuiltOtherwise::ValidationRules,
+            }
+        )
+    );
+}

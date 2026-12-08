@@ -134,21 +134,7 @@ impl DataContractConfig {
                 v3.moderation = moderation;
                 return DataContractConfig::V3(v3);
             }
-            DataContractConfig::V0(v0) => DataContractConfigV1 {
-                can_be_deleted: v0.can_be_deleted,
-                readonly: v0.readonly,
-                keeps_history: v0.keeps_history,
-                documents_keep_history_contract_default: v0.documents_keep_history_contract_default,
-                documents_mutable_contract_default: v0.documents_mutable_contract_default,
-                documents_can_be_deleted_contract_default: v0
-                    .documents_can_be_deleted_contract_default,
-                requires_identity_encryption_bounded_key: v0
-                    .requires_identity_encryption_bounded_key,
-                requires_identity_decryption_bounded_key: v0
-                    .requires_identity_decryption_bounded_key,
-                sized_integer_types: false,
-            }
-            .into(),
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0).into(),
             DataContractConfig::V1(v1) => v1.into(),
             DataContractConfig::V2(v2) => v2,
         };
@@ -261,7 +247,10 @@ impl DataContractConfig {
     /// out.
     ///
     /// [`DataContract::rebuild_at`]: crate::data_contract::DataContract::rebuild_at
-    pub fn raised_to_minimum_at(self, platform_version: &PlatformVersion) -> DataContractConfig {
+    pub(in crate::data_contract) fn raised_to_minimum_at(
+        self,
+        platform_version: &PlatformVersion,
+    ) -> DataContractConfig {
         match self {
             DataContractConfig::V0(v0)
                 if platform_version.dpp.contract_versions.config.min_version >= 1 =>

@@ -595,6 +595,12 @@ impl DataContractWasm {
     /// `sizedIntegerTypes` before protocol version 9, moderation before 14) or builds other
     /// document types from it. Write at a version that carries the contract whole, or call
     /// `rebuildAt` first. `toHex`, `toBase64`, `toObject` and `toJSON` refuse the same.
+    ///
+    /// The check is of the bytes. `toObject` and `toJSON` refuse a contract that is not
+    /// whole and then give what it declares as a JavaScript value, which is not read back:
+    /// JavaScript lists integer-like keys in ascending order and has one number type, so a
+    /// schema can come back from an object with members in another order or a bound of
+    /// another integer type. To save a contract and reopen it as itself, use the bytes.
     #[wasm_bindgen(js_name = "toBytes")]
     pub fn to_bytes(
         &self,

@@ -73,10 +73,21 @@
   properties left as they are) and throws the same error, leaving the contract
   as it was, where the version cannot hold something the contract declares.
   Saved bytes do not record the version they were written at: read them at
-  that version, or call `rebuildAt` after reading them at a later one.
+  that version, or call `rebuildAt` after reading them at a later one. The
+  check is of the bytes: an object from `toObject` or `toJSON` is not read
+  back, so save and reopen a contract through its bytes.
 - **wasm-sdk:** the browser contract store persists a fetched contract only
   when this SDK's protocol version carries it whole; one it cannot is fetched
-  again on the next load instead of being seeded back reduced.
+  again on the next load instead of being seeded back reduced, and the row of
+  the revision it supersedes is removed. Each row records the protocol
+  version it was written at and is read only at that version; a row written
+  at another version, or by an earlier release, is skipped and the contract
+  is fetched again.
+- **dpp (Rust):** `ProtocolError` gains the variant
+  `DataContractNotWholeError`, which the new client functions
+  `DataContract::serialize_whole_to_bytes`, `ensure_whole_at`, `hash_whole`
+  and `rebuild_at` return. A `match` on `ProtocolError` without a wildcard
+  arm needs an arm for it. No node returns it.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 
