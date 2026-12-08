@@ -133,6 +133,13 @@ impl DataContract {
     ///   protocol version. A generation `platform_version` does not write is lowered to the
     ///   one it writes, which holds every value of it.
     ///
+    /// An edit therefore does not prepare a contract for a network. A contract registered at
+    /// protocol version 1 to 8 holds a generation 0 config, which a node from protocol
+    /// version 12 refuses in a contract update. To update such a contract, rebuild it for the
+    /// network's protocol version first (`DataContract::rebuild_at`, `rebuildAt` in
+    /// JavaScript), which raises the config to the generation that network registers, every
+    /// value kept, and rebuilds the document types with it; then edit and update.
+    ///
     /// A result `platform_version` cannot hold is refused, whether `patch` asked for it or
     /// the contract held it: `sizedIntegerTypes: true` before protocol version 9, a moderation
     /// declaration before 14. On an error the contract is left as it was.

@@ -73,8 +73,8 @@ use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
 use js_sys::{Object, Reflect};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::{JsCast, JsValue};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,6 +230,13 @@ export interface CarriedDefinitionsDataContractJSON {
  * DataContract configuration.
  */
 export interface DataContractConfig {
+    /**
+     * The config's generation, as `DataContract.config` gives it: `"0"` for a contract
+     * registered at protocol version 1 to 8, `"1"` from protocol version 9, `"2"` from 14.
+     * Not needed in a config given to the constructor or to `setConfig`, which passes it
+     * over: the generation follows what the config declares.
+     */
+    $formatVersion?: string;
     canBeDeleted: boolean;
     readonly: boolean;
     keepsHistory: boolean;
@@ -250,6 +257,16 @@ export interface DataContractConfig {
      */
     moderation?: ContractModerationConfig;
 }
+
+/**
+ * The fields of a contract's config to change, as `DataContract.setConfig` takes them.
+ * A field left out, or `undefined`, keeps the contract's value. `null` removes a field
+ * that may be absent (`moderation`, a bounded key requirement); for `sizedIntegerTypes`,
+ * `null` keeps the contract's value, as leaving it out does.
+ */
+export type DataContractConfigPatch = {
+    [Field in keyof DataContractConfig]?: DataContractConfig[Field] | null;
+};
 
 /**
  * Who may ban, suspend and warn identities on a moderated contract: the owner alone, the owner
@@ -395,6 +412,25 @@ pub fn tokens_configuration_from_js_value(
     }
 
     Ok(result)
+}
+
+/// `object` without its own entries whose value is `undefined`, as a copy. A value that is not
+/// an object is returned as it is, for its reader to refuse.
+fn without_undefined_entries(object: JsValue) -> WasmDppResult<JsValue> {
+    if !object.is_object() {
+        return Ok(object);
+    }
+    let given = Object::assign(&Object::new(), object.unchecked_ref::<Object>());
+    for key in Object::keys(&given).iter() {
+        let value = Reflect::get(&given, &key)
+            .map_err(|_| WasmDppError::invalid_argument("the config has an unreadable field"))?;
+        if value.is_undefined() {
+            Reflect::delete_property(&given, &key).map_err(|_| {
+                WasmDppError::invalid_argument("the config has a field that cannot be left out")
+            })?;
+        }
+    }
+    Ok(given.into())
 }
 
 #[wasm_bindgen(js_class = DataContract)]
@@ -740,17 +776,25 @@ impl DataContractWasm {
     /// Changes the config and rebuilds the document types from it, which are compiled from
     /// the config too. `config` names the fields to change: each field it gives replaces the
     /// contract's, and every other keeps its value, so both a whole config and a part of one
-    /// can be given. Leaving `sizedIntegerTypes` out keeps the contract's integer properties
-    /// as they are, and the config keeps its `$formatVersion` unless a field given needs a
-    /// later one. Throws, leaving the contract as it was, where the document types do not
-    /// build under the result or `platformVersion` cannot hold it.
+    /// can be given. A field given as `undefined` is a field left out; `null` removes a field
+    /// that may be absent, such as `moderation`. Leaving `sizedIntegerTypes` out keeps the
+    /// contract's integer properties as they are, and the config keeps its `$formatVersion`
+    /// unless a field given needs a later one. Throws, leaving the contract as it was, where
+    /// the document types do not build under the result or `platformVersion` cannot hold it.
+    ///
+    /// An edit does not prepare a contract for a network: one registered at protocol version
+    /// 1 to 8 keeps its `$formatVersion` `"0"`, which a network from protocol version 12 does
+    /// not take in an update. Call `rebuildAt` with the network's protocol version first.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "Partial<DataContractConfig>")] config: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "DataContractConfigPatch")] config: JsValue,
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<()> {
         let platform_version: PlatformVersion = platform_version.try_into()?;
+        // An `undefined` entry is a field the caller did not give. Read as it is, it would
+        // arrive as a null, which removes the field.
+        let config = without_undefined_entries(config)?;
 
         let config_value: Value = serde_wasm_bindgen::from_value(config)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;

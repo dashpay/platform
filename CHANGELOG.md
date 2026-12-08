@@ -34,7 +34,7 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
-- **@dashevo/wasm-dpp2:** `DataContract.setConfig(config, platformVersion)`
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.setConfig(config, platformVersion)`
   rebuilds the contract's document types for the new config
   (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
   in what a document type does not declare), where it assigned the config
@@ -49,7 +49,14 @@
   tradeable document type has `$creatorId`, so a contract registered at
   protocol version 1 to 8 no longer gains it by an unrelated edit. A
   `sizedIntegerTypes` that is not a boolean is refused at every protocol
-  version, where one before 9 passed over it. A contract read at protocol
+  version, where one before 9 passed over it. A field given as `undefined` is
+  a field left out, and `null` removes one that may be absent (`moderation`,
+  a bounded key requirement). Upgrading from 5.1: a caller that relied on a
+  field left out being reset now gives the default for it, and one that
+  relied on the `$formatVersion` being raised by any edit, to update a
+  contract registered at protocol version 1 to 8 on a network from protocol
+  version 12, calls `rebuildAt` with the network's protocol version first. A
+  contract read at protocol
   version 1 to 8 and edited at 9 or later
   becomes the contract a reader at that version builds. It throws, leaving the
   contract unchanged, when the schemas cannot be built under the config, when

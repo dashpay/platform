@@ -9,6 +9,7 @@ use crate::data_contract::config::v0::{
 };
 use crate::data_contract::config::v1::{DataContractConfigGettersV1, DataContractConfigSettersV1};
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::DocumentPropertyType;
@@ -811,6 +812,59 @@ fn should_keep_the_generation_of_a_config_unless_a_field_needs_a_later_one() {
         );
         assert_eq!(contract, read_back(&contract, platform_version), "{patch}");
     }
+}
+
+/// Roles need generation 3, which no protocol version admits yet, so the patch is read on
+/// the config alone, where what a protocol version admits is not judged: a patch declaring a
+/// role takes a generation 0 config to generation 3, holding the role and every value it
+/// had, and reads back from its value form as itself. An empty map of roles declares none,
+/// and leaves the generation where it was.
+#[test]
+fn should_take_a_config_to_generation_3_for_a_role_and_not_for_an_empty_map_of_roles() {
+    let generation_0 = DataContractConfig::V0(DataContractConfigV0 {
+        keeps_history: true,
+        ..Default::default()
+    });
+    let a_role = json!({
+        "member": {
+            "$formatVersion": "0",
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" },
+        },
+    });
+
+    let with_a_role = generation_0
+        .patched_with(Value::from(json!({ "roles": a_role })))
+        .expect("expected the role to be set");
+    assert_eq!(with_a_role.version(), 3);
+    assert_eq!(
+        with_a_role.roles().map(|roles| roles.len()),
+        Some(1),
+        "the role is held"
+    );
+    assert!(with_a_role.keeps_history());
+    assert!(!with_a_role.sized_integer_types());
+    assert_eq!(
+        platform_value::from_value::<DataContractConfig>(
+            platform_value::to_value(&with_a_role).expect("expected the config's value form")
+        )
+        .expect("expected the config to read back"),
+        with_a_role
+    );
+
+    for no_roles in [json!({ "roles": {} }), json!({ "roles": null })] {
+        let patched = generation_0
+            .patched_with(Value::from(no_roles.clone()))
+            .unwrap_or_else(|error| panic!("expected {no_roles} to be set: {error}"));
+        assert_eq!(patched, generation_0, "{no_roles}");
+    }
+
+    // Given to a config that holds a role, an empty map removes it
+    let cleared = with_a_role
+        .patched_with(Value::from(json!({ "roles": {} })))
+        .expect("expected the roles to be cleared");
+    assert_eq!(cleared.version(), 3);
+    assert_eq!(cleared.roles().map(|roles| roles.len()), Some(0));
 }
 
 /// A whole config given back with one field changed keeps every other value, the ones the

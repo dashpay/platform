@@ -260,12 +260,14 @@ impl DataContractConfig {
     ///   what the result declares: generation 1 for `sizedIntegerTypes: true`, 2 for a
     ///   moderation declaration, 3 for roles. A `$formatVersion` in `patch` is passed over:
     ///   the generation follows what the config declares.
+    /// * A null clears a field that may be absent (the moderation declaration, a bounded key
+    ///   requirement, the roles), and so does an empty map of roles, which declares none: it
+    ///   does not take the config to generation 3.
     /// * A value of the wrong type for its field is refused, `sizedIntegerTypes` included
     ///   whatever the generation.
     ///
     /// Whether a protocol version can hold the result is not judged here
     /// ([`Self::ensure_admitted_by_platform_version`], [`Self::loses_sized_integer_types_at`]).
-    #[cfg(feature = "value-conversion")]
     pub fn patched_with(&self, patch: Value) -> Result<DataContractConfig, ProtocolError> {
         const FORMAT_VERSION: &str = "$formatVersion";
         const SIZED_INTEGER_TYPES: &str = "sizedIntegerTypes";
@@ -286,14 +288,19 @@ impl DataContractConfig {
         };
         config.set_value(SIZED_INTEGER_TYPES, Value::Bool(sized_integer_types))?;
 
-        let declares = |field: &str| -> Result<bool, ProtocolError> {
-            Ok(config
-                .get_optional_value(field)?
-                .is_some_and(|value| !value.is_null()))
-        };
-        let needed = if declares(property::ROLES)? {
+        let declares_roles = config
+            .get_optional_value(property::ROLES)?
+            .is_some_and(|roles| match roles {
+                Value::Null => false,
+                Value::Map(roles) => !roles.is_empty(),
+                _ => true,
+            });
+        let declares_moderation = config
+            .get_optional_value(property::MODERATION)?
+            .is_some_and(|moderation| !moderation.is_null());
+        let needed = if declares_roles {
             3
-        } else if declares(property::MODERATION)? {
+        } else if declares_moderation {
             2
         } else if sized_integer_types {
             1
@@ -301,6 +308,11 @@ impl DataContractConfig {
             0
         };
         let generation = self.version().max(needed);
+        if generation < 3 {
+            // No roles are declared: an empty map given for them is no key of a generation
+            // that has none, whose reader refuses the key
+            config.set_value(property::ROLES, Value::Null)?;
+        }
         config.set_value(FORMAT_VERSION, Value::Text(generation.to_string()))?;
         platform_value::from_value(config).map_err(ProtocolError::ValueError)
     }

@@ -281,6 +281,27 @@ describe('DataContract', () => {
       expect(dataContract.config).to.deep.equal({ ...configBefore, canBeDeleted: true });
     });
 
+    it('should take an undefined field as one left out, and null as a field to remove', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const moderation = {
+        banlist: true, suspensions: false, moderators: { $type: 'contractOwner' }, warnings: false,
+      };
+      dataContract.setConfig({ moderation }, platformVersion);
+      const moderated = dataContract.config;
+      expect(moderated.moderation).to.be.an('object');
+
+      // An option the caller never set: the declaration stays
+      const options: { moderation?: object } = {};
+      dataContract.setConfig({ canBeDeleted: true, moderation: options.moderation }, platformVersion);
+      expect(dataContract.config).to.deep.equal({ ...moderated, canBeDeleted: true });
+
+      // An explicit null removes it
+      dataContract.setConfig({ moderation: null }, platformVersion);
+      expect(dataContract.config.moderation ?? null).to.equal(null);
+      expect(dataContract.config.canBeDeleted).to.equal(true);
+    });
+
     it('should keep the generation of a config given back, and raise it only for a field that needs it', () => {
       // A contract registered at protocol version 1 to 8 holds a config of generation 0. Its
       // document types and the format of its documents follow that generation, so an edit
