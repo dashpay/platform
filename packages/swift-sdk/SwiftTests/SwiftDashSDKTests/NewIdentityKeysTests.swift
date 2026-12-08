@@ -56,8 +56,27 @@ final class NewIdentityKeysTests: XCTestCase {
             return row
         }
         return try rows.withUnsafeMutableBufferPointer { items in
-            try body(NewIdentityKeysFFI(items: items.baseAddress, count: UInt(items.count)))
+            try body(NewIdentityKeysFFI(
+                items: items.baseAddress,
+                count: UInt(items.count),
+                funding_minimum_credits: 366_789_000
+            ))
         }
+    }
+
+    /// The struct Rust hands back is read at Rust's offsets: 24 bytes, the
+    /// funding minimum at 16 after the rows and their count, each row 72
+    /// bytes. A header out of step with the library fails here, not in a read
+    /// past the struct.
+    func testTheKeysStructHasRustsLayout() {
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.size, 24)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.alignment, 8)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.items), 0)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.count), 8)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.funding_minimum_credits), 16)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.size, 72)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.stride, 72)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.offset(of: \.private_key_len), 64)
     }
 
     private func mlDsa65Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1952) }
@@ -156,6 +175,52 @@ final class NewIdentityKeysTests: XCTestCase {
             XCTFail("expected notFound, got \(error)")
         }
         XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty)
+    }
+
+    // MARK: - Funding minimum and wallet-selected registration
+
+    /// The funding minimum goes to `platform_wallet_new_identity_funding_minimum`
+    /// with the wallet's handle; a handle Rust does not know comes back as
+    /// `.notFound`, refused at the FFI boundary with no class.
+    func testTheFundingMinimumOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for includeDashPayKeys in [false, true] {
+            do {
+                _ = try await wallet.newIdentityFundingMinimumCredits(includeDashPayKeys: includeDashPayKeys)
+                XCTFail("an unknown wallet handle has no funding minimum")
+            } catch PlatformWalletError.notFound(_, let payment) {
+                XCTAssertNil(payment)
+            } catch {
+                XCTFail("expected notFound, got \(error)")
+            }
+        }
+    }
+
+    /// A registration from the account's addresses goes to
+    /// `platform_wallet_register_identity_with_signer_auto`, which takes no
+    /// inputs: an unknown wallet handle comes back as `.notFound` from its
+    /// wallet lookup, where the explicit-input export would have refused the
+    /// missing inputs as a null pointer before it.
+    func testARegistrationFromTheAccountsAddressesTakesNoInputs() async throws {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
+        let key = Pubkey(
+            keyId: 0, keyType: .ecdsaSecp256k1, purpose: .authentication, securityLevel: .master,
+            pubkeyBytes: secp256k1Key(0xD0)
+        )
+        do {
+            _ = try await wallet.registerIdentityFromAddresses(
+                accountIndex: 0,
+                amountCredits: 50_000_000,
+                identityIndex: 0,
+                identityPubkeys: [key],
+                signer: signer
+            )
+            XCTFail("an unknown wallet handle registers nothing")
+        } catch PlatformWalletError.notFound {
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
     }
 
     // MARK: - Persister and signer

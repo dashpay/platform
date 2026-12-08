@@ -206,6 +206,16 @@ struct ClaimInvitationSheet: View {
                 var keys = try await wallet.prePersistIdentityKeysForRegistration(
                     identityIndex: identityIndex
                 )
+                // This view, not Rust's persister, writes the DashPay pair to
+                // the Keychain, so it checks that the wallet was not deleted
+                // (or re-created) while the keys were derived. The check and
+                // the writes run on the main actor with no suspension between
+                // them, as `deleteWallet` does, so a deletion either finished
+                // before the check or sweeps these keys after them.
+                guard walletManager.wallet(for: walletId) === wallet else {
+                    errorMessage = "The wallet was removed while the identity keys were derived."
+                    return
+                }
                 keys.append(contentsOf: try IdentityRegistrationKeys.makeDashpayKeyPair(
                     managedWallet: wallet,
                     walletId: walletId,

@@ -1824,7 +1824,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "The example app greedily packs address inputs instead of invoking a Rust account-scoped composite."
+          "reason": "Identity registration lets Rust select the account's inputs: ManagedPlatformWallet.registerIdentityFromAddresses(accountIndex:amountCredits:) bridges platform_wallet_register_identity_with_signer_auto, and CreateIdentityView uses it. Top-ups from addresses still take inputs the example app packs greedily (TopUpIdentityView)."
         },
         "kotlin": {
           "sdk": "partial",

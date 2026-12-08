@@ -625,6 +625,11 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// future Keychain-backed platform-address keys (each role can
     /// route to its own backing store) without an ABI change later.
     ///
+    /// The first input, the lowest address, pays the registration fee from
+    /// the balance it keeps, so the caller must leave it enough. The
+    /// `registerIdentityFromAddresses(accountIndex:amountCredits:...)`
+    /// overloads let the wallet select inputs that do.
+    ///
     /// - Parameters:
     ///   - inputs: contributing address rows describing each input
     ///     platform address + the credit amount to spend from it.
@@ -731,17 +736,82 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         )
     }
 
-    /// The change output of an address-funded registration, by the entry
-    /// point that takes it.
+    /// Register a new identity funded by Platform-address balances the
+    /// wallet selects, so that the identity is created holding
+    /// `amountCredits`.
+    ///
+    /// Bridges `platform_wallet_register_identity_with_signer_auto`: Rust
+    /// picks the inputs among the Platform Payment addresses of
+    /// `accountIndex`, reading their balances from Platform, so that they give
+    /// the identity `amountCredits` and the first input (the lowest address,
+    /// which pays the fee) keeps at least the fee Rust estimates for the
+    /// identity's keys at the network's protocol version. The fee is paid on
+    /// top of `amountCredits`. No change output.
+    ///
+    /// Keys and signers as for the explicit-input overloads. A selection Rust
+    /// cannot make is refused before anything is signed, as not sent:
+    /// `.noSelectableInputs` when no address of the account can be an input,
+    /// and the wallet's other selection errors (no covering selection whose
+    /// first input keeps the fee, more inputs than one transition takes)
+    /// with their codes.
+    public func registerIdentityFromAddresses(
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> CreatedIdentity {
+        guard !identityPubkeys.isEmpty else {
+            throw PlatformWalletError.invalidParameter("identityPubkeys is empty")
+        }
+        return try await registerIdentityFromAddresses(
+            inputs: [],
+            changeOutput: .auto(accountIndex: accountIndex, amountCredits: amountCredits),
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: identitySigner,
+            addressSigner: addressSigner
+        )
+    }
+
+    /// Convenience overload of the wallet-selected registration: one
+    /// `KeychainSigner` for both signing roles, as the explicit-input
+    /// convenience overloads do.
+    public func registerIdentityFromAddresses(
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        signer: KeychainSigner
+    ) async throws -> CreatedIdentity {
+        try await registerIdentityFromAddresses(
+            accountIndex: accountIndex,
+            amountCredits: amountCredits,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: signer,
+            addressSigner: signer
+        )
+    }
+
+    /// What an address-funded registration takes besides its keys and
+    /// signers, by the entry point that takes it.
     private enum RegistrationChangeOutput: Sendable {
-        /// A 20-byte hash: `platform_wallet_register_identity_with_signer`.
+        /// Explicit inputs and a change output named by a 20-byte hash:
+        /// `platform_wallet_register_identity_with_signer`.
         case fixed(IdentityAddressOutput?)
-        /// A typed destination:
+        /// Explicit inputs and a typed change output:
         /// `platform_wallet_register_identity_with_signer_typed`.
         case typed(PlatformAddressDestinationCredit?)
+        /// No explicit inputs: the wallet selects them among the addresses of
+        /// `accountIndex` for `amountCredits`, with no change output:
+        /// `platform_wallet_register_identity_with_signer_auto`.
+        case auto(accountIndex: UInt32, amountCredits: UInt64)
     }
 
     /// Shared body of the registration wrappers, after their validation.
+    /// `inputs` is empty for `.auto`, which takes none.
     private func registerIdentityFromAddresses(
         inputs: [IdentityAddressInput],
         changeOutput: RegistrationChangeOutput,
@@ -874,6 +944,19 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
                                                 &outIdentityHandle
                                             )
                                         }
+                                case .auto(let accountIndex, let amountCredits):
+                                    return platform_wallet_register_identity_with_signer_auto(
+                                        handle,
+                                        identityIndex,
+                                        ffiRowsPtr,
+                                        UInt(ffiRowsCount),
+                                        identitySignerHandle,
+                                        addressSignerHandle,
+                                        accountIndex,
+                                        amountCredits,
+                                        &outIdentityId,
+                                        &outIdentityHandle
+                                    )
                                 }
                             }
                         }
@@ -2230,14 +2313,23 @@ extension ManagedPlatformWallet {
     ///     `KeychainSigner` reads.
     ///   - storage: Where the resolver reads the mnemonic. Defaults to a
     ///     fresh `WalletStorage()`.
+    /// Keys reach the Keychain only while this wallet is the one the manager
+    /// holds: Rust checks it before each persister callback, and a
+    /// `PlatformWalletManager.deleteWallet` that starts meanwhile waits for the
+    /// last callback to return. The persister therefore writes the Keychain
+    /// and nothing else; it calls no wallet or manager API.
+    ///
     /// - Returns: One [`IdentityPubkey`] per key, in key id order.
-    /// - Throws: `PlatformWalletError`. Nothing is sent by this call:
-    ///   `.networkProtocolVersionUnsupported` for a network version this
-    ///   build has no tables for (code 81) and `.unknown` when the network's
-    ///   version could not be proved (99) carry the wallet's `.notSent`
-    ///   class; `.nullPointer` (3), `.notFound` for a wallet handle Rust does
-    ///   not know (98) and `.walletOperation` when the resolver or a Keychain
-    ///   write fails (6) are refused at the FFI boundary and carry no class.
+    /// - Throws: `PlatformWalletError`. Nothing is sent by this call. With
+    ///   the wallet's `.notSent` class: `.networkProtocolVersionUnsupported`
+    ///   for a network version this build has no tables for (code 81),
+    ///   `.sdkPinnedBelowProtocolVersion` for keys the SDK's pinned version
+    ///   cannot build (75), `.notFound` for a wallet removed or re-created
+    ///   while its keys were stored (98), and `.unknown` when the network's
+    ///   version could not be proved or the resolver gave another wallet's
+    ///   seed (99). Refused at the FFI boundary, with no class: `.nullPointer`
+    ///   (3), `.notFound` for a wallet handle Rust does not know (98) and
+    ///   `.walletOperation` when the resolver or a Keychain write fails (6).
     ///   Keys stored before a failure stay in the Keychain; a later call
     ///   writes the same key at the same path over its item.
     @discardableResult
@@ -2324,6 +2416,45 @@ extension ManagedPlatformWallet {
                 readOnly: false
             )
         }
+    }
+
+    /// The credits an asset lock funding a new identity of this wallet must
+    /// hold, for a screen to show before any key is derived. Bridges
+    /// `platform_wallet_new_identity_funding_minimum`: Rust estimates it, at
+    /// the protocol version the network proves now, for the keys a new
+    /// identity registers there, and with the DashPay pair the app registers
+    /// after them (an ENCRYPTION and a DECRYPTION secp256k1 key bound to
+    /// DashPay's `contactRequest` documents) when `includeDashPayKeys`. No
+    /// seed is read.
+    ///
+    /// A lock holds duffs: the credits divided by 1,000, rounded up, is the
+    /// smallest lock that holds them. `registerIdentityWithFunding` refuses a
+    /// lock below the figure for the keys it is given with
+    /// `PlatformWalletError.identityFundingBelowMinimum`, before anything is
+    /// built.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: `PlatformWalletError`, nothing sent: `.notFound` for a wallet
+    ///   handle Rust does not know, `.walletOperation` when called inside the
+    ///   Rust runtime, and the wallet's errors: `.networkProtocolVersionUnsupported`
+    ///   (81), `.sdkPinnedBelowProtocolVersion` (75), or the SDK's error when
+    ///   the network's version could not be proved.
+    public func newIdentityFundingMinimumCredits(includeDashPayKeys: Bool) async throws -> UInt64 {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> UInt64 in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var credits: UInt64 = 0
+                try platform_wallet_new_identity_funding_minimum(
+                    handle,
+                    includeDashPayKeys,
+                    &credits
+                ).check()
+                return credits
+            }
+        }.value
     }
 
     // ----------------------------------------------------------------
@@ -6086,6 +6217,13 @@ extension ManagedPlatformWallet {
     /// `prePersistIdentityKeysForRegistration(identityIndex:)` BEFORE
     /// calling this, otherwise the IdentityCreate signature can't
     /// complete.
+    ///
+    /// An `amountDuffs` below what `identityPubkeys` need at the network's
+    /// protocol version, by Rust's estimate, throws
+    /// `PlatformWalletError.identityFundingBelowMinimum` (its minimum
+    /// included) before any asset lock is built or funded.
+    /// `newIdentityFundingMinimumCredits(includeDashPayKeys:)` gives the
+    /// figure ahead of time.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.

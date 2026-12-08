@@ -105,8 +105,7 @@ struct CreateIdentityView: View {
     /// `packages/rs-platform-version/src/version/drive_abci_versions/`
     /// `drive_abci_validation_versions/` (`v8.rs` pre-v13, `v9.rs`
     /// from v13). There is no FFI getter for this set, so it's
-    /// mirrored here — same precedent as
-    /// `IdentityRegistrationFunding` / `dashpayContractId`. If the
+    /// mirrored here, the same precedent as `dashpayContractId`. If the
     /// versioned set changes on the Rust side, update these constants
     /// to match (a submitted denomination not in the on-chain set is
     /// rejected at validation).
@@ -162,28 +161,19 @@ struct CreateIdentityView: View {
         return addDashPayKeys
     }
 
-    /// The keys this submission adds after the new identity's own keys,
-    /// given the current DashPay-keys toggle: the DashPay pair or none.
-    private var plannedExtraKeyCount: Int {
-        shouldRegisterDashPayKeys ? IdentityRegistrationKeys.dashpayKeyPairCount : 0
+    /// What the Core-funded amount's minimum is asked for: the wallet, whether
+    /// the DashPay pair is registered, and the network. `nil` unless a Core
+    /// account funds the submission. A change starts a new request.
+    private var fundingMinimumRequest: FundingMinimumRequest? {
+        guard case .wallet(let walletId) = walletSelection, selectedCoreAccount != nil else {
+            return nil
+        }
+        return FundingMinimumRequest(
+            walletId: walletId,
+            includeDashPayKeys: shouldRegisterDashPayKeys,
+            network: platformState.currentNetwork
+        )
     }
-
-    /// The part of the asset-lock minimum known before submit, in duffs:
-    /// the base costs and the DashPay pair, without the new identity's own
-    /// keys, whose number Rust decides when `submit()` derives them. A lower
-    /// bound, so the submit button never lights up for an amount that is
-    /// short whatever keys the identity gets; `submitCoreFunded` checks the
-    /// amount against the full minimum once the keys are known, before any
-    /// funds move.
-    private var knownMinFundingDuffs: UInt64 {
-        IdentityRegistrationFunding.minimumDuffs(forKeyCount: plannedExtraKeyCount)
-    }
-
-    /// Default funding amount pre-filled into the field for the Core
-    /// path. Sits 12.5% above the protocol minimum to give headroom
-    /// for the resulting identity's initial credit balance after the
-    /// processing fee is deducted.
-    private static let defaultCoreFundingDuffs: UInt64 = 250_000
 
     /// All locally-persisted wallets. Drives the Source Wallet
     /// picker along with the synthetic "no wallet" sentinel.
@@ -237,8 +227,8 @@ struct CreateIdentityView: View {
     /// app's DashPay flow (contact requests, payments, profile)
     /// needs these keys present before it'll work — without them
     /// the user would have to come back to "Add Identity Key" and
-    /// register them as a follow-up step. The two extra keys add
-    /// 13_000 duffs to the asset-lock minimum.
+    /// register them as a follow-up step. The two extra keys raise the
+    /// asset-lock minimum; Rust's figure for the amount includes them.
     @State private var addDashPayKeys: Bool = true
 
     /// Raw asset-lock proof text, used only in the walletless path.
@@ -256,6 +246,14 @@ struct CreateIdentityView: View {
     /// automatically from the selected account's balance; the user
     /// can lower it but not exceed the available balance.
     @State private var amountDash: String = ""
+
+    /// The text this screen last filled into `amountDash` from Rust's
+    /// minimum, so a new minimum replaces the amount only while the user has
+    /// not typed over it.
+    @State private var prefilledAmountDash: String? = nil
+
+    /// Rust's minimum for the Core-funded amount, for `fundingMinimumRequest`.
+    @State private var fundingMinimum: FundingMinimumState = .notAsked
 
     /// Chosen fixed exit denomination (in credits) for the
     /// `.shieldedBalance` funding path. `nil` until the user picks one
@@ -386,6 +384,58 @@ struct CreateIdentityView: View {
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
+            }
+            // Restarted (the previous run cancelled) whenever the wallet, the
+            // DashPay toggle, the network or the Core-account choice changes.
+            .task(id: fundingMinimumRequest) {
+                await loadFundingMinimum(for: fundingMinimumRequest)
+            }
+        }
+    }
+
+    /// Asks Rust for the minimum of `request` and, once it answers, fills the
+    /// amount in with `IdentityRegistrationFunding.prefillDuffs` unless the
+    /// user typed over the last amount filled in. A failure is shown, fills
+    /// nothing in and clears an amount this screen filled in for an earlier
+    /// request. A request that is no longer current when the answer comes
+    /// changes nothing.
+    private func loadFundingMinimum(for request: FundingMinimumRequest?) async {
+        guard let request else {
+            fundingMinimum = .notAsked
+            return
+        }
+        guard let managedWallet = walletManager.wallet(for: request.walletId) else {
+            fundingMinimum = .failed(request, message: "The selected wallet isn't loaded.")
+            return
+        }
+        fundingMinimum = .loading(request)
+        let outcome: Result<UInt64, Error>
+        do {
+            outcome = .success(try await managedWallet.newIdentityFundingMinimumCredits(
+                includeDashPayKeys: request.includeDashPayKeys
+            ))
+        } catch {
+            outcome = .failure(error)
+        }
+        guard !Task.isCancelled, fundingMinimumRequest == request else { return }
+        switch outcome {
+        case .success(let credits):
+            let minimumDuffs = IdentityRegistrationFunding.duffs(roundingUpCredits: credits)
+            fundingMinimum = .loaded(request, minimumDuffs: minimumDuffs)
+            if amountDash.isEmpty || amountDash == prefilledAmountDash {
+                let prefill = IdentityRegistrationFunding.dashText(
+                    duffs: IdentityRegistrationFunding.prefillDuffs(minimumDuffs: minimumDuffs)
+                )
+                amountDash = prefill
+                prefilledAmountDash = prefill
+            }
+        case .failure(let error):
+            fundingMinimum = .failed(request, message: error.localizedDescription)
+            // An amount filled in for an earlier request (the other DashPay
+            // choice) is not this one's minimum: it goes, the user's stays.
+            if !amountDash.isEmpty, amountDash == prefilledAmountDash {
+                amountDash = ""
+                prefilledAmountDash = ""
             }
         }
     }
@@ -645,11 +695,15 @@ struct CreateIdentityView: View {
             .onChange(of: fundingSelection) { _, newValue in
                 // Pre-fill the amount with the full available balance
                 // of the selected Platform Payment account so the
-                // happy path is one tap. Users can dial it down. The
-                // shielded path uses a fixed denomination, not this
-                // free-form field, so clear both the amount and the
-                // denomination on every funding-source change.
-                amountDash = defaultAmountString(for: newValue)
+                // happy path is one tap. Users can dial it down. A Core
+                // account's amount comes from Rust's minimum, filled in
+                // once it is known. The shielded path uses a fixed
+                // denomination, not this free-form field, so clear both
+                // the amount and the denomination on every
+                // funding-source change.
+                let amount = defaultAmountString(for: newValue)
+                amountDash = amount
+                prefilledAmountDash = amount
                 selectedDenomination = nil
             }
             if shieldedPending {
@@ -707,7 +761,7 @@ struct CreateIdentityView: View {
                     raw: accountBalance(account),
                     divisor: Double(Self.creditsPerDash)
                 )
-                Text("Available: \(available). The new identity will start with this amount funded from the selected addresses.")
+                Text("Available: \(available). The new identity starts with this amount. The wallet picks this account's addresses to fund it and pays the registration fee from them on top of the amount.")
             }
         } else if let account = selectedCoreAccount {
             Section {
@@ -719,6 +773,12 @@ struct CreateIdentityView: View {
                     Text("DASH")
                         .foregroundColor(.secondary)
                 }
+                if case .failed(_, let message) = fundingMinimum {
+                    Text("The minimum could not be worked out: \(message)")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("createIdentity.fundingMinimum.error")
+                }
             } header: {
                 Text("Amount")
             } footer: {
@@ -726,21 +786,24 @@ struct CreateIdentityView: View {
                     raw: coreAccountBalanceDuffs(account),
                     divisor: Double(Self.duffsPerDash)
                 )
-                // The full minimum depends on how many keys the new
-                // identity registers, which Rust decides from the
-                // network's protocol version only when Create derives
-                // them; the footer shows the known part and the per-key
-                // cost rather than a total for an assumed key count.
-                let minimum = Self.formatDash(
-                    raw: knownMinFundingDuffs,
-                    divisor: Double(Self.duffsPerDash)
-                )
-                let perKey = Self.formatDash(
-                    raw: IdentityRegistrationFunding.keyCreationDuffs(forKeyCount: 1),
-                    divisor: Double(Self.duffsPerDash)
-                )
-                Text("Available: \(available). Minimum: \(minimum) plus \(perKey) for each of the new identity's own keys, which the network's protocol version decides when you tap Create; the amount is checked against the full minimum before any funds move. Rust builds an asset-lock transaction from your Core UTXOs and the locked funds become the new identity's initial credit balance.")
+                Text("Available: \(available). \(fundingMinimumNote) Rust builds an asset-lock transaction from your Core UTXOs and the locked funds become the new identity's initial credit balance.")
             }
+        }
+    }
+
+    /// The Core-funded amount's minimum as Rust gave it for the keys the new
+    /// identity registers at the network's protocol version, or why there is
+    /// none to show.
+    private var fundingMinimumNote: String {
+        let refusal = "Rust refuses a smaller amount before any funds move."
+        switch fundingMinimum {
+        case .loaded(_, let minimumDuffs):
+            let minimum = Self.formatDash(raw: minimumDuffs, divisor: Double(Self.duffsPerDash))
+            return "Minimum: \(minimum) for the keys the new identity registers at the network's protocol version. \(refusal)"
+        case .loading, .notAsked:
+            return "Minimum: asking the network for its protocol version. \(refusal)"
+        case .failed:
+            return "No minimum to show. \(refusal)"
         }
     }
 
@@ -901,21 +964,18 @@ struct CreateIdentityView: View {
         }
     }
 
-    /// Per-key cost note for the DashPay-keys footer. The "+N duffs"
-    /// funding-minimum phrasing only applies to the asset-lock-style
-    /// paths (Core / Platform Payment), where the per-key surcharge
-    /// bumps the funding floor. The shielded path spends a FIXED
-    /// denomination and meters the fee FROM it, so there's no duff
-    /// minimum to add to — surface the per-key cost neutrally instead
-    /// of as a misleading "asset-lock minimum" bump.
+    /// What the two extra keys cost, by funding source. A Core-funded
+    /// identity's minimum, which Rust gives under Amount, includes them; a
+    /// Platform-address one pays them in its registration fee; the shielded
+    /// path spends a FIXED denomination and meters the fee FROM it.
     private var dashpayKeysCostNote: String {
         if fundingSelection == .shieldedBalance {
             return "The two extra keys add their per-key creation cost to the metered fee taken from the chosen denomination."
         }
-        let extraDuffs = IdentityRegistrationFunding.keyCreationDuffs(
-            forKeyCount: IdentityRegistrationKeys.dashpayKeyPairCount
-        )
-        return "Adds \(extraDuffs) duffs to the asset-lock minimum."
+        if selectedCoreAccount != nil {
+            return "They raise the asset-lock minimum; the minimum under Amount includes them."
+        }
+        return "Their creation cost is part of the registration fee."
     }
 
     /// Toggle for the optional DashPay encryption/decryption key
@@ -1059,9 +1119,10 @@ struct CreateIdentityView: View {
                 return credits > 0 && credits <= accountBalance(account)
             }
             if let account = selectedCoreAccount {
+                // No minimum here: Rust refuses an amount below the keys'
+                // minimum before any asset lock is built (code 100).
                 guard let duffs = parsedAmountDuffs else { return false }
-                let available = coreAccountBalanceDuffs(account)
-                return duffs >= knownMinFundingDuffs && duffs <= available
+                return duffs <= coreAccountBalanceDuffs(account)
             }
             if fundingSelection == .shieldedBalance {
                 // Re-check availability (the bound wallet / balance could
@@ -1197,6 +1258,19 @@ struct CreateIdentityView: View {
                 submitError = .init(
                     message: "The selection changed while the identity keys were derived. "
                         + "Check it and tap Create Identity again."
+                )
+                return
+            }
+            // The DashPay pair below is written to the Keychain by this view,
+            // not by Rust's persister, so this view checks that the wallet was
+            // not deleted (or re-created) while the keys were derived. The
+            // check and the writes run on the main actor with no suspension
+            // between them, and `deleteWallet` runs there too, so a deletion
+            // either finished before the check or sweeps these keys after them.
+            guard walletManager.wallet(for: walletId) === managedWallet else {
+                isCreating = false
+                submitError = .init(
+                    message: "The wallet was removed while the identity keys were derived."
                 )
                 return
             }
@@ -1424,8 +1498,9 @@ struct CreateIdentityView: View {
         )
     }
 
-    /// Platform-Payment funded registration. Spends credits from
-    /// `PersistentPlatformAddress` rows on the selected account.
+    /// Platform-Payment funded registration. The wallet selects the
+    /// selected account's addresses that give the new identity the amount
+    /// and keep the registration fee on the address that pays it.
     private func submitPlatformPayment(
         account: PersistentAccount,
         walletId: Data,
@@ -1439,25 +1514,17 @@ struct CreateIdentityView: View {
             submitError = .init(message: "Enter a positive amount.")
             return
         }
-        // Greedy-select addresses to cover `targetCredits`. The
-        // last address's credits field is capped to the remaining
-        // amount so the total spent matches exactly.
-        let inputs = buildInputs(
-            from: account,
-            targetCredits: targetCredits
-        )
-        guard !inputs.isEmpty else {
-            submitError = .init(message: "No funded Platform addresses available on this account.")
-            return
-        }
+        // Pinned at submit time so the async body captures a stable index
+        // rather than re-reading the (mutable) `PersistentAccount` row.
+        let accountIndex = account.accountIndex
 
         isCreating = true
 
         Task {
             do {
                 let created = try await managedWallet.registerIdentityFromAddresses(
-                    inputs: inputs,
-                    output: nil,
+                    accountIndex: accountIndex,
+                    amountCredits: targetCredits,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
                     identitySigner: signer,
@@ -1521,23 +1588,10 @@ struct CreateIdentityView: View {
             submitError = .init(message: "Enter a positive amount.")
             return
         }
-        // The full asset-lock minimum, for the keys this registration
-        // actually carries (Rust's set plus any DashPay pair). Checked here,
-        // before the asset lock is built, because the key count is only
-        // known once the keys are derived; `canSubmit` checked the part
-        // known before.
-        let minimumDuffs = IdentityRegistrationFunding.minimumDuffs(
-            forKeyCount: identityPubkeys.count
-        )
-        guard amountDuffs >= minimumDuffs else {
-            let minimum = Self.formatDash(raw: minimumDuffs, divisor: Double(Self.duffsPerDash))
-            submitError = .init(
-                message: "The new identity registers \(identityPubkeys.count) keys, "
-                    + "so the asset lock must be at least \(minimum). "
-                    + "Raise the amount and tap Create Identity again. Nothing was sent."
-            )
-            return
-        }
+        // An amount below what the keys this registration carries need (Rust's
+        // set plus any DashPay pair) is refused by Rust before any asset lock
+        // is built (`PlatformWalletError.identityFundingBelowMinimum`, with its
+        // minimum), and shows as this registration's failure.
 
         // Pinned at submit time so the async body captures a stable
         // index rather than re-reading the (mutable) `PersistentAccount`
@@ -1691,40 +1745,6 @@ struct CreateIdentityView: View {
                 continuation.finish()
             }
         }
-    }
-
-    /// Convert the selected Platform Payment account's
-    /// `PersistentPlatformAddress` rows into the flat FFI input list,
-    /// stopping once we have enough credits to cover `targetCredits`.
-    /// Addresses are sorted by balance descending to minimize the
-    /// number of spent inputs.
-    private func buildInputs(
-        from account: PersistentAccount,
-        targetCredits: UInt64
-    ) -> [ManagedPlatformWallet.IdentityAddressInput] {
-        let candidates = account.platformAddresses
-            .filter { $0.balance > 0 }
-            .sorted { $0.balance > $1.balance }
-
-        var remaining = targetCredits
-        var inputs: [ManagedPlatformWallet.IdentityAddressInput] = []
-        for addr in candidates {
-            guard remaining > 0 else { break }
-            let spend = min(addr.balance, remaining)
-            inputs.append(
-                ManagedPlatformWallet.IdentityAddressInput(
-                    addressType: addr.addressType,
-                    hash: addr.addressHash,
-                    credits: spend
-                )
-            )
-            remaining -= spend
-        }
-        // If we couldn't cover the target, return empty — `submit`
-        // surfaces this as "no funded addresses", which matches the
-        // practical cause (account underfunded by the time the user
-        // tapped).
-        return remaining == 0 ? inputs : []
     }
 
     /// Patch the UI-only fields on the newly-registered identity's
@@ -1892,10 +1912,9 @@ struct CreateIdentityView: View {
     ///
     /// Built from the wallet's Platform Payment account (type tag 14):
     /// the lowest-`addressIndex` `PersistentPlatformAddress` row gives
-    /// `Data([row.addressType]) + row.addressHash`. This is the exact
-    /// `(addressType, hash)` pairing `buildInputs` feeds the
-    /// address-funded FFI, so the encoding matches
-    /// `PlatformAddress.toBytes()`. Returns `nil` when the wallet has no
+    /// `Data([row.addressType]) + row.addressHash`, the
+    /// `(addressType, hash)` pairing the row stores, so the encoding
+    /// matches `PlatformAddress.toBytes()`. Returns `nil` when the wallet has no
     /// Platform Payment address yet — the `.shieldedBalance` option is
     /// gated on this being non-nil so `submit` can guard cleanly.
     private func shieldedFallbackAddressBytes(for walletId: Data) -> Data? {
@@ -2098,9 +2117,9 @@ struct CreateIdentityView: View {
 
     /// Default amount string (DASH) for the amount field.
     /// Platform Payment → full account balance (one-tap happy path).
-    /// Core / CoinJoin → 0.001 DASH (the asset-lock minimum-with-
-    /// headroom default); user dials up if they want a larger
-    /// initial credit balance.
+    /// Core → `IdentityRegistrationFunding.prefillDuffs` of Rust's minimum
+    /// once it is known for the current request, empty until then
+    /// (`loadFundingMinimum` fills it in when Rust answers).
     private func defaultAmountString(for funding: FundingSelection?) -> String {
         guard
             case .account(let persistentId) = funding,
@@ -2117,11 +2136,12 @@ struct CreateIdentityView: View {
             let dash = Double(balance) / Double(Self.creditsPerDash)
             return String(format: "%g", dash)
         case 0, 1:
-            let available = coreAccountBalanceDuffs(account)
-            let defaultDuffs = min(available, Self.defaultCoreFundingDuffs)
-            if defaultDuffs == 0 { return "" }
-            let dash = Double(defaultDuffs) / Double(Self.duffsPerDash)
-            return String(format: "%g", dash)
+            guard case .loaded(let request, let minimumDuffs) = fundingMinimum,
+                  request == fundingMinimumRequest
+            else { return "" }
+            return IdentityRegistrationFunding.dashText(
+                duffs: IdentityRegistrationFunding.prefillDuffs(minimumDuffs: minimumDuffs)
+            )
         default:
             return ""
         }
@@ -2435,6 +2455,27 @@ private struct FundingAccountOption: Identifiable {
     /// positive amount.
     let balanceText: String
     var id: PersistentIdentifier { persistentId }
+}
+
+/// What the Core-funded amount's minimum is asked for: the wallet whose
+/// network decides the keys, whether the DashPay pair is registered with
+/// them, and the app's network.
+private struct FundingMinimumRequest: Equatable {
+    let walletId: Data
+    let includeDashPayKeys: Bool
+    let network: Network
+}
+
+/// Rust's minimum for the Core-funded amount, for one request.
+private enum FundingMinimumState: Equatable {
+    /// No Core account funds the submission.
+    case notAsked
+    /// Rust has not answered yet.
+    case loading(FundingMinimumRequest)
+    /// Rust's minimum, in duffs (its credits rounded up).
+    case loaded(FundingMinimumRequest, minimumDuffs: UInt64)
+    /// Rust could not give the minimum; `message` says why.
+    case failed(FundingMinimumRequest, message: String)
 }
 
 /// Wrapper so SwiftUI's `.alert(item:)` can render a fresh alert each

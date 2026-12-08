@@ -2,10 +2,9 @@ import XCTest
 import SwiftDashSDK
 @testable import SwiftExampleApp
 
-/// What the create-identity, claim and reclaim flows compute from the new
-/// identity's own keys, which Rust decides when they are derived: the key id
-/// the DashPay pair starts at, and the asset-lock minimum for the keys the
-/// registration actually carries.
+/// What the create-identity, claim and reclaim flows compute around the new
+/// identity's keys, which Rust decides: the key id the DashPay pair starts at,
+/// and the Core-funded amount the create screen fills in from Rust's minimum.
 final class IdentityRegistrationKeyPlanTests: XCTestCase {
 
     private func ownKeys(_ count: Int) -> [ManagedPlatformWallet.IdentityPubkey] {
@@ -29,40 +28,45 @@ final class IdentityRegistrationKeyPlanTests: XCTestCase {
         XCTAssertEqual(IdentityRegistrationKeys.dashpayKeyPairCount, 2)
     }
 
-    /// The minimum follows `calculate_min_required_fee_v1`: 202,000 duffs of
-    /// base costs plus 6,500 duffs per key, the same for every key type.
-    func testTheMinimumFollowsTheNumberOfKeysRegistered() {
-        XCTAssertEqual(IdentityRegistrationFunding.minimumDuffs(forKeyCount: 0), 202_000)
-        XCTAssertEqual(IdentityRegistrationFunding.minimumDuffs(forKeyCount: 4), 228_000)
-        XCTAssertEqual(IdentityRegistrationFunding.minimumDuffs(forKeyCount: 6), 241_000)
-        XCTAssertEqual(IdentityRegistrationFunding.minimumDuffs(forKeyCount: 7), 247_500)
+    /// The Core-funded amount the screen fills in is the default, or Rust's
+    /// minimum for the keys when it is higher. Rust's figures: protocol
+    /// version 16's four ML_DSA_65 keys 366,789 duffs, with the DashPay pair
+    /// 434,954; version 15's classical four 228,000, with the pair 241,000.
+    func testThePrefillIsTheDefaultOrRustsMinimumWhicheverIsHigher() {
+        XCTAssertEqual(IdentityRegistrationFunding.defaultCoreFundingDuffs, 250_000)
+        XCTAssertEqual(IdentityRegistrationFunding.prefillDuffs(minimumDuffs: 366_789), 366_789)
+        XCTAssertEqual(IdentityRegistrationFunding.prefillDuffs(minimumDuffs: 434_954), 434_954)
+        XCTAssertEqual(IdentityRegistrationFunding.prefillDuffs(minimumDuffs: 228_000), 250_000)
+        XCTAssertEqual(IdentityRegistrationFunding.prefillDuffs(minimumDuffs: 241_000), 250_000)
+        XCTAssertEqual(IdentityRegistrationFunding.prefillDuffs(minimumDuffs: 250_000), 250_000)
+        XCTAssertEqual(IdentityRegistrationFunding.prefillDuffs(minimumDuffs: 0), 250_000)
     }
 
-    /// What a number of keys adds to the minimum: the per-key cost shown
-    /// before submit, and the DashPay pair's share.
-    func testWhatKeysAddToTheMinimum() {
-        XCTAssertEqual(IdentityRegistrationFunding.keyCreationDuffs(forKeyCount: 1), 6_500)
-        XCTAssertEqual(
-            IdentityRegistrationFunding.keyCreationDuffs(
-                forKeyCount: IdentityRegistrationKeys.dashpayKeyPairCount
-            ),
-            13_000
-        )
+    /// Rust gives the minimum in credits; a lock holds duffs, so the credits
+    /// round up to the smallest lock that holds them.
+    func testRustsCreditsRoundUpToTheDuffsALockHolds() {
+        XCTAssertEqual(IdentityRegistrationFunding.duffs(roundingUpCredits: 366_789_000), 366_789)
+        XCTAssertEqual(IdentityRegistrationFunding.duffs(roundingUpCredits: 366_788_001), 366_789)
+        XCTAssertEqual(IdentityRegistrationFunding.duffs(roundingUpCredits: 434_953_999), 434_954)
+        XCTAssertEqual(IdentityRegistrationFunding.duffs(roundingUpCredits: 999), 1)
+        XCTAssertEqual(IdentityRegistrationFunding.duffs(roundingUpCredits: 0), 0)
+        XCTAssertEqual(IdentityRegistrationFunding.duffs(roundingUpCredits: UInt64.max), UInt64.max / 1_000 + 1)
     }
 
-    /// The part of the minimum known before submit (the base costs and the
-    /// DashPay pair) never exceeds the full minimum once the identity's own
-    /// keys are known, so it can gate the submit button without refusing an
-    /// amount the full check would accept.
-    func testTheMinimumKnownBeforeSubmitIsALowerBound() {
-        let known = IdentityRegistrationFunding.minimumDuffs(
-            forKeyCount: IdentityRegistrationKeys.dashpayKeyPairCount
-        )
-        for ownKeyCount in 1...8 {
-            let full = IdentityRegistrationFunding.minimumDuffs(
-                forKeyCount: ownKeyCount + IdentityRegistrationKeys.dashpayKeyPairCount
-            )
-            XCTAssertLessThan(known, full)
+    /// The amount filled in is exact to the duff, so the field parses back to
+    /// the minimum and never to an amount below it.
+    func testTheFilledInAmountIsExactToTheDuff() {
+        XCTAssertEqual(IdentityRegistrationFunding.dashText(duffs: 434_954), "0.00434954")
+        XCTAssertEqual(IdentityRegistrationFunding.dashText(duffs: 366_789), "0.00366789")
+        XCTAssertEqual(IdentityRegistrationFunding.dashText(duffs: 250_000), "0.0025")
+        XCTAssertEqual(IdentityRegistrationFunding.dashText(duffs: 100_000_000), "1")
+        XCTAssertEqual(IdentityRegistrationFunding.dashText(duffs: 123_456_789), "1.23456789")
+        XCTAssertEqual(IdentityRegistrationFunding.dashText(duffs: 1), "0.00000001")
+        XCTAssertEqual(IdentityRegistrationFunding.dashText(duffs: 0), "0")
+        for duffs: UInt64 in [434_954, 366_789, 250_000, 1_234_561, 123_456_789] {
+            let text = IdentityRegistrationFunding.dashText(duffs: duffs)
+            let parsed = UInt64((Double(text)! * 100_000_000).rounded())
+            XCTAssertEqual(parsed, duffs, text)
         }
     }
 }

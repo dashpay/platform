@@ -257,6 +257,13 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// the prior shape, where Swift hardcoded `keyId 0 -> MASTER,
 /// else HIGH` plus the DPP discriminant bytes.
 ///
+/// For `platform_wallet_derive_and_persist_new_identity_keys` the callback
+/// runs while Rust holds the wallet's lifecycle gate, which a wallet removal
+/// (`PlatformWalletManager.deleteWallet`) waits for. So it writes the
+/// Keychain and nothing else: it calls no wallet or manager API, never
+/// removes the wallet (that would wait for itself), and does not wait on the
+/// main actor, where a deletion may be blocked waiting for this loop.
+///
 /// Same `passUnretained` lifetime contract as
 /// [`MnemonicResolver`] — see that type's docs.
 public final class IdentityKeyPersister: @unchecked Sendable {
