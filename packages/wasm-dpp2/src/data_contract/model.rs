@@ -67,7 +67,7 @@ use dpp::platform_value::{Value, ValueMap};
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
-use js_sys::{Array, Object, Reflect};
+use js_sys::{Array, Object, Reflect, Symbol};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -427,9 +427,9 @@ pub fn tokens_configuration_from_js_value(
 }
 
 /// `record` without its own entries whose value is `undefined`, as a copy. Only a plain
-/// record is copied, an object whose prototype is `Object.prototype` or none: any other
-/// value, an array or a `Map` among them, is returned as it is, for its reader to take or
-/// refuse as it always did.
+/// record is copied, an object whose prototype is `Object.prototype` or none and that has
+/// no iterator: any other value, an array or a `Map` among them, is returned as it is, for
+/// its reader to take or refuse as it always did.
 ///
 /// The copy takes each enumerable own entry named by a string as an own data property, so
 /// an entry named `__proto__` is an entry and not the copy's prototype. Every JavaScript
@@ -449,6 +449,10 @@ fn without_undefined_entries(record: JsValue) -> WasmDppResult<JsValue> {
     if !prototype.is_null() && !Object::is(&prototype, &plain) {
         return Ok(record);
     }
+    // A record that can be iterated is read through its iterator, not its entries
+    if Reflect::has(&record, &Symbol::iterator().into()).map_err(unreadable)? {
+        return Ok(record);
+    }
     let given = Object::new();
     for key in Reflect::own_keys(&record).map_err(unreadable)?.iter() {
         if !key.is_string() {
@@ -457,6 +461,10 @@ fn without_undefined_entries(record: JsValue) -> WasmDppResult<JsValue> {
         let descriptor =
             Reflect::get_own_property_descriptor(record.unchecked_ref::<Object>(), &key)
                 .map_err(unreadable)?;
+        // An entry the getter of an earlier one removed is no longer an entry
+        if descriptor.is_undefined() {
+            continue;
+        }
         let enumerable = Reflect::get(&descriptor, &JsValue::from_str("enumerable"))
             .map_err(unreadable)?
             .is_truthy();

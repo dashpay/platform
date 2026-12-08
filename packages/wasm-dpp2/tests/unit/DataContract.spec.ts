@@ -330,6 +330,27 @@ describe('DataContract', () => {
       expect(dataContract.config).to.deep.equal({ ...configBefore, readonly: true });
       dataContract.setConfig({ readonly: false }, platformVersion);
       expect(dataContract.config).to.deep.equal(configBefore);
+
+      // A record with an iterator of its own is read through it, as it always was, and refused
+      const iterable = {
+        canBeDeleted: true,
+        * [Symbol.iterator]() { yield ['canBeDeleted', true]; },
+      };
+      expect(() => dataContract.setConfig(iterable as never, platformVersion)).to.throw();
+      expect(dataContract.config).to.deep.equal(configBefore);
+
+      // A field that the getter of an earlier one removes is a field left out
+      const removing: Record<string, unknown> = {};
+      Object.defineProperty(removing, 'readonly', {
+        enumerable: true,
+        get() {
+          delete removing.canBeDeleted;
+          return true;
+        },
+      });
+      removing.canBeDeleted = true;
+      dataContract.setConfig(removing, platformVersion);
+      expect(dataContract.config).to.deep.equal({ ...configBefore, readonly: true });
     });
 
     it('should keep the generation of a config given back, and raise it only for a field that needs it', () => {
