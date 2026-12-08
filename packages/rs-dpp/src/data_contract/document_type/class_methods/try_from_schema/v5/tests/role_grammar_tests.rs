@@ -1676,3 +1676,111 @@ fn should_refuse_a_contract_whose_types_copy_roles_past_the_expanded_size_cap_be
     )
     .expect("the contract registers at the size it expands to");
 }
+
+/// A role finds its members in a type whose documents it can read at evaluation: not an
+/// indexOnly type, which stores no document, nor a private one.
+#[test]
+fn should_refuse_a_role_finding_an_index_only_or_private_type() {
+    let mut contract = grants();
+    contract["documentSchemas"]["like"] = json!({
+        "type": "object",
+        "indexOnly": true,
+        "documentsMutable": false,
+        "properties": {
+            "postId": { "type": "identifier", "refersTo": { "type": "identity" }, "position": 0 }
+        },
+        "required": ["postId"],
+        "indices": [{ "name": "byPost", "properties": [{ "postId": "asc" }], "countable": true }],
+        "additionalProperties": false
+    });
+    contract["config"]["roles"]["liker"] = versioned_role(json!({
+        "documentType": "like",
+        "findBy": { "postId": "$actorId" }
+    }));
+    refused(&contract, "finds \"like\", an indexOnly or private type");
+
+    let mut contract = grants();
+    contract["documentSchemas"]["contactRequest"] = json!({
+        "type": "object",
+        "private": { "entrySize": 704 },
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "recipientId": { "type": "identifier", "position": 0 },
+            "encryptedPublicKey": { "type": "array", "byteArray": true, "minItems": 96, "maxItems": 96, "position": 1 }
+        },
+        "required": ["recipientId", "encryptedPublicKey"],
+        "additionalProperties": false
+    });
+    contract["config"]["roles"]["contacted"] = versioned_role(json!({
+        "documentType": "contactRequest",
+        "findBy": { "recipientId": "$actorId" }
+    }));
+    refused(
+        &contract,
+        "finds \"contactRequest\", an indexOnly or private type",
+    );
+}
+
+/// A role is a lookup of the acting identity: a key computed by a function is a commitment,
+/// which no role holds.
+#[test]
+fn should_refuse_a_role_computing_a_key_with_a_function() {
+    let mut contract = tasks();
+    contract["config"]["roles"]["teamMember"]["findBy"] = json!({
+        "teamId": { "function": "sys.hash.sha256d", "params": ["title"] },
+        "memberId": "$actorId"
+    });
+    refused(
+        &contract,
+        "computes findBy \"teamId\" with a function: a role is a lookup of the acting identity, \
+         not a commitment",
+    );
+}
+
+/// A role's expression is one combinator of two operands or more with nothing beside it, no
+/// operand directly the same combinator.
+#[test]
+fn should_refuse_a_role_expression_of_another_shape() {
+    let leaf = |seed: u16| {
+        json!({
+            "documentType": "admin",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
+        })
+    };
+    for (role, fragment) in [
+        (
+            json!({ "anyOf": [leaf(1), leaf(2)], "allOf": [leaf(3), leaf(4)] }),
+            "declares both anyOf and allOf: one combinator holds the operands",
+        ),
+        (
+            json!({ "anyOf": [leaf(1), leaf(2)], "documentType": "admin" }),
+            "at anyOf declares nothing beside anyOf",
+        ),
+        (
+            json!({ "anyOf": [{ "anyOf": [leaf(1), leaf(2)] }, leaf(3)] }),
+            "at anyOf[0] is an anyOf directly inside an anyOf",
+        ),
+    ] {
+        let mut contract = club();
+        contract["config"]["roles"]["admin"] = versioned_role(role);
+        refused(&contract, fragment);
+    }
+}
+
+/// A role bounds a value by a creation time of the acted-on document only where the type
+/// records it: one not in `required` is refused.
+#[test]
+fn should_refuse_a_role_bounded_by_a_creation_time_the_type_does_not_record() {
+    let mut contract = tasks();
+    contract["config"]["roles"]["teamMember"]["where"] =
+        json!({ "joinedAt": { "lessThanOrEqual": "$createdAt" } });
+    let membership = &mut contract["documentSchemas"]["membership"];
+    membership["properties"]["joinedAt"] =
+        json!({ "type": "integer", "minimum": 0, "position": 2 });
+    membership["required"] = json!(["teamId", "memberId", "joinedAt"]);
+    contract["documentSchemas"]["task"]["required"] =
+        json!(["teamId", "title", "assignee", "state"]);
+    refused(&contract, "$createdAt");
+}

@@ -1402,6 +1402,55 @@ fn should_take_a_commitment_only_of_a_type_whose_documents_never_change_hands() 
     );
 }
 
+/// Each condition of the commitment form, missing alone, puts a writer reference in membership
+/// form, under `ownerRefersTo` and `creatorRefersTo` alike, each refusal naming the condition
+/// missing: a function reading the referring document, the writer's own document, and a
+/// document at all. (A writer reference to a document without `findBy` is refused by the schema
+/// check before this rule reads it.)
+#[test]
+fn should_refuse_a_writer_reference_missing_one_condition_of_the_commitment_form() {
+    let with_tag_index = |keyword: &str, reference: Value| {
+        let mut contract = with_owner_reference(keyword, reference);
+        contract["documentSchemas"]["profile"]["indices"]
+            .as_array_mut()
+            .expect("indices are a list")
+            .push(json!({ "name": "byTag", "properties": [{ "tagHash": "asc" }], "unique": true }));
+        // A type records the creator of its documents only when they change hands
+        if keyword == "creatorRefersTo" {
+            contract["documentSchemas"]["post"]["transferable"] = json!(1);
+        }
+        contract
+    };
+    let mut not_the_writers_own = tag_commitment_by_where();
+    not_the_writers_own
+        .as_object_mut()
+        .expect("a reference is an object")
+        .remove("where");
+    for keyword in ["ownerRefersTo", "creatorRefersTo"] {
+        for (reference, reason) in [
+            (
+                not_the_writers_own.clone(),
+                "it does not find a document of the writer's own",
+            ),
+            (
+                profile_reference(),
+                "its findBy holds no function reading a property of the referring document, so \
+                 it finds a document by the writer alone",
+            ),
+            (
+                json!({ "type": "identity" }),
+                "it holds of the writer, whatever the document says",
+            ),
+        ] {
+            refused(
+                &with_tag_index(keyword, reference),
+                &format!("in membership form, which answers who writes: {reason}"),
+            );
+        }
+        accepted(&with_tag_index(keyword, tag_commitment()));
+    }
+}
+
 /// A mixed expression answers who in part: refused whatever its other leaves are.
 #[test]
 fn should_refuse_an_expression_mixing_the_forms() {
