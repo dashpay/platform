@@ -1570,11 +1570,11 @@ impl PlatformWalletFFIResult {
         if let Some((code, detail)) = error_json_detail(&error) {
             return PlatformWalletFFIResult::err(code, detail).with_consensus_of(&error);
         }
-        // Map the typed wallet error variants explicitly so they
-        // don't flatten to ErrorUnknown at the FFI boundary. The
-        // catch-all ErrorUnknown remains for variants the FFI hasn't
-        // assigned a dedicated code yet — those still carry the
-        // typed Display rendering as the message.
+        // Every variant is listed, with no wildcard arm, so a new variant
+        // does not compile until its code is chosen here. The variants the
+        // FFI hasn't assigned a dedicated code yet map to ErrorUnknown in
+        // the arms at the end — those still carry the typed Display
+        // rendering as the message.
         let code = match &error {
             PlatformWalletError::DocumentEraseBusy => {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
@@ -1965,7 +1965,9 @@ impl PlatformWalletFFIResult {
                 Some(PersistenceErrorKind::Transient) => {
                     PlatformWalletFFIResultCode::ErrorPersisterLoadTransient
                 }
-                _ => PlatformWalletFFIResultCode::ErrorPersisterLoadFatal,
+                Some(PersistenceErrorKind::Constraint | PersistenceErrorKind::Fatal) | None => {
+                    PlatformWalletFFIResultCode::ErrorPersisterLoadFatal
+                }
             },
             PlatformWalletError::PersisterStore(source) => match source.kind() {
                 Some(PersistenceErrorKind::Transient) => {
@@ -1974,13 +1976,15 @@ impl PlatformWalletFFIResult {
                 Some(PersistenceErrorKind::Constraint) => {
                     PlatformWalletFFIResultCode::ErrorPersisterStoreConstraint
                 }
-                _ => PlatformWalletFFIResultCode::ErrorPersisterStoreFatal,
+                Some(PersistenceErrorKind::Fatal) | None => {
+                    PlatformWalletFFIResultCode::ErrorPersisterStoreFatal
+                }
             },
             PlatformWalletError::PersisterRestore(..) => {
                 PlatformWalletFFIResultCode::ErrorPersisterRestore
             }
-            // NOTE: `MessageSigningFailed` is deliberately NOT matched, so it
-            // falls to the `ErrorUnknown` catch-all below. Its causes are
+            // NOTE: `MessageSigningFailed` deliberately has no code of its
+            // own and is listed with the `ErrorUnknown` variants below. Its causes are
             // internal invariant breaks (a public key that does not own the
             // address, no recovery id that recovers it) or an unclassifiable
             // signer failure, which should read as a bug rather than as a
@@ -2031,7 +2035,85 @@ impl PlatformWalletFFIResult {
                     },
                 ..
             } => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
-            _ => PlatformWalletFFIResultCode::ErrorUnknown,
+            // Every other SDK and token operation failure: the arms above
+            // take only the shapes with a code of their own.
+            PlatformWalletError::Sdk(_) | PlatformWalletError::TokenOperationFailed { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
+            // The variants with no code of their own yet. They are listed
+            // instead of left to a wildcard so that a new variant does not
+            // compile until its code is chosen here. Giving one of these a
+            // typed code means claiming it in `ERROR_CODE_REGISTRY.md` and
+            // mirroring it into the Swift and Kotlin result enums.
+            //
+            // Wallet, persistence and key state.
+            PlatformWalletError::WalletCreation(..)
+            | PlatformWalletError::WalletNotFound(..)
+            | PlatformWalletError::WalletLocked
+            | PlatformWalletError::NoWalletsConfigured
+            | PlatformWalletError::Persistence(..)
+            | PlatformWalletError::PersisterFlush(..)
+            | PlatformWalletError::KeyDerivation(..)
+            | PlatformWalletError::SeedMismatch { .. }
+            | PlatformWalletError::SeedBindingUnanswered { .. }
+            | PlatformWalletError::MessageSigningFailed { .. }
+            // Identities and DashPay.
+            | PlatformWalletError::IdentityAlreadyExists(..)
+            | PlatformWalletError::NoPrimaryIdentity
+            | PlatformWalletError::InvalidIdentityData(..)
+            | PlatformWalletError::IdentityIndexNotSet(..)
+            | PlatformWalletError::IdentityDiscoveryIncomplete { .. }
+            | PlatformWalletError::ContactRequestNotFound(..)
+            | PlatformWalletError::ContactSyncUnreachable { .. }
+            | PlatformWalletError::DashpayReceivingAccountAlreadyExists { .. }
+            | PlatformWalletError::DashpayExternalAccountAlreadyExists { .. }
+            | PlatformWalletError::DashpayAccountBuild { .. }
+            // Core transactions, asset locks and SPV.
+            | PlatformWalletError::TransactionBuild(..)
+            | PlatformWalletError::ChangeBelowMinimumOutput { .. }
+            | PlatformWalletError::AssetLockTransaction(..)
+            | PlatformWalletError::AssetLockProofWait(..)
+            | PlatformWalletError::AssetLockExpired(..)
+            | PlatformWalletError::FinalityTimeout(..)
+            | PlatformWalletError::SpvAlreadyRunning
+            | PlatformWalletError::SpvError(..)
+            | PlatformWalletError::QuorumNotVerified { .. }
+            // Platform addresses.
+            | PlatformWalletError::AddressSync(..)
+            | PlatformWalletError::AddressOperation(..)
+            | PlatformWalletError::AddressNotFound(..)
+            // Tokens and shielded pools.
+            | PlatformWalletError::TokenError(..)
+            | PlatformWalletError::TokenConfigurationUnavailable { .. }
+            | PlatformWalletError::TokenMintToPoolNotPermitted { .. }
+            | PlatformWalletError::TokenShieldedPoolDisabled { .. }
+            | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+            | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
+            | PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedInsufficientBalance { .. }
+            | PlatformWalletError::ShieldedBuildError(..)
+            | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            | PlatformWalletError::ShieldedSyncFailed(..)
+            | PlatformWalletError::ShieldedTreeUpdateFailed(..)
+            | PlatformWalletError::ShieldedStoreError(..)
+            | PlatformWalletError::ShieldedKeyDerivation(..)
+            | PlatformWalletError::ShieldedNotBound
+            | PlatformWalletError::ShieldedTooManyNotes { .. }
+            | PlatformWalletError::ShieldedProtocolVersionMismatch { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
+            // Never reach this match: the two payment-class wrappers are
+            // unwrapped at the top of this function, and `error_json_detail`
+            // returns the code of the rest before it.
+            PlatformWalletError::PaymentAlreadyDispatched { .. }
+            | PlatformWalletError::RefusedBeforeDispatch { .. }
+            | PlatformWalletError::DocumentPriceChanged { .. }
+            | PlatformWalletError::InsufficientIdentityCredits { .. }
+            | PlatformWalletError::ContestedNameNotTradable { .. }
+            | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
+            | PlatformWalletError::InvitationClaimedByThisWallet { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
         };
         PlatformWalletFFIResult::err(code, error.to_string()).with_consensus_of(&error)
     }
