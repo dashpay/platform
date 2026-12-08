@@ -18,10 +18,11 @@
 //! of an accepted transition says where things now stand.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 
 use dash_sdk::platform::moderation_charters::ModerationTeam;
 use dash_sdk::platform::transition::contract_user_moderation::{
-    ModerateContractUser, ModeratedUserStatus,
+    signing_key_for_moderation, ModerateContractUser, ModeratedUserStatus,
 };
 use dash_sdk::platform::{DocumentQuery, Fetch};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -36,8 +37,9 @@ use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::group::group_action_status::GroupActionStatus;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, TimestampMillis};
+use dpp::identity::{Identity, IdentityPublicKey, TimestampMillis};
 use dpp::platform_value::Value;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
@@ -47,6 +49,7 @@ use crate::error::PlatformWalletError;
 
 use super::contract_fee_claim::moderators_team;
 use super::document::SignerRef;
+use super::signing_key::SigningAttempts;
 use super::*;
 
 /// One of the six moderations of an identity on a contract's lists.
@@ -314,16 +317,21 @@ impl IdentityWallet {
     {
         let action = kind.action(*target_identity_id, suspend_until, reason)?;
         let moderator = self.wallet_signing_identity(moderator_identity_id).await?;
-        Ok(moderator
-            .moderate_contract_user(
-                &self.sdk,
-                *contract_id,
-                action,
-                None,
-                SignerRef(signer),
-                None,
-            )
-            .await?)
+        let attempts = SigningAttempts::new(signer);
+        let (moderator, attempts, action) = (&moderator, &attempts, &action);
+        sign_with_a_moderation_key(moderator, attempts, |key| async move {
+            Ok(moderator
+                .moderate_contract_user(
+                    &self.sdk,
+                    *contract_id,
+                    action.clone(),
+                    Some(&key),
+                    SignerRef(attempts),
+                    None,
+                )
+                .await?)
+        })
+        .await
     }
 
     /// Delete document `document_id` of `document_type_name` on `contract_id` as a moderator,
@@ -386,18 +394,23 @@ impl IdentityWallet {
             .serialize(document_type, &contract, self.sdk.version())
             .map_err(dash_sdk::Error::from)?;
 
-        let removal = moderator
-            .delete_contract_document(
-                &self.sdk,
-                *contract_id,
-                document_type_name.to_string(),
-                *document_id,
-                reason,
-                None,
-                SignerRef(signer),
-                None,
-            )
-            .await?;
+        let attempts = SigningAttempts::new(signer);
+        let (moderator_ref, attempts, reason) = (&moderator, &attempts, &reason);
+        let removal = sign_with_a_moderation_key(moderator_ref, attempts, |key| async move {
+            Ok(moderator_ref
+                .delete_contract_document(
+                    &self.sdk,
+                    *contract_id,
+                    document_type_name.to_string(),
+                    *document_id,
+                    reason.clone(),
+                    Some(&key),
+                    SignerRef(attempts),
+                    None,
+                )
+                .await?)
+        })
+        .await?;
         let removal = match removal {
             Some(removal) => {
                 let kept_values = removal
@@ -454,17 +467,23 @@ impl IdentityWallet {
                 ))
             })?;
         let document_id = document.id();
-        let removal = moderator
-            .restore_contract_document(
-                &self.sdk,
-                &contract,
-                document_type_name.to_string(),
-                &document,
-                None,
-                SignerRef(signer),
-                None,
-            )
-            .await?;
+        let attempts = SigningAttempts::new(signer);
+        let (moderator_ref, attempts, contract_ref, document_ref) =
+            (&moderator, &attempts, &contract, &document);
+        let removal = sign_with_a_moderation_key(moderator_ref, attempts, |key| async move {
+            Ok(moderator_ref
+                .restore_contract_document(
+                    &self.sdk,
+                    contract_ref,
+                    document_type_name.to_string(),
+                    document_ref,
+                    Some(&key),
+                    SignerRef(attempts),
+                    None,
+                )
+                .await?)
+        })
+        .await?;
         let kept_values = removal
             .kept_values_with_default_budget(document_type)
             .map_err(dash_sdk::Error::from)?;
@@ -520,19 +539,24 @@ impl IdentityWallet {
         let contract = self.fetch_moderated_contract(contract_id).await?;
         moderated_document_type(&contract, document_type_name)?
             .sanitize_document_properties(&mut fields);
-        Ok(moderator
-            .change_contract_document_fields(
-                &self.sdk,
-                *contract_id,
-                document_type_name.to_string(),
-                *document_id,
-                fields,
-                reason,
-                None,
-                SignerRef(signer),
-                None,
-            )
-            .await?)
+        let attempts = SigningAttempts::new(signer);
+        let (moderator, attempts, fields, reason) = (&moderator, &attempts, &fields, &reason);
+        sign_with_a_moderation_key(moderator, attempts, |key| async move {
+            Ok(moderator
+                .change_contract_document_fields(
+                    &self.sdk,
+                    *contract_id,
+                    document_type_name.to_string(),
+                    *document_id,
+                    fields.clone(),
+                    reason.clone(),
+                    Some(&key),
+                    SignerRef(attempts),
+                    None,
+                )
+                .await?)
+        })
+        .await
     }
 
     /// Propose, as a member of the seated team of `contract_id`, the deletion of settled
@@ -562,18 +586,23 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let moderator = self.wallet_signing_identity(moderator_identity_id).await?;
-        Ok(moderator
-            .delete_settled_contract_document(
-                &self.sdk,
-                *contract_id,
-                document_type_name.to_string(),
-                *document_id,
-                reason,
-                None,
-                SignerRef(signer),
-                None,
-            )
-            .await?)
+        let attempts = SigningAttempts::new(signer);
+        let (moderator, attempts, reason) = (&moderator, &attempts, &reason);
+        sign_with_a_moderation_key(moderator, attempts, |key| async move {
+            Ok(moderator
+                .delete_settled_contract_document(
+                    &self.sdk,
+                    *contract_id,
+                    document_type_name.to_string(),
+                    *document_id,
+                    reason.clone(),
+                    Some(&key),
+                    SignerRef(attempts),
+                    None,
+                )
+                .await?)
+        })
+        .await
     }
 
     /// Approve, as a member of the seated team of `contract_id`, team action `action_id`
@@ -598,16 +627,21 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let moderator = self.wallet_signing_identity(moderator_identity_id).await?;
-        Ok(moderator
-            .approve_contract_team_action(
-                &self.sdk,
-                *contract_id,
-                *action_id,
-                None,
-                SignerRef(signer),
-                None,
-            )
-            .await?)
+        let attempts = SigningAttempts::new(signer);
+        let (moderator, attempts) = (&moderator, &attempts);
+        sign_with_a_moderation_key(moderator, attempts, |key| async move {
+            Ok(moderator
+                .approve_contract_team_action(
+                    &self.sdk,
+                    *contract_id,
+                    *action_id,
+                    Some(&key),
+                    SignerRef(attempts),
+                    None,
+                )
+                .await?)
+        })
+        .await
     }
 
     /// `contract_id` as Platform holds it now, registered with the SDK's context provider for
@@ -624,6 +658,38 @@ impl IdentityWallet {
         self.register_contract_for_proof_verification(&contract);
         Ok(contract)
     }
+}
+
+/// Runs a contract user moderation or a contract fee claim of `identity` that signs with the
+/// key the SDK's rule chooses (`signing_key_for_moderation`): `submit` signs (through
+/// `attempts`), broadcasts and waits with the key it is given. A key the signer reports
+/// unavailable when asked to sign is passed over and `submit` runs again with the next key the
+/// rule chooses ([`SigningAttempts`]): rs-sdk signs before it broadcasts, so nothing was sent
+/// with a key passed over.
+pub(super) async fn sign_with_a_moderation_key<S, T, Submit, Submitted>(
+    identity: &Identity,
+    attempts: &SigningAttempts<'_, S>,
+    submit: Submit,
+) -> Result<T, PlatformWalletError>
+where
+    S: Signer<IdentityPublicKey> + ?Sized,
+    Submit: Fn(IdentityPublicKey) -> Submitted,
+    Submitted: Future<Output = Result<T, PlatformWalletError>>,
+{
+    attempts
+        .sign_with_a_usable_key(
+            || async {
+                let key_id = signing_key_for_moderation(identity, attempts)?;
+                identity.public_keys().get(&key_id).cloned().ok_or_else(|| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "identity {} holds no key {key_id}",
+                        identity.id()
+                    ))
+                })
+            },
+            submit,
+        )
+        .await
 }
 
 /// The document type `document_type_name` of `contract`.
@@ -1842,5 +1908,137 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// Each moderation write whose first signing key the host reports unavailable when asked
+    /// to sign is signed with the next key the SDK's rule chooses (#6588): one transition is
+    /// signed, so one is sent (see `assert_sent_once_with_the_next_key`).
+    #[tokio::test]
+    async fn should_sign_each_moderation_with_the_next_key_the_signer_holds() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, MismatchedStoredKeys,
+        };
+
+        for operation in [
+            "ban",
+            "delete",
+            "restore",
+            "change fields",
+            "propose settled deletion",
+            "approve team action",
+        ] {
+            let signer = MismatchedStoredKeys::new(&[1]);
+            let reason = ContractModerationReason::from_text("spam");
+            let error = match operation {
+                "ban" | "delete" | "restore" | "change fields" => {
+                    let contract = if operation == "change fields" {
+                        contract_of(
+                            owner(),
+                            Some(lists(ContractModerators::ContractOwner)),
+                            changeable_schemas(),
+                        )
+                    } else {
+                        owned_contract()
+                    };
+                    let contract_id = contract.id();
+                    let document_query = post_query(&contract);
+                    let document_bytes = stored_post()
+                        .serialize(
+                            contract.document_type_for_name("post").expect("post"),
+                            &contract,
+                            PlatformVersion::latest(),
+                        )
+                        .expect("serializes");
+                    let mut sdk = moderation_sdk(contract_id, Some(contract)).await;
+                    sdk.mock()
+                        .expect_fetch(document_query, Some(stored_post()))
+                        .await
+                        .expect("expects the document read");
+                    let wallet =
+                        wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+                    let identity = wallet.identity();
+                    match operation {
+                        "ban" => identity
+                            .moderate_contract_user_with_signer(
+                                &owner(),
+                                &contract_id,
+                                &id(2),
+                                ContractUserModerationKind::Ban,
+                                None,
+                                reason,
+                                &signer,
+                            )
+                            .await
+                            .map(|_| ()),
+                        "delete" => identity
+                            .delete_contract_document_with_signer(
+                                &owner(),
+                                &contract_id,
+                                "post",
+                                &id(3),
+                                reason,
+                                &signer,
+                            )
+                            .await
+                            .map(|_| ()),
+                        "restore" => identity
+                            .restore_contract_document_with_signer(
+                                &owner(),
+                                &contract_id,
+                                "post",
+                                &document_bytes,
+                                &signer,
+                            )
+                            .await
+                            .map(|_| ()),
+                        _ => identity
+                            .change_contract_document_fields_with_signer(
+                                &owner(),
+                                &contract_id,
+                                "post",
+                                &id(3),
+                                "{\"digest\": \"deadbeef\"}",
+                                reason,
+                                &signer,
+                            )
+                            .await
+                            .map(|_| ()),
+                    }
+                }
+                _ => {
+                    let contract_id = id(0xEE);
+                    let sdk = moderation_sdk(contract_id, None).await;
+                    let wallet =
+                        wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+                    let identity = wallet.identity();
+                    if operation == "propose settled deletion" {
+                        identity
+                            .propose_settled_contract_document_deletion_with_signer(
+                                &owner(),
+                                &contract_id,
+                                "post",
+                                &id(3),
+                                reason.with_reason_document(id(8)),
+                                &signer,
+                            )
+                            .await
+                            .map(|_| ())
+                    } else {
+                        identity
+                            .approve_contract_team_action_with_signer(
+                                &owner(),
+                                &contract_id,
+                                &id(4),
+                                &signer,
+                            )
+                            .await
+                            .map(|_| ())
+                    }
+                }
+            }
+            .expect_err("the mock answers no broadcast");
+
+            assert_sent_once_with_the_next_key(&signer, &[1], 2, &(operation, error));
+        }
     }
 }

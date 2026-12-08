@@ -833,8 +833,10 @@ where
 }
 
 /// The first enabled CRITICAL authentication key without contract bounds (a bound key may
-/// only sign batches) that the signer can sign with.
-pub(super) fn signing_key_for_moderation<S: Signer<IdentityPublicKey>>(
+/// only sign batches) that the signer can sign with: the key a contract user moderation and a
+/// contract fee claim sign with when the caller names none. Public so that a caller that tries
+/// the next key when the signer cannot sign with this one chooses by the same rule.
+pub fn signing_key_for_moderation<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
     signer: &S,
 ) -> Result<KeyID, Error> {

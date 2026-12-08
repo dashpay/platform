@@ -27,7 +27,9 @@ use dpp::prelude::{DataContract, Identifier};
 
 use crate::error::PlatformWalletError;
 
+use super::contract_user_moderation::sign_with_a_moderation_key;
 use super::document::SignerRef;
+use super::signing_key::SigningAttempts;
 use super::*;
 
 /// Who a contract's moderators pot belongs to when it is read, which decides who may claim
@@ -107,15 +109,21 @@ impl IdentityWallet {
     {
         let claimant = self.wallet_signing_identity(claimant_identity_id).await?;
 
-        let (claimed, metadata) = claimant
-            .claim_contract_fees_with_metadata(
-                &self.sdk,
-                *contract_id,
-                pot,
-                None,
-                SignerRef(signer),
-                None,
-            )
+        let attempts = SigningAttempts::new(signer);
+        let (claimant, attempts) = (&claimant, &attempts);
+        let (claimed, metadata) =
+            sign_with_a_moderation_key(claimant, attempts, |key| async move {
+                Ok(claimant
+                    .claim_contract_fees_with_metadata(
+                        &self.sdk,
+                        *contract_id,
+                        pot,
+                        Some(&key),
+                        SignerRef(attempts),
+                        None,
+                    )
+                    .await?)
+            })
             .await?;
 
         self.persist_claimed_balances(&claimed, &metadata).await;
@@ -890,5 +898,41 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// A claim whose first signing key the host reports unavailable when asked to sign is
+    /// signed with the next key the SDK's rule chooses (#6588): one transition is signed, so
+    /// one is sent (see `assert_sent_once_with_the_next_key`).
+    #[tokio::test]
+    async fn should_claim_with_the_next_key_the_signer_holds() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, MismatchedStoredKeys,
+        };
+
+        let mut contract = contract_with(Some(ContractModerators::ContractOwner));
+        contract.set_owner_id(owner());
+        let contract_id = contract.id();
+        let mut sdk = proposals_sdk();
+        sdk.mock()
+            .expect_fetch(contract_id, Some(contract))
+            .await
+            .expect("expects the contract read");
+        sdk.mock()
+            .expect_fetch(
+                (owner(), contract_id),
+                Some(IdentityContractNonceFetcher(STORED_NONCE)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+
+        let error = wallet
+            .identity()
+            .claim_contract_fees_with_signer(&owner(), &contract_id, ContractFeePot::Owner, &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
     }
 }
