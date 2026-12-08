@@ -30,9 +30,9 @@ use dpp::prelude::Identifier;
 /// breadcrumb `(wallet_id, identity_index, key_id)` whatever the variant. A
 /// flow with no seed to check against leaves it empty, and a key of a type not
 /// stamped by type alone (`ML_DSA_65` among them) then takes no breadcrumb: it
-/// signs from the copy the host stored at registration, and takes its
-/// breadcrumb only once discovery or loading finds post-quantum identities
-/// (#6689); both find an identity by its secp256k1 master key's hash today.
+/// signs from the copy the host stored at registration until a load by index
+/// or a discovery scan finds the identity by its post-quantum master key and
+/// checks its keys against the seed, which gives them their breadcrumbs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NewIdentityKeyOrigin {
     /// Each key was derived from the wallet seed at the identity's own index

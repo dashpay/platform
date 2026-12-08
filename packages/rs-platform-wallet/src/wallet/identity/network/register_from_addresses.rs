@@ -409,9 +409,9 @@ impl IdentityWallet {
         // best-effort. This flow has no seed to check the keys against, so
         // a key of a type not stamped by type alone (`ML_DSA_65` among them)
         // takes no derivation breadcrumb here: it signs from the copy the host
-        // stored, and takes its breadcrumb only once discovery or loading
-        // finds post-quantum identities (#6689); both find an identity by its
-        // secp256k1 master key's hash today.
+        // stored until a load by index or a discovery scan finds the identity
+        // by its post-quantum master key and checks its keys against the
+        // seed, which gives them their breadcrumbs.
         {
             let mut wm = self.wallet_manager.write().await;
             match wm.get_wallet_info_mut(&self.wallet_id) {

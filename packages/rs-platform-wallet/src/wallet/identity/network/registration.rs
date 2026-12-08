@@ -132,10 +132,9 @@ impl IdentityWallet {
     ///    registered key; `key_seed` is asked for once, after Platform
     ///    accepted, and only when such a key is registered. A seed of another
     ///    wallet counts as no seed. Without one such a key signs from the
-    ///    copy the host stored, and takes its breadcrumb only once discovery
-    ///    or loading finds post-quantum identities (#6689): both find an
-    ///    identity by its secp256k1 master key's hash today, so neither finds
-    ///    this one.
+    ///    copy the host stored until a load by index or a discovery scan
+    ///    finds the identity by its post-quantum master key and checks its
+    ///    keys against the seed, which gives them their breadcrumbs.
     /// 5. Remove the tracked asset lock (if any) — the credit output
     ///    has been consumed, so the entry is no longer needed.
     ///

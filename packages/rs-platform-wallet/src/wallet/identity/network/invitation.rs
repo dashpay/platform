@@ -541,9 +541,9 @@ impl IdentityWallet {
         // check the keys against, so a key of a type not stamped by type alone
         // (`ML_DSA_65` among them) takes no derivation breadcrumb here: a
         // post-quantum claim's `ML_DSA_65` keys sign from the copies the host
-        // stored, and take their breadcrumbs only once discovery or loading
-        // finds post-quantum identities (#6689). Both find an identity by its
-        // secp256k1 master key's hash today, so neither finds such a claim.
+        // stored until a load by index or a discovery scan finds the identity
+        // by its post-quantum master key and checks its keys against the
+        // seed, which gives them their breadcrumbs.
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.
