@@ -264,16 +264,12 @@ impl IdentityWallet {
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             // The identity as the wallet holds it when the key is chosen, so a key disabled
-            // while the host refused the previous one is not chosen. The lock is released
-            // before the signer is asked.
+            // while the host refused the previous one is not chosen. Only this handle's wallet
+            // generation supplies it: a wallet removed and imported again while the host
+            // signed supplies no key. The lock is released before the signer is asked.
             let identity = {
                 let wm = self.wallet_manager.read().await;
-                wm.get_wallet_info(&self.wallet_id)
-                    .ok_or_else(|| {
-                        PlatformWalletError::WalletNotFound(
-                            "Wallet info not found in wallet manager".to_string(),
-                        )
-                    })?
+                self.current_wallet_info(&wm)?
                     .identity_manager
                     .identity(identity_id)
                     .map(|managed| managed.identity.clone())
