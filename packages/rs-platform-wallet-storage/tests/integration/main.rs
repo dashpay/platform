@@ -64,6 +64,7 @@ mod sqlite_open_version_gate;
 mod sqlite_p2pqkh_addresses;
 mod sqlite_permissions;
 mod sqlite_persist_roundtrip;
+mod sqlite_platform_address_cursor;
 mod sqlite_pool_reader;
 mod sqlite_profile_address_encoding;
 mod sqlite_provider_key_accounts;

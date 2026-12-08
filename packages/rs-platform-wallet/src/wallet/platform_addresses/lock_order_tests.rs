@@ -3,7 +3,8 @@
 //! managed account the total is read from, under one hold of the second.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider};
@@ -16,8 +17,9 @@ use key_wallet::{Network, PlatformP2PKHAddress};
 
 use super::provider::PerAccountPlatformAddressState;
 use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressSyncStartState,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
+    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressBalanceEntry,
+    PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
@@ -26,21 +28,51 @@ use crate::wallet::PlatformWallet;
 use crate::PlatformWalletManager;
 
 // key-wallet's `derivation_hardened` test mnemonic
-const MNEMONIC: &str =
+pub(super) const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const ACCOUNT: u32 = 0;
+pub(super) const ACCOUNT: u32 = 0;
 
 /// A store that takes every write and counts the ones that carry platform address state. It
-/// holds only the platform address state a test hands it to be loaded.
+/// keeps the last of them, can be told to stay inside the next such write until it is let
+/// go, and holds only the platform address state a test hands it to be loaded.
 #[derive(Default)]
-struct CountingStore {
+pub(super) struct CountingStore {
     address_writes: AtomicUsize,
+    last_address_write: Mutex<Option<PlatformAddressChangeSet>>,
+    hold_next_address_write: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    refuse_next_address_write: AtomicBool,
     stored_state: Mutex<Option<(WalletId, PlatformAddressSyncStartState)>>,
 }
 
 impl CountingStore {
-    fn address_writes(&self) -> usize {
+    pub(super) fn address_writes(&self) -> usize {
         self.address_writes.load(Ordering::SeqCst)
+    }
+
+    /// The platform address state of the last write that carried any.
+    pub(super) fn last_address_write(&self) -> Option<PlatformAddressChangeSet> {
+        self.last_address_write.lock().expect("lock").clone()
+    }
+
+    /// Hands the store a platform address state of `wallet_id` for its next load to return.
+    pub(super) fn hand_stored_state(
+        &self,
+        wallet_id: WalletId,
+        stored: PlatformAddressSyncStartState,
+    ) {
+        *self.stored_state.lock().expect("lock") = Some((wallet_id, stored));
+    }
+
+    /// Has the store refuse the next write of platform address state, and take the ones
+    /// after it.
+    pub(super) fn refuse_next_address_write(&self) {
+        self.refuse_next_address_write.store(true, Ordering::SeqCst);
+    }
+
+    /// Has the next write of platform address state say on `entered` that it has begun, and
+    /// then stay in the store until `release` is sent to or dropped.
+    pub(super) fn hold_next_address_write(&self, entered: Sender<()>, release: Receiver<()>) {
+        *self.hold_next_address_write.lock().expect("lock") = Some((entered, release));
     }
 }
 
@@ -50,8 +82,19 @@ impl PlatformWalletPersistence for CountingStore {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        if changeset.platform_addresses.is_some() {
+        if let Some(addresses) = changeset.platform_addresses {
+            if self.refuse_next_address_write.swap(false, Ordering::SeqCst) {
+                return Err(PersistenceError::backend(std::io::Error::other(
+                    "the store refuses this write",
+                )));
+            }
             self.address_writes.fetch_add(1, Ordering::SeqCst);
+            *self.last_address_write.lock().expect("lock") = Some(addresses);
+            let hold = self.hold_next_address_write.lock().expect("lock").take();
+            if let Some((entered, release)) = hold {
+                let _ = entered.send(());
+                let _ = release.recv_timeout(std::time::Duration::from_secs(30));
+            }
         }
         Ok(())
     }
@@ -80,6 +123,15 @@ impl PlatformEventHandler for NoopEventHandler {}
 /// A testnet wallet registered with a manager on a mock SDK, running: its platform address
 /// provider tracks its first platform payment account. With the store it writes to.
 async fn running_wallet() -> (Arc<PlatformWallet>, Arc<CountingStore>) {
+    let (manager, store) = manager();
+    (register(&manager).await, store)
+}
+
+/// A wallet manager on a mock SDK, and its store.
+pub(super) fn manager() -> (
+    Arc<PlatformWalletManager<CountingStore>>,
+    Arc<CountingStore>,
+) {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let store = Arc::new(CountingStore::default());
@@ -88,6 +140,13 @@ async fn running_wallet() -> (Arc<PlatformWallet>, Arc<CountingStore>) {
         Arc::clone(&store),
         event_handler,
     ));
+    (manager, store)
+}
+
+/// Registers the wallet of [`MNEMONIC`] with `manager`: the same wallet id every time.
+pub(super) async fn register(
+    manager: &PlatformWalletManager<CountingStore>,
+) -> Arc<PlatformWallet> {
     let seed = Mnemonic::from_phrase(MNEMONIC)
         .expect("valid mnemonic")
         .to_seed("");
@@ -111,11 +170,11 @@ async fn running_wallet() -> (Arc<PlatformWallet>, Arc<CountingStore>) {
             .is_some_and(|state| state.contains_key(&ACCOUNT)),
         "the fixture's provider tracks the account"
     );
-    (wallet, store)
+    wallet
 }
 
 /// The `P2pkh` address at `index` of the wallet's platform payment account.
-async fn address_at(wallet: &PlatformWallet, index: u32) -> PlatformP2PKHAddress {
+pub(super) async fn address_at(wallet: &PlatformWallet, index: u32) -> PlatformP2PKHAddress {
     let wm = wallet.platform().wallet_manager.read().await;
     let account = wm
         .get_wallet_info(&wallet.wallet_id())
@@ -129,7 +188,10 @@ async fn address_at(wallet: &PlatformWallet, index: u32) -> PlatformP2PKHAddress
 
 /// What the managed account holds for `address`: what `total_credits` and input selection
 /// read.
-async fn account_balance(wallet: &PlatformWallet, address: &PlatformP2PKHAddress) -> u64 {
+pub(super) async fn account_balance(
+    wallet: &PlatformWallet,
+    address: &PlatformP2PKHAddress,
+) -> u64 {
     let wm = wallet.platform().wallet_manager.read().await;
     wm.get_wallet_info(&wallet.wallet_id())
         .expect("wallet info")
@@ -140,7 +202,10 @@ async fn account_balance(wallet: &PlatformWallet, address: &PlatformP2PKHAddress
 }
 
 /// What the seed holds for `address`: what a sync pass is compared with.
-async fn seed_of(wallet: &PlatformWallet, address: &PlatformP2PKHAddress) -> Option<AddressFunds> {
+pub(super) async fn seed_of(
+    wallet: &PlatformWallet,
+    address: &PlatformP2PKHAddress,
+) -> Option<AddressFunds> {
     let guard = wallet.platform().provider.read().await;
     let held = guard
         .as_ref()
@@ -153,7 +218,7 @@ async fn seed_of(wallet: &PlatformWallet, address: &PlatformP2PKHAddress) -> Opt
 
 /// The wallet's sync cursor: the height its next pass catches up from, the time of its last
 /// scan if it has one, and the recent block it knows.
-async fn cursor(wallet: &PlatformWallet) -> (u64, Option<u64>, u64) {
+pub(super) async fn cursor(wallet: &PlatformWallet) -> (u64, Option<u64>, u64) {
     let guard = wallet.platform().provider.read().await;
     let provider = guard.as_ref().expect("provider");
     (
@@ -163,9 +228,77 @@ async fn cursor(wallet: &PlatformWallet) -> (u64, Option<u64>, u64) {
     )
 }
 
+pub(super) fn funds_at(balance: u64, nonce: u32, as_of_height: u64) -> AddressFunds {
+    AddressFunds {
+        balance,
+        nonce,
+        as_of_height,
+    }
+}
+
+pub(super) fn entry(
+    wallet: &PlatformWallet,
+    index: u32,
+    address: PlatformP2PKHAddress,
+    funds: AddressFunds,
+) -> PlatformAddressBalanceEntry {
+    PlatformAddressBalanceEntry {
+        wallet_id: wallet.wallet_id(),
+        account_index: ACCOUNT,
+        address_index: index,
+        address,
+        funds,
+    }
+}
+
+/// What a transition's proof says of `address`, at the height of `funds`.
+pub(super) async fn prove(
+    wallet: &PlatformWallet,
+    address: PlatformP2PKHAddress,
+    funds: AddressFunds,
+) {
+    wallet
+        .platform()
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds),
+            funds.as_of_height,
+            "test",
+        )
+        .await;
+}
+
+/// A proof's statement that `address` holds `funds`.
+pub(super) fn proof_of(address: PlatformP2PKHAddress, funds: AddressFunds) -> AddressInfos {
+    let platform_address = PlatformAddress::P2pkh(address.to_bytes());
+    let mut infos = AddressInfos::new();
+    infos.insert(
+        platform_address,
+        Some(AddressInfo {
+            address: platform_address,
+            nonce: funds.nonce,
+            balance: funds.balance,
+        }),
+    );
+    infos
+}
+
+/// A changeset of balance rows and, when given, the height of a sync cursor, as a host
+/// replays one.
+pub(super) fn changeset(
+    entries: Vec<PlatformAddressBalanceEntry>,
+    sync_height: Option<u64>,
+) -> PlatformWalletChangeSet {
+    PlatformAddressChangeSet {
+        addresses: entries,
+        sync_height,
+        ..Default::default()
+    }
+    .into()
+}
+
 /// A stored state of the wallet's account holding `rows`, with the cursor at `sync_height`
 /// and no scan time or recent block.
-async fn stored_state(
+pub(super) async fn stored_state(
     wallet: &PlatformWallet,
     rows: &[(u32, PlatformP2PKHAddress, AddressFunds)],
     sync_height: u64,
@@ -194,34 +327,8 @@ async fn stored_state(
     }
 }
 
-fn funds_at(balance: u64, nonce: u32, as_of_height: u64) -> AddressFunds {
-    AddressFunds {
-        balance,
-        nonce,
-        as_of_height,
-    }
-}
-
-/// What a transition's proof says of `address`, at the height of `funds`.
-async fn prove(wallet: &PlatformWallet, address: PlatformP2PKHAddress, funds: AddressFunds) {
-    let platform_address = PlatformAddress::P2pkh(address.to_bytes());
-    let mut infos = AddressInfos::new();
-    infos.insert(
-        platform_address,
-        Some(AddressInfo {
-            address: platform_address,
-            nonce: funds.nonce,
-            balance: funds.balance,
-        }),
-    );
-    wallet
-        .platform()
-        .reconcile_address_infos_with_persistence(&infos, funds.as_of_height, "test")
-        .await;
-}
-
 /// Lets tasks that are ready run, so that one that could finish has.
-async fn let_others_run() {
+pub(super) async fn let_others_run() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
@@ -389,9 +496,11 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
     let read_for_the_order: BTreeSet<String> = [
         // Diagnostics: a blocking read, with no other lock held.
         "manager/accessors.rs",
+        "wallet/platform_addresses/cursor_tests.rs",
         "wallet/platform_addresses/lock_order_tests.rs",
         "wallet/platform_addresses/p2pqkh/wallet_tests.rs",
         "wallet/platform_addresses/provider.rs",
+        "wallet/platform_addresses/registration_tests.rs",
         "wallet/platform_addresses/sync.rs",
         "wallet/platform_addresses/wallet.rs",
         // `load_and_apply_persisted`: a reload takes it before it reads the store and

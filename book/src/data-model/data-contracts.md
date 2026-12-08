@@ -122,6 +122,8 @@ pub trait DataContractV0Setters {
 }
 ```
 
+`set_config` assigns the config alone. The document types are compiled from the config too (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill in what a type does not declare), so a client that edits a contract's config calls `DataContract::set_config_and_rebuild_document_types` instead, which rebuilds them from the new config in the same step or leaves the contract unchanged.
+
 And the V1 getter trait extends V0, defined in `accessors/v1/mod.rs`:
 
 ```rust

@@ -2209,7 +2209,15 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", permissions: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
-        .replace(&parsed_under_debug_field(version), "");
+        .replace(&parsed_under_debug_field(version), "")
+        // A document type prints the name of its validator alone, whatever it has built. The
+        // pin was taken when it printed the validator it held, here one not yet built: that
+        // text is put back, so the pin holds every action, charge and operation as before.
+        .replace(
+            "json_schema_validator: StatelessJsonSchemaLazyValidator",
+            "json_schema_validator: StatelessJsonSchemaLazyValidator(JsonSchemaValidator { \
+             validator: RwLock { data: None, poisoned: false, .. } })",
+        );
         let result = process(&pool.platform, &transition);
         let root_after = pool
             .platform

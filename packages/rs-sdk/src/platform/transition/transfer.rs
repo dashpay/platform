@@ -86,21 +86,25 @@ impl TransferToIdentityWithMetadata for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<((u64, u64), ResponseMetadata), Error> {
-        let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = IdentityCreditTransferTransition::try_from_identity(
-            self,
-            to_identity_id,
-            amount,
-            user_fee_increase.unwrap_or_default(),
-            signer,
-            signing_transfer_key_to_use,
-            new_identity_nonce,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let state_transition = sdk
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition = IdentityCreditTransferTransition::try_from_identity(
+                    self,
+                    to_identity_id,
+                    amount,
+                    user_fee_increase.unwrap_or_default(),
+                    signer,
+                    signing_transfer_key_to_use,
+                    new_identity_nonce,
+                    sdk.version(),
+                    None,
+                )
+                .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            })
+            .await?;
 
         let ((sender, receiver), metadata): ((PartialIdentity, PartialIdentity), _) =
             state_transition

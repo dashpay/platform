@@ -10,11 +10,15 @@ pub use dpp::prelude::AddressNonce;
 use crate::PlatformWalletError;
 
 mod balance_history;
+#[cfg(test)]
+mod cursor_tests;
 mod fund_from_asset_lock;
 #[cfg(test)]
 mod lock_order_tests;
 pub mod p2pqkh;
 pub(crate) mod provider;
+#[cfg(test)]
+mod registration_tests;
 mod sync;
 mod transfer;
 mod wallet;

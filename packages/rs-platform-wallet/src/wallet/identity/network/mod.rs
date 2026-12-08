@@ -72,13 +72,22 @@ pub(crate) use top_up_from_addresses::TopUpScope;
 mod transfer;
 mod transfer_to_addresses;
 mod update;
+/// Reads a consensus signature refusal out of an SDK error, for tests outside this module.
+#[cfg(test)]
+pub(crate) use key_selection::tests::signature_refusal_of;
+pub use key_selection::{
+    check_signing_key, usable_signing_key, SigningBoundsCheck, SigningScope,
+    PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
+};
 pub(crate) use key_selection::{
     has_group_bound_authentication_key, token_key_after_group_fallback,
-    token_key_authorized_outright, token_key_bound_to_a_covering_group, unbound_authentication_key,
-    usable_authentication_key, usable_authentication_key_for_types, SIGNING_KEY_TYPES,
+    token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
+    usable_authentication_key,
 };
 mod withdrawal;
-pub(crate) use withdrawal::{select_owner_withdrawal_key, select_transfer_withdrawal_key};
+pub(crate) use withdrawal::{
+    check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
+};
 
 // DashPay-contract operations, namespaced behind `IdentityWallet::dashpay()`.
 mod contact_info;
@@ -133,6 +142,7 @@ pub(crate) mod sdk_writer;
 mod seed_binding;
 mod signing_key;
 pub use seed_binding::SeedBindingVerification;
+pub(crate) use signing_key::credit_signing_key;
 
 // Token state-transition operations (same `IdentityWallet` impl blocks).
 // Bookkeeping (watch / sync / balance) lives on
@@ -161,7 +171,9 @@ pub use dpns_marketplace::{
 pub use identity_handle::{
     derive_connect_keypair_from_master, derive_ecdsa_identity_auth_keypair_from_master,
     derive_identity_auth_key_hash_from_master, derive_identity_auth_keypair,
-    derive_identity_key_from_seed, identity_auth_derivation_path_for_type, ConnectKey,
+    derive_identity_key_from_seed, derive_identity_key_from_seed_for_key,
+    identity_auth_derivation_path_for_type, identity_key_derivation_path,
+    identity_key_slot_from_derivation_path, sign_with_identity_key_at_path_from_seed, ConnectKey,
     DerivedIdentityAuthKey, DerivedIdentityKey, IdentityWallet, IDENTITY_GAP_LIMIT,
     MASTER_KEY_INDEX,
 };

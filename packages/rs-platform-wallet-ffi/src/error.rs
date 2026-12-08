@@ -252,6 +252,16 @@ pub enum PlatformWalletFFIResultCode {
     /// (no state was wiped) and the host should retry once sync is idle.
     /// Also returned by SPV start, stop and storage clear while an SPV
     /// teardown is still running: call SPV stop again.
+    /// Also returned by the platform address sync-state reset when a
+    /// wallet was being registered under the id of a wallet it was to
+    /// reset and could not be reached yet. That case is not all-or-nothing:
+    /// the wallets the reset could reach ARE reset in Rust's memory, that
+    /// one is not. (The persistence callbacks carry no reset, so nothing in
+    /// the host's store changed in either case.) The
+    /// code does not tell the two reset cases apart, and the host does the
+    /// same for both: it does not clear its own platform address rows, and
+    /// calls the reset again once sync is idle or the registration has
+    /// finished.
     /// NOT returned by `platform_wallet_manager_destroy` — with owned
     /// callback contexts (`release_fn`) a straggling worker keeps its
     /// context alive and releases it on exit, so destroy logs a non-clean
@@ -1712,6 +1722,14 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::InputMidBroadcast { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
+            // No key of the identity can sign the transition. Typed on the Rust
+            // side, but kept on the code it had as `InvalidIdentityData`, which
+            // fell to the catch-all: a dedicated code must be mirrored into the
+            // Swift and Kotlin result enums, a separate coordinated change. The
+            // message names the identity, accepted purposes, key types, levels and transition.
+            PlatformWalletError::NoUsableSigningKey { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
             // An address-nonce mismatch, which proves nothing about an earlier
             // dispatch: the host reconciles before submitting again. (Reaches the blanket impl
             // via `?`/`.into()` from the address-funds paths that promote it;
@@ -2471,6 +2489,33 @@ mod tests {
         assert!(!result.retryable);
         assert_eq!(result.held_asset_lock.txid, [0; 32]);
         assert_eq!(result.held_asset_lock.vout, 0);
+    }
+
+    #[test]
+    fn should_keep_no_usable_signing_key_on_its_former_code_with_the_context_in_the_message() {
+        let identity_id = Identifier::from([7; 32]);
+        let mut result = PlatformWalletFFIResult::from(PlatformWalletError::NoUsableSigningKey {
+            identity_id,
+            purposes: vec![dpp::identity::Purpose::AUTHENTICATION],
+            security_levels: vec![dpp::identity::SecurityLevel::CRITICAL],
+            key_types: vec![dpp::identity::KeyType::ECDSA_SECP256K1],
+            transition: "an identity update".to_string(),
+        });
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorUnknown);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        let identity = format!("{identity_id}");
+        for part in [
+            identity.as_str(),
+            "AUTHENTICATION",
+            "CRITICAL",
+            "ECDSA_SECP256K1",
+            "an identity update",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
     }
 
     #[test]

@@ -113,45 +113,73 @@ internal object IdentityNative {
     ): ByteArray
 
     /**
-     * Resolver-keyed single-slot identity private-key derive for the
-     * **persistence-callback** path.
+     * Resolver-keyed derive of the identity key of [keyType] at
+     * ([identityIndex], [keyIndex]), as the wallet derives that key type:
+     * the ECDSA identity path for `ECDSA_SECP256K1`, `ECDSA_HASH160` and
+     * `EDDSA_25519_HASH160`, the hardened tree for the post-quantum, ML-KEM
+     * and composite types, the P-384 tree for `ECDSA_P384`. Bridges
+     * `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`.
      *
-     * The identity-key persistence callback fires synchronously from
-     * inside a platform-wallet operation that holds the wallet-manager
-     * write lock, so any derive whose capability check re-locks the
-     * manager registry would deadlock. This variant routes through a
-     * **pure** Rust derive (`resolver → mnemonic → master → key`) that
-     * never touches the wallet-manager registry, so it is safe to call
-     * from the callback.
-     *
-     * The network + [walletId] are passed explicitly because the callback
-     * has no wallet handle; the resolver resolves the mnemonic keyed by
-     * [walletId].
+     * Safe from the **persistence callback**: that callback fires
+     * synchronously inside a platform-wallet operation that holds the
+     * wallet-manager write lock, so a derive whose capability check re-locks
+     * the manager registry would deadlock. This derive is pure (`resolver →
+     * mnemonic → seed → key`) and never touches the registry. The network and
+     * [walletId] are passed explicitly because the callback has no wallet
+     * handle; the resolver resolves the mnemonic keyed by [walletId].
      *
      * @param networkOrd FFINetwork ordinal: 0=Mainnet, 1=Testnet,
      *   2=Devnet, 3=Regtest.
-     * @return the 32-byte private-key scalar.
+     *
+     * With [expectedPublicKeyData] (the identity key's data) Rust returns the
+     * key only when it is that key; otherwise it throws [DashSDKException]
+     * with [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND]. `null` skips
+     * the check. A key type the wallet does not derive (BLS, a script hash)
+     * or a value that names no key type throws as an invalid parameter.
+     *
+     * @return `[privateKey, publicKeyData]`: the private key in the form dpp
+     *   takes it for the key's type (32 bytes for a secp256k1 scalar or an
+     *   ML-DSA or SLH-DSA seed, 48 for a P-384 scalar, 64 for an ML-KEM seed,
+     *   80 for the ML-DSA-65 + P-384 composite), and the key's data as an
+     *   identity holds it. The caller zeroes the private half; the native
+     *   copy is wiped before return.
      */
-    external fun deriveIdentityPrivateKeyWithResolver(
+    external fun deriveIdentityKeyOfTypeWithResolver(
         networkOrd: Int,
         walletId: ByteArray,
         resolverHandle: Long,
+        keyType: Int,
         identityIndex: Int,
         keyIndex: Int,
-    ): ByteArray
+        expectedPublicKeyData: ByteArray?,
+    ): Array<ByteArray>
 
     /**
-     * Keypair variant of the resolver-keyed slot derive:
-     * `[privateKey(32), publicKey]`. The public half is required by
-     * IdentityUpdateTransition add-key rows.
+     * Resolver-keyed sign for an identity key with the key the wallet
+     * derives at [derivationPath], the key's breadcrumb path. Bridges
+     * `dash_sdk_sign_with_identity_key_at_path_with_resolver`: Rust reads the
+     * slot from the path, refuses a path that is not [keyType]'s identity
+     * path, and signs only when the key it derives there is the key whose
+     * data is [publicKeyData]. Kotlin keeps no breadcrumb path today (it
+     * signs identity keys with the private key stored at persist time); this
+     * is the counterpart of `KeychainSigner.signIdentityKeyOnDemand` on iOS.
+     *
+     * @return the signature in the key type's scheme. Throws
+     *   [DashSDKException] with the platform-wallet code (offset by 1000):
+     *   [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND] when the wallet
+     *   derives no private key of this key at the path, invalid parameter
+     *   for a key type not signed this way or a path that does not parse,
+     *   signing key unavailable when no mnemonic is stored for [walletId].
      */
-    external fun deriveIdentityKeyPairWithResolver(
-        networkOrd: Int,
-        walletId: ByteArray,
+    external fun signWithIdentityKeyAtPathWithResolver(
         resolverHandle: Long,
-        identityIndex: Int,
-        keyIndex: Int,
-    ): Array<ByteArray>
+        walletId: ByteArray,
+        networkOrd: Int,
+        keyType: Int,
+        derivationPath: String,
+        publicKeyData: ByteArray,
+        data: ByteArray,
+    ): ByteArray
 
     /**
      * DashPay Connect key derivation at the DIP-13 sub-feature paths

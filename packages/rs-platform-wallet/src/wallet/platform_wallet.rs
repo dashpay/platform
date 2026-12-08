@@ -57,6 +57,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 #[cfg(feature = "shielded")]
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, JournaledPrivatePayment,
@@ -1142,6 +1144,7 @@ impl PlatformWallet {
             wallet_id,
             Arc::clone(&asset_locks),
             wallet_persister.clone(),
+            Arc::clone(&generation),
         );
 
         Self {
@@ -2996,6 +2999,7 @@ impl PlatformWallet {
                 identity_id,
                 data_contract_id,
                 token_contract_position,
+                TokenTransitionActionType::Shield,
                 signer,
             )
             .await?;
@@ -3075,6 +3079,7 @@ impl PlatformWallet {
                 identity_id,
                 data_contract_id,
                 token_contract_position,
+                TokenTransitionActionType::DirectPurchaseToPool,
                 signer,
             )
             .await?;
@@ -3156,6 +3161,7 @@ impl PlatformWallet {
                 identity_id,
                 data_contract_id,
                 token_contract_position,
+                TokenTransitionActionType::MintToPool,
                 signer,
             )
             .await?;
@@ -3181,7 +3187,7 @@ impl PlatformWallet {
     /// What a deposit `identity_id` signs into a token's shielded pool needs
     /// of this wallet: the viewing keys of `shielded_account`, which address
     /// the note, and the key the identity signs its token transitions with
-    /// through `signer`.
+    /// through `signer` for `action`.
     ///
     /// The key is chosen for the token being deposited, the one at
     /// `token_contract_position` of `data_contract_id`: which keys may sign
@@ -3193,6 +3199,7 @@ impl PlatformWallet {
         identity_id: &Identifier,
         data_contract_id: &Identifier,
         token_contract_position: TokenContractPosition,
+        action: TokenTransitionActionType,
         signer: &S,
     ) -> Result<(AccountViewingKeys, IdentityPublicKey), PlatformWalletError>
     where
@@ -3220,6 +3227,7 @@ impl PlatformWallet {
                 *data_contract_id,
                 token_contract_position,
                 signer,
+                action,
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -4537,7 +4545,9 @@ impl PlatformWallet {
     ///
     /// Returns [`ApplyError::WalletNotFound`](crate::wallet::ApplyError::WalletNotFound)
     /// if the wallet has been removed from the manager between handle
-    /// acquisition and this call.
+    /// acquisition and this call, also when a wallet has been registered
+    /// again under the same id: that one is another wallet to this handle,
+    /// and nothing of the changeset is applied to it.
     ///
     /// Consumes the changeset by value — `apply_changeset` drains
     /// every map straight into the wallet maps with no clones.
@@ -4565,6 +4575,11 @@ impl PlatformWallet {
 
         {
             let mut wm = self.wallet_manager.write().await;
+            // A wallet registered again under the id is another wallet to
+            // this handle: its state is not this changeset's to write.
+            if !self.platform.is_registered(&wm) {
+                return Err(crate::wallet::ApplyError::WalletNotFound(self.wallet_id));
+            }
             let (wallet, info) = wm
                 .get_wallet_mut_and_info_mut(&self.wallet_id)
                 .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
