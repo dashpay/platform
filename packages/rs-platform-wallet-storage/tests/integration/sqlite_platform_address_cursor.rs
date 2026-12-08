@@ -32,6 +32,13 @@ fn cursor_of(cursor: Cursor) -> PlatformWalletChangeSet {
     }
 }
 
+/// The store, to bind after the directory guard it came with: a local declared later is
+/// dropped first, so the store closes before its directory is removed, also when the test
+/// fails.
+fn closing_first(persister: SqlitePersister) -> SqlitePersister {
+    persister
+}
+
 /// The cursor a wallet opened from the store would start with.
 fn loaded(persister: &SqlitePersister, wallet_id: &WalletId) -> Cursor {
     let state = persister.load().expect("the store loads");
@@ -50,6 +57,7 @@ fn loaded(persister: &SqlitePersister, wallet_id: &WalletId) -> Cursor {
 #[test]
 fn should_keep_the_cursor_of_the_last_pass_as_it_was_given() {
     let (persister, tmp, path) = fresh_persister();
+    let persister = closing_first(persister);
     let wallet = wid(0xC0);
     ensure_wallet_meta(&persister, &wallet);
 
@@ -72,7 +80,6 @@ fn should_keep_the_cursor_of_the_last_pass_as_it_was_given() {
     drop(persister);
     let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopens");
     assert_eq!(loaded(&reopened, &wallet), (1250, 0, 0));
-    // The store closes before its directory is removed.
     drop(reopened);
     drop(tmp);
 }
@@ -82,6 +89,7 @@ fn should_keep_the_cursor_of_the_last_pass_as_it_was_given() {
 #[test]
 fn should_leave_the_parts_of_the_cursor_a_changeset_does_not_carry() {
     let (persister, _tmp, _path) = fresh_persister();
+    let persister = closing_first(persister);
     let wallet = wid(0xC1);
     ensure_wallet_meta(&persister, &wallet);
     persister
@@ -112,8 +120,6 @@ fn should_leave_the_parts_of_the_cursor_a_changeset_does_not_carry() {
         )
         .expect("a scan is owed");
     assert_eq!(loaded(&persister, &wallet), (1101, 0, 1100));
-    // The store closes before its directory is removed.
-    drop(persister);
 }
 
 /// A store that buffers what it is given merges the changesets in the order they arrived, so
@@ -121,6 +127,7 @@ fn should_leave_the_parts_of_the_cursor_a_changeset_does_not_carry() {
 #[test]
 fn should_write_the_last_cursor_of_a_buffer_at_the_flush() {
     let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
+    let persister = closing_first(persister);
     let wallet = wid(0xC2);
     ensure_wallet_meta(&persister, &wallet);
     persister.flush(wallet).expect("the wallet row is written");
@@ -137,6 +144,4 @@ fn should_write_the_last_cursor_of_a_buffer_at_the_flush() {
     persister.flush(wallet).expect("the buffer is written");
 
     assert_eq!(loaded(&persister, &wallet), (1250, 0, 0));
-    // The store closes before its directory is removed.
-    drop(persister);
 }
