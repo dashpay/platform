@@ -290,8 +290,9 @@ struct CoSignProposalView: View {
             return false
         case .configUpdate(let configUpdate):
             // Rust returns no change to send back for an item it cannot
-            // replay.
-            return configUpdate.change != nil
+            // replay. The proposer signed by proposing, and is known
+            // before the signer list loads, or when it fails to.
+            return configUpdate.change != nil && !isUserProposer
         default:
             return true
         }
@@ -311,9 +312,10 @@ struct CoSignProposalView: View {
         case .directPurchase, .other:
             return "This proposal type isn't supported by the co-sign UI yet."
         case .configUpdate(let configUpdate):
-            return configUpdate.change == nil
-                ? "This configuration change can't be co-signed from this app."
-                : nil
+            if configUpdate.change == nil {
+                return "This configuration change can't be co-signed from this app."
+            }
+            return isUserProposer ? "You signed this proposal by proposing it." : nil
         default:
             return nil
         }
