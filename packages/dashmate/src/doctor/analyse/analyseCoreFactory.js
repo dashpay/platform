@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { SEVERITY } from '../Prescription.js';
 import Problem from '../Problem.js';
+import renderConfigFlag from '../../util/renderConfigFlag.js';
 
 /**
  * @return {analyseCore}
@@ -41,8 +42,11 @@ export default function analyseCoreFactory() {
     }
 
     // PoSe
-    if (samples?.getDashmateConfig()?.get('core.masternode.enable')) {
+    const config = samples?.getDashmateConfig();
+
+    if (config?.get('core.masternode.enable')) {
       const masternodeStatus = samples.getServiceInfo('core', 'masternodeStatus');
+      const cfg = renderConfigFlag(config.getName());
 
       const { description, solution, severity } = {
         WAITING_FOR_PROTX: {
@@ -63,8 +67,10 @@ it meets all network requirements.`,
         },
         OPERATOR_KEY_CHANGED: {
           description: 'The operator key for the masternode has been changed.',
-          solution: chalk`Update the masternode configuration with the new operator key
-using {bold.cyanBright dashmate config set core.masternode.operatorKey <operatorKey>}.`,
+          solution: chalk`Set the operator private key that matches the new registration, then restart
+the node, as Core reads the key only when it starts:
+  {bold.cyanBright dashmate config set ${cfg} core.masternode.operator.privateKey <operatorPrivateKey>}
+  {bold.cyanBright dashmate restart ${cfg} --safe}`,
           severity: SEVERITY.HIGH,
         },
         PROTX_IP_CHANGED: {
