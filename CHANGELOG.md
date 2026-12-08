@@ -2,6 +2,20 @@
 
 ### Changed
 
+- **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
+  held a document type's schema and its documents to JSON Schema, are behind
+  the new feature `legacy-schema-validation`. A node's features turn it on
+  (`abci`, and drive's `server`). A build with `validation` alone, as the SDKs
+  build dpp, gives no verdict at those versions: validating a document
+  (`validate_document`, `validate_document_properties`) and building a
+  contract under full validation (`full_validation: true`) each return
+  `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`. `DataContract::reopen_untrusted` refuses a contract of
+  JSON schemas at those versions in that build, as not supported.
+  `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
+  build it got.
 - **platform-wallet (breaking for a persister of your own):** the platform
   address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
   `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
@@ -105,6 +119,39 @@
   replace the contract's, where they were used to compile and then dropped, and
   without any the schemas are compiled against the contract's own, which it
   keeps.
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.toBytes`, `toHex`,
+  `toBase64`, `toObject` and `toJSON` refuse a contract that is not whole at
+  the `platformVersion` they write at, where they lowered it to what that
+  version carries and said nothing. A contract is whole at a version when its
+  bytes written there read back there as the same contract, its document types
+  included. Before protocol version 9 the format has no tokens, groups,
+  keywords or description and the config no `sizedIntegerTypes`; moderation
+  needs protocol version 14; and an earlier version's parser builds another
+  document type from a keyword it does not read. The error has
+  `kind === WasmDppErrorKind.DataContractNotWhole` (`name`
+  `"DataContractNotWhole"`) and its message names the part. Write at a
+  version that carries the contract whole, or call the new
+  `DataContract.rebuildAt(platformVersion)` first: it makes the contract the
+  one a reader at that version builds (a config of the first generation is
+  raised to the lowest one the version registers, every value kept and integer
+  properties left as they are) and throws the same error, leaving the contract
+  as it was, where the version cannot hold something the contract declares.
+  Saved bytes do not record the version they were written at: read them at
+  that version, or call `rebuildAt` after reading them at a later one. The
+  check is of the bytes: an object from `toObject` or `toJSON` is not read
+  back, so save and reopen a contract through its bytes.
+- **wasm-sdk:** the browser contract store persists a fetched contract only
+  when this SDK's protocol version carries it whole; one it cannot is fetched
+  again on the next load instead of being seeded back reduced, and the row of
+  the revision it supersedes is removed. Each row records the protocol
+  version it was written at and is read only at that version; a row written
+  at another version, or by an earlier release, is skipped and the contract
+  is fetched again.
+- **dpp (Rust):** `ProtocolError` gains the variant
+  `DataContractNotWholeError`, which the new client functions
+  `DataContract::serialize_whole_to_bytes`, `ensure_whole_at`, `hash_whole`
+  and `rebuild_at` return. A `match` on `ProtocolError` without a wildcard
+  arm needs an arm for it. No node returns it.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 

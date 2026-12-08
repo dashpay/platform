@@ -1,21 +1,26 @@
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::accessors::v0::DataContractV0Getters;
-use crate::data_contract::document_type::accessors::{
-    DocumentTypeV0Getters, DocumentTypeV2Getters,
-};
+#[cfg(feature = "legacy-schema-validation")]
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::methods::{
     with_state_generated_stand_ins, DocumentTypeBasicMethods, DocumentTypeV0Methods,
 };
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
-use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
+#[cfg(feature = "legacy-schema-validation")]
+use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::DocumentTypeRef;
 
-use crate::consensus::basic::document::{
-    DocumentFieldMaxSizeExceededError, InvalidDocumentTypeError,
-};
+use crate::consensus::basic::document::DocumentFieldMaxSizeExceededError;
+#[cfg(feature = "legacy-schema-validation")]
+use crate::consensus::basic::document::InvalidDocumentTypeError;
 use crate::consensus::basic::value_error::ValueError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::document::{Document, DocumentV0Getters};
 #[cfg(test)]
 use crate::validation::crate_reference;
@@ -26,6 +31,9 @@ use platform_version::version::PlatformVersion;
 use serde_json::Value as JsonValue;
 
 impl DataContract {
+    /// Generation 1 (protocol version 14), which holds a document to its type's schema as JSON
+    /// Schema: in a build with the `legacy-schema-validation` feature alone.
+    #[cfg(feature = "legacy-schema-validation")]
     #[inline(always)]
     pub(super) fn validate_document_properties_v1(
         &self,
@@ -207,6 +215,7 @@ impl DataContract {
         Ok(property_constraints_result)
     }
 
+    #[cfg(feature = "legacy-schema-validation")]
     #[inline(always)]
     pub(super) fn validate_document_v1(
         &self,

@@ -112,6 +112,7 @@ impl Checker<'_> {
         // Only the entry point of `check_document_type_schema` 3 holds a schema to
         // `Protocol15WithPermissions`, so the keys of 1 and 2 are as they were
         match self.rules {
+            #[cfg(feature = "legacy-schema-validation")]
             SchemaRules::MetaSchemaV3 => self.closed(map, &META_SCHEMA_V3_ROOT_KEYS)?,
             SchemaRules::Protocol15 => self.closed(map, &ROOT_KEYS)?,
             SchemaRules::Protocol15WithPermissions => {

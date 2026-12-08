@@ -178,9 +178,11 @@ describe('DataContractUpdateTransition', () => {
         new PlatformVersion(1),
       );
 
-      const newDataContract = dataContractTransition.getDataContract();
+      // Read at the protocol version the contract was built at, and written there
+      const newDataContract = dataContractTransition.getDataContract(false, new PlatformVersion(1));
 
-      expect(dataContract.toBytes()).to.deep.equal(newDataContract.toBytes());
+      expect(dataContract.toBytes(new PlatformVersion(1)))
+        .to.deep.equal(newDataContract.toBytes(new PlatformVersion(1)));
     });
 
     it('should return the contract a transition carrying typed definitions declares', () => {
