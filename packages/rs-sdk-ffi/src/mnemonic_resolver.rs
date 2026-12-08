@@ -194,9 +194,21 @@ pub struct MnemonicResolverVTable {
     /// Destructor for the `ctx` pointer. Invoked exactly once when
     /// the matching `dash_sdk_mnemonic_resolver_destroy` is called.
     pub destroy: unsafe extern "C" fn(ctx: *mut c_void),
-    /// Synchronous "fetch BIP-39 passphrase for `wallet_id`". `None` for a
-    /// host without passphrase support: its wallets derive without one.
-    pub resolve_passphrase: Option<MnemonicPassphraseResolveCallback>,
+    /// Synchronous "fetch BIP-39 passphrase for `wallet_id`": a
+    /// [`MnemonicPassphraseResolveCallback`]. `None` for a host without
+    /// passphrase support: its wallets derive without one.
+    ///
+    /// The function type is written out because cbindgen renders an `Option`
+    /// of a type alias as an opaque struct, which C cannot hold by value.
+    pub resolve_passphrase: Option<
+        unsafe extern "C" fn(
+            ctx: *const c_void,
+            wallet_id_bytes: *const u8,
+            out_passphrase_utf8: *mut c_char,
+            out_capacity: usize,
+            out_len: *mut usize,
+        ) -> i32,
+    >,
 }
 
 /// Opaque Rust-side handle to a Swift-owned mnemonic resolver.
