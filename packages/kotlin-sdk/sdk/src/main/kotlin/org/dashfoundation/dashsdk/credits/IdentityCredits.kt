@@ -7,6 +7,8 @@ import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.CreditsNative
@@ -232,6 +234,8 @@ class IdentityCredits internal constructor(
         AddressTopUpNativeCall(CreditsNative::topUpFromAddresses),
     private val destinationTransferNative: DestinationTransferNativeCall =
         DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
+    /** Rust's handback failure for a paid call's output ([handbackFailure]); tests replace it. */
+    private val handback: (String, Throwable) -> DashSdkError = ::handbackFailure,
 ) {
 
     /**
@@ -588,8 +592,11 @@ class IdentityCredits internal constructor(
      * released, so a new call is safe. A resume refused with
      * [AssetLockNotTracked][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockNotTracked]
      * does not show that nothing was sent, so it is no reason to pay again.
-     * The callback runs off the main thread, inside the call; an exception
-     * it throws replaces the call's outcome.
+     * The callback runs off the main thread, inside the call. An exception it
+     * throws (a cancellation included) never hides the payment's outcome: a
+     * native failure is thrown with the callback's exception suppressed, and
+     * a completed top-up is reported as a failure carrying Rust's handback
+     * class, so the host holds the payment rather than funding another.
      *
      * [maxFeeDuffs] is the highest Core miner fee the lock may pay, the fee
      * the user approved; `null` sets no ceiling. A lock whose inputs would
@@ -620,7 +627,10 @@ class IdentityCredits internal constructor(
             "maxFeeDuffs must be non-negative, got $maxFeeDuffs"
         }
         val outOutpoint = ByteArray(OUTPOINT_SIZE)
-        try {
+        // The native call's outcome is kept apart from the callback's: the
+        // payment may already have happened, so the callback must not
+        // replace it.
+        val outcome = runCatching {
             mapNativeErrors {
                 native.topUpExternalIdentityFromCore(
                     walletHandle,
@@ -632,17 +642,33 @@ class IdentityCredits internal constructor(
                     outOutpoint,
                 )
             }
-        } finally {
-            if (outOutpoint.any { it != 0.toByte() }) {
-                // A lock was built, so its outpoint must reach the caller: a
-                // failure to read it (an OutOfMemoryError) carries Rust's
-                // handback class, never no class.
-                val built = readingPaidOutput("the built asset lock's outpoint") {
+        }
+        if (outOutpoint.any { it != 0.toByte() }) {
+            // A lock was built, so its outpoint must reach the caller: a
+            // failure to read it (an OutOfMemoryError) carries Rust's
+            // handback class, never no class.
+            val built = try {
+                readingPaidOutput("the built asset lock's outpoint", handback) {
                     AssetLockBuiltOutPoint.fromRawBytes(outOutpoint)
                 }
+            } catch (e: Throwable) {
+                outcome.exceptionOrNull()?.let { failure ->
+                    failure.addSuppressed(e)
+                    throw failure
+                }
+                throw e
+            }
+            try {
                 onAssetLockBuilt(built)
+            } catch (e: Throwable) {
+                outcome.exceptionOrNull()?.let { failure ->
+                    failure.addSuppressed(e)
+                    throw failure
+                }
+                throw handback("the asset lock built callback", e)
             }
         }
+        outcome.getOrThrow()
     }
 
     /**
@@ -678,7 +704,7 @@ class IdentityCredits internal constructor(
                 coreSignerHandle,
             )
         }
-        readingPaidOutput("the identity top-up result") {
+        readingPaidOutput("the identity top-up result", handback) {
             IdentityTopUpResult(paid.identityId, paid.newBalance)
         }
     }

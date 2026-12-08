@@ -1355,7 +1355,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Room v22 keeps the identity-recipient sidecar next to the operation-UUID and shielded-recipient ones (immutable, carried through upserts and onto consumed rows, assignment rounds refused on terminal rows, fail-closed loads) and the handler attests bit 17; JNI binds the external top-up, the recorded-recipient resume and the assignment, and TrackedAssetLock carries the recipient and the unassigned flag; assignment takes an explicit acknowledgement that the lock may already be spent. The Top Up from Core screen resumes through the recorded recipient and assigns unassigned locks behind that acknowledgement, but has no screen for the external top-up itself. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+          "reason": "Room v23 keeps the identity-recipient sidecar next to the operation-UUID and shielded-recipient ones (32 bytes only, immutable, carried through upserts and onto consumed rows, assignment rounds refused on terminal rows, fail-closed loads) and the handler attests bit 18 (0x40000); JNI binds the external top-up, the recorded-recipient resume and the assignment, and TrackedAssetLock carries the recipient and the unassigned flag; assignment takes an explicit acknowledgement that the lock may already be spent. The Top Up from Core screen resumes through the recorded recipient and assigns unassigned locks behind that acknowledgement, but has no screen for the external top-up itself. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         }
       },
       "verification": [

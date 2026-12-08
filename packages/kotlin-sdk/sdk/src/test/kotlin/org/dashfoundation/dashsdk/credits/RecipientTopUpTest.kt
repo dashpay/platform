@@ -211,6 +211,51 @@ class RecipientTopUpTest {
         assertEquals(0x24232221, reported.single().vout)
     }
 
+    /** Stands in for Rust's handback failure, which needs the native library. */
+    private val handback: (String, Throwable) -> DashSdkError = { what, cause ->
+        DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed("handback: $what", cause)
+    }
+
+    /**
+     * A callback that throws after the top-up paid does not hide the
+     * payment: the call fails with Rust's handback class, never a classless
+     * host exception, a cancellation included.
+     */
+    @Test
+    fun shouldReportAPaidTopUpWithTheHandbackClassWhenTheCallbackThrows() = runTest {
+        for (thrown in listOf(IllegalStateException("receipt"), kotlinx.coroutines.CancellationException("gone"))) {
+            val native = FakeNative(built = ByteArray(36) { 1 })
+
+            val failure = runCatching {
+                IdentityCredits(native = native, handback = handback)
+                    .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) { throw thrown }
+            }.exceptionOrNull()
+
+            assertTrue("$thrown: $failure", failure is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed)
+            assertTrue(failure!!.message!!.startsWith("handback: the asset lock built callback"))
+            assertEquals(thrown, failure.cause)
+        }
+    }
+
+    /** A callback that throws after a native failure keeps the native error. */
+    @Test
+    fun shouldKeepTheNativeFailureWhenTheCallbackThrows() = runTest {
+        val native = FakeNative(
+            failure = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 20, "may have been sent"),
+            built = ByteArray(36) { 1 },
+        )
+        val thrown = IllegalStateException("receipt")
+
+        val failure = runCatching {
+            IdentityCredits(native = native, handback = handback)
+                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) { throw thrown }
+        }.exceptionOrNull()
+
+        assertTrue(failure is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed)
+        assertTrue(failure!!.message!!.startsWith("may have been sent"))
+        assertTrue(failure.suppressed.contains(thrown))
+    }
+
     @Test
     fun shouldNotReportAnOutpointWhenNothingWasBuilt() = runTest {
         val native = FakeNative(
