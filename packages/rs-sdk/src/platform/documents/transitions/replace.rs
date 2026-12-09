@@ -166,9 +166,13 @@ impl DocumentReplaceTransitionBuilder {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
 
-        let (owner_id, contract_id) = (self.document.owner_id(), self.data_contract.id());
+        let signer_id = self
+            .state_transition_creation_options
+            .unwrap_or_default()
+            .batch_owner_id(self.document.owner_id());
+        let contract_id = self.data_contract.id();
         sdk.sign_with_identity_contract_nonce(
-            owner_id,
+            signer_id,
             contract_id,
             self.settings,
             |identity_contract_nonce| async move {

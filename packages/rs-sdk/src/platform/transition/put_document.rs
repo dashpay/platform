@@ -342,11 +342,20 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         with_contest_fund_to_join(sdk, document_type.as_ref(), &document, creation_options).await?
     };
 
-    let (owner_id, contract_id) = (document.owner_id(), document_type.data_contract_id());
+    // A replace may be signed by an identity other than the document's owner, and reserves
+    // that identity's nonce; a create is always signed by its owner
+    let signer_id = if is_replacement {
+        creation_options
+            .unwrap_or_default()
+            .batch_owner_id(document.owner_id())
+    } else {
+        document.owner_id()
+    };
+    let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
     sdk.sign_with_identity_contract_nonce(
-        owner_id,
+        signer_id,
         contract_id,
         settings,
         |new_identity_contract_nonce| async move {
