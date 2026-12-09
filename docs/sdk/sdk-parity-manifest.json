@@ -133,6 +133,7 @@
     "platform_wallet_token_transfer": "packages/rs-platform-wallet-ffi/src/tokens/transfer.rs",
     "platform_wallet_token_update_config_and_refresh": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
     "platform_wallet_top_up_external_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
+    "platform_wallet_register_identity_with_signer_auto": "packages/rs-platform-wallet-ffi/src/identity_registration_with_signer.rs",
     "platform_wallet_top_up_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_top_up_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_topup_identity_with_existing_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
@@ -1822,6 +1823,7 @@
       "area": "shared_policy",
       "shared_apis": [
         "platform_address_wallet_addresses_with_balances",
+        "platform_wallet_register_identity_with_signer_auto",
         "platform_wallet_top_up_from_addresses_with_signer",
         "platform_wallet_top_up_identity_from_addresses_with_signer"
       ],
@@ -1831,13 +1833,13 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "The example app greedily packs address inputs instead of invoking a Rust account-scoped composite."
+          "reason": "Identity registration lets Rust select the account's inputs: ManagedPlatformWallet.registerIdentityFromAddresses(accountIndex:amountCredits:) bridges platform_wallet_register_identity_with_signer_auto, and CreateIdentityView uses it. Top-ups from addresses still take inputs the example app packs greedily (TopUpIdentityView)."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "The shared addresses-with-balances query is fixed to the first Platform Payment account, while Android pre-enumerates those results and greedily packs inputs. There is no caller-selected account parameter or shared account-scoped composite."
+          "reason": "Identity registration lets Rust select the account's inputs: IdentityRegistration.registerFromAddressesAuto bridges platform_wallet_register_identity_with_signer_auto (JNI registerIdentityFromAddressesAuto), and CreateIdentityScreen uses it for the first Platform Payment account. Top-ups from addresses still take inputs the example app packs greedily."
         }
       },
       "verification": [
@@ -2772,9 +2774,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.tokenHistory (by date, and by an identity as actor or subject), tokenEmergencyActionHistory and tokenConfigUpdateHistory each call one export of packages/rs-platform-wallet-ffi/src/tokens/history.rs and decode its page JSON into TokenHistoryPage as received; which reads exist, their order and the protocol version they need are the Rust wallet's, and TokenHistoryKind.isIndexedByDate() and isIndexed(byIdentityAs:) ask it which reads a kind has. SwiftExampleApp has no history screen yet."
+          "reason": null
         },
         "kotlin": {
           "sdk": "unsupported",
@@ -2798,6 +2800,14 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenHistoryDecodingTests.swift",
           "id": "testShouldDecodeTheEnvelopeOfAnEntryAndTheCursorOfTheNextPage",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenHistoryDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/TokenHistoryPresentationTests.swift",
+          "id": "testShouldHandTheWalletsEntriesAndCursorToTheLoaderUnchanged",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/TokenHistoryPresentationTests",
           "covers_restart": false
         }
       ]

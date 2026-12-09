@@ -22,7 +22,7 @@ use key_wallet_manager::WalletManager;
 
 use crate::wallet::persister::WalletPersister;
 
-use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressHash};
+use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash};
 use super::provider::PlatformPaymentAddressProvider;
 
 use dash_sdk::query_types::AddressInfos;
@@ -229,6 +229,35 @@ impl PlatformAddressWallet {
     /// states, whether or not that write changes them.
     pub(crate) fn await_storage_of(&self, hashes: impl IntoIterator<Item = P2pqkhAddressHash>) {
         self.p2pqkh_unstored().extend(hashes);
+    }
+
+    /// `recorded`, the rows of the proven states a write just recorded,
+    /// and with them the row of every other address whose state an earlier
+    /// write did not get into the store.
+    ///
+    /// A row that awaits storage goes whole. A write can record a used
+    /// marker alone for such an address (a proof older than the state the
+    /// wallet holds shows that the address was used): that entry is
+    /// replaced by the address's row, with its state. The store would
+    /// otherwise take the marker, the address would leave the awaiting
+    /// set, and the state would never be stored.
+    pub(crate) fn with_rows_awaiting_storage(
+        &self,
+        mut recorded: Vec<P2pqkhAddressEntry>,
+    ) -> Vec<P2pqkhAddressEntry> {
+        let awaiting = self.p2pqkh_unstored().clone();
+        if awaiting.is_empty() {
+            return recorded;
+        }
+        recorded.retain(|entry| entry.funds.is_some() || !awaiting.contains(&entry.hash));
+        let carried: BTreeSet<P2pqkhAddressHash> =
+            recorded.iter().map(|entry| entry.hash).collect();
+        let rows = self.p2pqkh_book().entries(self.wallet_id);
+        recorded.extend(
+            rows.into_iter()
+                .filter(|row| awaiting.contains(&row.hash) && !carried.contains(&row.hash)),
+        );
+        recorded
     }
 
     /// The wallet's `P2pqkh` address book, for reading. A panic while the
@@ -564,8 +593,9 @@ impl PlatformAddressWallet {
     /// the spend.
     ///
     /// Every other early-return path (no provider, nothing resolved,
-    /// nothing changed) leaves memory untouched, so there is no
-    /// memory-vs-disk divergence and `persisted` is `true` there.
+    /// nothing changed) leaves memory untouched, so this proof adds no
+    /// memory-vs-disk divergence and `persisted` is `true` there. It
+    /// says nothing of an earlier write the store refused.
     pub(super) async fn reconcile_address_infos_with_persistence(
         &self,
         address_infos: &AddressInfos,
@@ -761,22 +791,9 @@ impl PlatformAddressWallet {
             );
         }
         // The rows of earlier proven states that did not reach the store go
-        // with this write: no sync rewrites a `P2pqkh` row, so the wallet
-        // keeps trying until one write takes them.
-        let mut p2pqkh_entries = p2pqkh.entries;
-        let recorded_now: BTreeSet<P2pqkhAddressHash> =
-            p2pqkh_entries.iter().map(|entry| entry.hash).collect();
-        let earlier: BTreeSet<P2pqkhAddressHash> = self
-            .p2pqkh_unstored()
-            .difference(&recorded_now)
-            .copied()
-            .collect();
-        p2pqkh_entries.extend(
-            self.p2pqkh_book()
-                .entries(self.wallet_id)
-                .into_iter()
-                .filter(|entry| earlier.contains(&entry.hash)),
-        );
+        // with this write, so the wallet keeps trying until one write
+        // takes them.
+        let p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
         if outcome.entries.is_empty() && p2pqkh_entries.is_empty() {
             return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
@@ -795,7 +812,6 @@ impl PlatformAddressWallet {
             p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
-
         let Ok(stored) = self.store_registered(&wm, |persister| persister.store(cs.clone().into()))
         else {
             return Err(not_registered());
@@ -1048,15 +1064,23 @@ impl PlatformAddressWallet {
         // every other cached balance: a host resets when what Platform
         // was proven to hold no longer counts (a chain started again),
         // and a state kept from before would stand against every later
-        // proof at a lower height. A sync pass does not cover these
-        // addresses, so they read as not proven until the wallet's next
-        // transition proves them, or the host refreshes them.
+        // proof at a lower height. They read as not proven until the
+        // wallet's next sync pass, which scans for them, or until a
+        // transition proves them or the host refreshes them.
         //
         // Under the wallet-manager write lock, which `total_credits`
         // reads both kinds of balances under: a reader sees both
         // cleared or neither.
-        self.p2pqkh_book_mut().clear_funds();
-        self.p2pqkh_unstored().clear();
+        //
+        // A used marker the store has not taken stays awaiting storage:
+        // the markers outlive a reset, in the wallet and in the store.
+        let used: BTreeSet<P2pqkhAddressHash> = {
+            let mut book = self.p2pqkh_book_mut();
+            book.clear_funds();
+            let used = book.records().filter(|record| record.used);
+            used.map(|record| record.hash).collect()
+        };
+        self.p2pqkh_unstored().retain(|hash| used.contains(hash));
         drop(wm);
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
@@ -1190,8 +1214,15 @@ impl PlatformAddressWallet {
     ///
     /// Both sums are read under one hold of the wallet-manager lock, which a
     /// transition's reconciliation writes both under, so a transfer between
-    /// the wallet's own addresses of the two kinds is never counted on both
-    /// sides.
+    /// the wallet's own addresses of the two kinds that the wallet made is
+    /// never counted on both sides.
+    ///
+    /// A sync pass is not one write: it sets the balances of `P2pkh`
+    /// addresses as it learns them, and those of `P2pqkh` addresses when it
+    /// ends well. So a transfer between the two kinds can show on one side
+    /// only while a pass runs, and after a pass that failed or whose
+    /// catch-up query failed (a scan answers as of a checkpoint that can
+    /// lie before the transfer), until a later scan or proof (#6743).
     pub async fn total_credits(&self) -> Credits {
         let wm = self.wallet_manager.read().await;
         let p2pkh = wm

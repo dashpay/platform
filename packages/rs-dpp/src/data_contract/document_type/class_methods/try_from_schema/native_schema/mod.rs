@@ -60,7 +60,8 @@ use crate::data_contract::document_type::schema::legacy_schema::{
     unique_as_the_meta_schema_check_compared, LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
 };
 use crate::data_contract::document_type::schema::validation_schema::{
-    equal_json, is_unique, validator_regex_within, DocumentSchemaValidator,
+    equal_json, is_unique, reads_integer_type_names, validator_regex_within,
+    DocumentSchemaValidator,
 };
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
@@ -113,18 +114,9 @@ const OWNER_ID_OR_PATH_PATTERN: &str =
 /// The meta-schema's pattern of what a rule may read of a referenced document.
 const REFERENCED_PROPERTY_PATTERN: &str = "^(\\$id|\\$ownerId|\\$creatorId|\\$(created|updated|transferred)At(BlockHeight|CoreBlockHeight)?|[a-zA-Z0-9_]{1,64}(\\.[a-zA-Z0-9_]{1,64})*)$";
 
-/// The system timestamps a rule or a `where` bound may read.
-pub(super) const TIMESTAMP_PROPERTIES: [&str; 9] = [
-    "$createdAt",
-    "$updatedAt",
-    "$transferredAt",
-    "$createdAtBlockHeight",
-    "$updatedAtBlockHeight",
-    "$transferredAtBlockHeight",
-    "$createdAtCoreBlockHeight",
-    "$updatedAtCoreBlockHeight",
-    "$transferredAtCoreBlockHeight",
-];
+// The system timestamps a rule or a `where` bound may read, and the names a path is made of:
+// limits every build holds, defined once
+pub(super) use super::super::reference_shape::{is_path, is_word, TIMESTAMP_PROPERTIES};
 
 /// Refuses a key an object of the document `schema` of the type `name`, or of the contract's
 /// `schema_defs`, names more than once, at the schema's root or anywhere below it, as full
@@ -288,7 +280,7 @@ pub(super) fn check_document_type_schema(
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::Protocol15, platform_version).root(&root)
+    Checker::new(SchemaRules::Protocol15, platform_version)?.root(&root)
 }
 
 /// [`check_document_type_schema`] of `check_document_type_schema` 3: the same rules, with
@@ -299,7 +291,7 @@ pub(super) fn check_document_type_schema_admitting_permissions(
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::Protocol15WithPermissions, platform_version).root(&root)
+    Checker::new(SchemaRules::Protocol15WithPermissions, platform_version)?.root(&root)
 }
 
 /// The document meta-schemas v0 to v2 as written, each with the regex size limit the JSON
@@ -409,7 +401,7 @@ pub(super) fn check_document_type_schema_as_meta_schema_v3(
     platform_version: &PlatformVersion,
 ) -> Result<LegacySchema, ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::MetaSchemaV3, platform_version).root(&root)?;
+    Checker::new(SchemaRules::MetaSchemaV3, platform_version)?.root(&root)?;
     compiled_as_registration_compiles(root)
 }
 
@@ -500,15 +492,20 @@ struct Checker<'a> {
     /// The longest string a slot's `when` is written with, in characters
     /// (`max_document_type_requirement_condition_text_length`).
     max_requirement_condition_text_length: usize,
+    /// Whether a `type` may name the integer type a value is stored as, `u8` to `i64`
+    /// (`integer_type_names`, from protocol version 16).
+    integer_type_names: bool,
 }
 
 type Checked = Result<(), ProtocolError>;
 
 impl Checker<'_> {
     /// The check of a document schema against `rules`, under the limits of
-    /// `platform_version`.
-    fn new(rules: SchemaRules, platform_version: &PlatformVersion) -> Self {
-        Self {
+    /// `platform_version`. Refuses a generation of `integer_type_names` this check does not
+    /// know, as the parser and the validation schema's builder do.
+    fn new(rules: SchemaRules, platform_version: &PlatformVersion) -> Result<Self, ProtocolError> {
+        let integer_type_names = reads_integer_type_names(platform_version)?;
+        Ok(Self {
             parent: None,
             rules,
             max_index_property_name_bytes: usize::from(
@@ -519,7 +516,8 @@ impl Checker<'_> {
                     .system_limits
                     .max_document_type_requirement_condition_text_length,
             ),
-        }
+            integer_type_names,
+        })
     }
 
     /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` under
@@ -544,6 +542,7 @@ impl Checker<'_> {
             rules: self.rules,
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
+            integer_type_names: self.integer_type_names,
         })
     }
 
@@ -1087,16 +1086,6 @@ const fn concatenated<const A: usize, const B: usize, const N: usize>(
         index += 1;
     }
     keys
-}
-
-/// Words joined by dots, as the meta-schema's property path pattern reads them.
-pub(super) fn is_path(text: &str) -> bool {
-    text.split('.').all(is_word)
-}
-
-/// A name of 1 to 64 ASCII letters, digits and underscores.
-pub(super) fn is_word(text: &str) -> bool {
-    (1..=64).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether `number` is an integer as the meta-schema check read one: unsigned, signed, or

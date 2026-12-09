@@ -754,7 +754,7 @@ fn shorthand_contract() -> (JsonValue, JsonValue) {
                     },
                     "additionalProperties": false
                 },
-                "count": { "type": "integer", "minimum": 0, "maximum": 100, "position": 3 },
+                "count": { "type": "u8", "minimum": 0, "maximum": 100, "position": 3 },
                 "digest": { "type": "bytes", "size": 32, "position": 4 }
             },
             "required": ["author", "title", "$createdAt"],
@@ -790,7 +790,7 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
     shorter["note"]["properties"]["meta"]["properties"]["lang"]["maxLength"] = json!(7);
     let mut retyped = schemas.clone();
     retyped["note"]["properties"]["meta"]["properties"]["lang"] =
-        json!({ "type": "integer", "position": 0 });
+        json!({ "type": "i64", "position": 0 });
     let mut removed = schemas.clone();
     removed["note"]["properties"]
         .as_object_mut()
@@ -798,10 +798,19 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
         .remove("digest");
     let mut changed_def = defs.clone();
     changed_def["tag"]["maxLength"] = json!(15);
+    // A contract registered at 15 says `"type": "integer"` and leaves the type to its bounds,
+    // which give the type the updates name
+    let mut schemas_of_15 = schemas.clone();
+    schemas_of_15["note"]["properties"]["count"]["type"] = json!("integer");
     for (registered_at, carried_as_definitions) in
         [(fifteen, false), (latest, false), (latest, true)]
     {
-        let old = registered(&schemas, &defs, 1, registered_at).unwrap_or_else(|error| {
+        let registered_schemas = if registered_at.protocol_version == 15 {
+            &schemas_of_15
+        } else {
+            &schemas
+        };
+        let old = registered(registered_schemas, &defs, 1, registered_at).unwrap_or_else(|error| {
             panic!(
                 "expected the contract to register at {}: {error}",
                 registered_at.protocol_version

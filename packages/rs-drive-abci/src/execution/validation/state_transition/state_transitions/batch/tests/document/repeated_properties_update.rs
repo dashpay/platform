@@ -23,6 +23,7 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
+use dpp::tests::json_document::written_for_protocol_version;
 use simple_signer::signer::SimpleSigner;
 use std::sync::Arc;
 
@@ -191,6 +192,9 @@ impl Fixture {
         contract
             .set_document_schema(TYPE_NAME, new_schema, false, &mut Vec::new(), self.version)
             .expect("schema placed");
+        // From protocol version 16 a contract names the type of each integer property
+        let contract = written_for_protocol_version(contract, self.version)
+            .expect("expected the contract to name its integer types");
         let transition = DataContractUpdateTransition::new_from_data_contract(
             contract,
             &self.identity.clone().into_partial_identity_info(),
@@ -220,6 +224,9 @@ impl Fixture {
         contract
             .set_document_schema(TYPE_NAME, new_schema, false, &mut Vec::new(), self.version)
             .expect("schema placed");
+        // From protocol version 16 a contract names the type of each integer property
+        let contract = written_for_protocol_version(contract, self.version)
+            .expect("expected the contract to name its integer types");
         DataContractCreateTransition::new_from_data_contract(
             contract,
             identity_nonce,

@@ -1649,7 +1649,7 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
                 "w",
                 platform_value!({
                     "type": "array",
-                    "items": { "type": "integer" },
+                    "items": { "type": "i64" },
                     "contains": { "$ref": "#/$defs/missing" },
                     "maxItems": 5,
                 }),
@@ -1674,7 +1674,7 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
         assert_matches!(
             verdict_of(vec![(
                 "d",
-                nested_objects(127, platform_value!({ "type": "integer", "position": 0 })),
+                nested_objects(127, platform_value!({ "type": "i64", "position": 0 })),
             )])
             .await,
             Verdict::Refused {
@@ -1706,7 +1706,7 @@ fn should_give_the_same_first_error_in_check_tx_and_a_block_for_a_contract_of_de
                         "w",
                         platform_value!({
                             "type": "array",
-                            "items": { "type": "integer" },
+                            "items": { "type": "i64" },
                             "contains": { "$ref": "#/$defs/missing" },
                             "maxItems": 5,
                         }),

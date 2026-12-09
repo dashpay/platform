@@ -208,12 +208,14 @@ fn registers_within(contract: &Value, steps: u32) -> Result<(), ProtocolError> {
 /// judgements fit the bound is still refused when its passes over a large role do not: here 12
 /// types each name a 64-leaf role. The count is pinned, since it decides which contracts
 /// register: 64 to read the role, 64 to check it against its source, 64 for each of the 12
-/// types naming it and 64 to collect its scope keys (960), 8 judgements the first time a rule
-/// names it, and 3 remembered answers for each of the 11 rules after (33).
+/// types naming it and 64 to collect its scope keys (960), 64 for each of the two passes
+/// classifying it, globally and relative to its one scope key (128), 8 judgements the first time
+/// a rule names it, and for each of the 11 rules after, 3 remembered answers and the one scope
+/// key a remembered answer hands out (44).
 #[test]
 fn should_count_every_pass_over_a_roles_leaves_against_the_step_bound() {
     let contract = panel_named_by(12);
-    let pinned = 1001;
+    let pinned = 1140;
     if let Err(error) = registers_within(&contract, pinned) {
         panic!("expected the contract to register within {pinned} steps: {error}");
     }
@@ -226,6 +228,95 @@ fn should_count_every_pass_over_a_roles_leaves_against_the_step_bound() {
                     "classifying the contract's roles takes more than {} steps",
                     pinned - 1
                 )),
+                "{error}"
+            );
+        }
+        Err(error) => panic!("expected a consensus refusal, got {error}"),
+    }
+}
+
+/// A role of 64 by-id leaves, each through its own property `p<i>` of the acted-on `note`, so
+/// that the role has 64 scope keys, named in a create rule: its first leaf is open globally and
+/// relative to every key, but each pass judging it lists its leaves first.
+fn sixty_four_scope_keys() -> Value {
+    let leaf = |index: usize| {
+        json!({
+            "documentType": "project",
+            "findBy": { "$id": format!("p{index}") },
+            "where": { "$ownerId": "$actorId" }
+        })
+    };
+    let mut index = 0;
+    let mut outer = Vec::new();
+    for _ in 0..4 {
+        let mut middle = Vec::new();
+        for _ in 0..4 {
+            let inner: Vec<Value> = (0..4)
+                .map(|_| {
+                    index += 1;
+                    leaf(index - 1)
+                })
+                .collect();
+            middle.push(json!({ "anyOf": inner }));
+        }
+        outer.push(json!({ "allOf": middle }));
+    }
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    for index in 0..64 {
+        properties.insert(
+            format!("p{index}"),
+            json!({ "type": "identifier", "position": index }),
+        );
+        required.push(json!(format!("p{index}")));
+    }
+    contract_json(
+        json!({ "panel": versioned_role(json!({ "anyOf": outer })) }),
+        Value::Null,
+        json!({
+            "project": {
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "properties": { "name": { "type": "string", "maxLength": 63, "position": 0 } },
+                "required": ["name"],
+                "additionalProperties": false,
+                "permissions": {
+                    "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+                }
+            },
+            "note": {
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "properties": properties,
+                "required": required,
+                "additionalProperties": false,
+                "permissions": {
+                    "panelPosts": { "roles": "@panel", "actions": ["create"], "fields": ["*"] }
+                }
+            }
+        }),
+    )
+}
+
+/// Each pass of the classifier that lists a role's leaves is charged a step per leaf, including
+/// the passes judging the role relative to each of its scope keys, which stop at the first open
+/// leaf but list every leaf first: 65 passes over 64 leaves need more than 64 × 65 steps.
+#[test]
+fn should_charge_the_leaves_of_a_role_on_every_pass_that_lists_them() {
+    let contract = sixty_four_scope_keys();
+    if let Err(error) = registers_within(&contract, 20_000) {
+        panic!("expected the contract to register within 20000 steps: {error}");
+    }
+    match registers_within(&contract, 64 * 65) {
+        Ok(()) => panic!("expected the passes listing 64 leaves 65 times to need more steps"),
+        Err(ProtocolError::ConsensusError(error)) => {
+            assert_eq!(error.code(), 10231);
+            assert!(
+                error
+                    .to_string()
+                    .contains("classifying the contract's roles takes more than 4160 steps"),
                 "{error}"
             );
         }

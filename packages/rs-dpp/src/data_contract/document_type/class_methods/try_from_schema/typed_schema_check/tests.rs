@@ -26,6 +26,7 @@ pub(super) fn checked_both_ways(
     defs: Option<JsonValue>,
 ) -> Result<(), ProtocolError> {
     let platform_version = PlatformVersion::latest();
+    let (schema, defs) = naming_integer_types(schema, defs);
     let definition =
         DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version)
             .expect("expected the schema to read as a definition");
@@ -37,6 +38,47 @@ pub(super) fn checked_both_ways(
             .expect("expected the definitions to read as definitions")
     });
     checked_definition_both_ways(&definition, definitions.as_ref())
+}
+
+/// `schema` and the contract's `defs` with each `"type": "integer"` of a value that is stored
+/// naming the type its bounds give in a contract that sizes its integers
+/// (`DocumentType::schema_naming_integer_types`): the fixtures the schema check shares with
+/// protocol version 15 say `integer`, where a definition names the type. What cannot be named
+/// is returned as it is.
+pub(super) fn naming_integer_types(
+    schema: JsonValue,
+    defs: Option<JsonValue>,
+) -> (JsonValue, Option<JsonValue>) {
+    let platform_version = PlatformVersion::latest();
+    let json = |value: Value| value.try_into_validating_json().ok();
+    let defs_map: Option<BTreeMap<String, Value>> = defs
+        .clone()
+        .and_then(|defs| Value::from(defs).into_btree_string_map().ok());
+    let named_schema = DocumentType::schema_naming_integer_types(
+        &Value::from(schema.clone()),
+        defs_map.as_ref(),
+        true,
+        platform_version,
+    )
+    .ok()
+    .flatten()
+    .and_then(json)
+    .unwrap_or(schema);
+    let named_defs = defs_map
+        .as_ref()
+        .and_then(|defs| {
+            DocumentType::schema_defs_naming_integer_types(defs, true, platform_version)
+                .ok()
+                .flatten()
+        })
+        .and_then(|defs| {
+            defs.into_iter()
+                .map(|(name, schema)| Some((name, json(schema)?)))
+                .collect::<Option<serde_json::Map<String, JsonValue>>>()
+        })
+        .map(JsonValue::Object)
+        .or(defs);
+    (named_schema, named_defs)
 }
 
 /// [`checked_both_ways`] of a definition in hand, for a value no schema reads to.
@@ -340,7 +382,7 @@ fn should_hold_the_root_lists_and_names_to_the_schema_check() {
 
 #[test]
 fn should_hold_the_root_properties_to_the_schema_check() {
-    let property = |position: usize| json!({ "type": "integer", "position": position });
+    let property = |position: usize| json!({ "type": "i64", "position": position });
     judged(vec![
         (
             "100 properties",
@@ -359,12 +401,12 @@ fn should_hold_the_root_properties_to_the_schema_check() {
         ),
         (
             "a property name that is not a word",
-            with_property("a-b", json!({ "type": "integer", "position": 1 })),
+            with_property("a-b", json!({ "type": "i64", "position": 1 })),
             false,
         ),
         (
             "a property name of 65 letters",
-            with_property(&letters(65), json!({ "type": "integer", "position": 1 })),
+            with_property(&letters(65), json!({ "type": "i64", "position": 1 })),
             false,
         ),
         (
@@ -654,13 +696,156 @@ fn should_hold_the_keywords_of_a_property_to_their_values() {
         ),
         (
             "maxBytes on an integer",
-            with_property(
-                "n",
-                json!({ "type": "integer", "maxBytes": 5, "position": 1 }),
-            ),
+            with_property("n", json!({ "type": "i64", "maxBytes": 5, "position": 1 })),
             false,
         ),
     ]);
+}
+
+/// A property, and the element of a typed array, names the integer type it is stored as,
+/// and its `minimum`, `maximum`, `enum` and `const` are whole numbers inside that type.
+#[test]
+fn should_hold_an_integer_property_to_the_type_it_names() {
+    let integer =
+        |entries: JsonValue| with_property("n", merged(json!({ "position": 1 }), entries));
+    let list = |items: JsonValue, entries: JsonValue| {
+        with_property(
+            "list",
+            merged(
+                json!({ "type": "array", "items": items, "maxItems": 3, "position": 1 }),
+                entries,
+            ),
+        )
+    };
+    judged(vec![
+        (
+            "a u8 with the bounds of its type",
+            integer(json!({ "type": "u8", "minimum": 0, "maximum": 255 })),
+            true,
+        ),
+        (
+            "a u8 with a maximum past its type",
+            integer(json!({ "type": "u8", "maximum": 256 })),
+            false,
+        ),
+        (
+            "an i8 with a minimum below its type",
+            integer(json!({ "type": "i8", "minimum": -129 })),
+            false,
+        ),
+        (
+            "a u64 with the maximum of its type",
+            integer(json!({ "type": "u64", "maximum": u64::MAX })),
+            true,
+        ),
+        (
+            "an i64 with the minimum of its type",
+            integer(json!({ "type": "i64", "minimum": i64::MIN })),
+            true,
+        ),
+        (
+            "a u8 with a bound written with a fraction of zero",
+            integer(json!({ "type": "u8", "maximum": 10.0 })),
+            true,
+        ),
+        (
+            "a u8 with a bound that is no whole number",
+            integer(json!({ "type": "u8", "maximum": 1.5 })),
+            false,
+        ),
+        (
+            "a u8 with an enum inside its type",
+            integer(json!({ "type": "u8", "enum": [1, 2, 255] })),
+            true,
+        ),
+        (
+            "a u8 with an enum member past its type",
+            integer(json!({ "type": "u8", "enum": [1, 256] })),
+            false,
+        ),
+        (
+            "a u8 with an enum member that is no number",
+            integer(json!({ "type": "u8", "enum": [1, "a"] })),
+            false,
+        ),
+        (
+            "an i16 with a const inside its type",
+            integer(json!({ "type": "i16", "const": -5 })),
+            true,
+        ),
+        (
+            "a u8 with a const below its type",
+            integer(json!({ "type": "u8", "const": -1 })),
+            false,
+        ),
+        (
+            "elements of a u16 inside its type",
+            list(json!({ "type": "u16", "maximum": 65535 }), json!({})),
+            true,
+        ),
+        (
+            "elements of a u16 with a maximum past its type",
+            list(json!({ "type": "u16", "maximum": 65536 }), json!({})),
+            false,
+        ),
+        (
+            "elements of an i8 with an enum member below its type",
+            list(json!({ "type": "i8", "enum": [-129] }), json!({})),
+            false,
+        ),
+        // A `contains` stores nothing: `integer` there is any whole number, and holds bounds
+        // no type does
+        (
+            "a contains of any integer",
+            list(
+                json!({ "type": "i8" }),
+                json!({ "contains": { "type": "integer", "minimum": -1e30 } }),
+            ),
+            true,
+        ),
+    ]);
+}
+
+/// A definition whose stored value says `integer` is refused: it names no type to store the
+/// value as. The schema it writes back to is one the schema check admits, since that check
+/// also reads the contracts a node keeps as JSON schemas, written before a property named
+/// its type: the one rule of a definition, with the form of a `$ref`, that the schema check
+/// does not make of the schema.
+#[test]
+fn should_refuse_a_definition_that_names_no_integer_type() {
+    for (what, property) in [
+        (
+            "a property",
+            json!({ "type": "integer", "minimum": 0, "maximum": 9, "position": 1 }),
+        ),
+        (
+            "a member of an object",
+            json!({
+                "type": "object",
+                "properties": { "a": { "type": "integer", "position": 0 } },
+                "additionalProperties": false,
+                "position": 1,
+            }),
+        ),
+        (
+            "the elements of a typed array",
+            json!({ "type": "array", "items": { "type": "integer" }, "maxItems": 3, "position": 1 }),
+        ),
+    ] {
+        // Read as the grammar reads it: the reader of a schema refuses it before this check
+        let definition: DocumentTypeDefinition =
+            serde_json::from_value(with_property("n", property)).expect("expected the grammar");
+        let (as_schema, as_definition) =
+            verdicts(&definition, None).expect("expected the definition to write a schema");
+        assert!(as_schema.is_ok(), "{what}: {as_schema:?}");
+        let refusal = as_definition.expect_err(what);
+        assert!(
+            refusal
+                .to_string()
+                .contains("names no type a value is stored as"),
+            "{what}: {refusal}"
+        );
+    }
 }
 
 #[test]
@@ -736,12 +921,12 @@ fn should_hold_generated_and_encrypted_properties_to_what_they_need() {
         ),
         (
             "a generated integer of a string function",
-            generated("integer", lowercase, json!(["label"])),
+            generated("i64", lowercase, json!(["label"])),
             false,
         ),
         (
             "token decimals as an integer",
-            generated("integer", "sys.tokens.decimals", json!(["label"])),
+            generated("i64", "sys.tokens.decimals", json!(["label"])),
             true,
         ),
         (
@@ -841,7 +1026,7 @@ fn should_hold_generated_and_encrypted_properties_to_what_they_need() {
                 json!({
                     "type": "array",
                     "maxItems": 64,
-                    "items": { "type": "integer" },
+                    "items": { "type": "i64" },
                     "position": 1,
                     "encryptedFor": {
                         "recipient": "$ownerId", "recipientKey": "k", "senderKey": "s",
@@ -923,12 +1108,12 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
         ),
         (
             "a typed array",
-            array(json!({ "maxItems": 4, "items": { "type": "integer" } })),
+            array(json!({ "maxItems": 4, "items": { "type": "i64" } })),
             true,
         ),
         (
             "a typed array without maxItems",
-            array(json!({ "items": { "type": "integer" } })),
+            array(json!({ "items": { "type": "i64" } })),
             false,
         ),
         (
@@ -939,7 +1124,7 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
         (
             "a typed array of a media type",
             array(
-                json!({ "maxItems": 4, "contentMediaType": "text/plain", "items": { "type": "integer" } }),
+                json!({ "maxItems": 4, "contentMediaType": "text/plain", "items": { "type": "i64" } }),
             ),
             false,
         ),
@@ -947,7 +1132,7 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
             "an array whose contains has keywords the schema check passes over",
             array(json!({
                 "maxItems": 4,
-                "items": { "type": "integer" },
+                "items": { "type": "i64" },
                 "contains": { "additionalProperties": true, "minimum": 2 },
             })),
             true,
@@ -1030,7 +1215,7 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
             "an integer found by a lookup",
             with_property(
                 "id",
-                json!({ "type": "integer", "position": 1,
+                json!({ "type": "i64", "position": 1,
                     "refersTo": { "type": "permanentDocument", "documentType": "a", "findBy": { "a": "." } } }),
             ),
             false,
@@ -1184,12 +1369,12 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers of an enum",
-            elements(json!({ "type": "integer", "enum": [1, 2.0, -3] })),
+            elements(json!({ "type": "i8", "enum": [1, 2.0, -3] })),
             true,
         ),
         (
             "integers of an enum with a fraction",
-            elements(json!({ "type": "integer", "enum": [1.5] })),
+            elements(json!({ "type": "i64", "enum": [1.5] })),
             false,
         ),
         (
@@ -1224,12 +1409,12 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers with whole bounds",
-            elements(json!({ "type": "integer", "minimum": 1.0, "maximum": 5 })),
+            elements(json!({ "type": "u8", "minimum": 1.0, "maximum": 5 })),
             true,
         ),
         (
             "integers with a bound of a fraction",
-            elements(json!({ "type": "integer", "minimum": 1.5 })),
+            elements(json!({ "type": "i64", "minimum": 1.5 })),
             false,
         ),
         (
@@ -1249,7 +1434,7 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers of maxBytes",
-            elements(json!({ "type": "integer", "maxBytes": 3 })),
+            elements(json!({ "type": "i64", "maxBytes": 3 })),
             false,
         ),
         (
@@ -1269,7 +1454,7 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers of multipleOf 0",
-            elements(json!({ "type": "integer", "multipleOf": 0 })),
+            elements(json!({ "type": "i64", "multipleOf": 0 })),
             false,
         ),
         (
@@ -1945,7 +2130,7 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
     let key = |reference: JsonValue| {
         with_property(
             "key",
-            json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX, "position": 1, "refersTo": reference }),
+            json!({ "type": "u32", "minimum": 0, "maximum": u32::MAX, "position": 1, "refersTo": reference }),
         )
     };
     judged(vec![
@@ -1978,25 +2163,26 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
             "a key whose bounds are whole floats",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 0.0, "maximum": 4294967295.0, "position": 1,
+                json!({ "type": "u32", "minimum": 0.0, "maximum": 4294967295.0, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
             true,
         ),
         (
+            // A bound of a property that names its integer type is a whole number of the type
             "a key whose minimum is within epsilon of zero",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 1e-300, "maximum": u32::MAX, "position": 1,
+                json!({ "type": "u32", "minimum": 1e-300, "maximum": u32::MAX, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
-            true,
+            false,
         ),
         (
             "a key of a higher minimum",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX, "position": 1,
+                json!({ "type": "u32", "minimum": 1, "maximum": u32::MAX, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
             false,
@@ -2014,7 +2200,7 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
             "an identity named by an identityProperty",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX, "position": 1,
+                json!({ "type": "u32", "minimum": 0, "maximum": u32::MAX, "position": 1,
                     "refersTo": { "type": "identity", "identityProperty": "$ownerId" } }),
             ),
             false,
@@ -2023,7 +2209,7 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
             "a key of a narrower range",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX - 1, "position": 1,
+                json!({ "type": "u32", "minimum": 0, "maximum": u32::MAX - 1, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
             false,
@@ -3223,6 +3409,7 @@ fn should_judge_every_fixture_of_the_schema_check_as_it_does() {
     let (mut checked, mut refused, mut passed_over) = (0, 0, 0);
     let mut differences = vec![];
     for (what, schema) in schemas {
+        let (schema, _) = naming_integer_types(schema, None);
         let Some(definition) =
             DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version).ok()
         else {
@@ -3601,7 +3788,7 @@ fn should_admit_the_actor_in_a_definition_as_a_constant_of_the_check_generation(
 /// been needed, without a test noticing.
 #[test]
 fn should_have_a_case_each_rule_alone_refuses() {
-    let tests: [(&str, fn()); 30] = [
+    let tests: [(&str, fn()); 32] = [
         (
             "should_refuse_with_the_definition_error_at_the_keywords_an_author_writes",
             should_refuse_with_the_definition_error_at_the_keywords_an_author_writes,
@@ -3625,6 +3812,14 @@ fn should_have_a_case_each_rule_alone_refuses() {
         (
             "should_hold_the_keywords_of_a_property_to_their_values",
             should_hold_the_keywords_of_a_property_to_their_values,
+        ),
+        (
+            "should_hold_an_integer_property_to_the_type_it_names",
+            should_hold_an_integer_property_to_the_type_it_names,
+        ),
+        (
+            "should_refuse_a_definition_that_names_no_integer_type",
+            should_refuse_a_definition_that_names_no_integer_type,
         ),
         (
             "should_hold_the_numbers_of_a_property_to_the_schema_check",

@@ -50,7 +50,7 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::document_permissions::{
-    as_operand, club, dpns_like, forum, grants, versioned_role,
+    as_operand, club, dpns_like, forum, grants, marketplace, versioned_role,
 };
 use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
 use platform_version::version::PlatformVersion;
@@ -236,11 +236,13 @@ fn assert_executed(outcome: &Outcome, what: &str) {
     );
 }
 
-/// The worked examples of the forum, the public grants, the DPNS-like registry and the club.
-fn examples() -> [(&'static str, Value); 4] {
+/// The worked examples of the forum, the public grants, the collectible marketplace, the
+/// DPNS-like registry and the club.
+fn examples() -> [(&'static str, Value); 5] {
     [
         ("forum", forum()),
         ("grants", grants()),
+        ("marketplace", marketplace()),
         ("dpns", dpns_like()),
         ("club", club()),
     ]
@@ -766,7 +768,7 @@ fn club_with_senior(where_entries: Value, rule: Option<Value>) -> Value {
         "where": where_entries
     }));
     let event = &mut contract["documentSchemas"]["event"];
-    event["properties"]["minLevel"] = json!({ "type": "integer", "minimum": 0, "position": 2 });
+    event["properties"]["minLevel"] = json!({ "type": "u64", "minimum": 0, "position": 2 });
     event["properties"]["alias"] = json!({ "type": "string", "maxLength": 32, "position": 3 });
     event["required"] = json!(["title", "startsAt", "minLevel", "alias"]);
     event["immutable"] = json!(["minLevel", "alias"]);
@@ -859,7 +861,7 @@ async fn should_check_the_where_of_a_role_in_the_contract_with_a_type_an_update_
     // in kind alone
     let outcome = process_update(
         &owner,
-        with_notice(json!({ "type": "integer", "minimum": 0, "position": 0 })),
+        with_notice(json!({ "type": "u64", "minimum": 0, "position": 0 })),
         2,
     )
     .await;
@@ -1102,7 +1104,7 @@ async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
         "documentsMutable": false,
         "canBeDeleted": true,
         "properties": {
-            "alias": { "type": "integer", "minimum": 0, "position": 0 },
+            "alias": { "type": "u64", "minimum": 0, "position": 0 },
             "text": { "type": "string", "maxLength": 63, "position": 1 }
         },
         "required": ["alias", "text"],

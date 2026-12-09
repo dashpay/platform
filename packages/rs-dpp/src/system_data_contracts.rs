@@ -143,7 +143,11 @@ fn create_data_contract(
 /// schemas. From protocol version 16 a contract is stored as its typed definitions alone
 /// (`contract_storage_serialization_version` 3), in the form it is held in, so the contract
 /// is rebuilt here from the definitions its schemas read as, as a node reads it back from
-/// state. A system contract registered at genesis or by a protocol upgrade is then stored as
+/// state. The schemas of a system contract's source say `"type": "integer"`, which every
+/// protocol version below 16 reads, and a definition names the type an integer property is
+/// stored as: the names are those of the types the source's bounds and the contract's
+/// `sizedIntegerTypes` give ([`DataContract::naming_integer_types`]), the ones the first block
+/// of protocol version 16 writes for the same contract already in state. A system contract registered at genesis or by a protocol upgrade is then stored as
 /// one registered by a transition is, a chain born at a version stores it as a chain upgraded
 /// to that version does, and applying it again compares definitions with the definitions in
 /// state. A schema of a system contract that reads as no definition is an error of the
@@ -160,9 +164,13 @@ fn held_as_a_node_stores_it(
         // A contract is stored with its schemas
         0..=2 => Ok(contract),
         3 => {
+            // The sources serve every protocol version, and say `"type": "integer"` as the
+            // ones before protocol version 16 read it: a definition names the type each
+            // integer property is stored as
+            let named = contract.naming_integer_types(platform_version)?;
             let definitions =
                 DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-                    &contract,
+                    &named,
                     platform_version,
                 )?;
             DataContract::try_from_platform_versioned(
