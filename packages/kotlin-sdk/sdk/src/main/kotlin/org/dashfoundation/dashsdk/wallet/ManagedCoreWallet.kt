@@ -148,14 +148,22 @@ class ManagedCoreWallet internal constructor(handle: Long) : AutoCloseable {
      * Do not use it as the amount for other transaction shapes, which cost
      * more bytes than it prices:
      * - A MAYAChain deposit carries an OP_RETURN memo. Build it with
-     *   [ManagedPlatformWallet.buildSignedPayment] and
-     *   [CoreTransactionBuilder.SelectionStrategy.ALL], and read the amount
-     *   actually sent from
+     *   [ManagedPlatformWallet.buildSignedPayment], passing
+     *   `selectionStrategy = SelectionStrategy.ALL`, `opReturnData = memo`,
+     *   `preserveOutputOrder = true` and `changeToFirstInput = true`.
+     *   Without `preserveOutputOrder` the builder sorts outputs by amount
+     *   and puts the zero-value memo first. Before broadcasting, check that
+     *   the signed transaction has the vault payment at VOUT0 and the memo
+     *   at VOUT1, and read the amount actually sent from
      *   [ManagedPlatformWallet.SignedCoreTransaction.deliverableAmountDuffs].
      * - Asset locks (shielding, identity funding, credit purchases) carry a
      *   special payload and take only confirmed or InstantSend-locked
-     *   inputs. To shield everything, use
-     *   [shieldedWalletDrainPreview] and [shieldedFundFromWalletDrain].
+     *   inputs. To shield everything, use the wallet drain: offer or start a
+     *   new one only when [WalletDrainRules.startOffered] is true for the
+     *   network (false on mainnet until dashpay/platform#5580), preview it with
+     *   [shieldedWalletDrainPreview], start it only when
+     *   [WalletDrainRules.previewAllowsStart] allows the preview's status,
+     *   then run it with [shieldedFundFromWalletDrain].
      *
      * [feeRateSatPerKb] defaults to 0, meaning the rate a new builder starts
      * at ([CoreTransactionBuilder.defaultFeeRateSatPerKb]), which is what the
