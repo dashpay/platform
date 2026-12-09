@@ -1,5 +1,6 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
+use crate::version::dpp_versions::dpp_state_transition_conversion_versions::v3::STATE_TRANSITION_CONVERSION_VERSIONS_V3;
 use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
@@ -709,6 +710,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       them. The contract has no data trigger, as from protocol version 15.
 ///     - No fee number changes. The rule reads the stored profile a replace has fetched
 ///       already, so it adds no state read.
+///
+/// 23. **The identity builders refuse a disabled key**: a key in creation carries no
+///     `disabled_at`, so a disabled key given to the identity create, create from addresses or
+///     update builder was registered as an enabled one. Their conversion versions 1
+///     (`STATE_TRANSITION_CONVERSION_VERSIONS_V3`) refuse it with `PublicKeyIsDisabledError`
+///     before anything is signed. Client side only: no validation or fee changes, and earlier
+///     versions keep the builders that drop the flag.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
@@ -725,6 +733,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
+        state_transition_conversion_versions: STATE_TRANSITION_CONVERSION_VERSIONS_V3, // changed: the identity create, create from addresses and update builders 1 refuse a disabled key (note 23)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)

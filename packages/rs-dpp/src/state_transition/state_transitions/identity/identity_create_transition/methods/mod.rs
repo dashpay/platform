@@ -3,6 +3,8 @@ mod v0;
 pub use v0::*;
 
 #[cfg(feature = "state-transition-signing")]
+use crate::identity::accessors::IdentityGettersV0;
+#[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::Identity;
@@ -15,6 +17,8 @@ use crate::prelude::UserFeeIncrease;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::StateTransition;
 use crate::state_transition::StateTransitionType;
@@ -33,12 +37,15 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransition {
         user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
     ) -> Result<StateTransition, ProtocolError> {
-        match platform_version
+        let version = platform_version
             .dpp
             .state_transition_conversion_versions
-            .identity_to_identity_create_transition_with_signer
-        {
-            0 => Ok(
+            .identity_to_identity_create_transition_with_signer;
+        if version == 1 {
+            IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
+        }
+        match version {
+            0 | 1 => Ok(
                 IdentityCreateTransitionV0::try_from_identity_with_signer_and_private_key(
                     identity,
                     asset_lock_proof,
@@ -72,12 +79,15 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransition {
         IS: Signer<IdentityPublicKey>,
         AS: ::key_wallet::signer::Signer,
     {
-        match platform_version
+        let version = platform_version
             .dpp
             .state_transition_conversion_versions
-            .identity_to_identity_create_transition_with_signer
-        {
-            0 => Ok(IdentityCreateTransitionV0::try_from_identity_with_signers(
+            .identity_to_identity_create_transition_with_signer;
+        if version == 1 {
+            IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
+        }
+        match version {
+            0 | 1 => Ok(IdentityCreateTransitionV0::try_from_identity_with_signers(
                 identity,
                 asset_lock_proof,
                 asset_lock_proof_path,

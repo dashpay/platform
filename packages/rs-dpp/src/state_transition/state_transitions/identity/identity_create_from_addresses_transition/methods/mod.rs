@@ -11,6 +11,8 @@ use crate::address_funds::PlatformAddress;
 #[cfg(feature = "state-transition-signing")]
 use crate::fee::Credits;
 #[cfg(feature = "state-transition-signing")]
+use crate::identity::accessors::IdentityGettersV0;
+#[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::Identity;
@@ -23,6 +25,8 @@ use crate::prelude::UserFeeIncrease;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use crate::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::StateTransition;
 use crate::state_transition::StateTransitionType;
@@ -46,12 +50,15 @@ impl IdentityCreateFromAddressesTransitionMethodsV0 for IdentityCreateFromAddres
         user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
     ) -> Result<StateTransition, ProtocolError> {
-        match platform_version
+        let version = platform_version
             .dpp
             .state_transition_conversion_versions
-            .inputs_to_identity_create_from_addresses_transition_with_signer
-        {
-            0 => Ok(IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
+            .inputs_to_identity_create_from_addresses_transition_with_signer;
+        if version == 1 {
+            IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
+        }
+        match version {
+            0 | 1 => Ok(IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
                 identity,
                 inputs,
                 output,
