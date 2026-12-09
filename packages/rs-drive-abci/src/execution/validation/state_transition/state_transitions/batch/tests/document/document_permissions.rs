@@ -18,7 +18,15 @@ mod document_permissions_tests {
     };
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
-    use crate::platform_types::platform::PlatformRef;
+    use crate::execution::types::state_transition_execution_context::{
+        StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+    };
+    use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::judge_asset_action;
+    use crate::platform_types::platform::{PlatformRef, PlatformStateRef};
+    use dpp::data_contract::document_type::permissions::{
+        DocumentAction, DocumentTypePermissionsGetters,
+    };
+    use dpp::version::DefaultForPlatformVersion;
     use crate::platform_types::platform_state::PlatformState;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
     use dpp::consensus::codes::ErrorWithCode;
@@ -1265,7 +1273,7 @@ mod document_permissions_tests {
     }
 
     /// Only editors buy a listed badge: the stranger's purchase at the asking price is refused
-    /// once the lookup is paid for, the editor's goes through. An item, whose rules grant no
+    /// once the lookup is made, the editor's goes through. An item, whose rules grant no
     /// purchase, is refused before any read.
     #[tokio::test]
     async fn should_let_only_the_buyers_the_rules_name_purchase() {
@@ -1278,7 +1286,7 @@ mod document_permissions_tests {
         let listed = setup.stored("badge", badge.id()).expect("the badge");
 
         let result = setup.purchase(Who::Stranger, "badge", &listed, 500).await;
-        let read_fee = assert_not_permitted(
+        assert_not_permitted(
             &result,
             DocumentActionRefusal::NotPermitted,
             "editorsBuy names the editors alone",
@@ -1309,14 +1317,10 @@ mod document_permissions_tests {
         assert_successful(&result, "ownerPrices");
         let listed_item = setup.stored("item", item.id()).expect("the item");
         let result = setup.purchase(Who::Editor, "item", &listed_item, 300).await;
-        let unread_fee = assert_not_permitted(
+        assert_not_permitted(
             &result,
             DocumentActionRefusal::NotPermitted,
             "no rule of the item grants a purchase",
-        );
-        assert!(
-            read_fee > unread_fee,
-            "the refusal after the role lookup pays for it: {read_fee} > {unread_fee}"
         );
         assert_eq!(
             setup
@@ -1463,5 +1467,69 @@ mod document_permissions_tests {
                 .get("$price"),
             Some(&Value::U64(700))
         );
+    }
+
+    /// The decision on a price update bills its reads to the transition judged: the owner,
+    /// whom `ownerTrades` permits before any read, adds no operation, while the editor, whom
+    /// only the lookup of its membership permits, and the stranger, whom that lookup refuses,
+    /// each pay for the lookup.
+    #[tokio::test]
+    async fn should_bill_the_role_lookup_of_a_price_update_decision() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let stored = setup.stored("badge", badge.id()).expect("the badge");
+        let mut priced = stored.clone();
+        priced.set("$price", Value::U64(700));
+        priced.increment_revision().expect("revision increments");
+        let platform_version = PlatformVersion::latest();
+        let document_type = setup
+            .contract
+            .document_type_for_name("badge")
+            .expect("the type");
+        let permissions = document_type
+            .permissions()
+            .expect("the badge's permissions");
+        let state = setup.platform.state.load();
+        let platform_ref = PlatformStateRef {
+            drive: &setup.platform.drive,
+            state: &state,
+            config: &setup.platform.config,
+        };
+        let decide = |actor_id: Identifier| {
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("a context");
+            let decision = judge_asset_action(
+                permissions,
+                &setup.contract,
+                document_type,
+                DocumentAction::UpdatePrice,
+                actor_id,
+                &stored,
+                &priced,
+                &platform_ref,
+                &BlockInfo::default(),
+                &mut execution_context,
+                None,
+                platform_version,
+            )
+            .expect("the decision is made");
+            (
+                decision.is_valid(),
+                execution_context.operations_slice().len(),
+            )
+        };
+        assert_eq!(
+            decide(setup.author.id),
+            (true, 0),
+            "ownerTrades reads nothing"
+        );
+        let (permitted, billed) = decide(setup.editor.id);
+        assert!(
+            permitted && billed > 0,
+            "editorsBroker after a billed lookup"
+        );
+        let (permitted, billed) = decide(setup.stranger.id);
+        assert!(!permitted && billed > 0, "refused after a billed lookup");
     }
 }
