@@ -1,5 +1,6 @@
 use crate::consensus::basic::data_contract::DocumentTypesAreMissingError;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::{
     consensus_or_protocol_data_contract_error, consensus_or_protocol_required_fields_error,
@@ -144,7 +145,9 @@ impl DataContractV1 {
     /// one, and is read by one function in every build of this crate
     /// ([`document_types_of_a_contract_declaring_nothing`]): a contract of tokens alone is
     /// stored in this format from protocol version 16 by a build without the feature too,
-    /// which must read back what it stored.
+    /// which must read back what it stored. One that declares shared roles is built from its
+    /// definitions instead under the rules of registration, in a build that has them, so its
+    /// roles are checked.
     ///
     /// `unauthenticated` is the bound of a build from stored bytes nothing has authenticated
     /// yet, and `None` for every other build
@@ -174,7 +177,16 @@ impl DataContractV1 {
             keywords,
             description,
         } = data_contract_data;
-        let document_types = if document_definitions.is_empty() && definitions.is_none() {
+        // Under the rules of registration a contract declaring shared roles is built from its
+        // definitions even where it declares no document type, so that its roles are held to
+        // the checks they are held to beside document types. Without those rules, or in a
+        // build without them, nothing reads the roles here, and the contract is read as any
+        // declaring nothing is
+        let declares_roles = config.roles().is_some_and(|roles| !roles.is_empty());
+        let document_types = if document_definitions.is_empty()
+            && definitions.is_none()
+            && !(full_validation && declares_roles && cfg!(feature = "validation"))
+        {
             document_types_of_a_contract_declaring_nothing(
                 id,
                 !tokens.is_empty(),
@@ -752,6 +764,79 @@ mod tests {
             }
         }
         assert!(built >= 2 && refused > built);
+    }
+
+    /// A contract of tokens alone that declares shared roles is held, under the rules of
+    /// registration, to the checks a contract with document types holds its roles to: a role
+    /// finding its document in the contract, which declares no document type, is refused, and
+    /// one finding it in another contract is built. Read without those rules, as a node reads
+    /// its state, it is read as every contract declaring no document type is.
+    #[test]
+    #[cfg(feature = "validation")]
+    fn should_hold_the_roles_of_a_contract_of_tokens_alone_to_the_rules_of_registration() {
+        use crate::data_contract::accessors::v0::DataContractV0Getters;
+        use crate::data_contract::config::role::ContractRole;
+        use crate::data_contract::config::v3::DataContractConfigV3;
+        use crate::data_contract::config::DataContractConfig;
+        use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+        use platform_serialization::PLATFORM_BINCODE_CONFIG;
+        use platform_value::platform_value;
+        use std::collections::BTreeMap;
+
+        let latest = PlatformVersion::latest();
+        let stored = contract_of_tokens_alone()
+            .serialize_to_storage_bytes(latest)
+            .expect("expected the contract to be stored at the latest version");
+        let (format, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+            &stored,
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .expect("expected the stored contract to decode");
+        let DataContractInSerializationFormat::V3(tokens_alone) = format else {
+            panic!("the latest version stores a contract of tokens alone in format version 3");
+        };
+        let declaring = |role: platform_value::Value| {
+            let mut format = tokens_alone.clone();
+            format.config = DataContractConfig::V3(DataContractConfigV3 {
+                roles: BTreeMap::from([(
+                    "member".to_string(),
+                    platform_value::from_value::<ContractRole>(role).expect("the role reads"),
+                )]),
+                ..DataContractConfigV3::default()
+            });
+            DataContractInSerializationFormat::V3(format)
+        };
+        let in_the_contract = declaring(platform_value!({
+            "$formatVersion": "0",
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" },
+        }));
+        let in_another_contract = declaring(platform_value!({
+            "$formatVersion": "0",
+            "contractId": "CUjAw7eD64wmaznNrfC5sKdn4Lpr1wBvWKMjGLrmEs5h",
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" },
+        }));
+
+        let refusal = DataContract::try_from_platform_versioned(
+            in_the_contract.clone(),
+            true,
+            &mut vec![],
+            latest,
+        )
+        .expect_err("a role finding a document type the contract does not declare is refused");
+        assert!(
+            refusal
+                .to_string()
+                .contains("which is no document type of the contract"),
+            "{refusal}"
+        );
+        DataContract::try_from_platform_versioned(in_another_contract, true, &mut vec![], latest)
+            .expect("a role finding its document in another contract is built");
+        let read =
+            DataContract::try_from_platform_versioned(in_the_contract, false, &mut vec![], latest)
+                .expect("read without the rules of registration, the contract is built");
+        assert!(read.document_types().is_empty());
     }
 
     #[test]
