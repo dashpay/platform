@@ -17,6 +17,9 @@ pub use proof::composite_document::{
     verify_composite_documents_proof as verify_composite_documents_tenderdash_proof,
     CompositeDocuments,
 };
+/// The wire form of the keys an identity request selects, for a client that builds the
+/// request the proof is then verified against.
+pub use proof::identity_with_keys::key_selection_to_request;
 // Re-export the per-sub-query result of a composite query at the
 // crate root, paralleling `SplitCountEntry` below, so SDK consumers can
 // name it without depending on rs-drive directly.
