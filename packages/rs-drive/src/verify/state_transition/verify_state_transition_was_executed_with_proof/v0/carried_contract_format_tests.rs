@@ -253,12 +253,15 @@ fn should_not_prove_the_execution_of_a_create_at_16_with_a_proof_from_15() {
     )
     .expect("expected a create")
     .into();
-    let create_at_16: StateTransition = DataContractCreateTransition::try_from_platform_versioned(
-        registered_at_15.clone(),
-        version_16,
-    )
-    .expect("expected a create")
-    .into();
+    // A create at 16 carries definitions, which name the type each integer property is
+    // stored as: the types the schemas registered at 15 left to their bounds
+    let named_at_16 = registered_at_15
+        .naming_integer_types(version_16)
+        .expect("expected the contract to name its integer types");
+    let create_at_16: StateTransition =
+        DataContractCreateTransition::try_from_platform_versioned(named_at_16, version_16)
+            .expect("expected a create")
+            .into();
     let StateTransition::DataContractCreate(rebuilt) = &create_at_16 else {
         panic!("expected a create");
     };

@@ -67,8 +67,10 @@ pub const IDENTITY_GAP_LIMIT: u32 = identity_keys::IDENTITY_GAP_LIMIT;
 
 /// Identity-authentication key index that the discovery scan probes
 /// and that every identity this crate registers uses as its MASTER
-/// auth key. Public so preview helpers can align on the same slot.
-pub const MASTER_KEY_INDEX: u32 = 0;
+/// auth key. Public so preview helpers can align on the same slot. The
+/// SDK's (`identity_keys::MASTER_KEY_ID`), which its own lookups of an
+/// identity index derive the MASTER key at.
+pub const MASTER_KEY_INDEX: u32 = identity_keys::MASTER_KEY_ID;
 
 /// Build the DIP-9 identity-authentication derivation path for the
 /// given `(identity_index, key_index)` on `network`.

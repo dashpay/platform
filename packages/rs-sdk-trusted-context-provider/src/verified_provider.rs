@@ -772,9 +772,10 @@ impl ContextProvider for VerifiedHttpContextProvider {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    /// The token marketplace starts with protocol version 16.
+    /// The token marketplace starts with `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`, which no
+    /// protocol version of this release reaches: the mock version with the marketplace.
     fn token_marketplace_version() -> &'static dpp::version::PlatformVersion {
-        &dpp::version::v16::PLATFORM_V16
+        &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6
     }
 
     use super::*;
@@ -3093,11 +3094,11 @@ mod tests {
         })
     }
 
-    /// The token market contract does not exist before protocol version 16: no contract is
+    /// The token market contract does not exist before protocol version 17: no contract is
     /// served under its id then, not even one preloaded into the known contracts, whichever
     /// contract features the build has. From 15 the preloaded one is.
     #[test]
-    fn should_refuse_a_preloaded_token_market_id_before_protocol_16_in_any_build() {
+    fn should_refuse_a_preloaded_token_market_id_before_protocol_17_in_any_build() {
         let provider = with_sources(&["https://127.0.0.1"]).expect("a provider");
         let id = data_contracts::SystemDataContract::TokenMarket.id();
         provider.add_known_contract(empty_contract(id));
@@ -3108,15 +3109,15 @@ mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup succeeds at protocol version 16")
+            .expect("the lookup succeeds at protocol version 17")
             .is_some());
     }
 
     /// A build loading the token market contract, with none preloaded, serves none before
-    /// protocol version 16, without an error, and the system contract from 16.
+    /// protocol version 17, without an error, and the system contract from 17.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
-    fn should_load_the_token_market_contract_only_from_protocol_16() {
+    fn should_load_the_token_market_contract_only_from_protocol_17() {
         let provider = with_sources(&["https://127.0.0.1"]).expect("a provider");
         let id = data_contracts::SystemDataContract::TokenMarket.id();
 
@@ -3126,8 +3127,8 @@ mod tests {
             .is_none());
         let contract = provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup succeeds at protocol version 16")
-            .expect("the token market contract is served at protocol version 16");
+            .expect("the lookup succeeds at protocol version 17")
+            .expect("the token market contract is served at protocol version 17");
         assert_eq!(contract.id(), id);
     }
 }

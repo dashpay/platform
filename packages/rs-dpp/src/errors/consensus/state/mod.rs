@@ -13,3 +13,4 @@ pub mod shielded;
 pub mod state_error;
 pub mod token;
 pub mod voting;
+pub mod withdrawal;

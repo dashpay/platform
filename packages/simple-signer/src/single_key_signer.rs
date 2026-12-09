@@ -157,29 +157,18 @@ impl Signer<IdentityPublicKey> for SingleKeySigner {
         if !Self::signs_key_type(identity_public_key.key_type()) {
             return false;
         }
-        // Check if the public key matches our private key
-        match identity_public_key.key_type() {
-            KeyType::ECDSA_SECP256K1 => {
-                // Compare full public key
-                let public_key = self.private_key.inner.public_key();
-                let public_key_bytes = public_key.to_compressed();
-
-                identity_public_key.data().as_slice() == public_key_bytes
-            }
-            KeyType::ECDSA_HASH160 => {
-                // Compare hash160 of public key
-                use dpp::dashcore::hashes::hash160;
-
-                let public_key = self.private_key.inner.public_key();
-                let public_key_bytes = public_key.to_compressed();
-                let public_key_hash160 = hash160::Hash::hash(&public_key_bytes)
-                    .to_byte_array()
-                    .to_vec();
-
-                identity_public_key.data().as_slice() == public_key_hash160.as_slice()
-            }
-            _ => false, // We only support ECDSA keys
-        }
+        // Whether the private key is this key's is dpp's ownership check: an
+        // `ECDSA_SECP256K1` key is matched by its point, held compressed or uncompressed, an
+        // `ECDSA_HASH160` key by the hash of the compressed point.
+        let secret_bytes = self.private_key.inner.to_bytes();
+        identity_public_key
+            .key_type()
+            .private_key_matches_public_key_data(
+                identity_public_key.data().as_slice(),
+                &secret_bytes[..],
+                self.private_key.network,
+            )
+            .unwrap_or(false)
     }
 }
 
@@ -263,6 +252,13 @@ mod tests {
         assert!(signer.can_sign_with(&hash_key));
         let wrong_hash_key = identity_key(KeyType::ECDSA_HASH160, vec![0; public_key_hash.len()]);
         assert!(!signer.can_sign_with(&wrong_hash_key));
+
+        // An ECDSA_SECP256K1 key held uncompressed is matched by its point.
+        let uncompressed = signer.private_key.inner.public_key().to_uncompressed();
+        let uncompressed_key = identity_key(KeyType::ECDSA_SECP256K1, uncompressed.to_vec());
+        assert!(signer.can_sign_with(&uncompressed_key));
+        let other_signer = SingleKeySigner::new_from_slice(&[0x04; 32], Network::Testnet)?;
+        assert!(!other_signer.can_sign_with(&uncompressed_key));
 
         Ok(())
     }
