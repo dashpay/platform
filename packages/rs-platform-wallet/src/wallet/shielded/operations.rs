@@ -2549,18 +2549,30 @@ where
 }
 
 /// The anchors `token_id`'s shielded pool records, read with a proof.
-async fn fetch_token_pool_anchor_set(
+pub(super) async fn fetch_token_pool_anchor_set(
     sdk: &Arc<dash_sdk::Sdk>,
     token_id: Identifier,
 ) -> Result<HashSet<[u8; 32]>, PlatformWalletError> {
-    let anchors = dash_sdk::query_types::ShieldedAnchors::fetch(
+    Ok(fetch_token_pool_anchor_set_at(sdk, token_id).await?.0)
+}
+
+/// [`fetch_token_pool_anchor_set`] with the height the set was proved at.
+pub(super) async fn fetch_token_pool_anchor_set_at(
+    sdk: &Arc<dash_sdk::Sdk>,
+    token_id: Identifier,
+) -> Result<(HashSet<[u8; 32]>, u64), PlatformWalletError> {
+    let (anchors, metadata) = dash_sdk::query_types::ShieldedAnchors::fetch_with_metadata(
         sdk,
         dash_sdk::query_types::TokenShieldedPoolQuery { token_id },
+        None,
     )
     .await?;
-    Ok(anchors
-        .map(|dash_sdk::query_types::ShieldedAnchors(anchors)| anchors.into_iter().collect())
-        .unwrap_or_default())
+    Ok((
+        anchors
+            .map(|dash_sdk::query_types::ShieldedAnchors(anchors)| anchors.into_iter().collect())
+            .unwrap_or_default(),
+        metadata.height,
+    ))
 }
 
 /// Send `amount` of the token at `token_contract_position` of

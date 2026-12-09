@@ -118,8 +118,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 mod tests {
     use super::*;
     use crate::changeset::{
-        ClientStartState, IdentityEntry, PersistenceError, PlatformWalletChangeSet,
-        PlatformWalletPersistence,
+        ClientStartState, IdentityEntry, PersistenceError, PersistenceErrorKind,
+        PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
     };
     use crate::events::{EventHandler, PlatformEventHandler};
     use crate::wallet::identity::IdentityManager;
@@ -144,6 +144,14 @@ mod tests {
         store_reissuable: AtomicBool,
         commits_inline: AtomicBool,
         flush_count: std::sync::atomic::AtomicUsize,
+        /// A flush finds the buffer emptied and dropped by another drain of
+        /// the backend, and succeeds over it.
+        buffer_dropped_before_flush: AtomicBool,
+        dropped: std::sync::atomic::AtomicU64,
+        /// Commits a store in one step, and fails that commit transiently
+        /// while `fail_commit` is set.
+        commits_in_one_step: AtomicBool,
+        fail_commit: AtomicBool,
     }
 
     impl PlatformWalletPersistence for BalancePersister {
@@ -190,11 +198,45 @@ mod tests {
             if self.fail_flush.load(Ordering::SeqCst) {
                 return Err(PersistenceError::backend("injected flush failure"));
             }
+            if self.buffer_dropped_before_flush.load(Ordering::SeqCst) {
+                self.queued.lock().unwrap().clear();
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
             self.committed
                 .lock()
                 .unwrap()
                 .extend(self.queued.lock().unwrap().drain(..));
             Ok(())
+        }
+
+        fn offers_store_and_commit(&self) -> bool {
+            self.commits_in_one_step.load(Ordering::SeqCst)
+        }
+
+        fn store_and_commit(
+            &self,
+            wallet_id: [u8; 32],
+            changeset: PlatformWalletChangeSet,
+        ) -> Result<(), StoreAndCommitError> {
+            if self.fail_commit.load(Ordering::SeqCst) {
+                return Err(StoreAndCommitError::NotCommitted(
+                    PersistenceError::backend_with_kind(PersistenceErrorKind::Transient, "busy"),
+                ));
+            }
+            if let Some(identities) = changeset.identities {
+                self.committed.lock().unwrap().extend(
+                    identities
+                        .identities
+                        .into_values()
+                        .map(|entry| (wallet_id, entry)),
+                );
+            }
+            Ok(())
+        }
+
+        fn buffered_writes_dropped(&self, _: [u8; 32]) -> Option<u64> {
+            Some(self.dropped.load(Ordering::SeqCst))
         }
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
@@ -484,7 +526,6 @@ mod tests {
     }
     #[tokio::test]
     async fn should_preserve_store_failure_kind_with_backend_retry_guarantee() {
-        use crate::changeset::PersistenceErrorKind;
         for reissuable in [false, true] {
             let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
             backend.transient_store.store(true, Ordering::SeqCst);
@@ -545,6 +586,70 @@ mod tests {
         assert_eq!(managed.identity.balance(), 100);
         assert_eq!(reload_balance(&backend, &id), (100, Some(newer)));
         assert!(backend.queued.lock().unwrap().is_empty());
+    }
+
+    /// A flush that succeeds over a buffer another drain emptied wrote no
+    /// snapshot: the balance stays unpublished and queued, and the next
+    /// write stores it again.
+    #[tokio::test]
+    async fn should_keep_the_pending_balance_when_another_flush_dropped_its_snapshot() {
+        let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
+        let mut wm = iw.wallet_manager.write().await;
+        let managed = wm
+            .get_wallet_info_mut(&iw.wallet_id)
+            .unwrap()
+            .identity_manager
+            .wallet_identity_mut(&iw.wallet_id, &id)
+            .unwrap();
+        let newer = BlockTime::new(10, 42, 1000);
+        backend
+            .buffer_dropped_before_flush
+            .store(true, Ordering::SeqCst);
+        assert!(matches!(
+            iw.persist_refreshed_balance(managed, 100, newer),
+            Err(PlatformWalletError::Persistence(_))
+        ));
+        assert_eq!(managed.identity.balance(), OLD_BALANCE);
+        assert!(backend.committed.lock().unwrap().is_empty());
+
+        backend
+            .buffer_dropped_before_flush
+            .store(false, Ordering::SeqCst);
+        iw.persist_refreshed_balance(managed, 200, BlockTime::new(9, 41, 900))
+            .unwrap();
+        assert_eq!(managed.identity.balance(), 100);
+        assert_eq!(reload_balance(&backend, &id), (100, Some(newer)));
+    }
+
+    /// Where the store is the commit and is made in one step, a commit that
+    /// fails is reported with the backend's kind, and the balance stays
+    /// queued for the next write.
+    #[tokio::test]
+    async fn should_keep_the_kind_of_a_failed_commit_made_in_one_step() {
+        let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
+        backend.commits_inline.store(true, Ordering::SeqCst);
+        backend.commits_in_one_step.store(true, Ordering::SeqCst);
+        let mut wm = iw.wallet_manager.write().await;
+        let managed = wm
+            .get_wallet_info_mut(&iw.wallet_id)
+            .unwrap()
+            .identity_manager
+            .wallet_identity_mut(&iw.wallet_id, &id)
+            .unwrap();
+        let newer = BlockTime::new(10, 42, 1000);
+        backend.fail_commit.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            iw.persist_refreshed_balance(managed, 100, newer),
+            Err(PlatformWalletError::PersisterFlush(error))
+                if error.kind() == Some(PersistenceErrorKind::Transient)
+        ));
+        assert_eq!(managed.identity.balance(), OLD_BALANCE);
+
+        backend.fail_commit.store(false, Ordering::SeqCst);
+        iw.persist_refreshed_balance(managed, 200, BlockTime::new(9, 41, 900))
+            .unwrap();
+        assert_eq!(managed.identity.balance(), 100);
+        assert_eq!(reload_balance(&backend, &id), (100, Some(newer)));
     }
 
     #[tokio::test]

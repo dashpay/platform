@@ -44,17 +44,17 @@ use crate::wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet
 use crate::wallet::shielded::OrchardKeySet;
 use crate::PaymentDelivery;
 
-const WALLET: WalletId = [0x11; 32];
-const IDENTITY: [u8; 32] = [0x71; 32];
-const CONTRACT: [u8; 32] = [0x44; 32];
+pub(in crate::wallet::shielded) const WALLET: WalletId = [0x11; 32];
+pub(in crate::wallet::shielded) const IDENTITY: [u8; 32] = [0x71; 32];
+pub(in crate::wallet::shielded) const CONTRACT: [u8; 32] = [0x44; 32];
 /// The height the mock SDK proves its answers at.
-const PROOF_HEIGHT: u64 = 500;
+pub(in crate::wallet::shielded) const PROOF_HEIGHT: u64 = 500;
 
 /// An in-memory connection with the token pool tables.
-struct TestTables(Mutex<Connection>);
+pub(in crate::wallet::shielded) struct TestTables(Mutex<Connection>);
 
 impl TestTables {
-    fn new() -> RwLock<Self> {
+    pub(in crate::wallet::shielded) fn new() -> RwLock<Self> {
         let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         create_tables(&conn).expect("create tables");
         RwLock::new(Self(Mutex::new(conn)))
@@ -80,7 +80,7 @@ fn depositor() -> TokenPoolDepositor {
 }
 
 /// Run `f` on the test connection.
-async fn on<T>(
+pub(in crate::wallet::shielded) async fn on<T>(
     store: &RwLock<TestTables>,
     f: impl FnOnce(&mut Connection) -> Result<T, PlatformWalletError>,
 ) -> T {
@@ -125,7 +125,7 @@ async fn scanned(store: &RwLock<TestTables>, leaves: &[[u8; 32]], count: u64, he
 }
 
 /// A contract holding one token at position 0, with or without a shielded pool.
-fn token_contract(has_shielded_pool: bool) -> DataContract {
+pub(in crate::wallet::shielded) fn token_contract(has_shielded_pool: bool) -> DataContract {
     let platform_version = PlatformVersion::latest();
     DataContract::V1(DataContractV1 {
         id: Identifier::from(CONTRACT),
@@ -325,7 +325,7 @@ fn group_with_the_depositor(
 }
 
 /// A prover the refused purchases here never reach.
-struct UnreachableProver;
+pub(in crate::wallet::shielded) struct UnreachableProver;
 
 impl OrchardProver for UnreachableProver {
     fn proving_key(&self) -> &ProvingKey {
@@ -335,7 +335,7 @@ impl OrchardProver for UnreachableProver {
 
 /// A key of the kind an identity signs its token transitions with. The refusals here come
 /// before anything is signed.
-fn authentication_key() -> IdentityPublicKey {
+pub(in crate::wallet::shielded) fn authentication_key() -> IdentityPublicKey {
     IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 1,
         purpose: Purpose::AUTHENTICATION,
@@ -448,7 +448,7 @@ async fn should_refuse_a_token_without_a_pool_without_watching_it() {
 #[tokio::test]
 async fn should_refuse_an_identity_short_of_the_floor_or_without_a_balance() {
     let version = PlatformVersion::latest();
-    let floor = deposit_credit_floor(version).expect("a floor");
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor");
     let store = TestTables::new();
 
     let short = sdk_with(
@@ -479,7 +479,7 @@ async fn should_refuse_an_identity_short_of_the_floor_or_without_a_balance() {
 #[tokio::test]
 async fn should_build_on_the_next_nonce_when_the_identity_holds_the_floor() {
     let version = PlatformVersion::latest();
-    let floor = deposit_credit_floor(version).expect("a floor");
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor");
     let sdk = sdk_with(version, Some(token_contract(true)), Some(floor), Some(3)).await;
     let store = TestTables::new();
 
@@ -507,7 +507,8 @@ async fn should_build_on_the_next_nonce_when_the_identity_holds_the_floor() {
 async fn should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor() {
     const AGREED_PRICE: Credits = 30_000_000;
     let version = PlatformVersion::latest();
-    let required = deposit_credit_floor(version).expect("a floor") + AGREED_PRICE;
+    let required = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor")
+        + AGREED_PRICE;
     let store = TestTables::new();
 
     let short = sdk_with(
@@ -543,7 +544,8 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
     const TOKEN_COUNT: TokenAmount = 7;
     const AGREED_PRICE: Credits = 30_000_000;
     let version = PlatformVersion::latest();
-    let required = deposit_credit_floor(version).expect("a floor") + AGREED_PRICE;
+    let required = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor")
+        + AGREED_PRICE;
     let sdk = sdk_with(
         version,
         Some(token_contract(true)),
@@ -590,7 +592,7 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
 #[test]
 fn should_ask_for_the_credits_the_batch_rule_asks_for() {
     let version = PlatformVersion::latest();
-    let floor = deposit_credit_floor(version).expect("a floor");
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor");
     let batch = shield_batch([7; 32], 1);
 
     let short = batch
@@ -687,7 +689,7 @@ async fn should_drop_a_landed_deposit_without_asking_the_network() {
 #[tokio::test]
 async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
     let version = PlatformVersion::latest();
-    let floor = deposit_credit_floor(version).expect("a floor");
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor");
     let depositor = depositor();
     let store = TestTables::new();
     on(&store, |conn| {
@@ -1042,7 +1044,7 @@ fn should_refuse_a_mint_into_the_pool_of_a_token_with_a_fixed_mint_destination()
 #[tokio::test]
 async fn should_refuse_a_mint_the_identity_may_not_make_before_watching_or_proving() {
     let version = PlatformVersion::latest();
-    let floor = deposit_credit_floor(version).expect("a floor");
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor");
     let sdk = sdk_with(version, Some(token_contract(true)), Some(floor), Some(3)).await;
     let store = TestTables::new();
     let keys = OrchardKeySet::from_seed(&[0x21; 64], Network::Testnet, 0)
@@ -1093,7 +1095,7 @@ async fn should_refuse_a_mint_the_identity_may_not_make_before_watching_or_provi
 #[tokio::test]
 async fn should_hold_an_authorized_mint_to_the_fee_floor_alone() {
     let version = PlatformVersion::latest();
-    let floor = deposit_credit_floor(version).expect("a floor");
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).expect("a floor");
     let depositor = depositor();
     let mintable = || {
         mint_contract(

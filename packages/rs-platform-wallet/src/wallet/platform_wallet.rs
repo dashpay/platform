@@ -82,6 +82,9 @@ use {
         token_direct_purchase_to_pool_from_identity, token_mint_to_pool_from_identity,
         token_shield_from_identity, TokenPoolDepositor,
     },
+    super::shielded::token_pool_identity_spend::{
+        token_shielded_transfer_from_identity, TokenPoolIdentitySpender,
+    },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
         NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore,
@@ -2968,6 +2971,105 @@ impl PlatformWallet {
             token_contract_position,
             recipient,
             amount,
+            &prover,
+        )
+        .await
+    }
+
+    /// Send `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` from `account`'s notes in the token's shielded pool
+    /// to `recipient`, an Orchard address in that pool, with a batch
+    /// `identity_id` signs and pays for in credits
+    /// (`TokenTransition::ShieldedTransfer`). `seed` supplies the transient
+    /// spend authority over the notes, as it does for
+    /// [`Self::shielded_token_transfer`]; `identity_id` must be an identity
+    /// this wallet manages, and `signer` signs with its AUTHENTICATION key at
+    /// CRITICAL level, as its other token transitions do. No note of the
+    /// credit pool is spent, and the identity's token balance does not
+    /// change.
+    ///
+    /// Before any note is reserved it refuses a zero amount, a network that
+    /// does not serve token pool batches (protocol version 14), a token
+    /// without a shielded pool and an amount the account's free notes do not
+    /// cover or cover only with more notes than one batch carries. Before
+    /// anything is proved it refuses an identity that does not hold the
+    /// credits Platform asks for, and notes whose root the pool does not
+    /// record ([`PlatformWalletError::ShieldedNoRecordedAnchor`], which a
+    /// shielded sync fixes). Every such refusal is reported as not sent and
+    /// holds no note.
+    ///
+    /// An accepted transfer stays pending
+    /// ([`ShieldedTokenSpendOutcome::Submitted`]) and one whose result could
+    /// not be read is [`PlatformWalletError::ShieldedSpendUnconfirmed`]:
+    /// either way its notes stay reserved until a shielded sync has seen
+    /// them spent or has shown that the transfer can no longer execute. No
+    /// shielded activity entry is written.
+    ///
+    /// The lifecycle gate, the coordinator's operation guard and the
+    /// configuration lock are held as [`Self::shielded_token_transfer`]
+    /// holds them, through the result.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_transfer_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        recipient: &OrchardAddress,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let _lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        // Held through the result, so a Clear is refused meanwhile instead of
+        // purging the store the transfer reserves in and records itself in.
+        let _operation = coordinator.operation_guard().await;
+        // Bound on this coordinator, with no Clear since, and the config lock
+        // held through the result, as the pool-paid transfer does.
+        let _config = self.shielded_config_lock.lock().await;
+        self.ensure_shielded_bound_on(coordinator)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let keyset = self
+            .derive_spend_keyset(seed, account)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let (_views, signing_key) = self
+            .token_pool_deposit_keys(
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::ShieldedTransfer,
+                signer,
+            )
+            .await?;
+        token_shielded_transfer_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolIdentitySpender {
+                wallet_id: self.wallet_id,
+                account,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keyset,
+            &signing_key,
+            recipient,
+            amount,
+            signer,
             &prover,
         )
         .await
