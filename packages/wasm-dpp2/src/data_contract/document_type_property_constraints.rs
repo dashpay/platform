@@ -31,7 +31,7 @@ use dpp::data_contract::document_type::property_constraints::{
     AggregateKind, DocumentSystemValues, PropertyRead, StoredVersion,
 };
 use dpp::document::{Document, DocumentV0Getters};
-use dpp::platform_value::Value;
+use dpp::platform_value::{Identifier, Value};
 use dpp::version::PlatformVersion;
 use js_sys::{Array, BigInt, Object, Reflect};
 use wasm_bindgen::JsValue;
@@ -581,10 +581,13 @@ pub(crate) fn property_constraints_for_document_type(
 /// are unknown until the block, so a rule reading one is not judged, and so is
 /// a rule reading a `countOf` or `sumOf` total, or a value of a referenced
 /// document, which no client reads from state here, or a stored version or
-/// revision it is not given.
+/// revision it is not given. `$actorId` is `signer`, the identity signing the
+/// write, or the document's owner, who signs it unless another identity the
+/// type's permissions grant the action does, as the transition builders sign.
 fn system_values_for_write(
     document: &Document,
     stored: Option<StoredVersion>,
+    signer: Option<Identifier>,
 ) -> DocumentSystemValues {
     // Milliseconds since the epoch, a whole number well inside a `u64`
     let now = js_sys::Date::now() as u64;
@@ -607,6 +610,7 @@ fn system_values_for_write(
             ..DocumentSystemValues::of_document(document)
         },
     };
+    let owner_id = values.owner_id.unwrap_or_else(|| document.owner_id());
     DocumentSystemValues {
         created_at: values.created_at.or(Some(now)),
         updated_at: Some(now),
@@ -614,6 +618,7 @@ fn system_values_for_write(
         updated_at_block_height: None,
         updated_at_core_block_height: None,
         stored,
+        actor_id: Some(signer.unwrap_or(owner_id)),
         ..values
     }
 }
@@ -623,14 +628,16 @@ fn system_values_for_write(
 /// properties with every `generatedFrom` property generated from its params,
 /// as the transition builders send them (a rule reading one generated from
 /// state, `sys.tokens`, which they leave out, is not judged), its owner for `$ownerId`, its system
-/// times and heights as [`system_values_for_write`] estimates them, and
-/// `stored`, the version it replaces, for the paths through `$old.`, judged by
-/// the code consensus judges with (`validate_property_constraints`).
-/// `undefined` when it meets them all.
+/// times and heights as [`system_values_for_write`] estimates them, `stored`,
+/// the version it replaces, for the paths through `$old.`, and `signer`, the
+/// identity signing the write, for `$actorId`, judged by the code consensus
+/// judges with (`validate_property_constraints`). `undefined` when it meets
+/// them all.
 pub(crate) fn check_property_constraints(
     document_type: DocumentTypeRef<'_>,
     document: &Document,
     stored: Option<StoredVersion>,
+    signer: Option<Identifier>,
 ) -> WasmDppResult<JsValue> {
     let constraints = document_type.property_constraints();
     if constraints.is_empty() {
@@ -640,7 +647,7 @@ pub(crate) fn check_property_constraints(
     document_type.regenerate_generated_properties(&mut properties, PlatformVersion::desired())?;
     let result = document_type.validate_property_constraints(
         &Value::from(properties),
-        &system_values_for_write(document, stored),
+        &system_values_for_write(document, stored, signer),
         PlatformVersion::desired(),
     )?;
     let Some(ConsensusError::BasicError(BasicError::DocumentPropertyConstraintViolatedError(

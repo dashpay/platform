@@ -1330,6 +1330,12 @@ impl DataContractWasm {
     /// revision after its own, the only one consensus accepts on a replace;
     /// on a create revision 1 and the device clock.
     ///
+    /// `signerIdentityId` is the identity that will sign the write, which a
+    /// rule reads as `$actorId` (protocol version 16): one the document type's
+    /// `permissions` grant a replace of another identity's document. Left out,
+    /// the document's owner signs, as the transition builders sign a create
+    /// and, unless told of another signer, a replace.
+    ///
     /// A pre-check, so an app can refuse a document before paying for a
     /// transition consensus would refuse with
     /// `DocumentPropertyConstraintViolatedError` (code 10422). It judges the
@@ -1345,7 +1351,10 @@ impl DataContractWasm {
             unchecked_param_type = "Document | null | undefined"
         )]
         stored_document: JsValue,
+        #[wasm_bindgen(js_name = "signerIdentityId")] signer_identity_id: Option<IdentifierLikeJs>,
     ) -> WasmDppResult<DocumentPropertyConstraintViolationJs> {
+        let signer: Option<Identifier> =
+            signer_identity_id.map(Identifier::try_from).transpose()?;
         let document_contract_id: Identifier = document.data_contract_id.into();
         if document_contract_id != self.0.id() {
             return Err(WasmDppError::invalid_argument(format!(
@@ -1381,7 +1390,7 @@ impl DataContractWasm {
             Some(StoredVersion::of_document(&stored.document))
         };
 
-        Ok(check_property_constraints(document_type, &document.document, stored)?.into())
+        Ok(check_property_constraints(document_type, &document.document, stored, signer)?.into())
     }
 
     /// Whether `newContract` is an update of this contract the platform
