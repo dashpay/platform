@@ -2160,12 +2160,19 @@ impl ShieldedStore for FileBackedShieldedStore {
             None | Some(None) => false,
         };
         if !covered {
-            // `Ok(None)` only for a leaf the tree holds, which a later
-            // checkpoint covers. A position the tree does not hold (notes
-            // restored against a shorter tree, or a tree reset whose note
-            // purge failed) is not something a sync adds, so it is `Err`.
             let size = self.tree_size()?;
             if position >= size {
+                // A rebuild keeps receipts and rewinds their scan coverage. A
+                // completed rescan records an index even when the pool is empty.
+                if self.tree_was_reset
+                    && self.subwallets.values().any(|state| {
+                        state.balance_source == ShieldedBalanceSource::Restored
+                            && state.last_scanned_index.is_none()
+                            && state.notes.iter().any(|note| note.position == position)
+                    })
+                {
+                    return Ok(None);
+                }
                 return Err(FileShieldedStoreError::Storage(format!(
                     "note position {position} is not in the commitment tree (size {size})"
                 )));

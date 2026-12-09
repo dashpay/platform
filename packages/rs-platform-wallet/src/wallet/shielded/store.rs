@@ -947,15 +947,13 @@ pub trait ShieldedStore: Send + Sync + 'static {
 
     /// Generate a Merkle authentication path for `position` as of the
     /// checkpoint at `depth` (0 = current tree state, 1 = the previous
-    /// checkpoint, and so on). Returns `Ok(None)` only when the tree holds
-    /// the position and no checkpoint at that depth covers it: the requested
-    /// checkpoint depth doesn't exist, or the position was appended after
-    /// that checkpoint. A later checkpoint covers it, so this is the case a
-    /// sync resolves, and the spend path reports it as retryable
-    /// (`ShieldedMerkleWitnessUnavailable`).
+    /// checkpoint, and so on). Returns `Ok(None)` when the tree holds the
+    /// position but no checkpoint at that depth covers it, or a retained note
+    /// is still awaiting its position in a post-rebuild scan. The spend path
+    /// reports these cases as retryable (`ShieldedMerkleWitnessUnavailable`).
     ///
-    /// Every other failure is `Err`: the store could not read, the tree does
-    /// not hold the position at all, or the tree cannot produce a path for a
+    /// Every other failure is `Err`: the store could not read, the position
+    /// is missing with no pending scan for it, or the tree cannot produce a path for a
     /// position a checkpoint covers (unmarked or pruned). Sync marks every
     /// position it appends, so the last means a damaged tree or one an older
     /// build wrote. No sync repairs any of these.
@@ -977,9 +975,8 @@ pub trait ShieldedStore: Send + Sync + 'static {
     ) -> Result<Option<grovedb_commitment_tree::MerklePath>, Self::Error>;
 
     /// Generate a Merkle authentication path for `position` against the
-    /// current tree state. Returns `Ok(None)` only when the tree holds the
-    /// position and no checkpoint covers it yet; see
-    /// [`Self::witness_at_depth`] for the full contract.
+    /// current tree state. See [`Self::witness_at_depth`] for the retryable
+    /// cases and store errors.
     ///
     /// Delegates to [`Self::witness_at_depth`] at depth 0.
     fn witness(
