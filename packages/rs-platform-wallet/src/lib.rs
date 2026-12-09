@@ -123,7 +123,8 @@ pub use wallet::identity::{
     unmask_account_reference, BlockTime, ContactProfileEntry, ContactRequest, ContactXpubData,
     DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityLocation,
     IdentityManager, IdentityStatus, KeyStorage, ManagedIdentity, PaymentAddressUpdate,
-    PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
+    PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex, WithdrawalOutcome,
+    DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{
