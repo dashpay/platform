@@ -4510,7 +4510,9 @@ where
     // back with an empty `public_keys()` map, the pattern register_from_addresses uses for its
     // address-funded `put_*` stub.
     let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
-    // The wallet's creation key policy, local, before any note is reserved.
+    // The request's own checks first, then the wallet's creation key policy: both local, before
+    // any note is reserved.
+    ensure_allowed_denomination(denomination, sdk.version())?;
     refuse_keys_outside_policy(&submitted_public_keys, &CreationKeyPolicy::default())?;
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
