@@ -1159,7 +1159,8 @@ impl SqlitePersister {
     /// reached the buffer, which is as it was
     /// ([`StoreAndCommitError::NotStaged`]). One whose commit failed
     /// ([`StoreAndCommitError::NotCommitted`]) is back in the buffer after a
-    /// transient failure and gone after any other
+    /// transient failure and gone after any other, except its chain
+    /// truncations, which stay buffered for the next write
     /// ([`handle_flush_error`](Self::handle_flush_error)).
     ///
     /// A poisoned lock is never `NotStaged`, although nothing was staged:
@@ -1674,7 +1675,8 @@ impl PlatformWalletPersistence for SqlitePersister {
     ///   the transaction failed. A transient failure
     ///   ([`WalletStorageError::FlushRetryable`]) restored the buffer, the
     ///   changeset in it, for a later `flush`, `commit_writes` or
-    ///   `store_and_commit`; any other dropped the buffer. A poisoned lock
+    ///   `store_and_commit`; any other dropped the buffer except its chain
+    ///   truncations, kept for the next write. A poisoned lock
     ///   is reported this way too, as [`PersistenceError::LockPoisoned`]:
     ///   finding it discards every buffered changeset, so the buffer is not
     ///   as it was even though this changeset never reached it.
