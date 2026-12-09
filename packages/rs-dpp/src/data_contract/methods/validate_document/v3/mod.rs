@@ -1,4 +1,8 @@
-use crate::consensus::basic::document::DocumentFieldMaxSizeExceededError;
+use super::v2::unreadable_byte_array;
+use crate::consensus::basic::document::{
+    DocumentFieldMaxSizeExceededError, InvalidDocumentTypeError,
+};
+use crate::consensus::basic::value_error::ValueError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
@@ -6,8 +10,13 @@ use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
+use crate::data_contract::document_type::methods::{
+    with_state_generated_stand_ins, DocumentTypeBasicMethods, DocumentTypeV0Methods,
+};
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::schema::validation_schema::EnumViolationListing;
 use crate::data_contract::document_type::{property_at_path, DocumentTypeRef};
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
 use crate::document::{Document, DocumentV0Getters};
 use crate::validation::SimpleConsensusValidationResult;
@@ -17,6 +26,8 @@ use platform_version::version::PlatformVersion;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "random-documents"))]
+mod value_parity_tests;
 mod value_sizes;
 
 use value_sizes::{first_value_larger_than, Declared};
@@ -32,8 +43,147 @@ impl DataContract {
     /// public removal record (`moderatorAbilities.deleteKeepsFields`) are still held to
     /// `max_field_value_size`, measured the same way, checked first: a deletion removes the
     /// document, and what it keeps stays readable.
+    ///
+    /// The document type's schema is checked on the document's properties as the platform
+    /// values they are (`DocumentSchemaValidator::validate_value`), where generation 2
+    /// converts them to JSON and checks that. Every check runs in generation 2's order and
+    /// every document gets the result that gives: the same verdict and, refused, the same
+    /// error. A value with no JSON form is refused where the conversion refused it, with its
+    /// error.
     #[inline(always)]
     pub(super) fn validate_document_properties_v3(
+        &self,
+        name: &str,
+        value: Value,
+        system: &DocumentSystemValues,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let refused =
+            |error: ConsensusError| Ok(SimpleConsensusValidationResult::new_with_error(error));
+        let value_error = |message: String| {
+            ConsensusError::BasicError(BasicError::ValueError(ValueError::new_from_string(message)))
+        };
+
+        let max_field_value_size = self.max_document_field_value_size(name, platform_version);
+        let ordinary_size = platform_version.system_limits.max_field_value_size;
+        let document_type = self.document_type_optional_for_name(name);
+        if max_field_value_size > ordinary_size {
+            if let Some(document_type) = document_type {
+                if let Some(error) = kept_value_over(document_type, &value, ordinary_size) {
+                    return refused(error);
+                }
+            }
+        }
+
+        // Generation 2's own steps: the document type, and the validator of its schema
+        let Some(document_type) = document_type else {
+            return refused(InvalidDocumentTypeError::new(name.to_owned(), self.id()).into());
+        };
+        let validator = match self.native_validator(&document_type, platform_version)? {
+            Ok(validator) => validator,
+            Err(refusal) => {
+                return refused(ConsensusError::BasicError(BasicError::ContractError(
+                    DataContractError::InvalidContractStructure(format!(
+                        "document type {name} has no validation schema, which its \
+                         documents are checked against: {refusal}"
+                    )),
+                )))
+            }
+        };
+        let limits = &platform_version.system_limits;
+        let max_value_depth = limits.max_document_value_depth.map(|depth| depth as usize);
+        let enum_listing = limits
+            .max_enum_violation_listed_values
+            .zip(limits.max_enum_violation_listed_bytes)
+            .map(|(max_values, max_bytes)| EnumViolationListing {
+                max_values: usize::from(max_values),
+                max_bytes: usize::from(max_bytes),
+            });
+        // Reported once the schema check passes
+        let unreadable_byte_array = unreadable_byte_array(
+            document_type.properties(),
+            document_type.transient_fields(),
+            &value,
+        );
+
+        // Generation 1's checks, in their order: the depth, with the full budget for each
+        // property; a repeated key; the size of each value
+        if let Some(max_depth) = max_value_depth {
+            let excess_depth = match &value {
+                Value::Map(map) => map.iter().find_map(|(key, property_value)| {
+                    key.first_depth_exceeding(max_depth)
+                        .or_else(|| property_value.first_depth_exceeding(max_depth))
+                }),
+                other => other.first_depth_exceeding(max_depth),
+            };
+            if let Some(actual_depth) = excess_depth {
+                return refused(value_error(format!(
+                    "document value depth {actual_depth} exceeds system maximum {max_depth}"
+                )));
+            }
+        }
+        if value.first_repeated_text_key().is_some() {
+            return refused(value_error(
+                "document properties contain a repeated map key".to_owned(),
+            ));
+        }
+        let declared = Declared::Object(document_type.properties());
+        if let Some((key, size)) = first_value_larger_than(&value, declared, max_field_value_size) {
+            let field = match key {
+                Some(Value::Text(field)) => field.clone(),
+                _ => "".to_string(),
+            };
+            return refused(ConsensusError::BasicError(
+                BasicError::DocumentFieldMaxSizeExceededError(
+                    DocumentFieldMaxSizeExceededError::new(
+                        field,
+                        size as u64,
+                        max_field_value_size as u64,
+                    ),
+                ),
+            ));
+        }
+
+        // Computed before the schema check and reported after it, so their inputs are known
+        // to have the required types
+        let max_bytes_result =
+            document_type.validate_max_bytes_properties(&value, platform_version)?;
+        let generated_from_result =
+            document_type.validate_generated_from_properties(&value, platform_version)?;
+        let property_constraints_result =
+            document_type.validate_property_constraints(&value, system, platform_version)?;
+
+        // A client's schema check reads a value a property generated from state admits in
+        // the place of one the document leaves out; consensus checks the value written
+        let value = if system.consensus {
+            value
+        } else {
+            with_state_generated_stand_ins(document_type.generated_from_fields(), value)
+        };
+
+        // The schema, on the values as they are: a value with no JSON form is refused first,
+        // as the conversion refused it
+        if let Some(error) = validator
+            .validate_value(&value, max_value_depth, enum_listing)?
+            .or(unreadable_byte_array)
+        {
+            return refused(error);
+        }
+        if !max_bytes_result.is_valid() {
+            return Ok(max_bytes_result);
+        }
+        if !generated_from_result.is_valid() {
+            return Ok(generated_from_result);
+        }
+        Ok(property_constraints_result)
+    }
+
+    /// Generation 3's checks as they ran before the schema was checked on platform values:
+    /// generation 2's sequence, which converts the document's properties to JSON and checks
+    /// that, with generation 3's sizes. What [`Self::validate_document_properties_v3`] is
+    /// held to, for every document.
+    #[cfg(test)]
+    pub(super) fn validate_document_properties_v3_through_json(
         &self,
         name: &str,
         value: Value,

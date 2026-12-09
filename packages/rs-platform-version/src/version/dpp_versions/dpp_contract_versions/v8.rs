@@ -62,7 +62,12 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   public, and `max_field_value_size` (5,120) on any other, as before; a byte array the
 ///   type declares is measured as one value whether it arrives as bytes or as a list of
 ///   bytes, where generation 2 measures a list one element at a time. The rest of the checks
-///   are generation 2's.
+///   are generation 2's, and it runs them in generation 2's order, with one difference in how
+///   and none in what: the document type's schema is checked on the document's properties as
+///   the platform values they are (`DocumentSchemaValidator::validate_value`), where
+///   generation 2 converts them to JSON first. Every document gets the same verdict and,
+///   refused, the same error; a value with no JSON form is refused with the error of the
+///   conversion.
 /// - `schema.integer_type_names`, `Some(0)` rather than `None`: an integer property names the
 ///   type it is stored as (`"type": "u16"`). A typed definition, which a contract transition
 ///   carries from this version, holds the name and no bare `"type": "integer"` outside

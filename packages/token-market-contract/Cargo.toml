@@ -13,3 +13,6 @@ serde_json = { version = "1.0" }
 platform-value = { path = "../rs-platform-value" }
 [dev-dependencies]
 base58 = "0.2.0"
+# The mock protocol version with the token marketplace (`TEST_PLATFORM_V6`): no protocol
+# version of this release starts the marketplace.
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
