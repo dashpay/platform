@@ -216,7 +216,7 @@ fn changed(properties: &BTreeMap<String, Value>, rng: &mut StdRng) -> Value {
             }
         }
         3 => entries.push((Value::Text("notDeclared".to_string()), another_value(rng))),
-        4 | 5 | 6 => {
+        4..=6 => {
             if let Some(index) = some_entry(&entries, rng) {
                 entries[index].1 = another_value(rng);
             }
@@ -317,8 +317,7 @@ fn compare(contracts: &[(String, DataContract)], per_type: usize, seed: u64) -> 
                             .unwrap_or_default();
                         let kind: String = refusal
                             .split(|c: char| !c.is_alphanumeric())
-                            .filter(|word| word.ends_with("Error"))
-                            .last()
+                            .rfind(|word| word.ends_with("Error"))
                             .unwrap_or("other")
                             .to_string();
                         *compared.refused.entry(kind).or_default() += 1;

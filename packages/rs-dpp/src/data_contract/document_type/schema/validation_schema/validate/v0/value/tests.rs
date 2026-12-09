@@ -704,7 +704,7 @@ fn should_find_the_entries_of_a_large_map_without_reading_it_for_each_name() {
         }
         Value::Map(entries)
     };
-    let mut list: Vec<Value> = (0..20).map(|index| Value::U8(index)).collect();
+    let mut list: Vec<Value> = (0..20).map(Value::U8).collect();
     list.push(object(false));
     list.push(object(true));
     let started = Instant::now();
