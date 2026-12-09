@@ -994,9 +994,13 @@ where
     if cancelled || stopped_at_gap {
         if cancelled {
             // Validate against the same snapshot without making stop wait
-            // behind a writer. A later pass rechecks if the store is busy.
+            // behind a writer. A later pass rechecks if the store is busy
+            // or cannot be read.
             if let Ok(guard) = store.try_read() {
-                if snapshot_still_current(&*guard, epoch, subwallets, leaves_committed)? {
+                if matches!(
+                    snapshot_still_current(&*guard, epoch, subwallets, leaves_committed),
+                    Ok(true)
+                ) {
                     check_tree_size(
                         leaves_committed,
                         tree_height,

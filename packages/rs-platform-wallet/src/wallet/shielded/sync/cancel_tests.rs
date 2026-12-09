@@ -478,6 +478,59 @@ async fn should_report_an_inconsistent_tree_proved_by_a_cancelled_prefix() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A stop must not turn into a failed sync: a store read error while the
+/// cancelled prefix is checked is treated like a busy store, and the pass
+/// ends as `Cancelled` for the next pass to recheck.
+#[tokio::test]
+async fn should_end_a_cancelled_pass_as_cancelled_when_the_tree_read_fails() {
+    let path = temp_tree_path("tree_read_fails");
+    let mut seeded = FileBackedShieldedStore::open_path(&path, 100).expect("open store");
+    seeded.set_tree_sync_height(1_000).unwrap();
+    for note in batch(0, 4, 4).notes {
+        let cmx: [u8; 32] = note.cmx.as_slice().try_into().unwrap();
+        seeded.append_commitment(&cmx, true).unwrap();
+    }
+    seeded.checkpoint_tree(4).unwrap();
+    let store = Arc::new(RwLock::new(seeded));
+    let subwallets = one_subwallet();
+    let cancel = CancellationToken::new();
+
+    // After the batch is consumed, the tree's shard table disappears and the
+    // stop lands: the cancelled-prefix check can no longer read the tree size.
+    let stream = futures::stream::iter(vec![Ok(batch(0, 4, 4))]).chain(futures::stream::once({
+        let cancel = cancel.clone();
+        let path = path.clone();
+        async move {
+            rusqlite::Connection::open(&path)
+                .expect("second connection")
+                .execute_batch("ALTER TABLE commitment_tree_shards RENAME TO shards_gone;")
+                .expect("break the tree's shard table");
+            cancel.cancel();
+            futures::future::pending::<BatchItem>().await
+        }
+    }));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        sync_notes_from_stream(
+            &store,
+            &StoreEpoch::default().watch(),
+            &subwallets,
+            None,
+            &cancel,
+            move |_, _| stream,
+        ),
+    )
+    .await
+    .expect("a cancelled pass must return promptly");
+
+    assert!(
+        matches!(result, Ok(NoteSyncOutcome::Cancelled)),
+        "a read error during a requested stop must end the pass as cancelled, got {result:?}"
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A pass that sees a saved spend's fee note spent keeps, durably and
 /// before the mark drops the spend's record, the highest height any of its
 /// batches was proven at, even when a later batch was proven lower: the
