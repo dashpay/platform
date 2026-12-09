@@ -643,10 +643,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// [`CoreFundsAwaitingFinality`](PlatformWalletError::CoreFundsAwaitingFinality)
     /// and not an insufficient-funds one.
     ///
-    /// A seeded coin is judged by the finality its copy carried when it was
-    /// passed to `add_inputs`: key-wallet keeps that copy and does not read the
-    /// account's coin again. Seed it just before this call, and after a waiting
-    /// refusal seed a fresh copy on a new builder.
+    /// A seeded coin must be final twice: in the copy passed to `add_inputs`,
+    /// which is what key-wallet filters on (it does not read the account's coin
+    /// again), and in the account's coin at this call, which is checked before
+    /// signing. So a coin that lost its confirmation after it was seeded is
+    /// refused, and a coin that became final after it was seeded is refused
+    /// too, until a fresh copy is seeded on a new builder. Seed just before
+    /// this call.
     ///
     /// The builder keeps its own fee rate. Start it from
     /// [`core_transaction_builder`](super::fee::core_transaction_builder) to pay
@@ -867,6 +870,20 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                     return Err(error);
                 }
             };
+            // `selected` holds the account's coins as they are now. A coin
+            // seeded on the builder passed key-wallet's finality filter on the
+            // flags its copy was made with; if the account's coin has lost its
+            // confirmation since (a reorg put its transaction back in the
+            // mempool without a lock), refuse here, before anything is signed.
+            let waiting: u64 = selected
+                .iter()
+                .filter(|utxo| !is_final(utxo))
+                .map(|utxo| utxo.value())
+                .sum();
+            if waiting > 0 {
+                release_all!(offered_accounts, info.core_wallet.accounts, &unsigned);
+                return Err(PlatformWalletError::CoreFundsAwaitingFinality { waiting });
+            }
             // Duplicate prevouts make a transaction invalid (Core rejects it),
             // and additive funding is the shape that can produce them — an
             // outpoint seeded by `add_inputs` that a funding account also
@@ -2606,6 +2623,107 @@ mod tests {
             seeded.outpoint
         );
         core.abandon_transaction(&finalized).await;
+    }
+
+    /// A coin seeded while final and no longer final in the account (a reorg
+    /// dropped its confirmation) is refused before signing, the refusal
+    /// releases its reservation, and the same stale copy builds once the
+    /// account's coin is final again.
+    #[tokio::test]
+    async fn should_refuse_a_seeded_coin_that_lost_its_finality_after_seeding() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        let seeded = set_coin_finality(&core, 900_000, true, false).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+
+        let err = core
+            .finalize_transaction_with_options(
+                payment(109, 500_000).add_inputs([seeded.clone()]),
+                &BIP44,
+                0,
+                &signer,
+                true,
+            )
+            .await
+            .expect_err("the account's coin is no longer final");
+        assert!(
+            matches!(
+                err,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
+            ),
+            "expected the chosen coin to be named as waiting, got {err:?}"
+        );
+
+        set_coin_finality(&core, 900_000, false, true).await;
+        let finalized = core
+            .finalize_transaction_with_options(
+                payment(109, 500_000).add_inputs([seeded.clone()]),
+                &BIP44,
+                0,
+                &signer,
+                true,
+            )
+            .await
+            .expect("the refusal must leave the coin unreserved");
+        assert_eq!(
+            finalized.transaction().input[0].previous_output,
+            seeded.outpoint
+        );
+        core.abandon_transaction(&finalized).await;
+    }
+
+    /// The wallet's own change in the mempool is trusted by key-wallet, which
+    /// counts it as spendable. It is still not final: the pooled balance and
+    /// maximum leave it out, and a payment that needs it is refused as waiting.
+    #[tokio::test]
+    async fn should_not_spend_the_wallets_own_trusted_change_before_it_is_final() {
+        let (core, signer) = core_with_coins(&[900_000, 600_000]).await;
+        set_coin_finality(&core, 900_000, false, false).await;
+        {
+            let mut manager = core.wallet_manager.write().await;
+            let info = manager
+                .get_wallet_info_mut(&core.wallet_id())
+                .expect("wallet present in manager");
+            let account = info
+                .core_wallet
+                .accounts
+                .standard_bip44_accounts
+                .get_mut(&ChildIndex::ZERO)
+                .expect("bip44 account");
+            let change = account
+                .utxos
+                .values_mut()
+                .find(|utxo| utxo.value() == 900_000)
+                .expect("the waiting coin");
+            change.is_trusted = true;
+            assert_eq!(
+                account
+                    .spendable_utxos(0)
+                    .iter()
+                    .map(|utxo| utxo.value())
+                    .sum::<u64>(),
+                1_500_000,
+                "key-wallet offers trusted change to selection"
+            );
+        }
+
+        assert_eq!(
+            core.pooled_spendable_balance(&BIP44, 0)
+                .await
+                .expect("balance"),
+            600_000,
+            "trusted change is not final"
+        );
+        let err = core
+            .finalize_transaction(payment(110, 1_000_000), &BIP44, 0, &signer)
+            .await
+            .expect_err("the payment needs the trusted change");
+        assert!(
+            matches!(
+                err,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
+            ),
+            "expected the trusted change to be named as waiting, got {err:?}"
+        );
     }
 
     /// A builder that did not come from `core_transaction_builder` is held to

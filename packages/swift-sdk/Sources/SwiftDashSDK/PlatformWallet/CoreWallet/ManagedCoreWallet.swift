@@ -61,9 +61,12 @@ public class ManagedCoreWallet {
 
     /// Core wallet balance breakdown (lock-free atomic reads).
     public struct CoreBalance {
-        /// Confirmed balance (in a block or InstantSend-locked).
+        /// Confirmed balance: coins in a block or InstantSend-locked, and the
+        /// wallet's own change in the mempool before it is either. A payment
+        /// does not spend that change yet, so this is not what a send can use:
+        /// see ``pooledSpendableBalance(accountType:accountIndex:)``.
         public let confirmed: UInt64
-        /// Unconfirmed balance (mempool-only, also spendable).
+        /// Unconfirmed balance (mempool-only). A payment does not spend it.
         public let unconfirmed: UInt64
         /// Immature balance (coinbase UTXOs not yet mature).
         public let immature: UInt64

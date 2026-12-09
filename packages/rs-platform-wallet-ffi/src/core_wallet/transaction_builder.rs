@@ -956,10 +956,12 @@ pub unsafe extern "C" fn core_wallet_tx_builder_set_special_payload(
 /// waiting ones would, finalization returns `ErrorCoreInsufficientFunds` with
 /// a "Core funds awaiting finality" message.
 ///
-/// The coin is copied here with the finality it has at this call, and
-/// finalization reads that copy. A lock or block that arrives between this
-/// call and finalization is not seen, so after a waiting refusal make a new
-/// builder and add the coin again; do not finalize a builder kept from before.
+/// The coin is copied here with the finality it has at this call.
+/// Finalization requires it to be final both in that copy and in the wallet at
+/// that moment: a coin that lost its confirmation since is refused, and a lock
+/// or block that arrives between this call and finalization is not seen. So
+/// after a waiting refusal make a new builder and add the coin again; do not
+/// finalize a builder kept from before.
 ///
 /// An `account_index` of 2^31 or above fails with `ErrorInvalidParameter`,
 /// because it cannot name an account.
