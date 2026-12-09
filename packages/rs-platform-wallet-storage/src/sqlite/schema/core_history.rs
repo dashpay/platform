@@ -816,7 +816,7 @@ mod tests {
             ),
         ];
         let contact_account = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [1; 32],
             friend_identity_id: [2; 32],
         };
@@ -837,8 +837,8 @@ mod tests {
             );
             pool_row(&conn, &contact_account, 0, &contact.script_pubkey());
             let platform_account = AccountType::PlatformPayment {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             };
             pool_row(&conn, &platform_account, 0, &platform.script_pubkey());
             store(&conn, live);

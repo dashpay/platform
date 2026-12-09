@@ -277,24 +277,17 @@ pub(super) fn apply_credit_key_rows(
             pool_type: derived.pool_type,
             addresses: vec![AddressInfo {
                 address: derived.address.clone(),
-                script_pubkey: derived.address.script_pubkey(),
                 public_key: Some(PublicKeyType::ECDSA(derived.public_key.to_bytes())),
                 index: derived.derivation_index,
                 // The writer stores only the key, index, script and state.
                 path: Default::default(),
                 state: AddressState::Available,
-                tx_count: 0,
-                total_received: 0,
-                total_sent: 0,
-                balance: 0,
-                label: None,
-                metadata: Default::default(),
             }],
         });
     let used = cs
         .addresses_marked_used
         .iter()
-        .filter(|used| credits.contains(&used.info.script_pubkey))
+        .filter(|used| credits.contains(&used.info.address.script_pubkey()))
         .map(|used| AccountAddressPoolEntry {
             account_type: used.account_type,
             pool_type: used.pool_type,

@@ -12,6 +12,7 @@ use dashcore::{
     TxMerkleNode,
 };
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionDirection;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -134,7 +135,7 @@ async fn observed_lock(case: &str, deep: bool) -> Fixture {
         0, WalletAccountCreationOptions::Default,
     ).unwrap();
     let contact_type = AccountType::DashpayExternalAccount {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: [3; 32],
         friend_identity_id: [4; 32],
     };
@@ -153,12 +154,11 @@ async fn observed_lock(case: &str, deep: bool) -> Fixture {
         .core_wallet
         .accounts
         .standard_bip44_accounts
-        .get_mut(&0)
+        .get_mut(&ChildIndex::ZERO)
         .unwrap()
-        .next_receive_address(
-            Some(&wallet.accounts.standard_bip44_accounts[&0].account_xpub),
-            true,
-        )
+        .next_receive_address(Some(
+            &wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub,
+        ))
         .unwrap();
     let initial_pools: Vec<_> = info
         .core_wallet
@@ -173,8 +173,8 @@ async fn observed_lock(case: &str, deep: bool) -> Fixture {
                 .into_iter()
                 .map(move |pool| AccountAddressPoolEntry {
                     account_type,
-                    pool_type: pool.pool_type,
-                    addresses: pool.addresses.values().cloned().collect(),
+                    pool_type: pool.pool_type(),
+                    addresses: pool.addresses().values().cloned().collect(),
                 })
                 .collect::<Vec<_>>()
         })
@@ -193,20 +193,20 @@ async fn observed_lock(case: &str, deep: bool) -> Fixture {
             .unwrap()
             .account_xpub;
         for _ in 0..80 {
-            let used = key_account.next_address(Some(&xpub), true).unwrap();
+            let used = key_account.next_address(Some(&xpub)).unwrap();
             key_account.mark_address_used(&used);
         }
     }
     let pools = key_account.managed_account_type().address_pools();
     let last = pools[0]
-        .addresses
+        .addresses()
         .iter()
         .max_by_key(|(index, _)| *index)
         .unwrap()
         .1
         .address
         .clone();
-    let first = pools[0].addresses[&0].address.clone();
+    let first = pools[0].addresses()[&0].address.clone();
     let watched = info
         .core_wallet
         .accounts

@@ -1368,7 +1368,7 @@ fn should_store_credit_key_rows_without_rewriting_stored_ones() {
     let wallet_id = wid(91);
     ensure_wallet_meta(&persister, &wallet_id);
     let account = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     let infos = external_infos(21);

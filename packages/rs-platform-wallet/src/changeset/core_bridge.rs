@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use dashcore::blockdata::transaction::{txout::TxOut, OutPoint};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::{PublicKey, ScriptBuf, Txid};
+use dashcore::{Address, PublicKey, ScriptBuf, Txid};
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::{
     AddressPool, AddressPoolType, AddressState, PublicKeyType,
@@ -2603,10 +2603,9 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
         let account_type = kind.to_account_type();
         for pool in kind.address_pools() {
             for script in &scripts {
-                let Some(address) = pool
-                    .script_pubkey_index
-                    .get(*script)
-                    .and_then(|index| pool.addresses.get(index))
+                let Some(address) = Address::from_script(script, pool.network())
+                    .ok()
+                    .and_then(|address| pool.address_info(&address))
                 else {
                     continue;
                 };
@@ -2616,7 +2615,7 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
                 if !address.is_available() {
                     evidence.used.push(DerivedAddressInfo {
                         account_type,
-                        pool_type: pool.pool_type,
+                        pool_type: pool.pool_type(),
                         info: address.clone(),
                     });
                 } else if let Some(public_key) = match &address.public_key {
@@ -2625,7 +2624,7 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
                 } {
                     evidence.derived.push(DerivedAddress {
                         account_type,
-                        pool_type: pool.pool_type,
+                        pool_type: pool.pool_type(),
                         derivation_index: address.index,
                         address: address.address.clone(),
                         public_key,
@@ -4572,12 +4571,12 @@ mod contact_watch_only_projection_tests {
                 .as_ref()
                 .unwrap();
             let own: Vec<_> = keys.managed_account_type().address_pools()[0]
-                .addresses
+                .addresses()
                 .values()
                 .take(2)
                 .map(|entry| entry.address.clone())
                 .collect();
-            let own_info = keys.managed_account_type().address_pools()[0].addresses[&0].clone();
+            let own_info = keys.managed_account_type().address_pools()[0].addresses()[&0].clone();
             let contact_account = ctx
                 .managed_wallet
                 .accounts
@@ -4591,32 +4590,28 @@ mod contact_watch_only_projection_tests {
                 .remove(0);
             let watched_address = pool.address_at_index(0).unwrap();
             if case == "shared contact" {
-                pool.address_index
-                    .insert(own_info.address.clone(), own_info.index);
-                pool.script_pubkey_index
-                    .insert(own_info.script_pubkey.clone(), own_info.index);
-                pool.addresses.insert(own_info.index, own_info);
+                pool.insert(own_info).unwrap();
             }
-            let funds_key = ctx.managed_wallet.accounts.standard_bip44_accounts[&0]
+            let funds_key = ctx.managed_wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO]
                 .managed_account_type()
                 .address_pools()[0]
-                .addresses[&10]
+                .addresses()[&10]
                 .address
                 .clone();
             let mut funds_pools = ctx
                 .managed_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .unwrap()
                 .managed_account_type_mut()
                 .address_pools_mut();
-            let reserved = funds_pools[0].addresses.get_mut(&11).unwrap();
-            reserved.state = AddressState::Reserved { at: 7 };
-            let reserved_key = reserved.address.clone();
-            let keyless = funds_pools[0].addresses.get_mut(&12).unwrap();
+            let reserved_key = funds_pools[0].addresses()[&11].address.clone();
+            assert!(funds_pools[0].reserve(&reserved_key, 7));
+            let mut keyless = funds_pools[0].addresses()[&12].clone();
             keyless.public_key = None;
             let keyless_key = keyless.address.clone();
+            funds_pools[0].insert(keyless).unwrap();
             let credit_addresses = match case {
                 "own" | "shared contact" => vec![own[0].clone()],
                 "contact" => vec![watched_address],
@@ -4711,7 +4706,7 @@ mod contact_watch_only_projection_tests {
                 if case == "reserved funds key" {
                     assert!(
                         projected.addresses_marked_used.iter().any(|entry| {
-                            entry.info.address == reserved_key && entry.info.is_reserved()
+                            entry.info.address == reserved_key && entry.info.reserved_at().is_some()
                         }),
                         "a reserved credit key keeps its reservation"
                     );
