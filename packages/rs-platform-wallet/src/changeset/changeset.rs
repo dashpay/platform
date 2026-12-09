@@ -911,6 +911,8 @@ impl Merge for CoreChangeSet {
         // spender. A coin the wallet credits again from the funding
         // transaction is released, as round-by-round storage leaves it: the
         // truncation deleted the held row, and the returning one is unspent.
+        // An output carrying a credit verdict is not credited (a kept child
+        // can spend it), so it stays as the round stores it.
         for truncation in self.truncations.iter().chain(&other.truncations) {
             let removed: HashSet<&Txid> = truncation.txids.iter().collect();
             for batch in self
@@ -920,6 +922,7 @@ impl Merge for CoreChangeSet {
             {
                 for utxo in &other.new_utxos {
                     if removed.contains(&utxo.outpoint.txid)
+                        && !other.utxo_credit_verdicts.contains_key(&utxo.outpoint)
                         && !batch.released_outpoints.contains(&utxo.outpoint)
                     {
                         batch.released_outpoints.push(utxo.outpoint);

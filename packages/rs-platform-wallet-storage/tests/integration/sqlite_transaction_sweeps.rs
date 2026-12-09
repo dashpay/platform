@@ -18,8 +18,8 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use key_wallet::Utxo;
-use platform_wallet::changeset::changeset::SweepBatch;
-use platform_wallet::changeset::CoreChangeSet;
+use platform_wallet::changeset::changeset::{ChainTruncation, SweepBatch, UtxoCreditVerdict};
+use platform_wallet::changeset::{CoreChangeSet, Merge};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::sqlite::schema::{blob, core_state};
 use rusqlite::params;
@@ -3814,4 +3814,106 @@ fn should_remove_a_swept_height_only_transaction_and_its_outputs() {
         )
         .unwrap();
     assert_eq!(count, 0);
+}
+
+/// A fork drops a sweep's winner and a parent whose output a kept
+/// InstantSend-locked child spends; the parent is mined again with that
+/// output uncredited. One merged round stores the output spent, as the
+/// rounds applied one by one do: the merged sweep releases only coins the
+/// wallet credits again.
+#[test]
+fn should_keep_an_uncredited_remined_output_spent_when_a_merged_sweep_lost_its_winner() {
+    fn coin_unspent_after(merged: bool, w_byte: u8) -> bool {
+        let (persister, _tmp, _path) = fresh_persister();
+        let w: WalletId = wid(w_byte);
+        ensure_wallet_meta(&persister, &w);
+        let addr = p2pkh(0x3C);
+
+        let parent = tx_record(
+            0xC1,
+            vec![],
+            vec![TxOut {
+                value: 7_000,
+                script_pubkey: addr.script_pubkey(),
+            }],
+        );
+        let parent_txid = parent.txid;
+        let coin = OutPoint::new(parent_txid, 0);
+        let child = tx_record(
+            0xC2,
+            vec![coin],
+            vec![TxOut {
+                value: 6_000,
+                script_pubkey: addr.script_pubkey(),
+            }],
+        );
+        let child_txid = child.txid;
+        // An unrelated conflict whose winner sits in the dropped block.
+        let loser = tx_record(
+            0xC3,
+            vec![OutPoint::new(Txid::from_byte_array([0xCF; 32]), 0)],
+            vec![],
+        );
+        let loser_txid = loser.txid;
+        let winner_txid = Txid::from_byte_array([0xCE; 32]);
+
+        let mut conn = persister.lock_conn_for_test();
+        derive_address(&conn, &w, 0, &addr);
+        {
+            let tx = conn.transaction().unwrap();
+            let cs = CoreChangeSet {
+                records: vec![parent.clone(), child, loser],
+                new_utxos: vec![make_utxo(&addr, parent_txid, 0, 7_000)],
+                spent_utxos: vec![make_utxo(&addr, parent_txid, 0, 7_000)],
+                ..Default::default()
+            };
+            core_state::apply(&tx, &w, &cs).unwrap();
+            tx.commit().unwrap();
+        }
+
+        let sweep = CoreChangeSet {
+            sweeps: vec![SweepBatch {
+                txids: vec![loser_txid],
+                superseded_by: winner_txid,
+                winner_mined_height: Some(WINNER_HEIGHT),
+                released_outpoints: vec![],
+            }],
+            ..Default::default()
+        };
+        let truncation = CoreChangeSet {
+            truncations: vec![ChainTruncation {
+                height: 300,
+                txids: vec![winner_txid, parent_txid],
+                unconfirmed_txids: vec![child_txid],
+                restored_outpoints: vec![],
+            }],
+            ..Default::default()
+        };
+        let remined = CoreChangeSet {
+            records: vec![parent],
+            new_utxos: vec![make_utxo(&addr, parent_txid, 0, 7_000)],
+            utxo_credit_verdicts: std::collections::BTreeMap::from([(
+                coin,
+                UtxoCreditVerdict::Uncredited,
+            )]),
+            ..Default::default()
+        };
+        let rounds = if merged {
+            let mut one = sweep;
+            one.merge(truncation);
+            one.merge(remined);
+            vec![one]
+        } else {
+            vec![sweep, truncation, remined]
+        };
+        for cs in rounds {
+            let tx = conn.transaction().unwrap();
+            core_state::apply(&tx, &w, &cs).unwrap();
+            tx.commit().unwrap();
+        }
+        unspent(&conn, &w).contains(&coin)
+    }
+
+    assert!(!coin_unspent_after(false, 0xC0), "round by round");
+    assert!(!coin_unspent_after(true, 0xC4), "one merged round");
 }
