@@ -93,6 +93,8 @@ export interface DocumentObject {
   $moderatedAt?: bigint;
   /** The moderator who last wrote them */
   $moderatedBy?: Identifier;
+  /** Who wrote this revision when it is not the owner (a document type with permissions) */
+  $editorId?: Identifier;
   $dataContractId: Identifier;
   $type: string;
   [key: string]: unknown;
@@ -119,6 +121,8 @@ export interface DocumentJSON {
   $moderatedAt?: string;
   /** The moderator who last wrote them */
   $moderatedBy?: string;
+  /** Who wrote this revision when it is not the owner (a document type with permissions) */
+  $editorId?: string;
   $dataContractId: string;
   $type: string;
   [key: string]: unknown;
@@ -352,6 +356,7 @@ impl DocumentWasm {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Ok(DocumentWasm::new(
@@ -462,6 +467,14 @@ impl DocumentWasm {
     #[wasm_bindgen(getter = moderatedBy)]
     pub fn moderated_by(&self) -> Option<IdentifierWasm> {
         self.document.moderated_by().map(Into::into)
+    }
+
+    /// The identity that wrote this revision when it is not the document's owner, which a
+    /// document type with `permissions` lets another identity do; `undefined` when the owner
+    /// wrote it.
+    #[wasm_bindgen(getter = editorId)]
+    pub fn editor_id(&self) -> Option<IdentifierWasm> {
+        self.document.editor_id().map(Into::into)
     }
 
     #[wasm_bindgen(getter = documentTypeName)]
