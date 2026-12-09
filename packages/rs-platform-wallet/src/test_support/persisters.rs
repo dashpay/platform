@@ -219,7 +219,14 @@ impl RecordingPersister {
     ) -> Result<(), PersistenceError> {
         match locked(&self.next_write_failure).take() {
             Some(PersistenceErrorKind::Transient) if reissued => {
-                buffer.remove(&wallet_id);
+                // Only the changeset this store staged: an earlier one-step
+                // commit that failed transiently left its own for a flush.
+                if let Some(changesets) = buffer.get_mut(&wallet_id) {
+                    changesets.pop();
+                    if changesets.is_empty() {
+                        buffer.remove(&wallet_id);
+                    }
+                }
                 Err(refused(
                     PersistenceErrorKind::Transient,
                     "the write failed, and nothing of it is kept",

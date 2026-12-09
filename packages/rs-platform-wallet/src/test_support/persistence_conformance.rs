@@ -530,6 +530,11 @@ pub fn should_flush_one_wallet_without_another<B: ConformanceBackend>(backend: &
     // no buffer for the flush to leave alone.
     let buffers = backend.durable_cursor(&persister, &left.id).is_none();
     persister.flush(flushed.id).expect("one wallet is flushed");
+    assert_eq!(
+        backend.durable_cursor(&persister, &flushed.id),
+        Some(CURSOR),
+        "a flush that returned wrote its wallet"
+    );
     if buffers {
         assert_eq!(
             backend.durable_cursor(&persister, &left.id),
