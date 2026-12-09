@@ -618,6 +618,7 @@ mod distinct_from_tests {
             base: base(),
             document: transferred.clone(),
             property_constraint_reads: Default::default(),
+            stored_document: None,
         });
         let purchase = DocumentPurchaseTransitionAction::V0(DocumentPurchaseTransitionActionV0 {
             base: base(),
@@ -625,6 +626,7 @@ mod distinct_from_tests {
             original_owner_id: fixture.identity.id(),
             price: 1,
             property_constraint_reads: Default::default(),
+            stored_document: None,
         });
 
         // The sender signs a transfer, the buyer a purchase
