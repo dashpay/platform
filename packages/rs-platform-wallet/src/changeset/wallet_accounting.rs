@@ -8,8 +8,9 @@
 //! cannot change accounting when storage repairs it; they differ only on
 //! an `i64` overflow (live saturates, repair errors).
 //!
-//! Hosts (the Swift and Kotlin SDKs) persist [`WalletAccounting`] keyed by
-//! `(txid, wallet id)` and display it; they never derive it themselves.
+//! The Swift SDK persists [`WalletAccounting`] keyed by `(txid, wallet id)`
+//! through the FFI accounting callbacks and displays it; it never derives it
+//! itself.
 //!
 //! Upstream `key-wallet` classifies each matched account on its own, and
 //! its account-local views disagree for an asset lock: the funding
