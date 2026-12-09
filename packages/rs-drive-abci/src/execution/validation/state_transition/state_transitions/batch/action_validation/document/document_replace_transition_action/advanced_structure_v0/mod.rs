@@ -13,8 +13,13 @@ use crate::error::Error;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_replace_transition_action::state_v1::ReplaceConditionInputs;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentReplaceTransitionActionStructureValidationV0 {
+
+    /// The structure validation of a replace signed by `signer_id` of a document owned by
+    /// `owner_id`: the type's rules read the owner as `$ownerId` and the signer as `$actorId`,
+    /// and `distinctFrom` `"$ownerId"` reads the owner.
     fn validate_structure_v0(
         &self,
+        signer_id: Identifier,
         owner_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
@@ -22,6 +27,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
 impl DocumentReplaceTransitionActionStructureValidationV0 for DocumentReplaceTransitionAction {
     fn validate_structure_v0(
         &self,
+        signer_id: Identifier,
         owner_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
@@ -68,14 +74,12 @@ impl DocumentReplaceTransitionActionStructureValidationV0 for DocumentReplaceTra
                 .values()
                 .filter(|rule| !rule.reads_referenced()),
         );
-        // The writer is the owner and signs the replace (the batch transformer refuses a
-        // replace by anyone else), and a rule reads it as `$actorId` from
-        // `parse_property_constraints` 2 (protocol version 16) only: inert for every earlier
-        // version this generation serves
+        // The document's owner and the identity signing the replace, which a rule reads as
+        // `$actorId` from `parse_property_constraints` 2 (protocol version 16) only
         let system = DocumentSystemValues {
             aggregates: Some(self.property_constraint_aggregates().clone()),
             consensus: true,
-            ..self.condition_system_values(owner_id, owner_id, stored)
+            ..self.condition_system_values(owner_id, signer_id, stored)
         };
         let result = data_contract
             .validate_document_properties(
