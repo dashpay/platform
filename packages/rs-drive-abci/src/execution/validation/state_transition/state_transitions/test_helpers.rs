@@ -22,6 +22,7 @@ use dpp::dashcore::blockdata::script::ScriptBuf;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::dashcore::hashes::{sha256, Hash};
 use dpp::dashcore::PublicKey;
+use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::platform_value::BinaryData;
@@ -32,12 +33,15 @@ use dpp::shielded::SerializedAction;
 use dpp::state_transition::StateTransition;
 use dpp::version::ProtocolVersion;
 use dpp::ProtocolError;
+use drive::drive::balances::TOTAL_SYSTEM_CREDITS_STORAGE_KEY;
 use drive::drive::shielded::paths::{
     shielded_credit_pool_anchors_path, shielded_credit_pool_notes_path,
     shielded_credit_pool_nullifiers_path, shielded_credit_pool_path, SHIELDED_NOTES_KEY,
     SHIELDED_TOTAL_BALANCE_KEY,
 };
+use drive::drive::system::misc_path;
 use drive::grovedb::Element;
+use drive::util::grove_operations::DirectQueryType;
 use grovedb_commitment_tree::{
     Anchor, Authorized as OrchardAuthorized, Builder, Bundle, BundleType, DashMemo,
     Flags as OrchardFlags, FullViewingKey, NoteValue, ProvingKey, Scope, SpendingKey,
@@ -659,6 +663,44 @@ pub fn create_dummy_serialized_action() -> SerializedAction {
         cv_net: [5u8; 32],
         spend_auth_sig: [6u8; 64],
     }
+}
+
+/// Raises Platform's total credits to `short_by` credits below what a withdrawal above the
+/// floor of the Core-anchored limit needs to be accepted
+/// (`SystemLimits::large_withdrawal_min_total_credits`): to that minimum itself with a
+/// `short_by` of 0.
+pub fn raise_total_credits_to_large_withdrawal_minimum(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    short_by: Credits,
+) {
+    let platform_version = PlatformVersion::latest();
+    let total_credits = platform
+        .drive
+        .grove_get_raw_value_u64_from_encoded_var_vec(
+            (&misc_path()).into(),
+            TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
+            DirectQueryType::StatefulDirectQuery,
+            None,
+            &mut vec![],
+            &platform_version.drive,
+        )
+        .expect("expected to read the total credits")
+        .expect("expected total credits");
+    let target = platform_version
+        .system_limits
+        .large_withdrawal_min_total_credits
+        .expect("expected a minimum for large withdrawals")
+        - short_by;
+    platform
+        .drive
+        .add_to_system_credits(
+            target
+                .checked_sub(total_credits)
+                .expect("expected a platform below the target"),
+            None,
+            platform_version,
+        )
+        .expect("expected to add to system credits");
 }
 
 /// Standard platform setup for shielded tests with instant lock signature verification disabled.

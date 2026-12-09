@@ -5546,6 +5546,72 @@ mod tests {
         }
     }
 
+    /// The two cases the narrowing was for keep the best-effort removal too:
+    /// a rejected invitation, and a shielded funding that records its
+    /// recipient, get the retry-safe rejection and are not put back when
+    /// their removal cannot be flushed, so no catch-up can send them.
+    #[tokio::test]
+    async fn should_not_put_back_a_rejected_invitation_or_recorded_shielded_lock() {
+        use crate::changeset::AssetLockRecipient;
+
+        for (funding_type, recipient) in [
+            (AssetLockFundingType::IdentityInvitation, None),
+            (
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                Some(AssetLockRecipient::Shielded([0x42; 43])),
+            ),
+        ] {
+            let persistence = Arc::new(CapturingPersistence {
+                commits_inline: false,
+                records_shielded_recipients: true,
+                ..Default::default()
+            });
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::new(AlwaysRejectedBroadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+            // From the removal on, every flush fails.
+            let weak = Arc::downgrade(&persistence);
+            *persistence.before_remove.lock().unwrap() = Some(Box::new(move || {
+                if let Some(persistence) = weak.upgrade() {
+                    persistence
+                        .fail_flushes
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+
+            let result = manager
+                .broadcast_funded_asset_lock_tracked(
+                    super::AssetLockBuildAmount::Exact(1_000_000),
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    funding_type,
+                    0,
+                    recipient,
+                    &signer,
+                    None,
+                    None,
+                    |_| {},
+                )
+                .await;
+
+            assert!(
+                matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
+                "{funding_type:?}: retry-safe, as on v5.2-dev: {result:?}"
+            );
+            assert_eq!(
+                persistence.removed_outpoints().len(),
+                1,
+                "{funding_type:?}: the removal was queued"
+            );
+            assert!(
+                manager.list_tracked_locks().await.is_empty(),
+                "{funding_type:?}: nothing is put back for catch-up to send"
+            );
+        }
+    }
+
     /// On a backend whose store commits inline, a rejected lock's removal is
     /// durable once stored, so no flush is asked of it: a backend whose
     /// flushes would all fail must not keep the inputs fenced, since the row
@@ -5612,6 +5678,66 @@ mod tests {
             matches!(result, Err(PlatformWalletError::InvalidParameter(_))),
             "{result:?}"
         );
+    }
+
+    /// The builder decides whether an abandoned unbound top-up may be
+    /// retried: a row store refused transiently is abandoned as retryable, a
+    /// permanent refusal is not, and either way nothing is broadcast.
+    #[tokio::test]
+    async fn should_abandon_a_top_up_as_retryable_only_after_a_transient_store_failure() {
+        use crate::changeset::AssetLockRecipient;
+
+        for transient in [true, false] {
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let persistence = Arc::new(CapturingPersistence {
+                records_identity_recipients: true,
+                commits_inline: true,
+                ..Default::default()
+            });
+            persistence
+                .fail_lock_store
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            persistence
+                .lock_store_failure_is_transient
+                .store(transient, std::sync::atomic::Ordering::SeqCst);
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::clone(&broadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+
+            let result = fund_unbound_top_up(
+                &manager,
+                &signer,
+                Some(AssetLockRecipient::Identity(
+                    dpp::prelude::Identifier::from([0x59; 32]),
+                )),
+            )
+            .await;
+
+            let Err(error) = result else {
+                panic!("transient={transient}: the build must be abandoned");
+            };
+            assert!(
+                matches!(
+                    &error,
+                    PlatformWalletError::AssetLockAbandonedBeforeSend { retryable, .. }
+                        if *retryable == transient
+                ),
+                "transient={transient}: {error:?}"
+            );
+            assert_eq!(error.is_retryable(), transient, "transient={transient}");
+            assert_eq!(
+                error.payment_delivery(),
+                crate::error::PaymentDelivery::NotSent,
+                "transient={transient}"
+            );
+            assert_eq!(
+                broadcaster.calls(),
+                0,
+                "transient={transient}: nothing sent"
+            );
+        }
     }
 
     /// An assignment the backend did not commit is not published, and leaves

@@ -59,6 +59,9 @@ use url::Url;
 
 #[cfg(all(test, feature = "validation"))]
 mod tests;
+// The same check of the platform values a document's properties are, which protocol version
+// 16 runs: it reads this module's helpers and changes none
+mod value;
 
 /// The array length up to which `uniqueItems` compares elements pairwise with the JSON
 /// Schema validator's numeric equality; it compares a longer array's elements by their

@@ -11,12 +11,12 @@
 //! from the `account_address_pools` changeset snapshots; the UTXO writer reads
 //! it back to attribute an outpoint to its owning account.
 
+use key_wallet::account::{derivation::AccountDerivation, AccountType};
 use rusqlite::{params, Connection, Transaction};
 
 use platform_wallet::changeset::AccountAddressPoolEntry;
 use platform_wallet::wallet::platform_wallet::WalletId;
 
-use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::{
     AddressPool, AddressPoolType, AddressState, KeySource, PublicKeyType,
 };
@@ -24,7 +24,7 @@ use key_wallet::managed_account::address_pool::{
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::rehydrate::MAX_REHYDRATION_DERIVATION_INDEX;
-use crate::sqlite::schema::accounts;
+use crate::sqlite::schema::accounts::{self, STANDARD_BIP32_LABEL, STANDARD_BIP44_LABEL};
 use crate::sqlite::schema::blob;
 use crate::sqlite::util::safe_cast::{i64_to_u32, i64_to_u64};
 
@@ -739,6 +739,7 @@ const ONE_TIME_FUNDING_LABELS: [&str; 6] = [
 
 const ONE_TIME_ROW_UNMATCHED: &str = "one-time funding key row matches no restored account";
 const ONE_TIME_ROW_NOT_RESTORED: &str = "one-time funding key row could not be restored";
+const STANDARD_RESERVATION_KEY_CLASS: &str = "standard reservation has a nonzero key class";
 
 /// Refuse a stored pool row.
 ///
@@ -764,6 +765,8 @@ fn refuse_pool_row(
     );
     WalletStorageError::blob_decode(reason)
 }
+
+pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Address, AccountType>;
 
 /// Restore every persisted Core pool, including handed-out and pre-derived keys.
 ///
@@ -801,12 +804,14 @@ pub(crate) fn restore_pools(
     wallet: &key_wallet::wallet::Wallet,
     wallet_info: &mut key_wallet::wallet::ManagedWalletInfo,
     ctx: &LoadCtx,
-) -> Result<(), WalletStorageError> {
+) -> Result<StaleContactAddresses, WalletStorageError> {
+    let mut stale = StaleContactAddresses::new();
     let accounts = wallet_info.accounts.all_accounts_mut();
     // No account, no pool: there is nothing to restore into, and nothing a
-    // stored reservation could be handed out from, so the store is not asked.
+    // stored reservation could be handed out from, so the store is not asked,
+    // and the key-class audit below waits for a load with an account.
     if accounts.is_empty() {
-        return Ok(());
+        return Ok(stale);
     }
     // Prepared once, and cached like every repeated-shape statement in this
     // module: every account and pool below binds the same three shapes.
@@ -828,6 +833,7 @@ pub(crate) fn restore_pools(
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
            AND pool_type = ?7 ORDER BY address_index",
     )?;
+    let mut excluded_reservations = 0;
     let mut restored_reservations: i64 = 0;
     // Coordinates of every one-time funding pool restored below.
     let mut one_time_pools = std::collections::HashSet::new();
@@ -836,6 +842,10 @@ pub(crate) fn restore_pools(
         let label = accounts::account_type_db_label(&account_type);
         let one_time = ONE_TIME_FUNDING_LABELS.contains(&label);
         let (user, friend) = accounts::account_dashpay_ids(&account_type);
+        let external = wallet
+            .accounts
+            .account_of_type(account_type)
+            .filter(|_| label == accounts::DASHPAY_EXTERNAL_LABEL);
         let key_source = wallet.key_source_for_account(account_type);
         let key_source = key_source.can_derive().then_some(&key_source);
         let contact = contact_log_id(wallet_id, &account_type);
@@ -903,6 +913,7 @@ pub(crate) fn restore_pools(
                     u32::try_from(stored).unwrap_or(u32::MAX),
                 )?;
             }
+            let mut stale_rows = 0;
             let mut beyond_budget = 0usize;
             let mut rows = stored_rows.query(pool_rows)?;
             while let Some(row) = rows.next()? {
@@ -1025,8 +1036,41 @@ pub(crate) fn restore_pools(
                 })?;
                 let mut path = pool.base_path().clone();
                 path.push(child);
+                if let Some(external) = external {
+                    // A sparse row still needs a single child check before its coins can be routed.
+                    let derived = match pool.address_at_index(index) {
+                        Some(current) => current,
+                        None => external
+                            .derive_address_at(pool_type, index, None)
+                            .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?,
+                    };
+                    if derived != address && pool.address_index(&address).is_none() {
+                        // A typed row is stale only when its key produces its script.
+                        if let Some(PublicKeyType::ECDSA(key)) = &public_key {
+                            let coherent = dashcore::PublicKey::from_slice(key).is_ok_and(|key| {
+                                dashcore::Address::p2pkh(&key, pool.network()) == address
+                            });
+                            if !coherent {
+                                return Err(refuse_pool_row(
+                                    wallet_id,
+                                    &account_type,
+                                    contact.as_deref(),
+                                    &pool_type,
+                                    Some(index),
+                                    "core pool row conflicts with its derived address or key",
+                                ));
+                            }
+                        }
+                        stale.insert(address, account_type);
+                        stale_rows += 1;
+                        excluded_reservations += i64::from(!used && reserved.is_some());
+                        continue;
+                    }
+                }
                 if !pool.addresses().contains_key(&index)
                     && pool_type != AddressPoolType::AbsentHardened
+                    // A contact address held at another index still needs the duplicate check below.
+                    && (external.is_none() || !pool.contains_address(&address))
                 {
                     // The pool was derived as far as its budget reaches, so a
                     // row above its end is one the budget left out.
@@ -1107,6 +1151,19 @@ pub(crate) fn restore_pools(
                     .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
                 restored_reservations += i64::from(stored_reservation);
             }
+            if stale_rows > 0 {
+                ctx.note_degraded(
+                    LoadSite::StaleContactPoolRow,
+                    SiteCoords {
+                        wallet_id: Some(*wallet_id),
+                        account_type: &account_type,
+                        contact: contact.clone(),
+                        affected: stale_rows,
+                        detail: Some(&pool_type),
+                    },
+                    "stored address differs from the current external contact key at its index",
+                );
+            }
             if beyond_budget > 0 {
                 ctx.note_degraded(
                     LoadSite::PoolRowBeyondDerivationBudget,
@@ -1126,14 +1183,30 @@ pub(crate) fn restore_pools(
     // Rows are read account by account, so a row whose coordinates match no
     // pool restored above was read by nobody. For a one-time funding key that
     // is used or reserved, loading on would hand the key out a second time.
+    // A live standard reservation outside key class zero is read by
+    // nobody too. Standard snapshots always write class zero, and a release
+    // writes the class-zero row, so restoring it in memory would leave the
+    // original claim on disk; the wallet is refused instead.
     let [l0, l1, l2, l3, l4, l5] = ONE_TIME_FUNDING_LABELS;
     let mut one_time_rows = conn.prepare_cached(
         "SELECT account_type, account_index, key_class, user_identity_id, friend_identity_id, \
          pool_type, address_index FROM core_address_pool \
-         WHERE wallet_id = ?1 AND account_type IN (?2, ?3, ?4, ?5, ?6, ?7) \
-           AND (used = 1 OR reserved_at IS NOT NULL)",
+         WHERE wallet_id = ?1 AND ((account_type IN (?2, ?3, ?4, ?5, ?6, ?7) \
+           AND (used = 1 OR reserved_at IS NOT NULL)) \
+           OR (account_type IN (?8, ?9) AND key_class <> 0 AND used = 0 \
+           AND reserved_at IS NOT NULL))",
     )?;
-    let mut rows = one_time_rows.query(params![wallet_id.as_slice(), l0, l1, l2, l3, l4, l5])?;
+    let mut rows = one_time_rows.query(params![
+        wallet_id.as_slice(),
+        l0,
+        l1,
+        l2,
+        l3,
+        l4,
+        l5,
+        STANDARD_BIP44_LABEL,
+        STANDARD_BIP32_LABEL
+    ])?;
     while let Some(row) = rows.next()? {
         let pool: (String, i64, i64, Vec<u8>, Vec<u8>, i64) = (
             row.get(0)?,
@@ -1143,6 +1216,16 @@ pub(crate) fn restore_pools(
             row.get(4)?,
             row.get(5)?,
         );
+        if pool.0 == STANDARD_BIP44_LABEL || pool.0 == STANDARD_BIP32_LABEL {
+            return Err(refuse_pool_row(
+                wallet_id,
+                &format_args!("{}[{}], key class {}", pool.0, pool.1, pool.2),
+                None,
+                &pool.5,
+                u32::try_from(row.get::<_, i64>(6)?).ok(),
+                STANDARD_RESERVATION_KEY_CLASS,
+            ));
+        }
         if !one_time_pools.contains(&pool) {
             // The identity ids of the row are left out of the log.
             return Err(refuse_pool_row(
@@ -1166,7 +1249,8 @@ pub(crate) fn restore_pools(
              WHERE wallet_id = ?1 AND used = 0 AND reserved_at IS NOT NULL",
         )?
         .query_row(params![wallet_id.as_slice()], |row| row.get(0))?;
-    let unrestored = stored_reservations.saturating_sub(restored_reservations);
+    let unrestored =
+        stored_reservations.saturating_sub(restored_reservations + excluded_reservations);
     if unrestored > 0 {
         ctx.note_degraded(
             LoadSite::UnrestoredPoolReservation,
@@ -1181,7 +1265,7 @@ pub(crate) fn restore_pools(
              so those addresses can be handed out again",
         );
     }
-    Ok(())
+    Ok(stale)
 }
 
 #[cfg(test)]
