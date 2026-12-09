@@ -520,9 +520,17 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         .await
                         .map_err(PlatformWalletError::before_dispatch)?;
                 let state_transition = {
+                    // Nothing was signed yet: a wallet refusal of the key is a refusal
+                    // before dispatch.
                     let secret = wallet
                         .private_key_for_hash160(&path, &key_hash160, master_key)
-                        .await?;
+                        .await
+                        .map_err(|error| match error {
+                            CoreAddressKeyError::Wallet(error) => {
+                                CoreAddressKeyError::Wallet(error.before_dispatch())
+                            }
+                            source => source,
+                        })?;
                     unsigned.sign_with_secret(self.sdk(), &secret, path).await?
                 };
                 Ok(unsigned.broadcast(self.sdk(), &state_transition).await?)
@@ -1794,15 +1802,7 @@ mod tests {
             },
         ));
 
-        assert!(
-            matches!(
-                result,
-                Err(MasternodeWithdrawalError::Wallet(
-                    PlatformWalletError::KeyDerivation(_)
-                ))
-            ),
-            "{result:?}"
-        );
+        assert_refused_key_derivation(&result);
     }
 
     /// A payout key the funding pools never generated resolves from the
@@ -1859,15 +1859,7 @@ mod tests {
             },
         ));
 
-        assert!(
-            matches!(
-                result,
-                Err(MasternodeWithdrawalError::Wallet(
-                    PlatformWalletError::KeyDerivation(_)
-                ))
-            ),
-            "{result:?}"
-        );
+        assert_refused_key_derivation(&result);
     }
 
     /// The owner key pays the registered payout address only, whatever signs.
@@ -2169,6 +2161,28 @@ mod tests {
             ),
             "{:?}",
             result.err()
+        );
+    }
+
+    /// A key the wallet derived but that is not the requested one is refused
+    /// before anything is signed or sent: `NotSent`, keeping its diagnostic.
+    fn assert_refused_key_derivation(
+        result: &Result<WithdrawalOutcome, MasternodeWithdrawalError<KeychainLocked>>,
+    ) {
+        let Err(MasternodeWithdrawalError::Wallet(error)) = result else {
+            panic!("expected a wallet refusal: {result:?}");
+        };
+        assert_eq!(
+            error.payment_delivery(),
+            crate::PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::KeyDerivation(_)
+            ),
+            "{error:?}"
         );
     }
 
