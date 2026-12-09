@@ -51,10 +51,10 @@ impl<'a> DocumentVersion<'a> {
 /// A document version as a total reads it: its id, its properties as one map value, and its
 /// owner.
 #[derive(Clone, Copy)]
-struct VersionData<'a> {
-    id: Identifier,
-    data: &'a Value,
-    owner_id: Identifier,
+pub(crate) struct VersionData<'a> {
+    pub(crate) id: Identifier,
+    pub(crate) data: &'a Value,
+    pub(crate) owner_id: Identifier,
 }
 
 /// Reads the `countOf` and `sumOf` totals the rules judging the write in `result`
@@ -73,7 +73,7 @@ struct VersionData<'a> {
 /// before v3 refuse a condition), so nothing reads the stored version and none is
 /// attached.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attach_property_constraint_reads(
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) fn attach_property_constraint_reads(
     drive: &Drive,
     contract: &DataContract,
     result: &mut ConsensusValidationResult<BatchedTransitionAction>,
@@ -417,7 +417,7 @@ pub(crate) fn read_delete_constraint_aggregates(
 /// delete. `document_type` is the type declaring the rules. The reads are billed to
 /// `execution_context`.
 #[allow(clippy::too_many_arguments)]
-fn read_aggregates(
+pub(crate) fn read_aggregates(
     drive: &Drive,
     contract: &DataContract,
     document_type: DocumentTypeRef,
