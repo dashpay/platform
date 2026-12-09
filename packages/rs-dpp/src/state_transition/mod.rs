@@ -5154,12 +5154,19 @@ mod tests {
                             "protocol version {protocol_version}: {decoded:?}"
                         );
                     } else {
+                        // The refusal carries the transition's own range, from which a node
+                        // reports the protocol version the transition needs: 16..=latest for
+                        // format 3, so 16 at protocol versions 14 and 15, and an empty range
+                        // for formats 0 and 1
                         assert!(
                             matches!(
-                                decoded,
+                                &decoded,
                                 Err(ProtocolError::StateTransitionError(
-                                    StateTransitionIsNotActiveError { .. }
-                                ))
+                                    StateTransitionIsNotActiveError {
+                                        active_version_range,
+                                        ..
+                                    }
+                                )) if *active_version_range == active
                             ),
                             "protocol version {protocol_version}: {decoded:?}"
                         );
