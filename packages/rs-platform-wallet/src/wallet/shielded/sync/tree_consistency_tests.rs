@@ -197,7 +197,7 @@ async fn should_rebuild_tree_preserving_notes_and_spends_then_match_recorded_anc
             .any(|n| n.nullifier == spent.nullifier && n.is_spent));
     }
     assert_eq!(
-        FileBackedShieldedStore::open_path(&path, 100)
+        FileBackedShieldedStore::open_file_view(&path, 100)
             .unwrap()
             .tree_size()
             .unwrap(),
@@ -464,7 +464,7 @@ async fn should_leave_tree_and_cursors_untouched_when_rebuild_reset_fails() {
         );
     }
     assert_eq!(
-        FileBackedShieldedStore::open_path(&path, 100)
+        FileBackedShieldedStore::open_file_view(&path, 100)
             .unwrap()
             .tree_size()
             .unwrap(),
