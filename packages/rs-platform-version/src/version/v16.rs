@@ -855,11 +855,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       parsed permissions.
 ///     - `apply_property_reference` `Some(2)` reads `$actorId`, the identity that signs the
 ///       transition, in a `refersTo` or `ownerRefersTo` `findBy` or `where` wherever it reads
-///       the writer, and shared roles name the actor so. The document reference validation
-///       this version selects is handed the writer alone, so a document write through a
-///       reference reading `$actorId` is an internal error of that transition, which a
-///       proposer leaves out of the block. The generation handed the actor comes with write
-///       enforcement.
+///       the writer, and shared roles name the actor so. Document reference validation 2
+///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) is handed the actor beside the owner a lookup
+///       reads, and checks a document write against such a reference with the identity
+///       signing it; every place naming `$ownerId` reads the owner as before.
 ///     - `parse_property_constraints` 2 reads `$actorId` in a `propertyConstraints` or
 ///       `deleteConstraints` rule and in the `when` of an `immutable` entry, as an identifier
 ///       compared by `equal`, `notEqual`, `in` and `notIn`, and the native schema check 3
@@ -872,7 +871,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles (note 28)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing (note 28)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
