@@ -847,8 +847,8 @@ protocol version 16 and is refused below it
 
 `Identity::fetch` picks its request version as the non-unique lookup does: the new
 request goes out only once a verified answer shows the network at protocol
-version 16, and the identity is read whole before that. `Identity::fetch` asks
-the network for its version at two points, and nowhere else:
+version 16, and the identity is read whole before that. To decide whether to
+read in pages, `Identity::fetch` consults the version gate at two points:
 
 - **Before the read**, when no verified answer has shown the SDK a version yet.
 - **After a read in one answer that was refused for its size**, by the SDK's
@@ -861,12 +861,14 @@ An SDK that has verified an earlier version does not ask before the read: the
 answer to the read shows the network's version, so the next read is in pages
 once the network serves them.
 
-Both asks go through the gate every request that needs a protocol version
-passes. The gate decides whether a query is sent at all, which queries it
-sends, and how long an answer keeps it from asking again:
+It is the gate every request that needs a protocol version passes. The gate
+decides whether a query is sent at all, which queries it sends, and how long an
+answer keeps it from asking again:
 [Requests only newer nodes serve](protocol-versions.md#requests-only-newer-nodes-serve)
 and [How long a probe holds](protocol-versions.md#how-long-a-probe-holds). An SDK
-that had seen no version can be asked at both points in one read.
+that had seen no version can pass the gate at both points in one read. What any
+proved fetch does with an answer it cannot read is apart from this, and is in
+[A network newer than the SDK](protocol-versions.md#a-network-newer-than-the-sdk).
 
 Three limits apply to an identity read whole in pages:
 
