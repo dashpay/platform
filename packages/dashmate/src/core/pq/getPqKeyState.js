@@ -74,8 +74,9 @@ export const PQ_KEY_STATE = {
  *   name again, and once BLS24-509 signing is active it is refused without
  *   them
  * @property {boolean} operatorCanRegister - the operator, rather than the
- *   owner, can still register the keys: the chain is known to name neither,
- *   and the operator may set them only while it does
+ *   owner, can still register the keys: the caller says Core still accepts an
+ *   update the operator's BLS12-381 key authorizes, and the chain is known to
+ *   name neither key, as the operator may set them only while it does
  */
 
 /**
@@ -173,10 +174,15 @@ function getRole(stored, {
  *   that a restart is advised for it. A caller that only reports, such as
  *   status or doctor, passes null when it cannot tell; then no restart is
  *   advised for that key and no handover is allowed.
+ * @param {boolean|null} [input.operatorAuthAvailable] - whether Core still
+ *   accepts an update the operator's BLS12-381 key authorizes. Once the
+ *   network signs with BLS24-509 keys it accepts none, whatever keys the chain
+ *   names. False or null (not known, the default) leaves the registration to
+ *   the owner.
  * @return {PqKeyState}
  */
 export default function getPqKeyState({
-  stored, chain: chainRead, node, operatorBls24Held,
+  stored, chain: chainRead, node, operatorBls24Held, operatorAuthAvailable = null,
 }) {
   // Core reads the masternode's entry and the lattice key it reports as
   // registered apart, and a registration can land in between. When the two
@@ -259,7 +265,8 @@ export default function getPqKeyState({
     // first lattice registration would otherwise drop
     handoverAllowed: canBeHandedOver && (isRegistered || isHeld) && operator.canMakeProof
       && (chain === null || chain.operatorBls24PublicKey === null || operatorBls24.canMakeProof),
-    operatorCanRegister: isChainKnown
+    operatorCanRegister: operatorAuthAvailable === true
+      && isChainKnown
       && chain.operatorKeyId === null
       && chain.operatorBls24PublicKey === null,
   };

@@ -64,12 +64,15 @@ function stateOf({
   // chain names
   node = coreHolding(null, chain?.operatorKeyId ?? null),
   operatorBls24Held = null,
+  // By default Core still accepts keys registered by the operator
+  operatorAuthAvailable = true,
 }) {
   return getPqKeyState({
     stored: { operator, operatorBls24 },
     chain,
     node,
     operatorBls24Held,
+    operatorAuthAvailable,
   });
 }
 
@@ -445,6 +448,27 @@ describe('getPqKeyState', () => {
 
     it('should not let the operator register while the chain is not known', () => {
       expect(stateOf({ chain: null }).operatorCanRegister).to.be.false();
+    });
+
+    // Once the network signs with BLS24-509 keys, Core refuses an update the
+    // operator's BLS12-381 key authorizes, whatever keys the chain names
+    it('should not let the operator register once Core no longer accepts it', () => {
+      expect(stateOf({ operatorAuthAvailable: false }).operatorCanRegister).to.be.false();
+    });
+
+    it('should not let the operator register while it is not known whether Core accepts it', () => {
+      expect(stateOf({ operatorAuthAvailable: null }).operatorCanRegister).to.be.false();
+    });
+
+    it('should not let the operator register when the caller does not say whether Core accepts it', () => {
+      const keyState = getPqKeyState({
+        stored: { operator: NOTHING_STORED, operatorBls24: NOTHING_STORED },
+        chain: chainNaming(),
+        node: coreHolding(null),
+        operatorBls24Held: null,
+      });
+
+      expect(keyState.operatorCanRegister).to.be.false();
     });
 
     // The BLS24-509 key is still to be made; Core needs no restart until
