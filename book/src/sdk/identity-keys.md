@@ -548,6 +548,14 @@ All key types are hashed to 20 bytes for storage in the hash tables:
   by, so the full key in the unique table and its hash in the non-unique table never share
   an entry, and neither can keep the other from being registered.
 
+From protocol version 16, registering a key whose hash is computed pays for that hash as
+a processing fee, at the SHA-256 + RIPEMD-160 rate of the
+[fee schedule](../fees/overview.md): 6,000 credits and 5,000 for each 64 byte block of
+the key's data. That is 11,000 credits for a key of up to 63 bytes, 101,000 for an
+`ML_KEM_768` key, 111,000 for an `ML_DSA_44` key, 131,000 for an `ML_KEM_1024` key,
+161,000 for an `ML_DSA_65` key and 166,000 for an `ML_DSA_65_ECDSA_P384` key. A key stored as-is pays nothing for a hash. Before protocol
+version 16 no key paid for it.
+
 ## Key Lifecycle
 
 ### Creation
@@ -728,14 +736,175 @@ before and after protocol 14 activates. The 5.0 prereleases from beta.5 to rc.7
 sent V0 and expected the proof at field 4, which nodes from rc.8 on no longer send;
 they must update.
 
-**Fetch all keys for an identity:**
+### Asking for an identity with some of its keys
+
+Nothing limits how many keys an identity holds, and from protocol version 16 one
+key takes up to 2,001 bytes. An answer holding every key of an identity can
+therefore be larger than a client accepts: gRPC clients refuse a message over
+4 MiB by default, which about 1,950 of the largest keys fill. So from protocol
+version 16 a request for an identity says which keys it wants, and is answered
+with the identity's balance and revision and those keys.
+
+| Call | Request that selects keys | Earlier requests |
+|---|---|---|
+| `getIdentity` | V1 | V0: every key |
+| `getIdentityByPublicKeyHash` | V1 | V0: every key |
+| `getIdentityByNonUniquePublicKeyHash` | V2, one proof as V1 | V0 and V1: every key |
+| `getIdentityKeys` | V1: a request for all keys names the key its page starts after | V0: offset, without a proof only |
+
+The earlier requests are still accepted at protocol version 16 and still answered
+with every key, because a client sends them until a verified answer shows it a
+network that accepts the new ones, and older clients only know them. A node below
+protocol version 16 refuses the new ones.
+
+A request selects keys in one of two ways (`IdentityKeySelection`):
+
+- **Keys named one by one**, at most `max_returned_elements` (100) in all, each
+  answered with at most one key:
+  - a key id. An id the identity does not hold is left out of the answer.
+  - the last key of a kind: AUTHENTICATION at a security level, TRANSFER, or
+    VOTING, the kinds the `IdentityTreeKeyReferences` tree holds. ENCRYPTION and
+    DECRYPTION keys are not in that tree.
+  - the current key of a purpose bound to a contract, or to one of its document
+    types. This is how an ENCRYPTION or DECRYPTION key is found without its id.
+- **All keys**, a page at a time: the first 100 keys, then the 100 after the last
+  key of the page before.
+
+An identity that has no key for an entry is answered without one. A request that
+selects nothing is read as a request for the first page of all keys.
+
+**"Last" and "first" follow storage order, not key id order.** A key is stored
+under the varint encoding of its id, and GroveDB orders keys by their bytes. That
+is the order of the ids below 128. Past it, 128 is followed by 256, 384 and
+16,384, and only then by 129. So:
+
+- The last key of a kind is the key added last for an identity that numbers its
+  keys in order and holds fewer than 128 of them, which is nearly every identity.
+  For any other it is the key whose encoded id sorts last.
+- A page of all keys is continued after the *last key of the page*, which the
+  answer names (`next_start_after_key_id`), not after its largest id.
+
+**A disabled key keeps its place.** Disabling a key marks it and leaves it where
+it is, in the key index and as the current bound key of its contract. The last
+key of a kind can therefore be a disabled key: check `disabled_at` before using
+one.
+
+**Paging.** A page of 100 keys is full and may be followed by more, so the answer
+names the key to continue after. A shorter page, an empty one included, proves
+that no key follows. An identity of exactly 100 keys therefore takes two requests
+to read to its end. `getIdentity` answers with the first page; `getIdentityKeys`
+V1 reads the pages after it and takes no `limit` or `offset` for a request for all
+keys, since the size of a page is the protocol's: a client verifying a proof has
+to know it without being told.
+
+**What a proof shows.** The answer to one of the three identity requests is one
+GroveDB proof of the balance, the revision and the selected keys. The answer to
+`getIdentityKeys` V1 for all keys is one proof of the revision and the page of
+keys, without the balance. Either is verified against exactly the query the
+request describes (`Drive::verify_identity_with_keys`). A proof of every key does
+not verify as a page, and a page does not verify as a whole identity. A page that
+leaves out a key in its middle does not verify, nor does one that stops before
+100 keys while keys remain: a page of fewer than 100 keys verifies only when the
+proof shows that no key follows. A proof for one cursor does not verify for
+another. A lookup by key hash proves the index entry that names the identity in
+the same proof.
+
+**Pages come from different blocks.** Each page is proved on its own, by a node
+answering at the block it has reached, so a key can change between two pages.
+Only pages of one block are known to be one set of keys, and the height in each
+answer's signed metadata tells which block a page is of. The identity's revision
+does not tell: an identity update raises it, but a change of a key's limits does
+not, and neither do the keys the network gives a masternode identity. A caller
+that pages itself compares the heights and starts over when they differ.
+
+**In the Rust SDK:**
+
 ```rust
-let keys = identity.public_keys();  // BTreeMap<KeyID, IdentityPublicKey>
+// The whole identity. On a network at protocol version 16 the SDK reads the first
+// page, then the pages after it, and starts over when they are not all of one block.
+let identity = Identity::fetch(&sdk, identity_id).await?;
+
+// Balance, revision and the default keys: the last key of every kind, and the
+// current ENCRYPTION and DECRYPTION keys of DashPay's `contactRequest` type.
+let identity = IdentityWithKeys::fetch(&sdk, IdentityWithKeysQuery::by_id(identity_id)).await?;
+
+// Or the keys the caller names.
+let query = IdentityWithKeysQuery::by_id(identity_id).with_keys(selection);
+
+// One page of all keys, for a caller that pages itself.
+let page = IdentityKeysPage::fetch(
+    &sdk,
+    IdentityKeysPageQuery { identity_id, start_after: Some(99) },
+).await?;
 ```
 
-**Fetch by purpose and security level:**
-Uses the `IdentityTreeKeyReferences` tree to efficiently look up keys without
-scanning all keys on the identity.
+`IdentityWithKeys` is not an `Identity`: it holds the keys that were asked for,
+and `next_start_after` when it holds a full page of all keys. The verifier gives
+an `Identity` only for a first page that is not full, so a part of an identity's
+keys is never read as the identity. `IdentityWithKeysQuery` needs a network at
+protocol version 16 and is refused below it
+([Protocol Versions in the SDK](protocol-versions.md)).
+
+`Identity::fetch` picks its request version as the non-unique lookup does: the new
+request goes out only once a verified answer shows the network at protocol
+version 16, and the identity is read whole before that. To decide whether to
+read in pages, `Identity::fetch` consults the version gate at two points:
+
+- **Before the read**, when no verified answer has shown the SDK a version yet.
+- **After a read in one answer that was refused for its size**, by the SDK's
+  receive limit or by an endpoint on the way. Such an answer shows the SDK
+  nothing, though the network may serve pages by then. When it does, the
+  identity is read in pages. That keeps an identity readable for an SDK that was
+  running when the network moved to protocol version 16.
+
+An SDK that has verified an earlier version does not ask before the read: the
+answer to the read shows the network's version, so the next read is in pages
+once the network serves them.
+
+It is the gate every request that needs a protocol version passes. The gate
+decides whether a query is sent at all, which queries it sends, and how long an
+answer keeps it from asking again:
+[Requests only newer nodes serve](protocol-versions.md#requests-only-newer-nodes-serve)
+and [How long a probe holds](protocol-versions.md#how-long-a-probe-holds). An SDK
+that had seen no version can pass the gate at both points in one read. What any
+proved fetch does with an answer it cannot read is apart from this, and is in
+[A network newer than the SDK](protocol-versions.md#a-network-newer-than-the-sdk).
+
+Three limits apply to an identity read whole in pages:
+
+- **One block.** The pages are put together only when they are all of one block.
+  The read starts over when they are not, for three attempts in all. After that the
+  identity is read in one answer, with the earlier request, as on a network that
+  serves no pages: an identity of many pages on a chain whose blocks come faster
+  than its pages are read stays readable as long as one answer holds it. Only an
+  identity that fits neither way is refused, with the error of the read in one
+  answer, and its pages are then read by hand.
+- **A budget of keys.** `Identity::fetch` returns an identity of up to
+  `WHOLE_IDENTITY_MAX_KEYS` keys (15,000, as many as a node reads for a whole
+  identity it answers without a proof) and refuses one that holds more, instead of
+  cutting it. Code that needs one key of someone else's identity should ask for
+  that key. This is a limit of the SDK on what it returns, new with this release
+  and on every network: a node's proved answer to the earlier request holds every
+  key, and before the limit the SDK returned an identity of more keys when the
+  answer fit the receive limit. In pages the read stops when the budget is passed;
+  in one answer the answer is received and verified before its keys can be
+  counted. `fetch_whole_identity_within` takes a higher budget.
+- **One proof needs one answer.** One proof holds a whole identity only when one
+  answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
+  request, answered with every key, on every network, as it did before pages
+  existed, and never returns a page's proof for an identity. An identity whose keys
+  do not fit one answer has no single proof: fetch its pages with their proofs
+  instead.
+
+`IdentityWithKeys` and `IdentityKeysPage` are read only from the requests of the
+new versions: the identity requests that select keys, and `getIdentityKeys` V1 for
+all keys. An earlier request, for a whole identity or for every key in one answer,
+is refused for them before it is sent, since no answer to it could be read as
+either. So is a request that asks for no proof.
+
+**Older clients.** A client that only knows the earlier requests is answered as
+before, at every protocol version: the whole identity, which it cannot read when
+it is larger than its receive limit.
 
 ## Design Rationale
 

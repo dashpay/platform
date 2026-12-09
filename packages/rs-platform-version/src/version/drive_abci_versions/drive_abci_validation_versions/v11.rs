@@ -187,7 +187,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V11: DriveAbciValidationVersions =
                 document_create_transition_state_validation: 3, // a non-contested create cannot take the values of a live contest its index values do not decide, nor raise the total its type keeps of its summed property past what the type's sums hold
                 document_replace_transition_state_validation: 2, // a replace cannot raise the total its type keeps of its summed property past what the type's sums hold
                 data_triggers: DriveAbciValidationDataTriggerAndBindingVersions {
-                    bindings: 3, // no DashPay bindings (DashPay v3 declares their checks); the DPNS domain delete runs delete_domain_data_trigger, which refuses a contested name alone; also lists the token market order rejects, unreachable before that contract exists (protocol version 16)
+                    bindings: 3, // no DashPay bindings (DashPay v3 declares their checks); the DPNS domain delete runs delete_domain_data_trigger, which refuses a contested name alone; also lists the token market order rejects, unreachable before that contract exists (protocol version 17)
                     triggers: DriveAbciValidationDataTriggerVersions {
                         create_domain_data_trigger: 2,
                         delete_domain_data_trigger: Some(0),
