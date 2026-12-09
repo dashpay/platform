@@ -132,11 +132,27 @@ impl Drive {
                 Self::proof_carries_owner_balance(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                false,
+                platform_version,
+            ),
+            // The checks of generation 1, but on a document type with permissions, whose
+            // documents another identity may replace or reprice in the owner's name (protocol
+            // version 16), the owner and the price of a replaced document are taken from the
+            // proof, and a replace or a price update is proved as the affected state only
+            2 => Drive::verify_state_transition_was_executed_with_proof_v0(
+                state_transition,
+                block_info,
+                proof,
+                known_contracts_provider_fn,
+                Self::proof_carries_owner_balance(query_platform_version)?,
+                Self::proof_document_history_layout(query_platform_version)?,
+                Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                true,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -168,7 +184,7 @@ impl Drive {
             .state_transition
             .verify_state_transition_was_executed_with_proof
         {
-            0 | 1 => Drive::verify_state_transition_proof_root_before_contract_build_v0(
+            0..=2 => Drive::verify_state_transition_proof_root_before_contract_build_v0(
                 state_transition,
                 proof,
                 Self::proof_carries_owner_balance(query_platform_version)?,
@@ -178,7 +194,7 @@ impl Drive {
             // so an unknown one is reported under its name, as the verification reports it
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
