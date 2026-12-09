@@ -2,8 +2,9 @@
 
 From protocol version 17 a token can be tradeable: its holders can sell it to each other on
 Platform at a price they set, and anyone can make an offer for it. Nothing of the market exists
-before that version: no escrow tree, no token market contract and no tradeable token. Nobody has
-to trust the other
+before that version: no escrow tree, no token market contract and no tradeable token. Protocol
+version 17 belongs to the 5.3 line, and no 5.2 release reaches it: what this chapter says of
+version 17 and of the upgrade to it describes the 5.3 line. Nobody has to trust the other
 side. The tokens a seller lists and the credits a buyer offers are held in escrow until the order
 is filled or cancelled, so a fill always delivers what the order promised.
 
