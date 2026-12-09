@@ -477,6 +477,12 @@ pub struct SweepBatch {
     /// free — no surviving transaction spends them too. Everything else they
     /// claimed was taken by `superseded_by` and stays spent.
     pub released_outpoints: Vec<OutPoint>,
+    /// A truncation later in the same changeset dropped the block
+    /// `winner_mined_height` names, taking with it every hold this batch
+    /// leaves: a store applies the batch but keeps no placeholder held by
+    /// `superseded_by`. Set only by [`Merge`]; an event never carries it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub winner_dropped: bool,
 }
 
 /// Highest-used derivation index per pool slot for one account, as
@@ -828,6 +834,14 @@ impl CoreChangeSet {
         // Sweeps are applied last, so a coin an earlier sweep left with its
         // winner would be written spent again after the truncation freed it.
         for batch in &mut self.sweeps {
+            // Round by round, the truncation deletes the holds this batch
+            // stamped above the fork; folded, the batch is applied after it.
+            if batch
+                .winner_mined_height
+                .is_some_and(|height| height > truncation.height)
+            {
+                batch.winner_dropped = true;
+            }
             for outpoint in &truncation.restored_outpoints {
                 if !batch.released_outpoints.contains(outpoint) {
                     batch.released_outpoints.push(*outpoint);
@@ -2903,6 +2917,7 @@ mod serde_compat_tests {
                 superseded_by: winner,
                 winner_mined_height: Some(4_242),
                 released_outpoints: vec![released],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -4759,6 +4774,7 @@ mod chain_truncation_merge_tests {
                 superseded_by: txid(6),
                 winner_mined_height: Some(FORK + 1),
                 released_outpoints: vec![outpoint(7)],
+                winner_dropped: false,
             }],
             ..CoreChangeSet::default()
         };
@@ -4771,6 +4787,32 @@ mod chain_truncation_merge_tests {
             "the removed winner no longer holds the coin, and nothing is listed twice"
         );
         assert_eq!(cs.sweeps[0].txids, [txid(5)], "the loser stays removed");
+    }
+
+    #[test]
+    fn should_mark_only_the_earlier_sweeps_whose_winner_block_a_truncation_dropped() {
+        let batch = |winner: u8, height: Option<u32>| SweepBatch {
+            txids: vec![txid(5)],
+            superseded_by: txid(winner),
+            winner_mined_height: height,
+            released_outpoints: vec![],
+            winner_dropped: false,
+        };
+        let mut cs = CoreChangeSet {
+            sweeps: vec![
+                batch(6, Some(FORK + 1)),
+                batch(7, Some(FORK)),
+                batch(8, None),
+            ],
+            ..CoreChangeSet::default()
+        };
+        let mut later = truncation(FORK, &[], &[], &[]);
+        later.sweeps.push(batch(9, Some(FORK + 1)));
+
+        cs.merge(later);
+
+        let dropped: Vec<bool> = cs.sweeps.iter().map(|b| b.winner_dropped).collect();
+        assert_eq!(dropped, [true, false, false, false]);
     }
 
     #[test]

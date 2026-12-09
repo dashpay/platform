@@ -419,6 +419,17 @@ pub fn apply(
                 }
             }
         }
+        // `apply_truncation` ran first and could not see these holds.
+        if batch.winner_dropped {
+            tx.execute(
+                "DELETE FROM core_utxos \
+                 WHERE wallet_id = ?1 AND is_sweep_placeholder = 1 AND spent_in_txid = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    AsRef::<[u8]>::as_ref(&batch.superseded_by)
+                ],
+            )?;
+        }
     }
     if heights_advanced {
         collect_finalized_tombstones(tx, wallet_id)?;

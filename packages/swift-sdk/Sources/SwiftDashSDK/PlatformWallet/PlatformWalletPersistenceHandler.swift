@@ -2007,6 +2007,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     released: released,
                     round: &round
                 )
+
+                // A truncation earlier in this round dropped the winner's
+                // block after this sweep, taking this wallet's holds with it.
+                if batch.winner_dropped, let held = tombstonesBySpender[supersededBy] {
+                    for tombstone in held where tombstone.walletId == walletId {
+                        backgroundContext.delete(tombstone)
+                    }
+                    tombstonesBySpender[supersededBy] = held.filter { $0.walletId != walletId }
+                }
             }
 
             // No save() — bracketed by changesetBegin/End.

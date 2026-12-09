@@ -1986,6 +1986,7 @@ async fn build_core_changeset(
                     // once the loser's record is gone.
                     winner_mined_height,
                     released_outpoints: released_outpoints.clone(),
+                    winner_dropped: false,
                 }],
                 ..CoreChangeSet::default()
             }
@@ -3070,6 +3071,7 @@ mod swept_transaction_projection_tests {
                 superseded_by: txid(0xff),
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }]
         );
         // A wallet-relevant winner claims the inputs through its own
@@ -9750,6 +9752,7 @@ mod tests {
             superseded_by: dashcore::Txid::from_byte_array([0x62; 32]),
             winner_mined_height: Some(590),
             released_outpoints: vec![],
+            winner_dropped: false,
         }];
         let diag = commit_batch(
             &persister,

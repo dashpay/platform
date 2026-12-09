@@ -420,7 +420,7 @@ abstract class NativePersistenceBridge {
      * [releasedOutpointCount] 36-byte outpoint keys (raw txid followed by a
      * little-endian vout, the same packing as `onWalletChangesetTransaction`'s
      * `inputOutpoints`) packed in [releasedOutpoints] that this batch
-     * actually freed. Descriptor `([B[BI[B[BIZI)I`.
+     * actually freed. Descriptor `([B[BI[B[BIZIZ)I`.
      *
      * Order within a round, stated once here (`store()` in
      * `rs-platform-wallet-ffi/src/persistence.rs`): native fires the
@@ -451,6 +451,10 @@ abstract class NativePersistenceBridge {
      * for an unmined winner or by aging it out) deletes the only
      * cross-restart carrier of a consumed coin's spend claim and later
      * restores that coin as spendable.
+     *
+     * [winnerDropped]: a truncation earlier in this round dropped the
+     * winner's block after this sweep, so once the batch is applied this
+     * wallet keeps no tombstone whose spender is [supersededBy].
      *
      * Each removed transaction was a recorded spend that its winner beat to
      * one of its inputs, so it can never confirm. Every other slot on this
@@ -487,6 +491,7 @@ abstract class NativePersistenceBridge {
         releasedOutpointCount: Int,
         hasWinnerMinedHeight: Boolean,
         winnerMinedHeight: Int,
+        winnerDropped: Boolean = false,
     ): Int = 0
 
     /**

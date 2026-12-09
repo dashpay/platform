@@ -903,6 +903,43 @@ async fn should_hand_back_a_coin_funded_after_a_fork_dropped_the_winner_of_its_s
     }
 }
 
+/// As above, with the payment stored in its own round and the sweep folded
+/// into one round with the fork that dropped its winner: the merged sweep
+/// must not hold the coin again after the truncation. A winner paying
+/// nobody in the wallet is never named by the truncation, so the wallet
+/// keeps the coin spent, and so must the store.
+#[tokio::test]
+async fn should_hand_back_a_coin_funded_after_a_merged_round_swept_and_dropped_its_winner() {
+    for pays_wallet in [true, false] {
+        let mut session = Session::open(Rounds::Merged).await;
+        let funding = session.chain.receive(250_000);
+        let coin = OutPoint::new(funding.txid(), 0);
+        let payment = session.chain.spend(coin, 250_000);
+        session.chain.relay(&payment, None).await;
+        session.step().await;
+        session.flush().await;
+        let winner = if pays_wallet {
+            transaction(
+                &[coin],
+                &[(&session.chain.ours, 100_000), (&foreign(), 100_000)],
+            )
+        } else {
+            transaction(&[coin], &[(&foreign(), 200_000)])
+        };
+        session.chain.mine(vec![winner]).await;
+        session.chain.sync().await;
+        session.step().await;
+        session.chain.fork_at(BASE).await;
+        session.step().await;
+        session.flush().await;
+        session.chain.mine(vec![funding.clone()]).await;
+        session.chain.sync().await;
+
+        let restored = session.assert_restart_matches_memory().await;
+        assert_eq!(restored.coins.contains_key(&coin), pays_wallet);
+    }
+}
+
 /// A relayed re-spend of a coin a fork handed back rebuilds the transaction
 /// the fork returned to the mempool; the miner keeps one copy of it.
 #[tokio::test]

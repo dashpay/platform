@@ -493,6 +493,10 @@ pub struct SweepBatchFFI {
     /// held-but-unfunded input, and collects that placeholder exactly when
     /// `min(chainlock_height, synced_height)` reaches the stamp.
     pub winner_mined_height: u32,
+    /// A truncation earlier in this round dropped the winner's block after
+    /// this sweep: apply the batch, then delete this wallet's holds whose
+    /// spender is `superseded_by`.
+    pub winner_dropped: bool,
 }
 
 /// One chain truncation: a fork replaced the chain above `height` and the
@@ -898,6 +902,7 @@ pub(crate) fn build_sweep_batches_for_callback(
                 released_outpoints_count: backing.released.len(),
                 has_winner_mined_height: batch.winner_mined_height.is_some(),
                 winner_mined_height: batch.winner_mined_height.unwrap_or(0),
+                winner_dropped: batch.winner_dropped,
             }
         })
         .collect();

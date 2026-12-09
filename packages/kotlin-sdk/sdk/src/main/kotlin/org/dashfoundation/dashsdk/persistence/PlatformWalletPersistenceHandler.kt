@@ -2965,6 +2965,7 @@ class PlatformWalletPersistenceHandler(
         val releasedOutpoints: List<ByteArray>,
         /** The winner's own mined height for a block-context sweep; null for an IS-locked, unmined winner. */
         val winnerMinedHeight: Int?,
+        val winnerDropped: Boolean,
     )
 
     /**
@@ -2992,6 +2993,7 @@ class PlatformWalletPersistenceHandler(
         releasedOutpointCount: Int,
         hasWinnerMinedHeight: Boolean,
         winnerMinedHeight: Int,
+        winnerDropped: Boolean,
     ): Int = guarded {
         require(supersededBy.size == 32) { "sweep winner must be a 32-byte txid" }
         val batch = SweepBatch(
@@ -2999,6 +3001,7 @@ class PlatformWalletPersistenceHandler(
             supersededBy = supersededBy.copyOf(),
             releasedOutpoints = unpackFixed(releasedOutpoints, releasedOutpointCount, 36, "released outpoints"),
             winnerMinedHeight = winnerMinedHeight.takeIf { hasWinnerMinedHeight },
+            winnerDropped = winnerDropped,
         )
         val round = openRound(walletId)
         if (round != null) {
@@ -3023,7 +3026,12 @@ class PlatformWalletPersistenceHandler(
         // Drop stale post-deletion callbacks (can't resurrect a wallet).
         if (db.walletDao().getByWalletId(walletId) == null) return
         val sweptTxidKeys = batches.flatMapTo(HashSet()) { batch -> batch.txids.map { it.toHex() } }
-        for (batch in batches) applySweptTransactions(db, walletId, batch, sweptTxidKeys)
+        for (batch in batches) {
+            applySweptTransactions(db, walletId, batch, sweptTxidKeys)
+            if (batch.winnerDropped) {
+                db.documentDao().deleteWalletSweptTombstonesSpentBy(walletId, batch.supersededBy)
+            }
+        }
     }
 
     /**

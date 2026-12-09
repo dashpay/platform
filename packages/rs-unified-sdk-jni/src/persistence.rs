@@ -1088,7 +1088,8 @@ unsafe extern "C" fn tramp_persist_wallet_changeset_sweeps(
 
 /// Descriptor of `NativePersistenceBridge.onWalletChangesetTransactionsSwept`:
 /// `(walletId, txids, txidCount, supersededBy, releasedOutpoints,
-/// releasedOutpointCount, hasWinnerMinedHeight, winnerMinedHeight)`. Txids
+/// releasedOutpointCount, hasWinnerMinedHeight, winnerMinedHeight,
+/// winnerDropped)`. Txids
 /// and released outpoints are shipped as ONE flat `byte[]` each (32·N and
 /// 36·N bytes) plus a count — the same packing `persist_changeset_transaction`
 /// uses for `inputOutpoints`, sliced with `copyOfRange` on the Kotlin side
@@ -1097,7 +1098,7 @@ unsafe extern "C" fn tramp_persist_wallet_changeset_sweeps(
 /// inside the atomic persistence callback. The single winner rides as one
 /// 32-byte array, and the winner's mined height as a `(Z, I)` pair like the
 /// header's `(hasSyncedHeight, syncedHeight)`, not a sentinel.
-const WALLET_CHANGESET_SWEEPS_DESCRIPTOR: &str = "([B[BI[B[BIZI)I";
+const WALLET_CHANGESET_SWEEPS_DESCRIPTOR: &str = "([B[BI[B[BIZIZ)I";
 
 /// `onWalletChangesetHeader`'s descriptor, shared by the `call_method` site,
 /// the descriptor table and the override probe that gates the DashPay
@@ -1159,6 +1160,7 @@ unsafe fn persist_changeset_sweep_batch(
             } else {
                 0
             }),
+            JValue::Bool(batch.winner_dropped as u8),
         ],
     )?
     .i()
@@ -6369,9 +6371,9 @@ mod tests {
     #[test]
     fn sweeps_callback_descriptor_ships_flat_arrays_and_an_explicit_height_pair() {
         // walletId, packed txids + count, winner, packed released outpoints
-        // + count, (hasWinnerMinedHeight, winnerMinedHeight) — must match
+        // + count, (hasWinnerMinedHeight, winnerMinedHeight), winnerDropped — must match
         // `NativePersistenceBridge.onWalletChangesetTransactionsSwept`.
-        assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZI)I");
+        assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZIZ)I");
     }
 
     #[test]

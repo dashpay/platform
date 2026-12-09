@@ -174,6 +174,7 @@ class PlatformWalletPersistenceHandlerTest {
         winner: ByteArray,
         released: List<ByteArray>,
         winnerMinedHeight: Int,
+        winnerDropped: Boolean = false,
     ): Int = h.onWalletChangesetTransactionsSwept(
         wallet,
         losers.fold(ByteArray(0)) { acc, txid -> acc + txid },
@@ -183,6 +184,7 @@ class PlatformWalletPersistenceHandlerTest {
         released.size,
         winnerMinedHeight >= 0,
         if (winnerMinedHeight >= 0) winnerMinedHeight else 0,
+        winnerDropped,
     )
 
     /** One committed round carrying a single sweep batch. */
@@ -5980,6 +5982,39 @@ class PlatformWalletPersistenceHandlerTest {
         )
         // The consumed output must NOT be handed back to Rust as spendable.
         assertEquals(0, handler.onLoadWalletList().single().utxos.size)
+    }
+
+    @Test
+    fun shouldKeepNoHoldOfASweepWhoseWinnerALaterTruncationDropped() = runTest {
+        // Folded into one round with the truncation that later dropped its
+        // winner's block, the sweep keeps no hold: the funding found
+        // afterwards lands unspent, as when the two are stored round by round.
+        seedWalletWithAddress(walletId, "yFundAddr")
+        val fundingTxid = ByteArray(32) { 61 }
+        val sweptTxid = ByteArray(32) { 62 }
+        handler.onChangesetBegin(walletId)
+        recordTransaction(
+            handler,
+            walletId, sweptTxid, ByteArray(10) { 5 }, 0, 0, ByteArray(32),
+            0, 1, "Standard", 0, -50_000, 0, false, "", 1_700_000_050,
+            makeOutpoint(fundingTxid, 0), 1,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        handler.onChangesetBegin(walletId)
+        assertEquals(0, sweep(handler, walletId, listOf(sweptTxid), ByteArray(32) { 64 }, emptyList(), 400, true))
+        handler.onChangesetEnd(walletId, success = true)
+        handler.onChangesetBegin(walletId)
+        handler.onWalletChangesetUtxoAdded(
+            walletId, fundingTxid, 0, 50_000, "yFundAddr", ByteArray(25) { 6 },
+            100, false, true, false, false,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertNull("the loser is gone", db.transactionDao().getByTxid(sweptTxid))
+        val coin = db.txoDao().getByOutpoint(makeOutpoint(fundingTxid, 0))
+        assertNotNull(coin)
+        assertFalse("no hold of the dropped winner survives", coin!!.isSpent)
     }
 
     @Test

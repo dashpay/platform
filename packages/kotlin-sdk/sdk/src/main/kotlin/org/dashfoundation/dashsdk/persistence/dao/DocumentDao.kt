@@ -318,6 +318,13 @@ interface DocumentDao {
     )
     suspend fun deleteWalletSweptTombstonesAbove(walletId: ByteArray, height: Int)
 
+    /** Delete [walletId]'s swept tombstones whose spender is [winner]. */
+    @Query(
+        "DELETE FROM pending_inputs " +
+            "WHERE walletId = :walletId AND isSweptTombstone = 1 AND spendingTxid = :winner",
+    )
+    suspend fun deleteWalletSweptTombstonesSpentBy(walletId: ByteArray, winner: ByteArray)
+
     @Upsert
     suspend fun upsertPendingInput(pendingInput: PendingInputEntity)
 
