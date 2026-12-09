@@ -898,9 +898,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_ordinary_accounts(
 ///
 /// Returns `ErrorWalletOperation` if no shielded coordinator is configured,
 /// or the reset fails, or background sync does not restart after a successful
-/// reset. A
-/// reset whose post-commit durability checkpoint failed or was busy has taken
-/// effect; a retry just resets again.
+/// reset. A reset whose post-commit durability checkpoint failed or was busy
+/// has taken effect; a retry just resets again.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_rebuild_tree(
     handle: Handle,

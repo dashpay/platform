@@ -1400,10 +1400,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Preserves notes, nullifiers, spent status, and wallet registrations while
     /// clearing the tree and rewinding scan cursors. The full rescan from zero
     /// costs bandwidth and trial decryption proportional to the entire pool.
-    /// Background shielded sync is paused for the reset and, on every outcome,
-    /// then left as the host last asked: a start or stop (or Clear) requested
-    /// meanwhile wins, and otherwise a loop that was running restarts; its
-    /// first pass begins the rescan at once.
+    /// Background shielded sync is paused for the reset and then, on every
+    /// outcome, left as the host last asked: a start or stop (or Clear)
+    /// requested meanwhile wins, and otherwise a loop that was running
+    /// restarts; its first pass begins the rescan at once.
     /// Restarting after a failure is safe: a reset that rolled back leaves a
     /// non-empty tree and its cursors untouched, so the next pass reports the
     /// same inconsistency; a reset whose durability checkpoint failed or was
