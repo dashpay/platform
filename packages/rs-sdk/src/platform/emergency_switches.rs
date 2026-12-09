@@ -367,8 +367,9 @@ impl Sdk {
     /// The first state transition signed with a key of a stopped type is therefore still
     /// refused, in each run of a client that has not read the switches itself. The refusal
     /// is not charged. The same call made again picks another key when the read that
-    /// followed the refusal succeeded and the signer holds a key of a type that is not
-    /// stopped; when the read failed, the call is refused again and reads again. An SDK
+    /// followed the refusal succeeded and the signer holds another key that may sign the
+    /// operation, of a type that is not stopped; when the read failed, the call may be
+    /// refused again, and the SDK then reads again. An SDK
     /// that does not verify proofs does not make the read, which is a proved one, so a
     /// refusal teaches it no stopped type. Clones of an SDK share what was read.
     pub fn stopped_key_types(&self) -> StoppedKeyTypes {
