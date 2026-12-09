@@ -6,7 +6,9 @@ price, and the offers (`bid`) anyone makes to buy one. It activates with the
 token marketplace at protocol version 17, registered at genesis by chains born
 at 17 and inserted by the upgrade to 17, and has the same ID on every network:
 `AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`. It does not exist under
-protocol version 16 or earlier. Protocol version 17 belongs to the 5.3 line.
+protocol version 16 or earlier. Protocol version 17 belongs to the 5.3 line,
+and no 5.2 release reaches it: the registration at genesis and the upgrade
+described here are those of the 5.3 line.
 
 Only the token marketplace transitions write these documents. Users cannot
 create them (`creationRestrictionMode` 2), and a replace or delete sent as a
