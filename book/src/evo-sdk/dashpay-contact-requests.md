@@ -71,12 +71,62 @@ schema, and a contact request that fails one is refused (and the fee charged):
 | `toUserId` is not the sender | `distinctFrom: "$ownerId"` on `toUserId` | `DocumentPropertyNotDistinctError` (10419) |
 | The recipient identity exists | `refersTo` of type `identity` on `toUserId` | `ReferencedEntityNotFoundError` (40120) |
 | `encryptedPublicKey`, `encryptedAccountLabel` and `encryptedShieldedAddress` are a 16-byte IV plus whole 16-byte blocks | `encryptedFor` with scheme `ecdh-secp256k1-aes256-cbc` | `InvalidEncryptedPropertyShapeError` (10420) |
+| From protocol version 16: `kemCiphertext` is 1137 bytes, `senderRecovery` is 60 bytes, and a request carries both or neither (see [Hybrid contact requests](#hybrid-contact-requests)) | `minItems`, `maxItems` and `dependentRequired` | `JsonSchemaError` (10101) |
 
 Up to protocol version 14 a data trigger made only the first two checks and
 reported both as a `DataTriggerConditionError` (40500). Neither version checks
 that the two key indexes name keys the identities hold, the purpose of those
 keys, or that the bytes decrypt. Wallets and SDKs can read the encryption
 recipe from the contract (`encrypted_properties()` in Rust).
+
+## Hybrid contact requests
+
+The key exchange above rests on secp256k1 alone: whoever can recover a secp256k1
+private key from its public key can read every contact request ever stored. From
+protocol version 16 the DashPay contract (v4) lets a request be a hybrid one,
+whose key comes from a key encapsulation that combines ML-KEM-768 with ECDH on
+P-384. A hybrid request carries two more properties:
+
+| Property | Size | Holds |
+| --- | --- | --- |
+| `kemCiphertext` | exactly 1137 bytes | The ciphertext of the encapsulation to the recipient's key: the 1088-byte ML-KEM-768 ciphertext, then the 49-byte compressed ephemeral P-384 point |
+| `senderRecovery` | exactly 60 bytes | The encapsulated secret, encrypted to the sender: a 12-byte nonce, the 32-byte secret and a 16-byte tag. A wallet restored from its seed reads the requests it sent with it |
+
+Both are optional and they come together. A request with both is a hybrid
+request. A request with neither is a classical request, read and written exactly
+as before. A request with one and not the other, or with either at another size,
+is refused by the schema (`JsonSchemaError`, 10101, and the fee charged).
+
+In a hybrid request:
+
+- `recipientKeyIndex` is the id of the recipient's `ML_KEM_768_ECDH_P384` key,
+  the key the ciphertext is for.
+- `senderKeyIndex` is the id of the sender's own `ML_KEM_768_ECDH_P384`
+  decryption key, the key the recipient encrypts its answer to. It takes no part
+  in the request's key. The property stays required.
+- `encryptedPublicKey`, `encryptedAccountLabel` and `encryptedShieldedAddress`
+  keep their format and sizes: a 16-byte IV and AES-256-CBC blocks. Only their
+  key differs.
+
+Nothing else about `contactRequest` changes, so every request stored before
+protocol version 16 reads back as it was written.
+
+The three encrypted properties keep the `encryptedFor` declaration that names
+the `ecdh-secp256k1-aes256-cbc` scheme. For a hybrid request that declaration
+still describes the shape consensus checks, an IV plus whole blocks, but not the
+key: `kemCiphertext` is what tells a reader which kind of request it holds.
+
+Consensus checks the two sizes, that the two properties come together, and the
+shape of the three encrypted properties. Like every ciphertext, it does not
+check that `kemCiphertext` is a ciphertext for the key `recipientKeyIndex`
+names, nor the type of the keys the two indexes name.
+
+An identity binds an `ML_KEM_768_ECDH_P384` encryption or decryption key to
+`contactRequest` the way it binds a secp256k1 one: the bound-key rules read a
+key's purpose, never its type.
+
+A hybrid request stores 1197 bytes more than a classical one, the two
+properties, and pays for them at the storage rates.
 
 ## Derive the contact payment xpub
 

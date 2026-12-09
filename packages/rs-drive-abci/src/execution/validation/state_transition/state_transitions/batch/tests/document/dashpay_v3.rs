@@ -91,7 +91,7 @@ pub(super) mod dashpay_v3_tests {
             Self::new(PROTOCOL_VERSION_WITH_TRIGGERS)
         }
 
-        fn with_dashpay_v3() -> Self {
+        pub(in super::super) fn with_dashpay_v3() -> Self {
             Self::new(PROTOCOL_VERSION_WITH_DASHPAY_V3)
         }
 
@@ -124,9 +124,14 @@ pub(super) mod dashpay_v3_tests {
             (document, entropy)
         }
 
+        /// The identity the sender writes its contact requests to.
+        pub(in super::super) fn recipient_id(&self) -> Identifier {
+            self.recipient.id()
+        }
+
         /// A contact request from the sender to `to_user_id` whose account label
         /// is `label_length` bytes.
-        fn contact_request(
+        pub(in super::super) fn contact_request(
             &self,
             to_user_id: Identifier,
             label_length: usize,
@@ -144,6 +149,10 @@ pub(super) mod dashpay_v3_tests {
             // DashPay v3's optional shielded address, which the random fill gives any
             // length from 64 to 80: left out unless a test sets it.
             document.remove("encryptedShieldedAddress");
+            // DashPay v4's two hybrid properties, which the random fill gives too: left
+            // out, so the request is a classical one, unless a test sets them.
+            document.remove("kemCiphertext");
+            document.remove("senderRecovery");
             (document, entropy)
         }
 

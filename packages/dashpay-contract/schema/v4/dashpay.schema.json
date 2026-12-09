@@ -318,7 +318,27 @@
         },
         "position": 7,
         "description": "Sender's per-contact shielded payment address (43 bytes), encrypted to the contact with the DIP-15 shared key"
+      },
+      "kemCiphertext": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 1137,
+        "maxItems": 1137,
+        "position": 8,
+        "description": "ML-KEM-768 + ECDH P-384 ciphertext to the recipient's key"
+      },
+      "senderRecovery": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 60,
+        "maxItems": 60,
+        "position": 9,
+        "description": "The encapsulated secret, encrypted to the sender"
       }
+    },
+    "dependentRequired": {
+      "kemCiphertext": ["senderRecovery"],
+      "senderRecovery": ["kemCiphertext"]
     },
     "required": [
       "$createdAt",

@@ -3208,6 +3208,347 @@ mod tests {
         assert_eq!(only_profile(), after_move);
     }
 
+    /// The same boundary for `contactRequest`, to which DashPay v4 adds the two optional
+    /// properties of a hybrid request after every property v3 has. A request written under
+    /// v3 with every property is not rewritten and reads back under the stored v4 as it was
+    /// written, a classical request. From then on a hybrid request is written beside it, and
+    /// a classical one is written as before.
+    #[tokio::test]
+    async fn should_keep_a_v3_contact_request_readable_on_transition_to_version_16_and_take_a_hybrid_one(
+    ) {
+        use crate::execution::validation::state_transition::tests::setup_identity;
+        use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use assert_matches::assert_matches;
+        use dpp::dash_to_credits;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+        use dpp::data_contract::document_type::random_document::{
+            CreateRandomDocument, DocumentFieldFillSize, DocumentFieldFillType,
+        };
+        use dpp::data_contract::document_type::DocumentTypeRef;
+        use dpp::data_contract::DataContract;
+        use dpp::document::document_methods::DocumentMethodsV0;
+        use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::platform_value::{Bytes32, Value};
+        use dpp::serialization::PlatformSerializable;
+        use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+        use dpp::state_transition::batch_transition::BatchTransition;
+        use dpp::state_transition::StateTransition;
+        use dpp::util::ml_kem_768_ecdh_p384;
+        use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
+        use drive::query::DriveDocumentQuery;
+        use rand::rngs::StdRng;
+        use rand::SeedableRng;
+        use std::collections::BTreeMap;
+
+        const HYBRID_PROPERTIES: [&str; 2] = ["kemCiphertext", "senderRecovery"];
+
+        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+        let platform_version_16 = PlatformVersion::get(16).expect("expected platform version 16");
+
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_state = platform.state.load();
+        let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
+        let (recipient, ..) = setup_identity(&mut platform, 495, dash_to_credits!(0.1));
+
+        let dashpay_v3 = platform
+            .drive
+            .cache
+            .system_data_contracts
+            .load_dashpay(platform_version_15)
+            .expect("expected the dashpay system contract");
+        assert_eq!(dashpay_v3.version(), 3);
+
+        let process = |transition: StateTransition,
+                       state: &PlatformState,
+                       platform_version: &PlatformVersion| {
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition
+                        .serialize_to_bytes()
+                        .expect("expected serialized transition")],
+                    state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the state transition");
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            processing_result.into_execution_results().remove(0)
+        };
+        let stored_contact_requests =
+            |contract: &DataContract, platform_version: &PlatformVersion| -> Vec<Document> {
+                let query = DriveDocumentQuery::from_sql_expr(
+                    "select * from contactRequest",
+                    contract,
+                    Some(&platform.config.drive),
+                    platform_version,
+                )
+                .expect("expected a document query");
+                platform
+                    .drive
+                    .query_documents(query, None, false, None, None)
+                    .expect("expected to query documents")
+                    .documents()
+                    .to_vec()
+            };
+        // A contact request of the sender to the recipient under `account_reference`, with
+        // every property DashPay v3 has and none of the two v4 adds, and the entropy of its id.
+        let contact_request = |contact_request_type: DocumentTypeRef,
+                               account_reference: u32,
+                               nonce,
+                               platform_version: &PlatformVersion| {
+            let mut rng = StdRng::seed_from_u64(442 + u64::from(account_reference));
+            let entropy = Bytes32::random_with_rng(&mut rng);
+            let mut document = contact_request_type
+                .random_document_with_identifier_and_entropy(
+                    &mut rng,
+                    identity.id(),
+                    entropy,
+                    DocumentFieldFillType::FillIfNotRequired,
+                    DocumentFieldFillSize::AnyDocumentFillSize,
+                    platform_version,
+                )
+                .expect("expected a random contact request");
+            document
+                .set_id_for_creation(contact_request_type, &entropy.0, nonce, platform_version)
+                .expect("expected to set the document id");
+            document.set("toUserId", Value::Identifier(recipient.id().to_buffer()));
+            document.set("senderKeyIndex", Value::U32(1));
+            document.set("recipientKeyIndex", Value::U32(2));
+            document.set("accountReference", Value::U32(account_reference));
+            document.set("encryptedPublicKey", Value::Bytes(vec![7u8; 96]));
+            document.set("encryptedAccountLabel", Value::Bytes(vec![8u8; 48]));
+            document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 64]));
+            assert!(document.get("autoAcceptProof").is_some());
+            for property in HYBRID_PROPERTIES {
+                document.remove(property);
+            }
+            (document, entropy)
+        };
+        let create = |document: Document,
+                      contact_request_type,
+                      entropy: Bytes32,
+                      nonce,
+                      platform_version| {
+            BatchTransition::new_document_creation_transition_from_document(
+                document,
+                contact_request_type,
+                entropy.0,
+                &key,
+                nonce,
+                0,
+                None,
+                &signer,
+                platform_version,
+                None,
+            )
+        };
+
+        // A contact request with every property of DashPay v3, through the normal pipeline
+        // at 15
+        let contact_request_v3 = dashpay_v3
+            .document_type_for_name("contactRequest")
+            .expect("expected the contactRequest document type");
+        let (document, entropy) = contact_request(contact_request_v3, 0, 2, platform_version_15);
+        assert_matches!(
+            process(
+                create(
+                    document,
+                    contact_request_v3,
+                    entropy,
+                    2,
+                    platform_version_15
+                )
+                .await
+                .expect("expect to create documents batch transition"),
+                &platform_state,
+                platform_version_15,
+            ),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let stored_under_v3 = stored_contact_requests(&dashpay_v3, platform_version_15);
+        assert_eq!(stored_under_v3.len(), 1, "expected one stored request");
+        let stored_under_v3 = stored_under_v3
+            .into_iter()
+            .next()
+            .expect("expected the contact request");
+        assert_eq!(stored_under_v3.properties().len(), 8);
+
+        let transaction = platform.drive.grove.start_transaction();
+        platform
+            .perform_events_on_first_block_of_protocol_change(
+                &platform_state,
+                &mut PlatformState::clone(&platform_state),
+                &BlockInfo {
+                    time_ms: 2_000_000,
+                    height: 200,
+                    core_height: 200,
+                    epoch: Epoch::new(1).expect("expected epoch"),
+                },
+                &transaction,
+                15,
+                platform_version_16,
+            )
+            .expect("expected the protocol change events to succeed");
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        // What a node does once the block is committed
+        platform
+            .drive
+            .cache
+            .data_contracts
+            .merge_and_clear_block_cache();
+
+        // The stored contract is DashPay v4, whose contact request has the two properties
+        // DashPay v4 loads with
+        let (_fee, fetch_info) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                *SystemDataContract::Dashpay.id().as_bytes(),
+                None,
+                true,
+                None,
+                platform_version_16,
+            )
+            .expect("expected to fetch DashPay contract post-upgrade");
+        let dashpay_v4 = fetch_info
+            .expect("expected the DashPay contract")
+            .contract
+            .clone();
+        assert_eq!(dashpay_v4.version(), 4, "the upgrade stores DashPay v4");
+        let dashpay_v4_loaded =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version_16)
+                .expect("expected to load DashPay v4");
+        let contact_request_v4 = dashpay_v4
+            .document_type_for_name("contactRequest")
+            .expect("expected the contactRequest document type");
+        assert_eq!(
+            contact_request_v4.properties(),
+            dashpay_v4_loaded
+                .document_type_for_name("contactRequest")
+                .expect("expected the loaded contactRequest document type")
+                .properties(),
+            "the stored contact request properties are the ones DashPay v4 loads with"
+        );
+        assert_eq!(
+            contact_request_v4
+                .properties()
+                .keys()
+                .skip(8)
+                .collect::<Vec<_>>(),
+            HYBRID_PROPERTIES
+        );
+
+        // The request is the document it was, without either new property
+        assert_eq!(
+            stored_contact_requests(&dashpay_v4, platform_version_16),
+            vec![stored_under_v3.clone()],
+            "v4 must read the v3 contact request back unchanged"
+        );
+        for property in HYBRID_PROPERTIES {
+            assert_eq!(stored_under_v3.get(property), None);
+        }
+
+        // From here the chain is at 16
+        let mut platform_state_16 = PlatformState::clone(&platform_state);
+        platform_state_16.set_current_protocol_version_in_consensus(16);
+
+        // A hybrid request is written beside it
+        let (mut hybrid, entropy) = contact_request(contact_request_v4, 1, 3, platform_version_16);
+        hybrid.set(
+            "kemCiphertext",
+            Value::Bytes(vec![0x4b; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]),
+        );
+        hybrid.set("senderRecovery", Value::Bytes(vec![0x5c; 60]));
+        assert_matches!(
+            process(
+                create(
+                    hybrid.clone(),
+                    contact_request_v4,
+                    entropy,
+                    3,
+                    platform_version_16
+                )
+                .await
+                .expect("expect to create documents batch transition"),
+                &platform_state_16,
+                platform_version_16,
+            ),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        // And so is a classical one, as before
+        let (classical, entropy) = contact_request(contact_request_v4, 2, 4, platform_version_16);
+        assert_matches!(
+            process(
+                create(
+                    classical.clone(),
+                    contact_request_v4,
+                    entropy,
+                    4,
+                    platform_version_16
+                )
+                .await
+                .expect("expect to create documents batch transition"),
+                &platform_state_16,
+                platform_version_16,
+            ),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        let stored = stored_contact_requests(&dashpay_v4, platform_version_16);
+        assert_eq!(stored.len(), 3);
+        // DashPay stores every integer as an i64, whatever the transition wrote it as
+        let as_stored = |document: &Document| {
+            document
+                .properties()
+                .iter()
+                .map(|(name, value)| match value {
+                    Value::U32(integer) => (name.clone(), Value::I64(i64::from(*integer))),
+                    value => (name.clone(), value.clone()),
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let stored_with_id = |document: &Document| {
+            stored
+                .iter()
+                .find(|stored| stored.id() == document.id())
+                .expect("expected the request to be stored")
+        };
+        assert_eq!(stored_with_id(&stored_under_v3), &stored_under_v3);
+        assert_eq!(
+            stored_with_id(&hybrid).properties(),
+            &as_stored(&hybrid),
+            "the hybrid request is stored with both properties"
+        );
+        assert_eq!(stored_with_id(&hybrid).properties().len(), 10);
+        assert_eq!(
+            stored_with_id(&classical).properties(),
+            &as_stored(&classical),
+            "a classical request written at 16 holds neither property"
+        );
+        assert_eq!(stored_with_id(&classical).properties().len(), 8);
+    }
+
     // test_transition_to_version_9 removed: requires prior state from versions 4-8
 
     #[test]

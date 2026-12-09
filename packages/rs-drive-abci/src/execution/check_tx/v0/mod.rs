@@ -790,7 +790,9 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            26003226510
+            // and the two properties its contact request gains for a hybrid request, held
+            // together by `dependentRequired`: 227 more bytes as definitions
+            26003325880
         );
 
         let check_result = platform
@@ -1484,7 +1486,9 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            26006453020
+            // and the two properties its contact request gains for a hybrid request, held
+            // together by `dependentRequired`: 227 more bytes as definitions
+            26006651760
         );
 
         let check_result = platform
@@ -1984,7 +1988,9 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            26003226510
+            // and the two properties its contact request gains for a hybrid request, held
+            // together by `dependentRequired`: 227 more bytes as definitions
+            26003325880
         );
 
         platform
@@ -2096,7 +2102,9 @@ mod tests {
             // the DashPay v4 schema this copy holds adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions, read and stored
-            31003234870
+            // and the two properties its contact request gains for a hybrid request, held
+            // together by `dependentRequired`: 227 more bytes as definitions, read and stored
+            31003347860
         );
 
         let check_result = platform

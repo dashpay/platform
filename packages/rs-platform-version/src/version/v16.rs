@@ -758,6 +758,34 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       2), which refuses adding a key of the type; the switches of ML_KEM_768 and
 ///       ECDSA_P384 do not reach it. Keys already registered stay readable, and encrypting to
 ///       one happens in clients, outside consensus.
+///
+/// 24. **A DashPay contact request may be a hybrid one**: DashPay contract v4 (note 22) also
+///     changes `contactRequest`, so that a request can be encrypted under a key from the key
+///     encapsulation of note 23 in place of the secp256k1 key exchange of DIP-15.
+///     - `kemCiphertext` (exactly 1,137 bytes, the ciphertext of the encapsulation to the
+///       recipient's key) and `senderRecovery` (exactly 60 bytes, the encapsulated secret
+///       encrypted to the sender) are two new optional properties, the last two in position.
+///       `dependentRequired` holds them together: a request with one and not the other, or
+///       with either at another size, is refused by the schema (`JsonSchemaError`, 10101),
+///       paid.
+///     - Nothing else about the type changes. Every property v3 has keeps its name, its
+///       position, its size and whether it is required, `senderKeyIndex` included, so a
+///       request stored before this version reads back as it was written, nothing stored is
+///       rewritten, and a request without the two properties is written and checked as
+///       before.
+///     - `encryptedPublicKey`, `encryptedAccountLabel` and `encryptedShieldedAddress` keep
+///       their `encryptedFor` declaration and the shape check it gives
+///       (`InvalidEncryptedPropertyShapeError`, 10420): in a hybrid request they are
+///       AES-256-CBC ciphertext of the same shape under another key. Consensus does not
+///       check that `kemCiphertext` is a ciphertext for the key `recipientKeyIndex` names, as
+///       it checks no ciphertext, nor the type of the keys the two indexes name.
+///     - An identity binds an `ML_KEM_768_ECDH_P384` ENCRYPTION or DECRYPTION key to
+///       `contactRequest` as it binds a secp256k1 one: contract bounds validation reads the
+///       key's purpose and never its type.
+///     - No fee number changes. A classical request stores two bytes more than under v3, a
+///       byte for each property saying it is absent. A hybrid request stores 1,197 bytes
+///       more than a classical one, the two properties, and pays for them at the storage
+///       rates.
 ///     - It is not a key type of platform addresses (note 12): it signs nothing.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
@@ -777,7 +805,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22) and whose contact request may be a hybrid one (note 24)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

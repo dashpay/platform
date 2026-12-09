@@ -1437,8 +1437,12 @@ mod replacement_tests {
     async fn test_document_replace_on_document_type_that_is_not_mutable() {
         run_document_replace_on_document_type_that_is_not_mutable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            462060, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
-                    // and the 64-byte shielded address DashPay v3 adds
+            486040, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
+                    // and the 64-byte shielded address DashPay v3 adds; from v16 the random
+                    // request is a hybrid one, with the 1,137-byte `kemCiphertext` and the
+                    // 60-byte `senderRecovery` of DashPay v4 and a presence byte for each:
+                    // the refused replace loads 1,199 bytes more of the stored request, at
+                    // 20 credits a byte (+23_980)
         )
         .await;
     }

@@ -748,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "140117bedce0d96e6fe8e84ffabf416fb27876a7f2c183c5ea902e6ef5b09180"
+        "7d48833cd47cc0f7aaaf96c7fafc4ba7d5f9753e9a944ecc36f3400bc4ec0d34"
     );
     assert_eq!(
         pool.platform
@@ -2272,43 +2272,44 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // born at protocol version 16 held until the marketplace moved to 17, left every root
         // again, and so every settled hash, and no validation hash.
         // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
-        // moved every root again, and so every settled hash, and no validation hash.
+        // moved every root again, and so every settled hash, and no validation hash. The two
+        // properties its contact request gained for a hybrid request did the same.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "e4aba93b4e20097dc7d1646b873a27c449e9efe121f01879be4bb2ebcd3e6c42",
+                "e0db91de1f7634ab0872c23062ac498f62d6c60c5f6b5631ebf973cf0c7d8cac",
             ),
             "valid-payment" => (
                 "83ae5b969711414e9effc878eb3e74fd3b860c459f00acf934e6dd0120b88bb7",
-                "7df9d8e67ef6d29d434ec8818b30958b0938eb0eba3395f8461c6d9f878a7438",
+                "4dc5dd350ef1a84847fe80c549fff43f08e8b78d4b0a83ffdd9b08e4cad14d5b",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "f30f59361fadd67745301aa585f897414a60eb852c1e78827cc17073cf0f9a54",
+                "e551a08261ec7b913a190215d9dac7e13e08f0ca5e20a7c15b698984bee29870",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "4f88700177ac5dc1e11ad3d6f74f048347b8008a1b57409234163995360f7d3a",
+                "2956f679d11cf53f736580b38409af5c9e6c3a9141edf0b527953aeb2cfbbd51",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "ed4094c42a72677ca2bb20b36402aa34e3550f2f2b5685f07d75c93938a9e1a3",
+                "bcef33b052b37aef1e11a3648f86c66a58c391b9209fec94f98b0dc3511e633c",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "6c0f1d42f646648ccea74cb3f50b7c03a597ce851b53c470cfeb26523ac4632a",
+                "e2f60d99c877279389f85df57f909d27cdfd5c89d1bc0fa81124a5e47bc13c8c",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "97075eef53d7972189702e9116025ccb607e5dca3e2449f946825e4f17b454be",
+                "d49d93351f242ba958036378d169cd413e79254f4b49af8a165c22c1f9066c06",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "5f0c71d3c54ddba4ada64327b0da01f3be6a1d8705dd4c1b88dfa11f2fb15d8c",
+                "33d856eae52bfbb81cf8034bf9e1366b8e5f07ee2b60d30ed8687970a048044e",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "28dd31f5c04ce70bbd366cbe92b69dea383c6c25a637bcfa2b30b769051c75a5",
+                "f97c8aa68d5154db2411893071da13f3ce5a60358a51dd901f6b90b0b2146d26",
             ),
             _ => unreachable!("enumerated characterization case"),
         };
