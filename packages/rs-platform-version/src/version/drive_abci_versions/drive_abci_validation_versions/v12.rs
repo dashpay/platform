@@ -55,9 +55,11 @@ use super::{
 ///   whoever holds it, carries what the permission decision reads, and is refused before any
 ///   read when no rule could permit it; a create carries its change set; a delete no rule
 ///   could permit whoever owns the document is refused before any read; a delete carries the
-///   bar contract moderation let it through under. Every replace names its stored
-///   owner. Every other type, and a transfer, a price update and a purchase, are transformed
-///   as before.
+///   bar contract moderation let it through under; a transfer and a price update are not held
+///   to the stored owner, a price update keeps the document's storage with whoever holds it,
+///   and a transfer, a price update and a purchase no rule could permit are refused before
+///   any read and carry the stored document. Every replace names its stored owner. Every
+///   other type is transformed as before.
 /// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
 ///   deletion on a document type with permissions carries the bar on.
 /// - the batch create structure validation, 3 rather than 2: a create on a document type with
@@ -69,6 +71,10 @@ use super::{
 ///   permissions the type's rules decide the action first, reading roles and totals billed
 ///   to the transition, a delete and a first erase whoever owns the document; a permitted
 ///   replace keeps the document's listing unless the signer may reprice it.
+/// - the batch transfer, price update and purchase state validations, 1 rather than 0: on a
+///   document type with permissions the type's rules decide the action first, as they decide
+///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
+///   it sets the transfer's.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -94,6 +100,9 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 document_replace_transition_state_validation: 3,     // permissions decide a replace
                 document_delete_transition_state_validation: 2,      // permissions decide a delete
                 document_erase_transition_state_validation: Some(1), // permissions decide a first erase
+                document_transfer_transition_state_validation: 1, // permissions decide a transfer
+                document_update_price_transition_state_validation: 1, // permissions decide a price update
+                document_purchase_transition_state_validation: 1, // permissions decide a purchase
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .batch_state_transition
