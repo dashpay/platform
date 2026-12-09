@@ -2684,9 +2684,11 @@ extension PlatformWalletManager {
     /// AUTHENTICATION key at CRITICAL level, as its other token transitions
     /// do. Both are borrowed for the duration of the call.
     ///
-    /// Returning means Platform accepted the transfer. Its notes stay
-    /// reserved, and `shieldedTokenPoolBalances(walletId:)` shows them as
-    /// pending, until a shielded sync has seen them spent. No shielded
+    /// Returning means the nullifiers of the spent token notes were proved
+    /// spent. That does not prove this transfer paid `recipientRaw43`:
+    /// another spend of the same notes leaves the same evidence. The notes
+    /// stay reserved, and `shieldedTokenPoolBalances(walletId:)` shows them
+    /// as pending, until a shielded sync has seen them spent. No shielded
     /// activity entry is written.
     ///
     /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the

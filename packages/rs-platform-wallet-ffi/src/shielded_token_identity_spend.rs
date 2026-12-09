@@ -38,10 +38,12 @@ const TOKEN_TRANSFER_FROM_IDENTITY_OPERATION: &str = "shielded token transfer fr
 /// pays the fee in credits. No note of the credit pool is spent and the
 /// identity's token balance does not change.
 ///
-/// Success means Platform accepted the transfer. Its notes stay reserved, and
-/// the token pool's balance shows them as pending, until a shielded sync has
-/// seen them spent; the manager requests that sync. No shielded activity
-/// entry is written.
+/// Success means the nullifiers of the spent token notes were proved spent.
+/// That proof does not bind this transfer: another spend of the same notes
+/// leaves the same evidence, so it is not a receipt for the recipient. The
+/// notes stay reserved, and the token pool's balance shows them as pending,
+/// until a shielded sync has seen them spent; the manager requests that sync.
+/// No shielded activity entry is written.
 ///
 /// Errors follow the other shielded token exports.
 /// `ErrorShieldedSpendUnconfirmed` means the transfer may have reached a node
@@ -50,14 +52,14 @@ const TOKEN_TRANSFER_FROM_IDENTITY_OPERATION: &str = "shielded token transfer fr
 /// so do not repeat the call before the reserved amount has settled. Every
 /// other error was raised before anything was sent and holds no note: a
 /// malformed recipient is `ErrorInvalidParameter`; an amount the free notes
-/// do not cover is `ErrorTokenShieldedInsufficientBalance`; one needing more
-/// notes than a batch carries is `ErrorShieldedTooManyNotes`; an identity
-/// short of the credits Platform asks for is
-/// `ErrorInsufficientIdentityCredits`; notes whose root the pool does not
-/// record ask for a shielded sync first; a token without a shielded pool and
-/// an unreadable token configuration are `ErrorWalletOperation` with Rust's
-/// reason in the message. A signer that reports the key unavailable surfaces
-/// as `ErrorSigningKeyUnavailable`.
+/// do not cover is `ErrorWalletOperation`, with the available and required
+/// amounts in the message; one needing more notes than a batch carries is
+/// `ErrorShieldedSpendTooManyNotes`; an identity short of the credits
+/// Platform asks for is `ErrorInsufficientIdentityCredits`; notes whose root
+/// the pool does not record ask for a shielded sync first; a token without a
+/// shielded pool and an unreadable token configuration are
+/// `ErrorWalletOperation` with Rust's reason in the message. A signer that
+/// reports the key unavailable surfaces as `ErrorSigningKeyUnavailable`.
 ///
 /// Blocks the calling thread for the proof, the broadcast and the result
 /// wait; never call it from a thread of the Rust runtime.

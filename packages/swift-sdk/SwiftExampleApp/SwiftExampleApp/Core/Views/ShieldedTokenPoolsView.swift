@@ -689,6 +689,7 @@ struct ShieldedTokenSendSheet: View {
             // must not stay beside different ones.
             .onChange(of: amountText) { _, _ in errorMessage = nil }
             .onChange(of: recipientText) { _, _ in errorMessage = nil }
+            .onChange(of: payingIdentityId) { _, _ in errorMessage = nil }
         }
     }
 
@@ -724,7 +725,10 @@ struct ShieldedTokenSendSheet: View {
                     tokenContractPosition: balance.tokenContractPosition,
                     recipientRaw43: recipient,
                     amount: amount,
-                    identitySigner: KeychainSigner(modelContainer: modelContext.container)
+                    identitySigner: KeychainSigner(
+                        modelContainer: modelContext.container,
+                        network: platformState.currentNetwork
+                    )
                 )
             }
             resultMayHaveGoneThrough = false

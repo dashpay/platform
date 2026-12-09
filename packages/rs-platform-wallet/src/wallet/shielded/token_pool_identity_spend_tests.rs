@@ -18,6 +18,8 @@ use crate::PaymentDelivery;
 const NONCE: IdentityNonce = 7;
 /// The anchor the spends recorded here were proved against.
 const ANCHOR: [u8; 32] = [0xA7; 32];
+/// The height of the proof that showed the pool recording [`ANCHOR`] before the broadcast.
+const ANCHOR_HEIGHT: u64 = PROOF_HEIGHT - 10;
 
 fn spender() -> TokenPoolIdentitySpender {
     TokenPoolIdentitySpender {
@@ -228,6 +230,16 @@ fn transfer_batch() -> StateTransition {
     }))
 }
 
+/// [`transfer_batch`] as a build hands it on, its anchor shown recorded at `anchor_height`.
+fn built(anchor_height: u64) -> BuiltSpend {
+    BuiltSpend {
+        state_transition: transfer_batch(),
+        nonce: NONCE,
+        anchor: ANCHOR,
+        anchor_height,
+    }
+}
+
 /// Reserve the spender's notes covering `amount`.
 async fn reserve(store: &RwLock<TestTables>, amount: u64) -> TokenNoteReservation {
     let (_, reservation) = reserve_token_notes(
@@ -248,10 +260,30 @@ async fn open_spend(store: &RwLock<TestTables>) -> [u8; 32] {
     let reservation = reserve(store, 10).await;
     let marker = reservation.marker();
     on(store, |conn| {
-        record_spend(conn, &spender(), marker, NONCE, ANCHOR)
+        record_spend(conn, &spender(), marker, &built(ANCHOR_HEIGHT))
     })
     .await;
     marker
+}
+
+/// An [`OpenSpend`] of the spender's holding one unspent note, as [`open_spend`] records it.
+fn held_spend() -> OpenSpend {
+    OpenSpend {
+        id: spender().subwallet(),
+        token_id: spender().token_id(),
+        marker: [1; 32],
+        identity_id: spender().identity_id,
+        data_contract_id: spender().data_contract_id,
+        nonce: NONCE,
+        anchor: ANCHOR,
+        anchor_height: ANCHOR_HEIGHT,
+        transition: Vec::new(),
+        consumed_height: None,
+        anchor_gone_height: None,
+        rebroadcasts: 0,
+        held_notes: 1,
+        spent_notes: 0,
+    }
 }
 
 #[test]
@@ -472,9 +504,7 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
         &store,
         &spender(),
         reservation,
-        NONCE,
-        ANCHOR,
-        &transfer_batch(),
+        &built(ANCHOR_HEIGHT),
         TOKEN_TRANSFER_OPERATION,
     )
     .await
@@ -501,9 +531,7 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
         &store,
         &spender(),
         reservation,
-        NONCE,
-        ANCHOR,
-        &transfer_batch(),
+        &built(ANCHOR_HEIGHT),
         TOKEN_TRANSFER_OPERATION,
     )
     .await
@@ -526,9 +554,16 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
             kept[0].marker,
             kept[0].nonce,
             kept[0].anchor,
+            kept[0].anchor_height,
             kept[0].held_notes
         ),
-        (marker, NONCE, ANCHOR, 1)
+        (marker, NONCE, ANCHOR, ANCHOR_HEIGHT, 1)
+    );
+    assert_eq!(
+        StateTransition::deserialize_from_bytes_trusted(&kept[0].transition)
+            .expect("the kept bytes"),
+        transfer_batch(),
+        "the bytes a sync sends again are the ones that were signed"
     );
     assert_eq!(held_notes(&store).await, 1);
 }
@@ -628,6 +663,34 @@ async fn should_keep_a_spend_whose_nonce_is_unused_and_whose_anchor_the_pool_rec
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].consumed_height, None);
+    assert_eq!(kept[0].anchor_gone_height, None);
+    assert_eq!(
+        kept[0].rebroadcasts, 1,
+        "it may have reached no node: its bytes are sent again"
+    );
+}
+
+#[tokio::test]
+async fn should_stop_sending_a_spend_again_after_the_bounded_tries() {
+    let store = TestTables::new();
+    open_spend(&store).await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        Answers {
+            nonce: Some(NONCE - 1),
+            anchors: Some(vec![ANCHOR]),
+            ..Answers::default()
+        },
+    )
+    .await;
+
+    for _ in 0..MAX_REBROADCASTS + 2 {
+        settle_spends(&sdk, &store).await.expect("judged");
+    }
+
+    let kept = records(&store).await;
+    assert_eq!(kept.len(), 1, "sending it again settles nothing by itself");
+    assert_eq!(kept[0].rebroadcasts, MAX_REBROADCASTS);
 }
 
 #[tokio::test]
@@ -654,10 +717,12 @@ async fn should_keep_a_spend_nothing_could_be_read_about() {
 }
 
 #[tokio::test]
-async fn should_settle_a_spend_whose_anchor_the_pool_no_longer_records() {
+async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that_height() {
     let store = TestTables::new();
     open_spend(&store).await;
-    let sdk = sdk_with(
+    // The set proved at PROOF_HEIGHT lacks the anchor; the scan is one block short of it.
+    scanned(&store, 1, 1, PROOF_HEIGHT - 1).await;
+    let pruned = sdk_with(
         PlatformVersion::latest(),
         Answers {
             nonce: Some(NONCE - 1),
@@ -667,9 +732,145 @@ async fn should_settle_a_spend_whose_anchor_the_pool_no_longer_records() {
     )
     .await;
 
-    settle_spends(&sdk, &store).await.expect("settled");
+    settle_spends(&pruned, &store).await.expect("judged");
+    let kept = records(&store).await;
+    assert_eq!(kept.len(), 1, "the spend may have landed unseen");
+    assert_eq!(kept[0].anchor_gone_height, Some(PROOF_HEIGHT));
+    assert_eq!(
+        kept[0].rebroadcasts, 0,
+        "a spend that cannot run is not sent"
+    );
 
+    // A node behind still holds the anchor: the height kept wins, and nothing is sent.
+    let behind = sdk_with(
+        PlatformVersion::latest(),
+        Answers {
+            nonce: Some(NONCE - 1),
+            anchors: Some(vec![ANCHOR]),
+            ..Answers::default()
+        },
+    )
+    .await;
+    settle_spends(&behind, &store).await.expect("judged");
+    let kept = records(&store).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].rebroadcasts, 0);
+
+    // The scan now holds the pool there with the note unspent: no read is needed.
+    scanned(&store, 1, 1, PROOF_HEIGHT).await;
+    let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
+    settle_spends(&silent, &store).await.expect("settled");
     assert!(records(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn should_keep_a_spend_whose_anchor_is_missing_from_an_older_set() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let marker = reservation.marker();
+    // The anchor was shown recorded one block above the set the settlement is answered from.
+    on(&store, |conn| {
+        record_spend(conn, &spender(), marker, &built(PROOF_HEIGHT + 1))
+    })
+    .await;
+    scanned(&store, 1, 1, PROOF_HEIGHT + 1).await;
+    let older = sdk_with(
+        PlatformVersion::latest(),
+        Answers {
+            nonce: Some(NONCE - 1),
+            anchors: Some(vec![[0x01; 32]]),
+            ..Answers::default()
+        },
+    )
+    .await;
+
+    settle_spends(&older, &store).await.expect("judged");
+
+    let kept = records(&store).await;
+    assert_eq!(kept.len(), 1, "the set may predate the anchor");
+    assert_eq!(kept[0].anchor_gone_height, None);
+    assert_eq!(kept[0].rebroadcasts, 0);
+}
+
+#[test]
+fn should_judge_an_anchor_by_the_heights_of_the_sets_and_the_reach_of_the_scan() {
+    let with = HashSet::from([ANCHOR]);
+    let without = HashSet::from([[0x01; 32]]);
+    let gone_at = |height| OpenSpend {
+        anchor_gone_height: Some(height),
+        ..held_spend()
+    };
+    assert_eq!(
+        judge_anchor(&held_spend(), Some(900), &with, 600),
+        AnchorVerdict::Recorded
+    );
+    assert_eq!(
+        judge_anchor(&held_spend(), Some(900), &without, ANCHOR_HEIGHT - 1),
+        AnchorVerdict::Unknown
+    );
+    assert_eq!(
+        judge_anchor(&held_spend(), None, &without, 600),
+        AnchorVerdict::AwaitingScan(600)
+    );
+    assert_eq!(
+        judge_anchor(&held_spend(), Some(599), &without, 600),
+        AnchorVerdict::AwaitingScan(600)
+    );
+    assert_eq!(
+        judge_anchor(&held_spend(), Some(600), &without, 600),
+        AnchorVerdict::Pruned
+    );
+    assert_eq!(
+        judge_anchor(&gone_at(550), Some(540), &with, 600),
+        AnchorVerdict::AwaitingScan(550)
+    );
+    assert_eq!(
+        judge_anchor(&gone_at(550), Some(550), &with, 600),
+        AnchorVerdict::Pruned
+    );
+}
+
+#[test]
+fn should_size_a_spend_at_the_version_the_network_runs() {
+    let latest = PlatformVersion::latest();
+    let activation = TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
+
+    let sized = spend_sizing_version(latest, Some(activation));
+    assert_eq!(sized.protocol_version, activation);
+    assert!(
+        max_transfer_notes(sized).expect("a limit") < max_transfer_notes(latest).expect("a limit"),
+        "a pin above the network must not size the batch"
+    );
+    // Nothing verified yet, or a network ahead of this build: the SDK's own version.
+    assert_eq!(
+        spend_sizing_version(latest, None).protocol_version,
+        latest.protocol_version
+    );
+    assert_eq!(
+        spend_sizing_version(latest, Some(u32::MAX)).protocol_version,
+        latest.protocol_version
+    );
+}
+
+#[tokio::test]
+async fn should_name_the_accounts_whose_spends_are_still_written_down() {
+    let store = TestTables::new();
+    assert!(on(&store, |conn| accounts_with_open_spends(conn, WALLET))
+        .await
+        .is_empty());
+
+    open_spend(&store).await;
+
+    assert_eq!(
+        on(&store, |conn| accounts_with_open_spends(conn, WALLET)).await,
+        BTreeSet::from([0])
+    );
+    assert!(
+        on(&store, |conn| accounts_with_open_spends(conn, [0x12; 32]))
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -715,16 +916,8 @@ async fn should_settle_a_used_nonce_only_once_the_scan_holds_the_pool_at_that_he
 #[test]
 fn should_judge_a_nonce_by_the_proof_and_the_reach_of_the_scan() {
     let spend = |consumed_height| OpenSpend {
-        id: spender().subwallet(),
-        token_id: spender().token_id(),
-        marker: [1; 32],
-        identity_id: spender().identity_id,
-        data_contract_id: spender().data_contract_id,
-        nonce: NONCE,
-        anchor: ANCHOR,
         consumed_height,
-        held_notes: 1,
-        spent_notes: 0,
+        ..held_spend()
     };
     // Never used against the contract, or used below the spend's nonce.
     assert_eq!(

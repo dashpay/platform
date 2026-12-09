@@ -14,8 +14,9 @@
 //! from the credit pool keeps them reserved through its saved recovery record; this one has
 //! none, and the sweep of a shielded sync would hand notes held without a record back while
 //! the spend may still execute. So every spend is written to
-//! `shielded_token_pool_identity_spends` before it is broadcast, under the marker its notes
-//! are held by, and the sweep leaves a hold alone while its record is there.
+//! `shielded_token_pool_identity_spends` before it is broadcast, with its signed bytes, under
+//! the marker its notes are held by, and the sweep leaves a hold alone while its record is
+//! there.
 //!
 //! A broadcast that delivered nothing takes its record back and releases the notes. Every
 //! other ending, an accepted spend included, leaves both: the proof a spend comes back with
@@ -27,15 +28,19 @@
 //! - a nonce a proof shows used, with the scan holding the whole pool at that height and none
 //!   of the held notes spent: whatever took the nonce ran without spending them, and Platform
 //!   executes one transition per nonce, so the spend never can;
-//! - an anchor the pool no longer records: Platform refuses the bundle from now on.
+//! - an anchor the pool no longer records, in a set proved no lower than the one that held
+//!   it, with the scan holding the whole pool at that height and none of the held notes
+//!   spent: Platform refuses the bundle from there on, and it did not run before.
 //!
 //! The record goes, and the sweep that follows releases what its notes still hold. Until
 //! then the notes stay reserved, which is the point: a second spend of the same notes built
 //! while the first may land would be refused by Platform after the identity paid for it.
 //!
-//! A spend that reached no block, on a nonce nothing else uses, in a pool nothing else
-//! touches, keeps its notes reserved: its anchor stays the pool's newest and it could still
-//! execute. The next write to the pool starts the anchor's retention running.
+//! A spend none of these settles may have reached no node at all (the app left between the
+//! record and the broadcast, a connection dropped before delivery). Its notes would stay
+//! reserved for as long as nothing else writes to its pool, so a sync sends the same signed
+//! bytes again, at most [`MAX_REBROADCASTS`] times: it then executes, or is refused in a way
+//! one of the rules above reads.
 //!
 //! No shielded activity entry is written for these spends, as for the deposits an identity
 //! signs ([`super::token_pool_identity`]).
@@ -45,6 +50,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dpp::address_funds::OrchardAddress;
@@ -54,7 +60,7 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::{Identifier, IdentityNonce};
-use dpp::serialization::PlatformSerializable;
+use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::shielded::builder::{
     build_token_shielded_transfer_transition, OrchardProver, SpendableNote,
 };
@@ -83,7 +89,8 @@ use super::note_selection::{
 };
 use super::operations::{
     broadcast_shielded_spend_classified, default_orchard_address, deserialize_note,
-    fetch_shielded_pool_token_contract, fetch_token_pool_anchor_set, identity_nonce_proves_unused,
+    fetch_shielded_pool_token_contract, fetch_token_pool_anchor_set,
+    fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
     map_shield_from_identity_build_error, ShieldedTokenSpendOutcome, SpendResultWait,
 };
 use super::store::SubwalletId;
@@ -104,6 +111,9 @@ const TOKEN_TRANSFER_OPERATION: &str = "token shielded transfer from identity";
 /// The longest signature an identity key signs a batch with (BLS12-381), for the size of the
 /// largest batch a spend can be.
 const LARGEST_BATCH_SIGNATURE_BYTES: usize = 96;
+
+/// How many times a sync sends the signed bytes of a spend again while nothing settles it.
+const MAX_REBROADCASTS: u64 = 3;
 
 /// One account of a wallet spending its notes in one token's shielded pool, with the identity
 /// that signs the spend and pays its fee.
@@ -193,18 +203,47 @@ pub(crate) fn max_transfer_notes(
     Ok(fitting)
 }
 
+/// The protocol version a spend is sized and priced at: the network's, which a verified
+/// answer shows (`verified_network_version`), when this build knows it, and the SDK's own
+/// otherwise. The largest transition grew at protocol version 16, so a batch sized at a pin
+/// newer than the network would pass every check here and fit no block there. The batch
+/// itself reads the same at every version that serves it.
+fn spend_sizing_version(
+    sdk_version: &'static PlatformVersion,
+    verified_network_version: Option<u32>,
+) -> &'static PlatformVersion {
+    verified_network_version
+        .and_then(|network| PlatformVersion::get(network).ok())
+        .unwrap_or(sdk_version)
+}
+
+/// A spend built and signed, with what its record keeps of it.
+pub(crate) struct BuiltSpend {
+    /// The signed batch.
+    state_transition: StateTransition,
+    /// The identity contract nonce it was built on.
+    nonce: IdentityNonce,
+    /// The anchor its bundle was proved against.
+    anchor: [u8; 32],
+    /// The height of the proof that last showed the pool recording the anchor.
+    anchor_height: u64,
+}
+
 /// Write a built spend down, under the marker its notes are held by, before it is broadcast.
 fn record_spend(
     conn: &Connection,
     spender: &TokenPoolIdentitySpender,
     marker: [u8; 32],
-    nonce: IdentityNonce,
-    anchor: [u8; 32],
+    built: &BuiltSpend,
 ) -> Result<(), PlatformWalletError> {
+    let transition = built
+        .state_transition
+        .serialize_to_bytes()
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
     conn.execute(
         "INSERT OR REPLACE INTO shielded_token_pool_identity_spends \
          (wallet_id, account_index, token_id, marker, identity_id, data_contract_id, nonce, \
-          anchor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+          anchor, anchor_height, transition) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             spender.wallet_id.as_slice(),
             spender.account,
@@ -212,8 +251,10 @@ fn record_spend(
             marker.as_slice(),
             spender.identity_id.as_slice(),
             spender.data_contract_id.as_slice(),
-            to_sql_u64(nonce, "spend nonce")?,
-            anchor.as_slice()
+            to_sql_u64(built.nonce, "spend nonce")?,
+            built.anchor.as_slice(),
+            to_sql_u64(built.anchor_height, "anchor height")?,
+            transition
         ],
     )
     .map_err(storage("record spend"))?;
@@ -238,8 +279,16 @@ struct OpenSpend {
     nonce: IdentityNonce,
     /// The anchor its bundle was proved against.
     anchor: [u8; 32],
+    /// The height of the proof that showed the pool recording the anchor before the broadcast.
+    anchor_height: u64,
+    /// The signed batch as it was broadcast.
+    transition: Vec<u8>,
     /// The height a proof first showed the nonce used at, if one did.
     consumed_height: Option<u64>,
+    /// The height a proof first showed the pool no longer recording the anchor at, if one did.
+    anchor_gone_height: Option<u64>,
+    /// How many times a sync sent the batch again.
+    rebroadcasts: u64,
     /// How many notes are still held under the marker.
     held_notes: u64,
     /// How many of those the scan has seen spent.
@@ -287,6 +336,7 @@ fn bytes32(bytes: Vec<u8>, what: &str) -> Result<[u8; 32], PlatformWalletError> 
 type OpenSpendRow = (
     (Vec<u8>, u32, Vec<u8>, Vec<u8>),
     (Vec<u8>, Vec<u8>, i64, Vec<u8>, Option<i64>),
+    (i64, Vec<u8>, Option<i64>, i64),
     (i64, i64),
 );
 
@@ -296,6 +346,7 @@ fn open_spends(conn: &Connection) -> Result<Vec<OpenSpend>, PlatformWalletError>
         .prepare(
             "SELECT r.wallet_id, r.account_index, r.token_id, r.marker, r.identity_id, \
                  r.data_contract_id, r.nonce, r.anchor, r.consumed_height, \
+                 r.anchor_height, r.transition, r.anchor_gone_height, r.rebroadcasts, \
                  (SELECT COUNT(*) FROM shielded_token_pool_notes n \
                   WHERE n.wallet_id = r.wallet_id AND n.account_index = r.account_index \
                     AND n.token_id = r.token_id AND n.reserved_by = r.marker), \
@@ -316,7 +367,8 @@ fn open_spends(conn: &Connection) -> Result<Vec<OpenSpend>, PlatformWalletError>
                     row.get(7)?,
                     row.get(8)?,
                 ),
-                (row.get(9)?, row.get(10)?),
+                (row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?),
+                (row.get(13)?, row.get(14)?),
             ))
         })
         .map_err(storage("read spends"))?
@@ -327,6 +379,7 @@ fn open_spends(conn: &Connection) -> Result<Vec<OpenSpend>, PlatformWalletError>
             |(
                 (wallet_id, account_index, token_id, marker),
                 (identity_id, data_contract_id, nonce, anchor, consumed_height),
+                (anchor_height, transition, anchor_gone_height, rebroadcasts),
                 (held_notes, spent_notes),
             )| {
                 Ok(OpenSpend {
@@ -337,9 +390,15 @@ fn open_spends(conn: &Connection) -> Result<Vec<OpenSpend>, PlatformWalletError>
                     data_contract_id: Identifier::from(bytes32(data_contract_id, "contract id")?),
                     nonce: from_sql_u64(nonce, "spend nonce")?,
                     anchor: bytes32(anchor, "anchor")?,
+                    anchor_height: from_sql_u64(anchor_height, "anchor height")?,
+                    transition,
                     consumed_height: consumed_height
                         .map(|height| from_sql_u64(height, "spend height"))
                         .transpose()?,
+                    anchor_gone_height: anchor_gone_height
+                        .map(|height| from_sql_u64(height, "anchor height"))
+                        .transpose()?,
+                    rebroadcasts: from_sql_u64(rebroadcasts, "rebroadcasts")?,
                     held_notes: from_sql_u64(held_notes, "held notes")?,
                     spent_notes: from_sql_u64(spent_notes, "spent notes")?,
                 })
@@ -389,20 +448,124 @@ fn mark_consumed(
     Ok(())
 }
 
+/// Keep the first height a proof showed the pool no longer recording the anchor of `spend` at.
+fn mark_anchor_gone(
+    conn: &Connection,
+    spend: &OpenSpend,
+    height: u64,
+) -> Result<(), PlatformWalletError> {
+    conn.execute(
+        "UPDATE shielded_token_pool_identity_spends SET anchor_gone_height = ?5 \
+         WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
+           AND anchor_gone_height IS NULL",
+        params![
+            spend.id.wallet_id.as_slice(),
+            spend.id.account_index,
+            spend.token_id.as_slice(),
+            spend.marker.as_slice(),
+            to_sql_u64(height, "anchor height")?
+        ],
+    )
+    .map_err(storage("mark spend"))?;
+    Ok(())
+}
+
+/// Count one more sending of the batch of `spend`.
+fn count_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), PlatformWalletError> {
+    conn.execute(
+        "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts + 1 \
+         WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4",
+        params![
+            spend.id.wallet_id.as_slice(),
+            spend.id.account_index,
+            spend.token_id.as_slice(),
+            spend.marker.as_slice()
+        ],
+    )
+    .map_err(storage("count rebroadcast"))?;
+    Ok(())
+}
+
+/// The accounts of `wallet_id` with a spend still written down: dropping or re-keying one
+/// would drop the record with the notes it holds, while the spend may still execute.
+pub(in crate::wallet) fn accounts_with_open_spends(
+    conn: &Connection,
+    wallet_id: WalletId,
+) -> Result<BTreeSet<u32>, PlatformWalletError> {
+    let mut statement = conn
+        .prepare(
+            "SELECT DISTINCT account_index FROM shielded_token_pool_identity_spends \
+             WHERE wallet_id = ?1",
+        )
+        .map_err(storage("read spend accounts"))?;
+    let accounts = statement
+        .query_map(params![wallet_id.as_slice()], |row| row.get(0))
+        .map_err(storage("read spend accounts"))?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(storage("read spend accounts"))?;
+    Ok(accounts)
+}
+
 /// What the store alone tells of a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LocalVerdict {
-    /// The record holds nothing any more, or the scan saw a note it holds spent: it goes.
+    /// The record holds nothing any more, the scan saw a note it holds spent, or the scan
+    /// now holds the pool at the height its anchor was shown pruned at: it goes.
     Settled,
     /// Its notes are held and unspent: only the network can tell more.
     Open,
 }
 
-fn judge_locally(spend: &OpenSpend) -> LocalVerdict {
-    if spend.held_notes == 0 || spend.spent_notes > 0 {
+/// Judge `spend` by its notes and by the scan of its pool, which holds the whole pool up to
+/// `covered_through`, both read at one moment.
+fn judge_locally(spend: &OpenSpend, covered_through: Option<u64>) -> LocalVerdict {
+    let pruned_unspent = spend
+        .anchor_gone_height
+        .is_some_and(|gone| covered_through.is_some_and(|covered| covered >= gone));
+    if spend.held_notes == 0 || spend.spent_notes > 0 || pruned_unspent {
         LocalVerdict::Settled
     } else {
         LocalVerdict::Open
+    }
+}
+
+/// What a proved set of the anchors a pool records tells of a spend whose notes are held and
+/// unspent, the scan holding the whole pool up to `covered_through`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchorVerdict {
+    /// The pool records the anchor: the spend may yet execute.
+    Recorded,
+    /// The set is older than the one that held the anchor: it tells nothing.
+    Unknown,
+    /// The anchor is pruned, first shown at this height, and the scan has not reached it:
+    /// the spend may have landed unseen below it.
+    AwaitingScan(u64),
+    /// The anchor is pruned and the scan, which holds the pool at that height, shows the
+    /// notes unspent: the spend never landed and no longer can.
+    Pruned,
+}
+
+/// Judge `spend` against the non-empty anchor set `recorded`, proved at `proven_height`. A
+/// pruned root never comes back, so a height already kept wins over a set from a node behind
+/// that still holds the anchor. A set lacking the anchor proves it pruned only when it is no
+/// older than the set that held it: below that height the anchor may not have been recorded
+/// yet.
+fn judge_anchor(
+    spend: &OpenSpend,
+    covered_through: Option<u64>,
+    recorded: &HashSet<[u8; 32]>,
+    proven_height: u64,
+) -> AnchorVerdict {
+    let gone_height = match spend.anchor_gone_height {
+        Some(gone) => gone,
+        None if recorded.contains(&spend.anchor) => return AnchorVerdict::Recorded,
+        None if proven_height < spend.anchor_height => return AnchorVerdict::Unknown,
+        None => proven_height,
+    };
+    if covered_through.is_some_and(|covered| covered >= gone_height) {
+        AnchorVerdict::Pruned
+    } else {
+        AnchorVerdict::AwaitingScan(gone_height)
     }
 }
 
@@ -458,6 +621,39 @@ pub(super) async fn settle_identity_signed_token_spends<S: TokenPoolConnection>(
 /// height it was proved at.
 type ProvedNonce = (Option<IdentityNonce>, u64);
 
+/// The anchors a proof showed a pool recording, and the height it was proved at.
+type ProvedAnchors = (HashSet<[u8; 32]>, u64);
+
+/// Send the signed bytes of `spend` again, counted first so that the count bounds the
+/// sendings whatever becomes of this one. A failure tells nothing: the spend stays as it was.
+async fn rebroadcast<S: TokenPoolConnection>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<S>,
+    spend: &OpenSpend,
+) -> Result<(), PlatformWalletError> {
+    store
+        .read()
+        .await
+        .with_token_pool_conn(|conn| count_rebroadcast(conn, spend))?;
+    let state_transition = match StateTransition::deserialize_from_bytes_trusted(&spend.transition)
+    {
+        Ok(state_transition) => state_transition,
+        Err(e) => {
+            warn!(token = %spend.token_id, error = %e, "the kept bytes of a token pool spend do not read");
+            return Ok(());
+        }
+    };
+    match state_transition.broadcast(sdk, None).await {
+        Ok(()) => {
+            info!(token = %spend.token_id, nonce = spend.nonce, "token pool spend sent again")
+        }
+        Err(e) => {
+            info!(token = %spend.token_id, nonce = spend.nonce, error = %e, "sending a token pool spend again failed")
+        }
+    }
+    Ok(())
+}
+
 async fn settle_spends<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
@@ -468,14 +664,13 @@ async fn settle_spends<S: TokenPoolConnection>(
         let mut open = Vec::new();
         let mut covered = BTreeMap::new();
         for spend in open_spends(conn)? {
-            match judge_locally(&spend) {
+            let covered_through = match covered.entry(spend.token_id) {
+                Entry::Vacant(pool) => *pool.insert(scan_covered_through(conn, spend.token_id)?),
+                Entry::Occupied(pool) => *pool.get(),
+            };
+            match judge_locally(&spend, covered_through) {
                 LocalVerdict::Settled => spend.delete(conn)?,
-                LocalVerdict::Open => {
-                    if let Entry::Vacant(pool) = covered.entry(spend.token_id) {
-                        pool.insert(scan_covered_through(conn, spend.token_id)?);
-                    }
-                    open.push(spend);
-                }
+                LocalVerdict::Open => open.push(spend),
             }
         }
         Ok((open, covered))
@@ -485,7 +680,7 @@ async fn settle_spends<S: TokenPoolConnection>(
     }
 
     let mut nonces: BTreeMap<(Identifier, Identifier), Option<ProvedNonce>> = BTreeMap::new();
-    let mut anchors: BTreeMap<Identifier, Option<HashSet<[u8; 32]>>> = BTreeMap::new();
+    let mut anchors: BTreeMap<Identifier, Option<ProvedAnchors>> = BTreeMap::new();
     for spend in &open {
         let key = (spend.identity_id, spend.data_contract_id);
         let proved = match nonces.get(&key) {
@@ -532,9 +727,9 @@ async fn settle_spends<S: TokenPoolConnection>(
         let recorded = match anchors.get(&spend.token_id) {
             Some(recorded) => recorded,
             None => {
-                fetched = match fetch_token_pool_anchor_set(sdk, spend.token_id).await {
+                fetched = match fetch_token_pool_anchor_set_at(sdk, spend.token_id).await {
                     // A pool always keeps its newest anchor: an empty answer tells nothing.
-                    Ok(recorded) if !recorded.is_empty() => Some(recorded),
+                    Ok((recorded, height)) if !recorded.is_empty() => Some((recorded, height)),
                     Ok(_) => None,
                     Err(e) => {
                         warn!(token = %spend.token_id, error = %e, "reading the anchors of a token pool failed");
@@ -544,14 +739,27 @@ async fn settle_spends<S: TokenPoolConnection>(
                 anchors.entry(spend.token_id).or_insert(fetched)
             }
         };
-        if let Some(recorded) = recorded {
-            if !recorded.contains(&spend.anchor) {
-                info!(token = %spend.token_id, nonce = spend.nonce, "token pool spend can no longer land: its anchor is no longer recorded");
+        let Some((recorded, proven_height)) = recorded else {
+            continue;
+        };
+        match judge_anchor(spend, covered_through, recorded, *proven_height) {
+            AnchorVerdict::Pruned => {
+                info!(token = %spend.token_id, nonce = spend.nonce, "token pool spend never landed: its anchor is no longer recorded");
                 store
                     .read()
                     .await
                     .with_token_pool_conn(|conn| spend.delete(conn))?;
             }
+            AnchorVerdict::AwaitingScan(height) => {
+                store
+                    .read()
+                    .await
+                    .with_token_pool_conn(|conn| mark_anchor_gone(conn, spend, height))?;
+            }
+            AnchorVerdict::Recorded if spend.rebroadcasts < MAX_REBROADCASTS => {
+                rebroadcast(sdk, store, spend).await?;
+            }
+            AnchorVerdict::Recorded | AnchorVerdict::Unknown => {}
         }
     }
     Ok(())
@@ -588,7 +796,10 @@ async fn reserve_spend<S: TokenPoolConnection>(
         .await
         .with_token_pool_conn(|conn| insert_watch(conn, spender.wallet_id, &watch))?;
     let token_anchors = fetch_token_pool_anchor_set(sdk, token_id).await?;
-    let max_notes = max_notes(sdk.version())?;
+    let max_notes = max_notes(spend_sizing_version(
+        sdk.version(),
+        sdk.protocol_version_info().verified_version,
+    ))?;
     let (notes, reservation) = reserve_token_notes(
         &*store.read().await,
         spender.subwallet(),
@@ -606,7 +817,10 @@ async fn ensure_identity_holds_floor(
     spender: &TokenPoolIdentitySpender,
     actions: usize,
 ) -> Result<(), PlatformWalletError> {
-    let required: Credits = token_pool_batch_credit_floor(actions, sdk.version())?;
+    let required: Credits = token_pool_batch_credit_floor(
+        actions,
+        spend_sizing_version(sdk.version(), sdk.protocol_version_info().verified_version),
+    )?;
     // A failed read keeps its typed SDK cause; no balance at all is its own refusal.
     let available = IdentityBalance::fetch(sdk, spender.identity_id)
         .await?
@@ -667,8 +881,8 @@ fn ensure_anchor_recorded(
     )))
 }
 
-/// Write `state_transition` down as the spend holding `reservation`'s notes, broadcast it and
-/// wait for the state it affects.
+/// Write `built` down as the spend holding `reservation`'s notes, broadcast it and wait for
+/// the state it affects.
 ///
 /// A broadcast that delivered nothing takes the record back and releases the notes. Any
 /// other ending leaves both for a shielded sync to settle
@@ -676,15 +890,12 @@ fn ensure_anchor_recorded(
 /// [`ShieldedTokenSpendOutcome::Submitted`], whose proof shows its nullifiers spent without
 /// binding this transition, and everything else is
 /// [`PlatformWalletError::ShieldedSpendUnconfirmed`].
-#[allow(clippy::too_many_arguments)]
 async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     spender: &TokenPoolIdentitySpender,
     reservation: TokenNoteReservation,
-    nonce: IdentityNonce,
-    anchor: [u8; 32],
-    state_transition: &StateTransition,
+    built: &BuiltSpend,
     operation: &'static str,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
     let marker = reservation.marker();
@@ -694,7 +905,7 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     if let Err(e) = store
         .read()
         .await
-        .with_token_pool_conn(|conn| record_spend(conn, spender, marker, nonce, anchor))
+        .with_token_pool_conn(|conn| record_spend(conn, spender, marker, built))
     {
         reservation.release(&*store.read().await);
         return Err(e.before_dispatch());
@@ -702,7 +913,7 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
 
     let failure = match broadcast_shielded_spend_classified(
         sdk,
-        state_transition,
+        &built.state_transition,
         operation,
         SpendResultWait::AffectedState,
         || Ok(()),
@@ -785,29 +996,24 @@ where
             "token pool spend: notes reserved, building proof"
         );
         let state_transition = build(inputs, nonce).await?;
-        let recorded_now = fetch_token_pool_anchor_set(sdk, token_id).await?;
+        let (recorded_now, anchor_height) = fetch_token_pool_anchor_set_at(sdk, token_id).await?;
         ensure_anchor_recorded(token_id, &anchor, &recorded_now)?;
-        Ok::<_, PlatformWalletError>((state_transition, nonce, anchor))
+        Ok::<_, PlatformWalletError>(BuiltSpend {
+            state_transition,
+            nonce,
+            anchor: anchor.to_bytes(),
+            anchor_height,
+        })
     }
     .await;
-    let (state_transition, nonce, anchor) = match built {
+    let built = match built {
         Ok(built) => built,
         Err(e) => {
             reservation.release(&*store.read().await);
             return Err(e.before_dispatch());
         }
     };
-    dispatch_recorded_spend(
-        sdk,
-        store,
-        spender,
-        reservation,
-        nonce,
-        anchor.to_bytes(),
-        &state_transition,
-        operation,
-    )
-    .await
+    dispatch_recorded_spend(sdk, store, spender, reservation, &built, operation).await
 }
 
 /// Send `amount` of `spender`'s token from its account's notes in the token's shielded pool

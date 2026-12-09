@@ -323,7 +323,11 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             data_contract_id BLOB    NOT NULL,
             nonce            INTEGER NOT NULL,
             anchor           BLOB    NOT NULL,
+            anchor_height    INTEGER NOT NULL,
+            transition       BLOB    NOT NULL,
             consumed_height  INTEGER,
+            anchor_gone_height INTEGER,
+            rebroadcasts     INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (wallet_id, account_index, token_id, marker)
         );",
     )?;
