@@ -421,7 +421,7 @@ pub fn count_per_wallet(
     Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
-/// One row of [`load_all`] aggregated state per wallet:
+/// One wallet's Platform address state, as [`load_entry`] reads it:
 /// `(sync_state, address_row_count)`.
 ///
 /// `address_row_count` is the number of `platform_addresses` and
@@ -466,6 +466,7 @@ fn fail_wallet<T>(out: &mut PerWallet<T>, wallet_id: WalletId, err: WalletStorag
 /// `wallet_id` is absent from `wallet_metadata` are intentionally NOT
 /// surfaced. Native foreign keys prevent such orphans; a future re-wire
 /// that needs them must restore the id-union over the area tables.
+#[cfg(any(test, feature = "__test-helpers"))]
 pub fn load_all(conn: &Connection) -> Result<PerWallet<LoadAllEntry>, WalletStorageError> {
     let mut sync_by_wallet = all_sync_state(conn)?;
     let mut addresses_by_wallet = all_address_rows(conn)?;
@@ -515,6 +516,7 @@ pub fn load_all(conn: &Connection) -> Result<PerWallet<LoadAllEntry>, WalletStor
 
 /// One grouped scan of `platform_address_sync` → `(sync_height,
 /// sync_timestamp, last_known_recent_block)` per wallet.
+#[cfg(any(test, feature = "__test-helpers"))]
 fn all_sync_state(conn: &Connection) -> Result<PerWallet<(u64, u64, u64)>, WalletStorageError> {
     let mut stmt = conn.prepare(
         "SELECT wallet_id, sync_height, sync_timestamp, last_known_recent_block \
@@ -553,6 +555,7 @@ fn all_sync_state(conn: &Connection) -> Result<PerWallet<(u64, u64, u64)>, Walle
 
 /// One grouped scan of `platform_addresses` → the decoded rows per
 /// wallet, ordered for stable per-account grouping.
+#[cfg(any(test, feature = "__test-helpers"))]
 fn all_address_rows(
     conn: &Connection,
 ) -> Result<PerWallet<Vec<PlatformAddressRow>>, WalletStorageError> {

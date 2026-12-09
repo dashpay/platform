@@ -109,6 +109,7 @@ pub(crate) fn list_platform_payment_registrations(
 /// Bulk variant of [`list_platform_payment_registrations`]: every
 /// wallet's `platform_payment` registrations in one scan, grouped by
 /// `wallet_id`.
+#[cfg(any(test, feature = "__test-helpers"))]
 pub(crate) fn all_platform_payment_registrations(
     conn: &Connection,
 ) -> Result<
