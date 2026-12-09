@@ -507,6 +507,7 @@ mod tests {
                         base: base.clone(),
                         document: document.clone(),
                         property_constraint_reads: None,
+                        stored_document: None,
                     }
                     .into(),
                 ),
@@ -516,6 +517,7 @@ mod tests {
                         document: document.clone(),
                         property_constraint_reads: None,
                         storage_holder_id: None,
+                        stored_document: None,
                     }
                     .into(),
                 ),
@@ -526,6 +528,7 @@ mod tests {
                         original_owner_id: owner,
                         price: 0,
                         property_constraint_reads: None,
+                        stored_document: None,
                     }
                     .into(),
                 ),

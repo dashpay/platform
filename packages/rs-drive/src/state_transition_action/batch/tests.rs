@@ -532,6 +532,7 @@ fn make_transfer_v0() -> DocumentTransferTransitionActionV0 {
         base: test_document_base(),
         document: test_document(),
         property_constraint_reads: Default::default(),
+        stored_document: None,
     }
 }
 
@@ -575,6 +576,7 @@ fn make_purchase_v0() -> DocumentPurchaseTransitionActionV0 {
         original_owner_id: Identifier::from([0xDD; 32]),
         price: 5000,
         property_constraint_reads: Default::default(),
+        stored_document: None,
     }
 }
 
@@ -629,6 +631,7 @@ fn make_update_price_v0() -> DocumentUpdatePriceTransitionActionV0 {
         document: test_document(),
         property_constraint_reads: Default::default(),
         storage_holder_id: None,
+        stored_document: None,
     }
 }
 
@@ -2668,6 +2671,7 @@ fn test_all_purchases_amount_multiple_document_purchases() {
             original_owner_id: Identifier::from([0xDD; 32]),
             price: 3000,
             property_constraint_reads: Default::default(),
+            stored_document: None,
         })
         .into();
     batch.set_transitions(vec![
