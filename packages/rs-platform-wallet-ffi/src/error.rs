@@ -1747,6 +1747,11 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
                 PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
             }
+            // Keys the wallet's creation key policy refuses: the host
+            // registers other keys.
+            PlatformWalletError::IdentityCreationKeys(_) => {
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            }
             // A coin selection that picked an input still held by an in-flight
             // broadcast dispatch. Typed on the Rust side (it carries the
             // conflicting `OutPoint`; see the variant docs for the retry
@@ -2949,7 +2954,8 @@ mod tests {
 
     /// Keys the network admits that the SDK's pinned version cannot build cross as the SDK's
     /// own pinned refusal (75); a wallet removed while a new identity's keys were stored as the
-    /// lifecycle refusal (`NotFound`). Both as not sent.
+    /// lifecycle refusal (`NotFound`); keys the creation key policy refuses as
+    /// `ErrorInvalidParameter`. All as not sent.
     #[test]
     fn should_map_the_new_identity_key_refusals_to_their_codes() {
         for (error, code) in [
@@ -2964,6 +2970,12 @@ mod tests {
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),
                 PlatformWalletFFIResultCode::NotFound,
+            ),
+            (
+                PlatformWalletError::IdentityCreationKeys(
+                    platform_wallet::IdentityCreationKeysError::DisabledKey { key_id: 1 },
+                ),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
             ),
         ] {
             let result: PlatformWalletFFIResult = error.into();

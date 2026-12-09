@@ -83,6 +83,7 @@ use crate::wallet::identity::network::key_admission::refuse_keys_the_network_ref
 use crate::wallet::identity::network::new_identity_keys::{
     identity_funding_minimum, IdentityKeySeedResolver,
 };
+use crate::wallet::identity::network::{refuse_keys_outside_policy, CreationKeyPolicy};
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
@@ -100,7 +101,10 @@ impl IdentityWallet {
     /// 1. Pre-flight — validate `keys_map[0]` is a MASTER +
     ///    AUTHENTICATION key (the IdentityCreate transition itself
     ///    must be signed by a MASTER-level identity key, and we pin
-    ///    that role on id=0 by convention); check the keys at the
+    ///    that role on id=0 by convention); check the keys against the
+    ///    default [`CreationKeyPolicy`] (a signing AUTHENTICATION key at
+    ///    MASTER, CRITICAL and HIGH, no disabled key, no key expiring within
+    ///    15 minutes), wherever the keys are checked below; check the keys at the
     ///    network's proved protocol version and at the SDK's; and, for a
     ///    new lock, refuse an amount below the wallet's estimate of what an
     ///    identity create with these keys, submitted with the user fee
@@ -159,9 +163,42 @@ impl IdentityWallet {
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,
+        funding: AssetLockFunding,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        asset_lock_signer: &AS,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        settings: Option<PutSettings>,
+    ) -> Result<Identity, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        self.register_identity_with_funding_and_key_policy(
+            funding,
+            identity_index,
+            keys_map,
+            CreationKeyPolicy::default(),
+            identity_signer,
+            asset_lock_signer,
+            key_seed,
+            settings,
+        )
+        .await
+    }
+
+    /// [`Self::register_identity_with_funding`] for a caller that builds its own keys and checks
+    /// them by `policy`: it can leave out the CRITICAL or HIGH authentication key, or both, and
+    /// choose how long an expiring key must stay valid. The policy holds wherever the keys are
+    /// checked, including again before the transition is submitted.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_identity_with_funding_and_key_policy<S, AS>(
+        &self,
         mut funding: AssetLockFunding,
         identity_index: u32,
         keys_map: BTreeMap<u32, IdentityPublicKey>,
+        policy: CreationKeyPolicy,
         identity_signer: &S,
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
@@ -227,6 +264,7 @@ impl IdentityWallet {
                     .await
                 {
                     let checked = async {
+                        refuse_keys_outside_policy(&keys_map, &policy)?;
                         let network_version =
                             refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values())
                                 .await?;
@@ -247,6 +285,7 @@ impl IdentityWallet {
                 }
             }
             _ => {
+                refuse_keys_outside_policy(&keys_map, &policy)?;
                 let network_version =
                     refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?;
                 funding = refuse_funding_below_the_keys_minimum(
@@ -330,8 +369,10 @@ impl IdentityWallet {
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
                 // Again before submitting, at the version the network proves now: waiting for
-                // the lock's proof may have taken it across an upgrade. A refusal here, the
-                // version not being provable included, leaves the lock held for a resume.
+                // the lock's proof may have taken it across an upgrade, and a key closer to its
+                // expiry. A refusal here, the version not being provable included, leaves the
+                // lock held for a resume.
+                refuse_keys_outside_policy(placeholder.public_keys(), &policy)?;
                 refuse_keys_the_network_refuses_now(&self.sdk, placeholder.public_keys().values())
                     .await?;
                 let (submit_result, effective_proof) = self

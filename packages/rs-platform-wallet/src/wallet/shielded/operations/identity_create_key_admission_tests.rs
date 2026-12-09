@@ -111,13 +111,37 @@ fn master_key(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
     .into()
 }
 
+/// A create of `key` as the master key, with the CRITICAL and HIGH `ML_DSA_65` authentication
+/// keys the wallet's creation key policy requires next to it.
 async fn create(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     key: IdentityPublicKey,
 ) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let in_creation = IdentityPublicKeyInCreation::from(&key);
-    create_with_pairs(sdk, store, vec![(key, in_creation)]).await
+    let mut keys = vec![key];
+    for (id, security_level) in [(1, SecurityLevel::CRITICAL), (2, SecurityLevel::HIGH)] {
+        keys.push(
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level,
+                contract_bounds: None,
+                key_type: KeyType::ML_DSA_65,
+                read_only: false,
+                data: ml_dsa_65::public_key_from_seed(&[10 + id as u8; 32]).into(),
+                disabled_at: None,
+            }
+            .into(),
+        );
+    }
+    let pairs = keys
+        .into_iter()
+        .map(|key| {
+            let in_creation = IdentityPublicKeyInCreation::from(&key);
+            (key, in_creation)
+        })
+        .collect();
+    create_with_pairs(sdk, store, pairs).await
 }
 
 async fn create_with_pairs(

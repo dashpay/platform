@@ -49,7 +49,10 @@ use crate::broadcast_outcome::{
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
-use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
+use crate::wallet::identity::network::{
+    refuse_keys_outside_policy, refuse_keys_the_network_refuses_now, CreationKeyPolicy,
+    PaymentStarted,
+};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use sha2::{Digest, Sha256};
@@ -4544,7 +4547,8 @@ where
         // now, checked before anything is proved, saved or sent: from protocol version 16 it
         // refuses a lasting classical master key. A refusal, the version not being provable
         // included, releases the reservation above and is marked as made before anything was
-        // dispatched.
+        // dispatched. The wallet's creation key policy is checked first, the same way.
+        refuse_keys_outside_policy(&submitted_public_keys, &CreationKeyPolicy::default())?;
         refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
         let (spends, anchor, anchor_height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes, None)

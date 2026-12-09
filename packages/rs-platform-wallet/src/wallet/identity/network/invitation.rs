@@ -524,6 +524,7 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
+        refuse_keys_outside_policy(&keys_map, &CreationKeyPolicy::default())?;
         let identity = match self
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)

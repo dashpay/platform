@@ -112,6 +112,7 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
+pub use wallet::identity::network::{CreationKeyPolicy, IdentityCreationKeysError};
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;
 pub use wallet::identity::types::dashpay::profile::{

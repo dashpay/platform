@@ -29,6 +29,7 @@ use dpp::ProtocolError;
 
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
+use crate::wallet::identity::network::{refuse_keys_outside_policy, CreationKeyPolicy};
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 
 use super::*;
@@ -343,6 +344,7 @@ impl IdentityWallet {
             ));
         }
 
+        refuse_keys_outside_policy(identity.public_keys(), &CreationKeyPolicy::default())?;
         // Platform's admission rules for the keys at the protocol version the network proves
         // now, before the inputs are spent: a registration whose keys it refuses is charged to
         // them. From protocol version 16 it refuses a lasting classical master key.
