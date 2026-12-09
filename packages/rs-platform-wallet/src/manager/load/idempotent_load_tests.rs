@@ -400,7 +400,7 @@ impl PlatformWalletPersistence for HistoryPersister {
                 TransactionRecord::new(
                     tx.clone(),
                     AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     TransactionContext::Mempool,
@@ -621,7 +621,7 @@ fn signed_by_the_wallet(
     let address = dashcore::Address::from_script(&funding.output[0].script_pubkey, managed.network)
         .expect("the funding pays a P2PKH address");
     let Some(PublicKeyType::ECDSA(pubkey)) =
-        ManagedAccountRef::Funds(&managed.accounts.standard_bip44_accounts[&0])
+        ManagedAccountRef::Funds(&managed.accounts.standard_bip44_accounts[&ChildIndex::ZERO])
             .get_address_info(&address)
             .and_then(|info| info.public_key)
     else {

@@ -414,6 +414,7 @@ mod tests {
     use dashcore::transaction::special_transaction::TransactionPayload;
     use dashcore::{Network, TxOut};
     use key_wallet::account::{Account, AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::address_pool::PublicKeyType;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Wallet;
@@ -437,11 +438,11 @@ mod tests {
         Transaction,
     ) {
         let (mut wallet, mut info, receive) = wallet_with_receive_address();
-        let xpub = wallet.accounts.standard_bip44_accounts[&0].account_xpub;
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
         let change = info
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .unwrap()
             .next_change_address(Some(&xpub))
             .unwrap();
@@ -639,11 +640,12 @@ mod tests {
         let (_, mut info, receive) = wallet_with_receive_address();
         let contact_wallet =
             Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
-        let contact_xpub = contact_wallet.accounts.standard_bip44_accounts[&0].account_xpub;
+        let contact_xpub =
+            contact_wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
         let account = Account::new(
             None,
             AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [1; 32],
                 friend_identity_id: [2; 32],
             },
@@ -686,7 +688,7 @@ mod tests {
 
     /// The compressed public key behind one of the wallet's own addresses.
     fn owned_pubkey(info: &ManagedWalletInfo, address: &Address) -> Vec<u8> {
-        let account = &info.accounts.standard_bip44_accounts[&0];
+        let account = &info.accounts.standard_bip44_accounts[&ChildIndex::ZERO];
         match ManagedAccountRef::Funds(account)
             .get_address_info(address)
             .and_then(|info| info.public_key)
@@ -704,11 +706,11 @@ mod tests {
     #[test]
     fn should_withhold_the_row_of_a_spend_whose_owned_input_cannot_be_resolved() {
         let (wallet, mut info, receive) = wallet_with_receive_address();
-        let xpub = wallet.accounts.standard_bip44_accounts[&0].account_xpub;
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
         let change = info
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .unwrap()
             .next_change_address(Some(&xpub))
             .unwrap();
@@ -779,7 +781,7 @@ mod tests {
         let restored = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             block(10),
@@ -796,7 +798,7 @@ mod tests {
         );
         let mut receiving_slice = restored.clone();
         receiving_slice.account_type = AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         };
         receiving_slice.direction = TransactionDirection::Incoming;
@@ -846,7 +848,7 @@ mod tests {
         let record = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             block(10),
