@@ -84,12 +84,16 @@ pub fn apply(
             ),
             None => (0u64, 0u64, 0u64),
         };
-        let h = cs.sync_height.map(|x| x.max(cur_h)).unwrap_or(cur_h);
-        let t = cs.sync_timestamp.map(|x| x.max(cur_t)).unwrap_or(cur_t);
-        let r = cs
-            .last_known_recent_block
-            .map(|x| x.max(cur_r))
-            .unwrap_or(cur_r);
+        // A part the changeset carries is stored as given, also when it is
+        // lower than the stored one or zero; a part it does not carry is
+        // kept. The cursor is the wallet's, written under the lock its
+        // passes hold, so the last one written is the newest. Keeping the
+        // larger would leave the store with a cursor ahead of the balance
+        // rows a pass wrote with a lower one, and would never store the
+        // zero timestamp that says the next pass has to scan.
+        let h = cs.sync_height.unwrap_or(cur_h);
+        let t = cs.sync_timestamp.unwrap_or(cur_t);
+        let r = cs.last_known_recent_block.unwrap_or(cur_r);
         tx.execute(
             "INSERT INTO platform_address_sync \
                 (wallet_id, sync_height, sync_timestamp, last_known_recent_block) \
@@ -310,8 +314,8 @@ fn account_state_from_rows(
     state
 }
 
-/// Build `PlatformAddressSyncStartState` for one wallet: the
-/// network-scoped sync watermark plus the per-account committed state
+/// Build `PlatformAddressSyncStartState` for one wallet: its sync
+/// cursor plus the per-account committed state
 /// reconstructed from registrations + address rows.
 ///
 /// `load()` uses the grouped [`load_all`] path; this per-wallet form is

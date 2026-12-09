@@ -212,6 +212,14 @@ impl TryFrom<StoredPermissions> for DocumentPermissions {
 }
 
 impl DocumentTypeInSerializationFormatV1 {
+    /// This compiled type with each name of an integer type in what its documents are
+    /// checked against read as `integer`, as generation 0 reads them.
+    #[cfg(feature = "validation")]
+    pub(super) fn with_integer_type_names_as_integer(mut self) -> Result<Self, ProtocolError> {
+        self.base = self.base.with_integer_type_names_as_integer()?;
+        Ok(self)
+    }
+
     /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled:
     /// generation 0's form, with the type's permissions beside it.
     pub(super) fn try_from_document_type(

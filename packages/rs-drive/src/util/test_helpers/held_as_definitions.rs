@@ -15,11 +15,18 @@ use dpp::version::PlatformVersion;
 
 /// `contract` held as the typed definitions its schemas read as: built from its format version
 /// 3, as a node builds the contract a transition of protocol version 16 carries, here without
-/// validation. Panics when a schema of the contract reads as no definition.
+/// validation. A definition names the type each integer property is stored as, which the
+/// schemas of a fixture leave to their bounds (`"type": "integer"`), as every protocol version
+/// below 16 reads them: the types are named first, as a client names those of a contract
+/// written before (`DataContract::naming_integer_types`). Panics when a schema of the contract
+/// reads as no definition.
 pub(crate) fn held_as_definitions(
     contract: &DataContract,
     platform_version: &PlatformVersion,
 ) -> DataContract {
+    let contract = &contract
+        .naming_integer_types(platform_version)
+        .expect("expected the contract to name its integer types");
     let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
         contract,
         platform_version,
@@ -32,7 +39,8 @@ pub(crate) fn held_as_definitions(
     held
 }
 
-/// An object of `count` integers.
+/// An object of `count` integers, each naming the type it is stored as, as a definition
+/// does.
 pub(crate) fn object_of_integers(count: usize) -> Value {
     platform_value!({
         "type": "object",
@@ -41,7 +49,7 @@ pub(crate) fn object_of_integers(count: usize) -> Value {
                 .map(|position| {
                     (
                         Value::Text(format!("m{position}")),
-                        platform_value!({ "type": "integer", "position": position as u64 }),
+                        platform_value!({ "type": "i64", "position": position as u64 }),
                     )
                 })
                 .collect(),

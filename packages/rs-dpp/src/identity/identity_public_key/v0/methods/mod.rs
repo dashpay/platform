@@ -5,7 +5,8 @@ use crate::ed25519_dalek;
 use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use crate::identity::identity_public_key::{
-    ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key,
+    ecdsa_p384_private_key, ecdsa_secp256k1_point_matches_key_data,
+    ml_dsa_65_ecdsa_p384_private_key,
 };
 use crate::identity::KeyType;
 use crate::util::ecdsa_p384;
@@ -33,7 +34,7 @@ impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKeyV0 {
     ) -> Result<bool, ProtocolError> {
         validate_private_key_bytes_for_key_data(
             self.key_type,
-            &self.data,
+            self.data.as_slice(),
             private_key_bytes,
             network,
         )
@@ -44,7 +45,12 @@ impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKeyV0 {
         private_key: &[u8],
         network: Network,
     ) -> Result<bool, ProtocolError> {
-        validate_private_key_slice_for_key_data(self.key_type, &self.data, private_key, network)
+        validate_private_key_slice_for_key_data(
+            self.key_type,
+            self.data.as_slice(),
+            private_key,
+            network,
+        )
     }
 }
 
@@ -185,14 +191,14 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
 /// by its 32 byte private key.
 pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_key_data(
     key_type: KeyType,
-    data: &BinaryData,
+    data: &[u8],
     private_key: &[u8],
     network: Network,
 ) -> Result<bool, ProtocolError> {
     if key_type == KeyType::ECDSA_P384 {
         let private_key = ecdsa_p384_private_key(private_key)?;
         return Ok(match ecdsa_p384::public_key_from_private_key(private_key) {
-            Ok(public_key) => public_key.as_slice() == data.as_slice(),
+            Ok(public_key) => public_key.as_slice() == data,
             // Zero, or a scalar not below the order of the curve, is no key's private key.
             Err(_) => false,
         });
@@ -201,7 +207,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_k
         let private_key = ml_dsa_65_ecdsa_p384_private_key(private_key)?;
         return Ok(
             match ml_dsa_65_ecdsa_p384::public_key_from_private_key(private_key) {
-                Ok(public_key) => public_key.as_slice() == data.as_slice(),
+                Ok(public_key) => public_key.as_slice() == data,
                 // A scalar of zero, or not below the order of the curve, is no key's.
                 Err(_) => false,
             },
@@ -213,7 +219,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_k
             ml_kem::seed_from_private_key(private_key)?,
         )
         .as_slice()
-            == data.as_slice()),
+            == data),
         None => {
             let private_key: &[u8; 32] =
                 private_key
@@ -224,6 +230,21 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_k
             validate_private_key_bytes_for_key_data(key_type, data, private_key, network)
         }
     }
+}
+
+/// Whether `private_key` is the private key of the `ECDSA_SECP256K1` key whose data is
+/// `key_data`, matched by its point: 33 bytes against the compressed encoding, 65 against the
+/// uncompressed one, any other size never. A private key that is no secp256k1 scalar matches
+/// nothing. The one match for such a key: the ownership checks (`validate_private_key_bytes`,
+/// `validate_private_key_slice`) and the signing check (`IdentityPublicKey::check_private_key`,
+/// `StateTransition::sign`) all ask it.
+pub(in crate::identity::identity_public_key) fn ecdsa_secp256k1_key_matches(
+    key_data: &[u8],
+    private_key: &[u8; 32],
+) -> bool {
+    EcdsaSecretKey::from_bytes(private_key).is_ok_and(|secret_key| {
+        ecdsa_secp256k1_point_matches_key_data(&secret_key.public_key().to_compressed(), key_data)
+    })
 }
 
 /// Whether `private_key` is the private key of the `ECDSA_HASH160` key whose data is
@@ -244,20 +265,15 @@ pub(in crate::identity::identity_public_key) fn ecdsa_hash160_key_matches(
 /// key version.
 pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_key_data(
     key_type: KeyType,
-    data: &BinaryData,
+    data: &[u8],
     private_key_bytes: &[u8; 32],
     _network: Network,
 ) -> Result<bool, ProtocolError> {
     match key_type {
-        KeyType::ECDSA_SECP256K1 => {
-            let secret_key = match EcdsaSecretKey::from_bytes(private_key_bytes) {
-                Ok(secret_key) => secret_key,
-                Err(_) => return Ok(false),
-            };
-            let public_key = secret_key.public_key();
-
-            Ok(public_key.to_compressed().as_slice() == data.as_slice())
-        }
+        KeyType::ECDSA_SECP256K1 => Ok(ecdsa_secp256k1_key_matches(
+            data,
+            private_key_bytes,
+        )),
         KeyType::BLS12_381 => {
             #[cfg(feature = "bls-signatures")]
             {
@@ -268,7 +284,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
                 }
                 let private_key = private_key.expect("expected private key");
 
-                Ok(private_key.public_key().to_bytes() == data.as_slice())
+                Ok(private_key.public_key().to_bytes() == data)
             }
             #[cfg(not(feature = "bls-signatures"))]
             return Err(ProtocolError::NotSupported(
@@ -276,7 +292,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             ));
         }
         KeyType::ECDSA_HASH160 => Ok(ecdsa_hash160_key_matches(
-            data.as_slice(),
+            data,
             private_key_bytes,
         )),
         KeyType::EDDSA_25519_HASH160 => {
@@ -285,7 +301,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
                 let key_pair = ed25519_dalek::SigningKey::from_bytes(private_key_bytes);
                 Ok(
                     ripemd160_sha256(key_pair.verifying_key().to_bytes().as_slice()).as_slice()
-                        == data.as_slice(),
+                        == data,
                 )
             }
             #[cfg(not(feature = "ed25519-dalek"))]
@@ -297,7 +313,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             "Converting a private key to a script hash is not supported".to_string(),
         )),
         KeyType::ML_DSA_65 => {
-            Ok(ml_dsa_65::public_key_from_seed(private_key_bytes).as_slice() == data.as_slice())
+            Ok(ml_dsa_65::public_key_from_seed(private_key_bytes).as_slice() == data)
         }
         KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => Err(ProtocolError::NotSupported(format!(
             "the private key of an {key_type} key is a {} byte seed, not 32 bytes: use validate_private_key_slice",
@@ -307,10 +323,10 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             private_key_bytes,
         )
         .as_slice()
-            == data.as_slice()),
+            == data),
         KeyType::ML_DSA_65_HASH256 => Ok(ml_dsa_65::public_key_hash_from_seed(private_key_bytes)
             .as_slice()
-            == data.as_slice()),
+            == data),
         KeyType::ECDSA_P384 => Err(ProtocolError::NotSupported(format!(
             "the private key of an {key_type} key is a {} byte scalar, not 32 bytes: use validate_private_key_slice",
             ecdsa_p384::PRIVATE_KEY_SIZE
@@ -320,7 +336,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE
         ))),
         KeyType::ML_DSA_44 => {
-            Ok(ml_dsa_44::public_key_from_seed(private_key_bytes).as_slice() == data.as_slice())
+            Ok(ml_dsa_44::public_key_from_seed(private_key_bytes).as_slice() == data)
         }
     }
 }

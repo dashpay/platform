@@ -1,20 +1,32 @@
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::accessors::v0::DataContractV0Getters;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::document_type::methods::{
     DocumentTypeBasicMethods, DocumentTypeV0Methods,
 };
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::document_type::DocumentType;
 
+#[cfg(feature = "legacy-schema-validation")]
 use crate::consensus::basic::document::{
     DocumentFieldMaxSizeExceededError, InvalidDocumentTypeError,
 };
+#[cfg(feature = "legacy-schema-validation")]
 use crate::consensus::basic::value_error::ValueError;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::consensus::basic::BasicError;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::consensus::ConsensusError;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::DataContract;
-use crate::document::{Document, DocumentV0Getters};
+use crate::document::Document;
+#[cfg(feature = "legacy-schema-validation")]
+use crate::document::DocumentV0Getters;
 #[cfg(test)]
 use crate::validation::crate_reference;
 use crate::validation::SimpleConsensusValidationResult;
@@ -50,6 +62,9 @@ pub trait DataContractDocumentValidationMethodsV0 {
     ) -> Result<SimpleConsensusValidationResult, ProtocolError>;
 }
 
+/// Generation 0 (protocol versions 1 to 13), which holds a document to its type's schema as
+/// JSON Schema: in a build with the `legacy-schema-validation` feature alone.
+#[cfg(feature = "legacy-schema-validation")]
 impl DataContract {
     #[inline(always)]
     pub(super) fn validate_document_properties_v0(

@@ -43,9 +43,13 @@ pub(crate) trait SelectionFailure {
     /// Whether the selection could not judge the keys that are left, because something it
     /// had to read first failed: the wallet's refusal before dispatch
     /// ([`PlatformWalletError::RefusedBeforeDispatch`]), as a failed read of a token
-    /// contract's groups is reported. Every other failure after a key was passed over means
-    /// no key is left: the signer can sign with none of the eligible ones, or none is
-    /// eligible any more (the key passed over was disabled or expired meanwhile).
+    /// contract's groups is reported, or the wallet or the identity the selection reads again
+    /// for each key being gone ([`PlatformWalletError::WalletNotFound`],
+    /// [`PlatformWalletError::IdentityNotFound`],
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`]), removed while the host signed.
+    /// Every other failure after a key was passed over means no key is left: the signer can
+    /// sign with none of the eligible ones, or none is eligible any more (the key passed over
+    /// was disabled or expired meanwhile).
     fn could_not_find_out(&self) -> bool;
 }
 
@@ -57,7 +61,13 @@ impl SelectionFailure for dash_sdk::Error {
 
 impl SelectionFailure for PlatformWalletError {
     fn could_not_find_out(&self) -> bool {
-        matches!(self, PlatformWalletError::RefusedBeforeDispatch { .. })
+        matches!(
+            self,
+            PlatformWalletError::RefusedBeforeDispatch { .. }
+                | PlatformWalletError::WalletNotFound(_)
+                | PlatformWalletError::IdentityNotFound(_)
+                | PlatformWalletError::WalletRemovedBeforeSend(_)
+        )
     }
 }
 
@@ -110,11 +120,11 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
     /// `submit` is the result at once, and `select` failing before anything was signed ends
     /// the operation as it always did.
     ///
-    /// A `submit` that reserves its own identity nonce before it signs, as the SDK's write
-    /// calls do, leaves that nonce unused for each key passed over: the SDK's nonce cache
-    /// does not take a reservation back. Platform accepts the gap, as it did for the one
-    /// nonce a failed signature already cost. An operation that reads its nonce itself
-    /// passes the same one to every attempt.
+    /// A `submit` that reserves its identity nonce through the SDK's write calls gets the same
+    /// nonce in the next attempt: the SDK gives a reservation back when its own signing fails
+    /// before anything was sent, unless a later reservation was made meanwhile, which leaves
+    /// a gap Platform accepts. An operation that reads its nonce itself passes the same one to
+    /// every attempt.
     pub(crate) async fn sign_with_a_usable_key<T, E, Select, Selected, Submit, Submitted>(
         &self,
         select: Select,
@@ -581,6 +591,70 @@ pub(super) mod tests {
         (wallet, signer)
     }
 
+    /// A host signer refusing key 1 as [`MismatchedStoredKeys`] does, during whose refusal the
+    /// wallet is removed and imported again from the same seed: the wallet manager holds the
+    /// same wallet and identity under a new generation, which is not the one the operation's
+    /// handle was taken on. Any other key it signs with.
+    #[derive(Debug)]
+    pub(crate) struct ReplacesTheWalletWhileRefusingKey1 {
+        pub(crate) wallet: std::sync::Arc<crate::PlatformWallet>,
+        pub(crate) asked: Mutex<Vec<KeyID>>,
+    }
+
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for ReplacesTheWalletWhileRefusingKey1 {
+        async fn sign(
+            &self,
+            key: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            use crate::wallet::core::WalletGeneration;
+
+            self.asked.lock().unwrap().push(key.id());
+            if key.id() != 1 {
+                return Ok(BinaryData::new(vec![7; 65]));
+            }
+            let identity_wallet = self.wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+                .unwrap()
+                .generation = std::sync::Arc::new(WalletGeneration::new());
+            Err(ProtocolError::Generic(format!(
+                "{SIGNER_KEY_UNAVAILABLE_PREFIX}the stored private key is not key 1's"
+            )))
+        }
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("an identity operation creates no witness")
+        }
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// [`wallet_with_signing_keys_on`] with a signer that removes and imports the wallet again
+    /// as it refuses key 1 ([`ReplacesTheWalletWhileRefusingKey1`]).
+    pub(crate) async fn wallet_and_signer_replacing_the_wallet(
+        sdk: dash_sdk::Sdk,
+    ) -> (
+        std::sync::Arc<crate::PlatformWallet>,
+        ReplacesTheWalletWhileRefusingKey1,
+    ) {
+        let wallet = wallet_with_signing_keys_on(
+            sdk,
+            std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        )
+        .await;
+        let signer = ReplacesTheWalletWhileRefusingKey1 {
+            wallet: std::sync::Arc::clone(&wallet),
+            asked: Mutex::default(),
+        };
+        (wallet, signer)
+    }
+
     /// Asserts that an operation run with `signer` on a mock SDK that answers no broadcast
     /// passed over `passed_over` and sent one state transition, signed with `signed_with`.
     ///
@@ -724,6 +798,43 @@ pub(super) mod tests {
             SigningScope::NonBatch,
         );
         assert_unavailable(chosen.unwrap_err());
+    }
+
+    /// A selection that reads the identity again for the next key and finds it, or its
+    /// wallet, gone reports that: the operation ends with the removal, not with the signer's
+    /// report about the key passed over.
+    #[tokio::test]
+    async fn should_end_in_the_removal_when_the_next_selection_finds_the_identity_gone() {
+        let identity = two_authentication_keys();
+        let host = MismatchedStoredKeys::new(&[1]);
+        let signer = SigningAttempts::new(&host);
+        let selections = std::sync::atomic::AtomicUsize::new(0);
+        let result: Result<(), PlatformWalletError> = signer
+            .sign_with_a_usable_key(
+                || async {
+                    if selections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        Ok(key(&identity, 1).clone())
+                    } else {
+                        Err(PlatformWalletError::IdentityNotFound(identity.id()))
+                    }
+                },
+                |key| {
+                    let signer = &signer;
+                    async move {
+                        signer
+                            .sign(&key, b"data")
+                            .await
+                            .map(|_| ())
+                            .map_err(|error| PlatformWalletError::Sdk(error.into()))
+                    }
+                },
+            )
+            .await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::IdentityNotFound(_))),
+            "{result:?}"
+        );
+        assert_eq!(host.asked(), vec![1]);
     }
 
     /// A key that produced a signature in the operation is never passed over: what it signed
@@ -1544,7 +1655,7 @@ pub(super) mod tests {
     }
 
     /// A mock SDK that answers the read of the default identity's nonce and no broadcast.
-    async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
+    pub(crate) async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
             .with_version(PlatformVersion::latest())
             .build()

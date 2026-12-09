@@ -103,6 +103,24 @@ impl DocumentTypeInSerializationFormat {
         }
     }
 
+    /// This compiled type with each name of an integer type (`u8` to `i64`) in what its
+    /// documents are checked against read as `integer`: what a document type whose properties
+    /// name their integer types compiles to, in the form the same type compiles to from a
+    /// schema of protocol version 15 and below, which wrote `integer` and left the type to its
+    /// bounds. The two are then equal where the properties are stored as the same types. A
+    /// form to compare, not one to store.
+    #[cfg(feature = "validation")]
+    pub(crate) fn with_integer_type_names_as_integer(self) -> Result<Self, ProtocolError> {
+        Ok(match self {
+            DocumentTypeInSerializationFormat::V0(v0) => {
+                v0.with_integer_type_names_as_integer()?.into()
+            }
+            DocumentTypeInSerializationFormat::V1(v1) => {
+                v1.with_integer_type_names_as_integer()?.into()
+            }
+        })
+    }
+
     /// A lower bound of the bytes `document_type` compiles to in the generation of the stored
     /// form `platform_version` selects (`contract_storage_document_type_version`), computed
     /// from the type as built, without compiling it: compiling needs the `validation`
