@@ -970,9 +970,15 @@ struct Miner {
 }
 
 impl Miner {
-    async fn mine(&mut self, chain: &mut Chain, mut extra: Vec<Transaction>) {
+    async fn mine(&mut self, chain: &mut Chain, extra: Vec<Transaction>) {
         let mut block = std::mem::take(&mut self.mempool);
-        block.append(&mut extra);
+        // A re-spend of a coin a fork handed back can rebuild a transaction
+        // still waiting here; the queued copy keeps its place.
+        for tx in extra {
+            if !block.iter().any(|queued| queued.txid() == tx.txid()) {
+                block.push(tx);
+            }
+        }
         chain.mine(block.clone()).await;
         self.blocks.push(block);
     }
