@@ -2014,7 +2014,7 @@ async fn should_speak_the_newest_known_version_on_a_network_proven_newer() {
             assert_eq!(speaks, PlatformVersion::latest().protocol_version);
             assert!(matches!(
                 lookup.version,
-                Some(get_identity_by_non_unique_public_key_hash_request::Version::V1(_))
+                Some(get_identity_by_non_unique_public_key_hash_request::Version::V2(_))
             ));
             let request = contains.expect("encoded with the newest rules");
             let Some(get_documents_request::Version::V1(v1)) = request.version else {

@@ -371,6 +371,9 @@ enum WholeIdentityRead {
 /// verified answer has shown the network's version yet, the network is asked for it first,
 /// with one proved query that is not repeated before the epoch ends. A network below the
 /// version, or an SDK pinned below it, reads the identity in one answer, as before.
+///
+/// An SDK that has verified an earlier version does not ask: the answer to the read itself
+/// shows the network's version, so the next read is in pages once the network serves them.
 async fn whole_identity_read<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
@@ -383,11 +386,17 @@ async fn whole_identity_read<Q: Query<IdentityRequest>>(
     let Some(requirement) = ProtocolRequirement::of_request(&paged) else {
         return Ok(WholeIdentityRead::InOneAnswer(request));
     };
-    let serves_pages = sdk
-        .ensure_network_serves(Some(requirement), request_settings)
-        .await
-        .is_ok()
-        && sdk.query_settings().network_protocol_basis() >= requirement.protocol_version;
+    let serves_pages =
+        |sdk: &Sdk| sdk.query_settings().network_protocol_basis() >= requirement.protocol_version;
+    let version_unknown = sdk.query_settings().verified_protocol_version == 0;
+    if !serves_pages(sdk) && version_unknown {
+        // A refusal means the network does not serve pages, or its version could not be
+        // shown: either way the identity is read in one answer.
+        let _ = sdk
+            .ensure_network_serves(Some(requirement), request_settings)
+            .await;
+    }
+    let serves_pages = serves_pages(sdk);
     Ok(if serves_pages {
         WholeIdentityRead::InPages(paged)
     } else {
