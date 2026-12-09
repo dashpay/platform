@@ -146,7 +146,7 @@ pub struct ContactInfoPrivateData {
     /// each device and covers senders who are not contacts.
     pub display_hidden: bool,
     /// Accepted rotated account-references of an established contact (DIP-15
-    /// `acceptedAccounts`). Empty until multi-account is populated.
+    /// `acceptedAccounts`). This wallet adds none; an update keeps the stored ones.
     pub accepted_accounts: Vec<u32>,
 }
 
