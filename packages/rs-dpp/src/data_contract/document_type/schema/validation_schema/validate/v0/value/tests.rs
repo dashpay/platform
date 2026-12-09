@@ -715,3 +715,40 @@ fn should_find_the_entries_of_a_large_map_without_reading_it_for_each_name() {
     assert!(format!("{result:?}").contains("uniqueItems"), "{result:?}");
     assert!(agreed(&validator, &document_of(Value::Array(list)), "repeat").contains("unique"));
 }
+
+/// A large map is indexed by name once for the whole check, however many schemas read it:
+/// a schema and the one its `$ref` names, and the `items` and the `contains` of the list
+/// holding it.
+#[test]
+fn should_index_a_large_map_once_however_many_schemas_read_it() {
+    let names: Vec<String> = (0..40).map(|index| format!("property{index}")).collect();
+    let object = || {
+        Value::Map(
+            names
+                .iter()
+                .map(|name| (Value::Text(name.clone()), Value::U8(1)))
+                .collect(),
+        )
+    };
+    let validator = validator_of(&json!({
+        "type": "object",
+        "properties": {
+            "value": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/whole", "required": [names[0]] },
+                "contains": { "required": [names[39]], "minProperties": 40 },
+            }
+        },
+        "$defs": { "whole": { "required": names, "maxProperties": 40 } },
+    }));
+    let document = document_of(Value::Array(vec![object(), object(), object()]));
+
+    let indexed_before = MAPS_INDEXED.get();
+    let result = validator
+        .validate_value(&document, Some(8), None)
+        .expect("expected the check to run");
+    assert_eq!(result, None);
+    // Three maps, each read by three schemas of `items` and by `contains` for the first
+    assert_eq!(MAPS_INDEXED.get() - indexed_before, 3);
+    assert!(agreed(&validator, &document, "indexed once").contains("Ok(None)"));
+}

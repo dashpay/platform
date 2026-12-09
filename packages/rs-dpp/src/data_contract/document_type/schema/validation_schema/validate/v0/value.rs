@@ -198,20 +198,37 @@ impl<'i> Instance<'i> {
     }
 }
 
-/// The entries of a map, found by name: by reading a map of up to [`MAP_SCAN_LIMIT`]
-/// entries, and through an index of a larger one, built the first time an entry is asked
-/// for. The JSON object a map converts to finds an entry by a hash of its name; reading a
-/// large map once for each name the schema declares would take the product of the two.
-struct NamedEntries<'i> {
-    entries: &'i [(Value, Value)],
-    index: Option<HashMap<&'i str, &'i Value>>,
+/// The entries of a map by their names.
+type NameIndex<'i> = HashMap<&'i str, &'i Value>;
+
+/// The index of each large map a check has asked an entry of, by where the map is held: a
+/// map is indexed once however many schemas read it (a `$ref` and the schema holding it,
+/// `items` and `contains`), as the JSON object it converts to is built once.
+type NameIndexes<'i> = Rc<RefCell<HashMap<usize, Rc<NameIndex<'i>>>>>;
+
+#[cfg(test)]
+thread_local! {
+    /// How many maps this thread has indexed by name.
+    static MAPS_INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-impl<'i> NamedEntries<'i> {
-    fn of(entries: &'i [(Value, Value)]) -> Self {
+/// The entries of a map, found by name: by reading a map of up to [`MAP_SCAN_LIMIT`]
+/// entries, and through an index of a larger one, built the first time an entry is asked
+/// for and kept in `indexes` where the check has some. The JSON object a map converts to
+/// finds an entry by a hash of its name; reading a large map once for each name the schema
+/// declares would take the product of the two.
+struct NamedEntries<'i, 'c> {
+    entries: &'i [(Value, Value)],
+    index: Option<Rc<NameIndex<'i>>>,
+    indexes: Option<&'c NameIndexes<'i>>,
+}
+
+impl<'i, 'c> NamedEntries<'i, 'c> {
+    fn of(entries: &'i [(Value, Value)], indexes: Option<&'c NameIndexes<'i>>) -> Self {
         Self {
             entries,
             index: None,
+            indexes,
         }
     }
 
@@ -223,16 +240,30 @@ impl<'i> NamedEntries<'i> {
                 .find(|(key, _)| key.as_text() == Some(name))
                 .map(|(_, value)| value);
         }
+        let indexes = self.indexes;
         self.index
             .get_or_insert_with(|| {
-                let mut index = HashMap::with_capacity(entries.len());
-                for (key, value) in entries {
-                    if let Some(key) = key.as_text() {
-                        // The first entry of a name, as the scan of a small map finds it
-                        index.entry(key).or_insert(value);
+                let build = || {
+                    #[cfg(test)]
+                    MAPS_INDEXED.set(MAPS_INDEXED.get() + 1);
+                    let mut index = HashMap::with_capacity(entries.len());
+                    for (key, value) in entries {
+                        if let Some(key) = key.as_text() {
+                            // The first entry of a name, as the scan of a small map finds it
+                            index.entry(key).or_insert(value);
+                        }
                     }
+                    Rc::new(index)
+                };
+                match indexes {
+                    Some(indexes) => Rc::clone(
+                        indexes
+                            .borrow_mut()
+                            .entry(entries.as_ptr() as usize)
+                            .or_insert_with(build),
+                    ),
+                    None => build(),
                 }
-                index
             })
             .get(name)
             .copied()
@@ -274,6 +305,9 @@ struct ValueWalk<'v, 'i> {
     enum_members: Rc<RefCell<HashMap<usize, EnumMembers>>>,
     /// How much of an `enum`'s allowed values a violation lists, or `None` for all of them.
     enum_listing: Option<EnumViolationListing>,
+    /// The index of each large map the walk has asked an entry of, shared with the walks a
+    /// `contains` spawns.
+    name_indexes: NameIndexes<'i>,
     /// Ties the walk to the checked value's lifetime `'i`, so a value that does not outlive
     /// the walk is refused by the borrow checker and every address in `held` stays valid.
     instance: PhantomData<&'i Value>,
@@ -298,6 +332,7 @@ impl<'v, 'i> ValueWalk<'v, 'i> {
             too_deep: Rc::new(RefCell::new(None)),
             enum_members: Rc::new(RefCell::new(HashMap::new())),
             enum_listing: None,
+            name_indexes: Rc::new(RefCell::new(HashMap::new())),
             instance: PhantomData,
         }
     }
@@ -319,6 +354,7 @@ impl<'v, 'i> ValueWalk<'v, 'i> {
             too_deep: Rc::clone(&self.too_deep),
             enum_members: Rc::clone(&self.enum_members),
             enum_listing: None,
+            name_indexes: Rc::clone(&self.name_indexes),
             instance: PhantomData,
         }
     }
@@ -577,7 +613,8 @@ impl<'v, 'i> ValueWalk<'v, 'i> {
         entries: &'i [(Value, Value)],
         value_depth: usize,
     ) -> Result<(), ProtocolError> {
-        let mut named = NamedEntries::of(entries);
+        let name_indexes = Rc::clone(&self.name_indexes);
+        let mut named = NamedEntries::of(entries, Some(&name_indexes));
         // The declared properties the value holds: each name is declared once, so when they
         // are all its keys, it holds no other
         let mut declared_keys = 0;
@@ -1066,7 +1103,7 @@ fn same_json(left: Instance, right: Instance) -> bool {
                     .all(|(left, right)| same_json(left, right))
         }
         (Read::Object(left), Read::Object(right)) => {
-            let mut right_named = NamedEntries::of(right);
+            let mut right_named = NamedEntries::of(right, None);
             left.len() == right.len()
                 && left.iter().all(|(key, left)| {
                     key.as_text()

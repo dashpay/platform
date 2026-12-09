@@ -164,7 +164,27 @@ impl Value {
                         pending.push(Pending::Key(key));
                     }
                 }
-                _ => {}
+                // Every kind the conversion writes, named: a kind added to `Value` does not
+                // compile here until it is said whether the conversion refuses it
+                Value::U128(_)
+                | Value::I128(_)
+                | Value::U64(_)
+                | Value::I64(_)
+                | Value::U32(_)
+                | Value::I32(_)
+                | Value::U16(_)
+                | Value::I16(_)
+                | Value::U8(_)
+                | Value::I8(_)
+                | Value::Float(_)
+                | Value::Text(_)
+                | Value::Bool(_)
+                | Value::Null
+                | Value::Bytes(_)
+                | Value::Bytes20(_)
+                | Value::Bytes32(_)
+                | Value::Bytes36(_)
+                | Value::Identifier(_) => {}
             }
         }
         None

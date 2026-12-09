@@ -144,9 +144,13 @@ impl DocumentSchemaValidator {
     /// the result [`Self::validate`] gives the JSON `instance` converts to
     /// (`Value::try_into_validating_json`), the same verdict and the same error, without
     /// converting it. A value with no JSON form is refused with the error the conversion
-    /// gives it. `instance` holds no map that repeats a key: document validation refuses one
-    /// before this check, and the two walks would read such a map differently.
-    pub fn validate_value(
+    /// gives it.
+    ///
+    /// For document validation alone, which has checked two things of `instance` before it
+    /// calls this: that no map repeats a key (the conversion keeps the last entry of a
+    /// repeated key and this walk reads the first), and how deep it nests (what a violation
+    /// says of a value is written from the whole value). Hence not public.
+    pub(crate) fn validate_value(
         &self,
         instance: &Value,
         max_value_depth: Option<usize>,

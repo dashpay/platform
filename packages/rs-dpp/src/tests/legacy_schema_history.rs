@@ -1159,15 +1159,27 @@ fn should_check_every_historical_document_as_platform_values_as_through_json() {
         let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();
         for transaction in &network.transactions {
             let height = transaction.height();
+            // A contract write that succeeded and cannot be read would leave the documents
+            // after it compared against the contract before it
+            let unread = |what: &str| {
+                assert!(
+                    !transaction.is_contract_written(),
+                    "{} {}: a contract write that succeeded {what}",
+                    network.name,
+                    transaction.hash
+                );
+            };
             let Some(bytes) = transaction
                 .data
                 .as_ref()
                 .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
             else {
+                unread("has no bytes that decode");
                 continue;
             };
             let Ok(state_transition) = StateTransition::deserialize_from_bytes_untrusted(&bytes)
             else {
+                unread("does not read as a state transition");
                 continue;
             };
             let succeeded = transaction.status == "SUCCESS";

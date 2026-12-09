@@ -7,8 +7,7 @@
   were converted to JSON first. No verdict and no error changes: every
   document is accepted or refused as before, with the same error. The check
   takes less time, about a third to a fifth of it on the documents of mainnet
-  and testnet. New: `DocumentSchemaValidator::validate_value`, beside
-  `validate`, and `platform_value::Value::validating_json_error`, the error
+  and testnet. New: `platform_value::Value::validating_json_error`, the error
   `try_into_validating_json` refuses a value with, found without converting
   it. Protocol version 15 and below are unchanged.
 - **dpp, drive (breaking, protocol version 16):** an integer property of a
