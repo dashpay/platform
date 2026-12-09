@@ -102,16 +102,18 @@ pub(super) fn permission_reservation_v0(
                 ));
         }
         for contract_id in other_contracts {
-            let (fee, _) = drive
-                .get_contract_with_fetch_info_and_fee(
-                    contract_id.to_buffer(),
-                    Some(&block_info.epoch),
-                    false,
-                    None,
-                    platform_version,
-                )
-                .map_err(Error::Drive)?;
-            let fetch_fee = fee.map_or(allowance, |fee| fee.processing_fee);
+            // A contract Drive cannot price is reserved the allowance: the block reaches its
+            // fetch only through a rule it reads, and reports the failure there
+            let fetch_fee = match drive.get_contract_with_fetch_info_and_fee(
+                contract_id.to_buffer(),
+                Some(&block_info.epoch),
+                false,
+                None,
+                platform_version,
+            ) {
+                Ok((Some(fee), _)) => fee.processing_fee,
+                Ok((None, _)) | Err(_) => allowance,
+            };
             reservation
                 .bounds
                 .push(ValidationOperation::PrecalculatedOperation(
