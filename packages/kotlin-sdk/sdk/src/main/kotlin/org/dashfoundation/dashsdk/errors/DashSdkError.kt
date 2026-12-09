@@ -419,11 +419,13 @@ sealed class DashSdkError(
         /**
          * `ErrorShieldedMerkleWitnessUnavailable` (native code 88). A shielded
          * spend selected a note no checkpoint of the wallet's local commitment
-         * tree covers yet, or a token pool transfer or unshield selected a note
+         * tree covers yet (or, after a tree rebuild, a retained note the rescan
+         * has not reached), or a token pool transfer or unshield selected a note
          * past the leaves its pool's scan kept. Refused before any proof or
          * broadcast, with the notes released: Rust classes it
          * [PaymentDelivery.NOT_SENT] and retryable. For a credit pool note, the
-         * next shielded sync checkpoints the tree. For a token pool note, a sync
+         * next shielded sync checkpoints the tree (a retained note, once the
+         * rescan reaches its position). For a token pool note, a sync
          * gets past it only when its scan reads the missing positions; a gap
          * before the point the scan resumes from returns this after every sync
          * until a scan starts at or before it (a shielded Clear restarts the
