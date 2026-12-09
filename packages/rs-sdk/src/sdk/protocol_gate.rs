@@ -478,6 +478,23 @@ impl Sdk {
         }
     }
 
+    /// Take `time_ms` as the time of the latest block a verified answer showed, for a mock SDK
+    /// in a test that needs it known ([`Self::last_verified_block_time_ms`]). It never lowers
+    /// the time. A network SDK refuses it with [`Error::Config`].
+    #[cfg(feature = "mocks")]
+    pub fn mock_verified_block_time_ms(&self, time_ms: u64) -> Result<(), Error> {
+        match self.inner {
+            SdkInstance::Mock { .. } => {
+                self.verified_block_time_ms
+                    .fetch_max(time_ms, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            SdkInstance::Dapi { .. } => Err(Error::Config(
+                "only a mock SDK takes a verified block time from a test".to_string(),
+            )),
+        }
+    }
+
     /// Refuse a request that needs `requirement` (see [`Query::protocol_requirement`]),
     /// unless a verified answer shows the network runs its protocol version and this SDK
     /// speaks it. When the network may have reached it since, ask it first with one proved

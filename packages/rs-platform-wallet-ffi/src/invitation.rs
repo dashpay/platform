@@ -33,7 +33,7 @@ use platform_wallet::broadcaster::SpvBroadcaster;
 use platform_wallet::wallet::identity::crypto::{
     parse_invitation_uri, InviterInfo, ParsedInvitation,
 };
-use platform_wallet::{AssetLockManager, PlatformWalletError};
+use platform_wallet::{AssetLockManager, CreationKeyPolicy, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use platform_wallet::wallet::identity::network::{
@@ -404,7 +404,14 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
         // `signer_handle` for the duration of this call.
         let identity_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
         identity_wallet
-            .claim_invitation(invitation, identity_index, keys_map, identity_signer, None)
+            .claim_invitation(
+                invitation,
+                identity_index,
+                keys_map,
+                CreationKeyPolicy::default(),
+                identity_signer,
+                None,
+            )
             .await
     });
     let identity = unwrap_result_or_return!(result);

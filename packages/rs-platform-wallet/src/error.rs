@@ -16,6 +16,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::Network;
 
 use crate::changeset::PersistenceError;
+use crate::wallet::identity::network::IdentityCreationKeysError;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -1326,6 +1327,15 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// The keys of a new identity break the wallet's creation key policy
+    /// ([`CreationKeyPolicy`](crate::CreationKeyPolicy)): a required authentication level
+    /// missing, a disabled key, or a key expiring too soon. Refused before the registration is
+    /// submitted: for a new registration before anything is funded, for an asset lock already
+    /// built or resumed with the lock held (its payment class says which); the host registers
+    /// other keys.
+    #[error("The new identity's keys were refused before the registration was submitted: {0}")]
+    IdentityCreationKeys(#[from] IdentityCreationKeysError),
+
     /// An asset-lock-funded identity registration would lock less than its keys need: the
     /// wallet's estimate of the credits the identity create, submitted with its user fee
     /// increase, takes from the lock (`IdentityCreateTransition::estimated_funding_for_keys` at
@@ -2055,6 +2065,7 @@ impl PlatformWalletError {
             | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
+            | Self::IdentityCreationKeys(_)
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::PlatformShieldCapacityExceeded { .. }
@@ -2456,6 +2467,7 @@ impl PlatformWalletError {
                 // An SDK pin to raise, an amount to raise, a wallet that is
                 // gone.
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
+                | Self::IdentityCreationKeys(_)
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
                 | Self::PlatformShieldCapacityExceeded { .. }
@@ -3578,7 +3590,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 140;
+    const VARIANT_COUNT: usize = 141;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3727,6 +3739,7 @@ mod payment_delivery_tests {
             E::IdentityKeysNeedNewerSdkVersion { .. } => 137,
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
+            E::IdentityCreationKeys(_) => 140,
         }
     }
 
@@ -3770,6 +3783,10 @@ mod payment_delivery_tests {
                     funding_duffs: 1,
                     minimum_duffs: 2,
                 },
+                NotSent,
+            ),
+            (
+                E::IdentityCreationKeys(IdentityCreationKeysError::DisabledKey { key_id: 1 }),
                 NotSent,
             ),
             (E::PreparedPaymentAddressTaken(s()), NotSent),

@@ -966,7 +966,7 @@ impl WasmSdk {
         let parsed = deserialize_identity_create_options(&options.into())?;
 
         // Platform charges a refused key set to the input addresses, so refuse it unsent.
-        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys().values()).await?;
+        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys(), false).await?;
 
         // Convert inputs to map (address -> amount)
         let inputs_map = outputs_to_btree_map(parsed.inputs)?;

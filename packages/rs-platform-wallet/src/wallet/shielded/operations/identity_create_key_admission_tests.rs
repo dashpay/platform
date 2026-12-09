@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::wallet::shielded::store::InMemoryShieldedStore;
+use crate::CreationKeyPolicy;
 use crate::PaymentDelivery;
 use dash_sdk::platform::types::epoch::EpochQuery;
 use dash_sdk::platform::LimitQuery;
@@ -111,13 +112,37 @@ fn master_key(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
     .into()
 }
 
+/// A create of `key` as the master key, with the CRITICAL and HIGH `ML_DSA_65` authentication
+/// keys the wallet's creation key policy requires next to it.
 async fn create(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     key: IdentityPublicKey,
 ) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let in_creation = IdentityPublicKeyInCreation::from(&key);
-    create_with_pairs(sdk, store, vec![(key, in_creation)]).await
+    let mut keys = vec![key];
+    for (id, security_level) in [(1, SecurityLevel::CRITICAL), (2, SecurityLevel::HIGH)] {
+        keys.push(
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level,
+                contract_bounds: None,
+                key_type: KeyType::ML_DSA_65,
+                read_only: false,
+                data: ml_dsa_65::public_key_from_seed(&[10 + id as u8; 32]).into(),
+                disabled_at: None,
+            }
+            .into(),
+        );
+    }
+    let pairs = keys
+        .into_iter()
+        .map(|key| {
+            let in_creation = IdentityPublicKeyInCreation::from(&key);
+            (key, in_creation)
+        })
+        .collect();
+    create_with_pairs(sdk, store, pairs).await
 }
 
 async fn create_with_pairs(
@@ -135,6 +160,7 @@ async fn create_with_pairs(
         &keys,
         0,
         public_keys,
+        CreationKeyPolicy::default(),
         denomination(),
         PlatformAddress::P2pkh([0x11; 20]),
         &SimpleSigner::default(),
@@ -293,6 +319,50 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
         );
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
+    assert_eq!(
+        store
+            .read()
+            .await
+            .get_unspent_notes(ID)
+            .expect("notes")
+            .len(),
+        1,
+        "nothing was reserved"
+    );
+}
+
+/// A create the wallet's creation key policy refuses (a MASTER key alone, which the network
+/// would take) is refused before anything is reserved or proved, as made before anything was
+/// dispatched, and its note stays free to spend.
+#[tokio::test]
+async fn should_refuse_a_create_the_key_policy_refuses_before_anything_is_reserved() {
+    let sdk = sdk_at_the_latest_protocol_version().await;
+    let store = store_with_a_note();
+    let master = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+
+    let refused = create_with_pairs(
+        &sdk,
+        &store,
+        vec![(master.clone(), IdentityPublicKeyInCreation::from(&master))],
+    )
+    .await
+    .expect_err("CRITICAL and HIGH are required");
+
+    assert!(
+        matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::IdentityCreationKeys(
+                crate::IdentityCreationKeysError::MissingAuthenticationKey {
+                    security_level: SecurityLevel::CRITICAL
+                }
+            )
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(
         store
             .read()

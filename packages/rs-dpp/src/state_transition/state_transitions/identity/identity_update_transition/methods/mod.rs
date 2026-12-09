@@ -9,6 +9,8 @@ use crate::identity::{Identity, IdentityPublicKey, KeyID};
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::StateTransition;
@@ -35,6 +37,19 @@ impl IdentityUpdateTransitionMethodsV0 for IdentityUpdateTransition {
         platform_version: &PlatformVersion,
         version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
+        match platform_version
+            .dpp
+            .state_transition_conversion_versions
+            .identity_to_identity_update_transition_with_signer
+        {
+            0 => {}
+            1 => IdentityPublicKeyInCreation::refuse_disabled_keys(&add_public_keys)?,
+            v => {
+                return Err(ProtocolError::UnknownVersionError(format!(
+                    "Unknown identity_to_identity_update_transition_with_signer version {v}"
+                )))
+            }
+        }
         match version.unwrap_or(
             platform_version
                 .dpp

@@ -64,7 +64,9 @@ use platform_wallet::wallet::shielded::{
     CachedOrchardProver, ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome,
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
-use platform_wallet::{panicked_payment_class, PaymentDelivery, PlatformWalletError};
+use platform_wallet::{
+    panicked_payment_class, CreationKeyPolicy, PaymentDelivery, PlatformWalletError,
+};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
@@ -1564,6 +1566,7 @@ unsafe fn identity_create_from_pool(
                     account,
                     identity_index,
                     public_keys,
+                    CreationKeyPolicy::default(),
                     denomination,
                     send_to_address_on_creation_failure,
                     identity_signer,
@@ -1623,6 +1626,9 @@ fn map_identity_create_result(
         // Proven unable to execute: every nullifier it publishes is spent and its identity is absent.
         // No id is returned, as the identity does not exist.
         Err(e @ PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => e.into(),
+        // Keys the wallet's creation key policy refuses, before anything is
+        // reserved or proved: the host registers other keys.
+        Err(e @ PlatformWalletError::IdentityCreationKeys(_)) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -6723,6 +6729,13 @@ mod tests {
             (
                 PlatformWalletError::ShieldedNoUnspentNotes,
                 PlatformWalletFFIResultCode::ErrorWalletOperation,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+            ),
+            (
+                PlatformWalletError::IdentityCreationKeys(
+                    platform_wallet::IdentityCreationKeysError::DisabledKey { key_id: 1 },
+                ),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 PlatformWalletFFIPaymentDelivery::NotSent,
             ),
         ];

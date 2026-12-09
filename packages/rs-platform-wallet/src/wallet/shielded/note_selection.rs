@@ -973,6 +973,9 @@ pub(crate) fn ensure_allowed_denomination(
 /// metered at consensus — so a small drift between the predictor and the metered amount does not
 /// affect selection (the full denomination is reserved regardless).
 ///
+/// The caller has already checked that `denomination` is an allowed one
+/// (`ensure_allowed_denomination`), before it checked the keys or reserved anything.
+///
 /// Returns the selected notes, total input value, and the predicted fee.
 pub fn select_notes_for_denomination<'a>(
     unspent: &'a [ShieldedNote],
@@ -981,8 +984,6 @@ pub fn select_notes_for_denomination<'a>(
     num_keys: usize,
     platform_version: &PlatformVersion,
 ) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
-    ensure_allowed_denomination(denomination, platform_version)?;
-
     // Target the denomination exactly — no fee added on top (exact-equality model).
     let selected = select_notes(unspent, denomination, 0)?;
     let total: u64 = selected.iter().map(|n| n.value).sum();
@@ -1103,13 +1104,12 @@ mod tests {
     }
 
     #[test]
-    fn test_select_for_denomination_rejects_non_member_before_proof() {
-        // A non-member denomination must fail fast (before any note selection / Orchard prove),
-        // even when the wallet holds more than enough value — consensus would reject it anyway at
-        // validate_structure, so burning the prove path on it is pure waste.
+    fn test_ensure_allowed_denomination_rejects_non_member() {
+        // A non-member denomination must fail fast (before any note selection / Orchard prove) —
+        // consensus would reject it anyway at validate_structure, so burning the prove path on it
+        // is pure waste.
         let platform_version = PlatformVersion::latest();
-        let notes = vec![test_note(u64::MAX / 2, 0)];
-        let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version)
+        let err = ensure_allowed_denomination(12_345, platform_version)
             .expect_err("a non-member denomination must be rejected");
         assert!(
             matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member")),

@@ -21,9 +21,9 @@ use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, IdentityFundingInputs,
-    NoStoredKeyAddressSigner, TopUpScope,
+    identity_create_size_for_inputs, identity_funding_fee_for_inputs, refuse_new_identity_keys,
+    stored_input_key_refusal, CreationKeyPolicy, IdentityFundingInputs, NoStoredKeyAddressSigner,
+    TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -955,6 +955,7 @@ impl PlatformWallet {
     pub async fn register_from_addresses<IS, AS>(
         &self,
         identity: &Identity,
+        policy: CreationKeyPolicy,
         inputs: IdentityFundingInputs,
         output: Option<(PlatformAddress, Credits)>,
         identity_index: u32,
@@ -976,6 +977,7 @@ impl PlatformWallet {
                 self.identity
                     .register_from_addresses(
                         identity,
+                        policy,
                         inputs,
                         output,
                         identity_index,
@@ -996,9 +998,9 @@ impl PlatformWallet {
                 let user_fee_increase = settings
                     .and_then(|settings| settings.user_fee_increase)
                     .unwrap_or(0);
+                // The keys, `policy` included, before any input is selected.
                 let network_version =
-                    refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values())
-                        .await?;
+                    refuse_new_identity_keys(&self.sdk, identity.public_keys(), &policy).await?;
                 let fee_for_inputs = identity_funding_fee_for_inputs(
                     identity.public_keys().values(),
                     output.is_some(),
@@ -1034,6 +1036,7 @@ impl PlatformWallet {
                     .identity
                     .register_from_addresses(
                         identity,
+                        policy,
                         inputs,
                         output,
                         identity_index,
@@ -4046,8 +4049,8 @@ impl PlatformWallet {
     /// a change note to `account`'s default Orchard address.
     ///
     /// `public_keys` is the new identity's key set (each entry pairs the `IdentityPublicKey` with
-    /// its `IdentityPublicKeyInCreation` form); `identity_signer` produces each key's
-    /// proof-of-possession signature. The Orchard spend authority is re-derived from `seed` for
+    /// its `IdentityPublicKeyInCreation` form), held to `policy`; `identity_signer` produces each
+    /// key's proof-of-possession signature. The Orchard spend authority is re-derived from `seed` for
     /// this call only (the ASK never crosses to the coordinator and is not retained).
     ///
     /// `identity_index` is the DIP-9 identity-registration slot the new identity occupies in the
@@ -4080,6 +4083,7 @@ impl PlatformWallet {
             dpp::identity::IdentityPublicKey,
             dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
         )>,
+        policy: CreationKeyPolicy,
         denomination: u64,
         send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
         identity_signer: &IS,
@@ -4110,6 +4114,7 @@ impl PlatformWallet {
                 &keyset,
                 account,
                 public_keys,
+                policy,
                 denomination,
                 send_to_address_on_creation_failure,
                 identity_signer,

@@ -788,6 +788,7 @@ mod tests {
     async fn should_refuse_an_asset_lock_signature_twin_from_protocol_version_15() {
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
         use dpp::consensus::signature::SignatureError;
+        use dpp::consensus::state::state_error::StateError;
         use dpp::tests::utils::{high_s_twin, uncompressed_header_twin};
 
         let latest = PlatformVersion::latest().protocol_version;
@@ -3002,6 +3003,7 @@ mod tests {
         use dpp::asset_lock::StoredAssetLockInfo;
         use dpp::consensus::basic::BasicError;
         use dpp::consensus::signature::SignatureError;
+        use dpp::consensus::state::state_error::StateError;
         use dpp::consensus::ConsensusError;
         use dpp::dashcore::consensus::serialize;
         use dpp::dashcore::hashes::Hash;
@@ -3014,6 +3016,7 @@ mod tests {
             IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
         };
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
         use dpp::identity::state_transition::asset_lock_proof::{
             AssetLockProof, InstantAssetLockProof,
@@ -3175,6 +3178,13 @@ mod tests {
             /// The valid keys, except that the master key and the critical key are ML_DSA_44
             /// keys
             MlDsa44,
+            /// The [`Self::MlDsa65`] keys, except that the critical key expires at this block
+            /// time, in milliseconds
+            MlDsa65WithAnExpiry(u64),
+            /// The [`Self::Valid`] keys, except that the critical key expires at this block time,
+            /// in milliseconds: the classical keys an identity create carries before protocol
+            /// version 16
+            WithAnExpiry(u64),
         }
 
         /// How an identity create proves its asset lock.
@@ -3231,6 +3241,7 @@ mod tests {
 
             let (first_key, first_private_key) = match keys {
                 Keys::Valid
+                | Keys::WithAnExpiry(_)
                 | Keys::WithAHashKeyOfSize(_)
                 | Keys::WithAKeyBoundToContract(_)
                 | Keys::MlKem(_)
@@ -3249,15 +3260,17 @@ mod tests {
                         platform_version,
                     )
                 }
-                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
-                    0,
-                    &mut StdRng::seed_from_u64(58),
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MASTER,
-                    ML_DSA_65,
-                    None,
-                    platform_version,
-                ),
+                Keys::MlDsa65 | Keys::MlDsa65WithAnExpiry(_) => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        0,
+                        &mut StdRng::seed_from_u64(58),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::MASTER,
+                        ML_DSA_65,
+                        None,
+                        platform_version,
+                    )
+                }
                 Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
                     0,
                     &mut StdRng::seed_from_u64(58),
@@ -3293,6 +3306,7 @@ mod tests {
 
             let (mut second_key, second_private_key) = match keys {
                 Keys::Valid
+                | Keys::WithAnExpiry(_)
                 | Keys::WithoutAMasterKey
                 | Keys::WithAHashKeyOfSize(_)
                 | Keys::WithAKeyBoundToContract(_)
@@ -3305,15 +3319,17 @@ mod tests {
                         platform_version,
                     )
                 }
-                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
-                    1,
-                    &mut StdRng::seed_from_u64(999),
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::CRITICAL,
-                    ML_DSA_65,
-                    None,
-                    platform_version,
-                ),
+                Keys::MlDsa65 | Keys::MlDsa65WithAnExpiry(_) => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        1,
+                        &mut StdRng::seed_from_u64(999),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::CRITICAL,
+                        ML_DSA_65,
+                        None,
+                        platform_version,
+                    )
+                }
                 Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
                     1,
                     &mut StdRng::seed_from_u64(999),
@@ -3351,6 +3367,14 @@ mod tests {
                 };
                 second_key_v0.contract_bounds =
                     Some(ContractBounds::SingleContract { id: contract_id });
+            }
+            if let Keys::MlDsa65WithAnExpiry(expires_at) | Keys::WithAnExpiry(expires_at) = keys {
+                let IdentityPublicKey::V0(second_key_v0) = second_key else {
+                    panic!("expected a version 0 key");
+                };
+                second_key =
+                    IdentityPublicKeyV1::from_v0_with_limits(second_key_v0, None, Some(expires_at))
+                        .into();
             }
             signer.add_identity_public_key(second_key.clone(), second_private_key);
 
@@ -3970,6 +3994,91 @@ mod tests {
         async fn should_refuse_unpaid_an_identity_create_with_a_signature_on_a_hash_key() {
             assert_refused_unpaid_leaving_the_asset_lock_untouched(Fault::SignatureOnAHashKey)
                 .await;
+        }
+
+        /// An identity create whose critical key expires at `expires_at`, with the keys the
+        /// protocol version takes: classical ones before 16, post-quantum ones from 16.
+        async fn registration_expiring_at(
+            expires_at: u64,
+            platform_version: &PlatformVersion,
+        ) -> Registration {
+            let keys = if platform_version.protocol_version < 16 {
+                Keys::WithAnExpiry(expires_at)
+            } else {
+                Keys::MlDsa65WithAnExpiry(expires_at)
+            };
+            registration(keys, platform_version).await
+        }
+
+        /// check_tx refuses, unpaid, an identity create carrying a key already expired at the
+        /// last block's time, on its first check and on a recheck; a key expiring after that
+        /// time is admitted. Check tx is mempool admission, so this holds at every protocol
+        /// version that has key expiries (from 14), the released 15 included, without touching
+        /// consensus.
+        #[tokio::test]
+        async fn should_refuse_at_check_tx_an_identity_create_with_an_already_expired_key() {
+            for protocol_version in [15, LATEST_VERSION] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("expected a platform version");
+                let platform = new_platform(protocol_version);
+                let last_block_time_ms = platform.state.load().last_block_info().time_ms;
+                let expired = registration_expiring_at(last_block_time_ms, platform_version).await;
+
+                for check_tx_level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                    let errors = check_tx(&platform, &expired.transition, check_tx_level);
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::IdentityPublicKeyAlreadyExpiredError(error)
+                        )] if error.public_key_id() == 1,
+                        "at protocol version {protocol_version}: {errors:?}"
+                    );
+                }
+
+                let expiring =
+                    registration_expiring_at(last_block_time_ms + 1, platform_version).await;
+                assert_eq!(
+                    check_tx(
+                        &platform,
+                        &expiring.transition,
+                        CheckTxLevel::FirstTimeCheck
+                    ),
+                    vec![],
+                    "at protocol version {protocol_version}"
+                );
+            }
+        }
+
+        /// A block still charges the asset lock for an identity create carrying an expired
+        /// key, as before check_tx refused it: the refusal at check tx changes no consensus, at
+        /// the released protocol version 15 as at the latest.
+        #[tokio::test]
+        async fn should_still_charge_the_asset_lock_in_a_block_for_an_identity_create_with_an_expired_key(
+        ) {
+            for protocol_version in [15, LATEST_VERSION] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("expected a platform version");
+                let platform = new_platform(protocol_version);
+                let registration =
+                    registration_expiring_at(BlockInfo::default().time_ms, platform_version).await;
+
+                let charged = process_block(&platform, &[&registration.transition]);
+                assert_matches!(
+                    charged.as_slice(),
+                    [StateTransitionExecutionResult::PaidConsensusError {
+                        error: ConsensusError::StateError(
+                            StateError::IdentityPublicKeyAlreadyExpiredError(_)
+                        ),
+                        ..
+                    }],
+                    "at protocol version {protocol_version}: {charged:?}"
+                );
+                assert_matches!(
+                    asset_lock_info(&platform, &registration, platform_version),
+                    StoredAssetLockInfo::PartiallyConsumed(_),
+                    "at protocol version {protocol_version}"
+                );
+            }
         }
 
         /// The asset lock key signs the keys an identity create registers, so a key structure

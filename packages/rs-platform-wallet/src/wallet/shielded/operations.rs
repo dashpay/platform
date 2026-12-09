@@ -49,7 +49,9 @@ use crate::broadcast_outcome::{
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
-use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
+use crate::wallet::identity::network::{
+    refuse_new_identity_keys, CreationKeyPolicy, PaymentStarted,
+};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use sha2::{Digest, Sha256};
@@ -4497,6 +4499,7 @@ pub async fn identity_create_from_shielded_pool<S, P, IS>(
     keys: &OrchardKeySet,
     account: u32,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
+    policy: CreationKeyPolicy,
     denomination: u64,
     send_to_address_on_creation_failure: PlatformAddress,
     identity_signer: &IS,
@@ -4519,6 +4522,12 @@ where
     // back with an empty `public_keys()` map, the pattern register_from_addresses uses for its
     // address-funded `put_*` stub.
     let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
+    // The request's own check first, then the keys at the protocol version the network proves
+    // now and `policy` (from protocol version 16 Platform refuses a lasting classical master
+    // key), all before any note is reserved or anything proved, saved or sent. A refusal, the
+    // version not being provable included, is marked as made before anything was dispatched.
+    ensure_allowed_denomination(denomination, sdk.version())?;
+    refuse_new_identity_keys(sdk, &submitted_public_keys, &policy).await?;
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
@@ -4552,12 +4561,6 @@ where
     let mut pending_entry = None;
     let mut derived_identity_id = None;
     let result = async {
-        // Platform's admission rules for the keys, at the protocol version the network proves
-        // now, checked before anything is proved, saved or sent: from protocol version 16 it
-        // refuses a lasting classical master key. A refusal, the version not being provable
-        // included, releases the reservation above and is marked as made before anything was
-        // dispatched.
-        refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
         let (spends, anchor, anchor_height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes, None)
                 .await?;
@@ -6141,7 +6144,8 @@ fn release_reserved_notes<S: ShieldedStore>(
 /// critical section, gating on `denomination > predicted_fee` via
 /// [`select_notes_for_denomination`]. Returns the selected notes, total input value, and the
 /// predicted fee. Callers must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and
-/// hand the guard over once they own the reservation.
+/// hand the guard over once they own the reservation. The caller has checked that `denomination`
+/// is an allowed one (`ensure_allowed_denomination`).
 async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -6150,9 +6154,6 @@ async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     min_actions: usize,
     num_keys: usize,
 ) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    // Reject zero or any other non-member before waiting on a concurrent sync's store lock.
-    ensure_allowed_denomination(denomination, sdk.version())?;
-
     let mut guard = store.write().await;
     let unspent = guard
         .get_unspent_notes(id)

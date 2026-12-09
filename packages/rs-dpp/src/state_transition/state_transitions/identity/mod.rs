@@ -14,3 +14,6 @@ pub mod public_key_in_creation;
 
 #[cfg(test)]
 mod automatic_credit_signing_key_tests;
+
+#[cfg(test)]
+mod disabled_key_builder_tests;

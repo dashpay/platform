@@ -65,8 +65,6 @@ use dpp::identity::signer::Signer;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::Purpose;
-use dpp::identity::SecurityLevel;
 use dpp::prelude::{Identifier, UserFeeIncrease};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -79,10 +77,10 @@ use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockFunding;
-use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::network::new_identity_keys::{
     identity_funding_minimum, IdentityKeySeedResolver,
 };
+use crate::wallet::identity::network::{refuse_new_identity_keys, CreationKeyPolicy};
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
@@ -97,12 +95,15 @@ impl IdentityWallet {
     ///
     /// Single entry point for every register-with-asset-lock case:
     ///
-    /// 1. Pre-flight — validate `keys_map[0]` is a MASTER +
-    ///    AUTHENTICATION key (the IdentityCreate transition itself
-    ///    must be signed by a MASTER-level identity key, and we pin
-    ///    that role on id=0 by convention); check the keys at the
-    ///    network's proved protocol version and at the SDK's; and, for a
-    ///    new lock, refuse an amount below the wallet's estimate of what an
+    /// 1. Pre-flight — check the keys (`refuse_new_identity_keys`): the
+    ///    SDK's identity create key check at the network's proved protocol
+    ///    version and at the SDK's (each key under its own id, the MASTER
+    ///    AUTHENTICATION key at id 0, by which the wallet finds the identity
+    ///    again, no disabled or expired key), then `policy` (a signing
+    ///    AUTHENTICATION key at MASTER, CRITICAL and HIGH unless it waives
+    ///    CRITICAL or HIGH, no key expiring within its margin of the latest
+    ///    verified block time), wherever the keys are checked below; and, for
+    ///    a new lock, refuse an amount below the wallet's estimate of what an
     ///    identity create with these keys, submitted with the user fee
     ///    increase of `settings`, takes from it at the network's version
     ///    ([`PlatformWalletError::IdentityFundingBelowMinimum`], before
@@ -162,6 +163,7 @@ impl IdentityWallet {
         mut funding: AssetLockFunding,
         identity_index: u32,
         keys_map: BTreeMap<u32, IdentityPublicKey>,
+        policy: CreationKeyPolicy,
         identity_signer: &S,
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
@@ -171,33 +173,6 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        // Step 1: pre-flight on the caller-supplied keys map.
-        if keys_map.is_empty() {
-            return Err(PlatformWalletError::InvalidIdentityData(
-                "keys_map must contain at least one identity public key".to_string(),
-            ));
-        }
-        {
-            use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-            match keys_map.get(&0) {
-                Some(k)
-                    if k.security_level() == SecurityLevel::MASTER
-                        && k.purpose() == Purpose::AUTHENTICATION => {}
-                Some(_) => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map[0] must be a MASTER-level AUTHENTICATION key \
-                         (required to sign the IdentityCreate transition)"
-                            .to_string(),
-                    ));
-                }
-                None => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map must include key id=0 with MASTER security level".to_string(),
-                    ));
-                }
-            }
-        }
-
         // Platform's admission rules for the keys at the protocol version the network proves
         // now, before a lock is relayed: a registration whose keys it refuses is charged to
         // the lock. From protocol version 16 it refuses a lasting classical master key. A lock
@@ -228,8 +203,7 @@ impl IdentityWallet {
                 {
                     let checked = async {
                         let network_version =
-                            refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values())
-                                .await?;
+                            refuse_new_identity_keys(&self.sdk, &keys_map, &policy).await?;
                         refuse_a_lock_below_the_keys_minimum(
                             amount_duffs,
                             keys_map.values(),
@@ -248,7 +222,7 @@ impl IdentityWallet {
             }
             _ => {
                 let network_version =
-                    refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?;
+                    refuse_new_identity_keys(&self.sdk, &keys_map, &policy).await?;
                 funding = refuse_funding_below_the_keys_minimum(
                     funding,
                     keys_map.values(),
@@ -330,10 +304,10 @@ impl IdentityWallet {
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
                 // Again before submitting, at the version the network proves now: waiting for
-                // the lock's proof may have taken it across an upgrade. A refusal here, the
-                // version not being provable included, leaves the lock held for a resume.
-                refuse_keys_the_network_refuses_now(&self.sdk, placeholder.public_keys().values())
-                    .await?;
+                // the lock's proof may have taken it across an upgrade, and a key closer to its
+                // expiry. A refusal here, the version not being provable included, leaves the
+                // lock held for a resume.
+                refuse_new_identity_keys(&self.sdk, placeholder.public_keys(), &policy).await?;
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
