@@ -271,10 +271,18 @@ fn page_after(
 }
 
 #[test]
-fn should_page_identities_of_1_99_100_101_and_250_keys_with_and_without_a_proof() {
+fn should_page_identities_of_0_1_99_100_101_and_250_keys_with_and_without_a_proof() {
     let (platform, _, platform_version) = setup_platform(None, Network::Testnet, None);
-    for (count, expected_pages) in [(1u32, 1usize), (99, 1), (100, 2), (101, 2), (250, 3)] {
-        let identity = store_identity(&platform, count as u64, count, platform_version);
+    for (count, expected_pages) in [
+        (0u32, 1usize),
+        (1, 1),
+        (99, 1),
+        (100, 2),
+        (101, 2),
+        (250, 3),
+    ] {
+        // The seed is the identity's id, balance and revision: keep them apart.
+        let identity = store_identity(&platform, count as u64 + 1, count, platform_version);
         for prove in [false, true] {
             let first = first_page(&platform, &identity, prove);
             assert_eq!(first.keys.len(), (count as usize).min(PAGE), "{count} keys");

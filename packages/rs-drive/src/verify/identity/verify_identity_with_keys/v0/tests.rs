@@ -151,11 +151,19 @@ fn all_pages(drive: &Drive, identity_id: [u8; 32]) -> (BTreeMap<KeyID, IdentityP
 }
 
 #[test]
-fn should_page_every_key_of_identities_of_1_99_100_101_and_250_keys() {
+fn should_page_every_key_of_identities_of_0_1_99_100_101_and_250_keys() {
     let drive = setup_drive_with_initial_state_structure(None);
     // A page that is full may be the last, which only the page after it shows.
-    for (count, expected_pages) in [(1u32, 1usize), (99, 1), (100, 2), (101, 2), (250, 3)] {
-        let identity = identity_with_key_ids(count as u64, 0..count);
+    for (count, expected_pages) in [
+        (0u32, 1usize),
+        (1, 1),
+        (99, 1),
+        (100, 2),
+        (101, 2),
+        (250, 3),
+    ] {
+        // The seed is the identity's id, balance and revision: keep them apart.
+        let identity = identity_with_key_ids(count as u64 + 1, 0..count);
         add(&drive, &identity);
         let identity_id = identity.id().to_buffer();
 

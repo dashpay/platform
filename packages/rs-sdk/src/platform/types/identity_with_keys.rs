@@ -27,6 +27,7 @@ use dapi_grpc::platform::v0::get_identity_keys_request::GetIdentityKeysRequestV1
 use dapi_grpc::platform::v0::get_identity_request::{
     GetIdentityRequestV1, Version as IdentityRequestVersion,
 };
+use dapi_grpc::platform::v0::identity_key_selection::Selection;
 use dapi_grpc::platform::v0::key_request_type::Request as KeyRequest;
 use dapi_grpc::platform::v0::{
     AllKeys, GetIdentityByNonUniquePublicKeyHashRequest, GetIdentityByPublicKeyHashRequest,
@@ -281,16 +282,12 @@ impl IdentityRequest {
     /// identity in a way that cannot be read here; it is then sent as it is.
     fn for_first_page_of_all_keys(&self) -> Result<Option<IdentityRequest>, Error> {
         if let Some(keys) = self.requested_keys() {
-            let first_page = RequestedKeySelection {
-                selection: Some(
-                    dapi_grpc::platform::v0::identity_key_selection::Selection::AllKeys(
-                        Default::default(),
-                    ),
-                ),
-            };
-            return Ok(keys
-                .is_none_or(|keys| *keys == first_page)
-                .then(|| self.clone()));
+            // A request that names no selection asks for the first page too, as a node
+            // reads it.
+            let first_page = keys
+                .and_then(|keys| keys.selection.as_ref())
+                .is_none_or(|selection| matches!(selection, Selection::AllKeys(_)));
+            return Ok(first_page.then(|| self.clone()));
         }
         self.whole_identity_lookup()
             .map(|(identity, prove)| {
