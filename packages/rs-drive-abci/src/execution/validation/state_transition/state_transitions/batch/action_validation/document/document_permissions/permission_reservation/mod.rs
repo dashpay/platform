@@ -3,7 +3,9 @@ mod v0;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
+use dpp::block::block_info::BlockInfo;
 use dpp::version::PlatformVersion;
+use drive::drive::Drive;
 use drive::state_transition_action::StateTransitionAction;
 
 /// What check tx reserves, on top of the estimated fee of `action`, for the permission decisions
@@ -14,15 +16,19 @@ use drive::state_transition_action::StateTransitionAction;
 ///
 /// # Parameters
 /// * `action`: The transformed state transition whose document actions are reserved for.
+/// * `drive`: Prices the fetch of each other contract a role leaf reads.
+/// * `block_info`: The block check tx estimates in.
 /// * `platform_version`: Selects the method version and prices the reservation.
 ///
 /// # Returns
 /// * `Ok(CheckTxReservation)`: the bounds reserving the decisions, none before protocol version
 ///   16, where no document type declares permissions, and none for an action on a type that
 ///   declares none.
-/// * `Err(Error)` when the method version is unknown.
+/// * `Err(Error)` when the method version is unknown, or pricing a contract fetch fails.
 pub(in crate::execution::validation::state_transition) fn permission_reservation(
     action: &StateTransitionAction,
+    drive: &Drive,
+    block_info: &BlockInfo,
     platform_version: &PlatformVersion,
 ) -> Result<CheckTxReservation, Error> {
     match platform_version
@@ -33,7 +39,7 @@ pub(in crate::execution::validation::state_transition) fn permission_reservation
         .permission_reservation
     {
         None => Ok(CheckTxReservation::default()),
-        Some(0) => Ok(v0::permission_reservation_v0(action, platform_version)),
+        Some(0) => v0::permission_reservation_v0(action, drive, block_info, platform_version),
         Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "permission_reservation".to_string(),
             known_versions: vec![0],

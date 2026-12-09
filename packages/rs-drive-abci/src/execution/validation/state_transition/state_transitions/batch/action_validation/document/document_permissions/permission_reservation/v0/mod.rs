@@ -1,5 +1,7 @@
+use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
 use crate::execution::types::execution_operation::ValidationOperation;
+use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters,
@@ -8,6 +10,7 @@ use dpp::data_contract::document_type::property_constraints::AggregateRead;
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::Identifier;
 use dpp::version::PlatformVersion;
+use drive::drive::Drive;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
@@ -15,20 +18,25 @@ use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeSet;
 
 /// Generation 0: for every document action on a type with permissions, one
-/// `lookup_query_credits_reserved` for each leaf of each role a rule that may decide it names,
-/// for each other contract those leaves find their documents in, and for each total a `when`
-/// of such a rule reads, twice for a replace, whose decision may read a total both before and
-/// after it (see [`super::permission_reservation`]). The rules that may decide an action are
-/// those granting it, and for a replace also those granting a price update, which decide
-/// whether the replace keeps the document's listing. Each is a bound: a block reads a leaf
-/// once for a decision, and stops at the first rule that permits.
+/// `lookup_query_credits_reserved` for each leaf of each role a rule that may decide it names
+/// and for each total a `when` of such a rule reads, twice for a replace, whose decision may
+/// read a total both before and after it, and for each other contract those leaves find their
+/// documents in, the fetch Drive prices for it in the block check tx estimates in (see
+/// [`super::permission_reservation`]). A total whose filter matches the elements of an array
+/// reads one tree for each, which registration bounds and one allowance covers. The rules
+/// that may decide an action are those granting it, and for a replace also those granting a
+/// price update, which decide whether the replace keeps the document's listing. Each is a
+/// bound: a block reads a leaf and fetches a contract once for a decision, and stops at the
+/// first rule that permits.
 #[inline(always)]
 pub(super) fn permission_reservation_v0(
     action: &StateTransitionAction,
+    drive: &Drive,
+    block_info: &BlockInfo,
     platform_version: &PlatformVersion,
-) -> CheckTxReservation {
+) -> Result<CheckTxReservation, Error> {
     let StateTransitionAction::BatchAction(batch) = action else {
-        return CheckTxReservation::default();
+        return Ok(CheckTxReservation::default());
     };
     let allowance = platform_version
         .fee_version
@@ -86,7 +94,6 @@ pub(super) fn permission_reservation_v0(
                 }
             }
         }
-        reads += other_contracts.len();
         for _ in 0..reads {
             reservation
                 .bounds
@@ -94,6 +101,23 @@ pub(super) fn permission_reservation_v0(
                     FeeResult::new_from_processing_fee(allowance),
                 ));
         }
+        for contract_id in other_contracts {
+            let (fee, _) = drive
+                .get_contract_with_fetch_info_and_fee(
+                    contract_id.to_buffer(),
+                    Some(&block_info.epoch),
+                    false,
+                    None,
+                    platform_version,
+                )
+                .map_err(Error::Drive)?;
+            let fetch_fee = fee.map_or(allowance, |fee| fee.processing_fee);
+            reservation
+                .bounds
+                .push(ValidationOperation::PrecalculatedOperation(
+                    FeeResult::new_from_processing_fee(fetch_fee),
+                ));
+        }
     }
-    reservation
+    Ok(reservation)
 }

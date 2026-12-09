@@ -775,7 +775,8 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
 /// `refersTo` lookups of its creates (`reference_lookup_reservation`: the computed keys' hashes,
 /// an allowance for each lookup query and the delete of each document a lookup consumes, priced
 /// in the block check tx estimates in), and the permission decisions of its document actions
-/// (`permission_reservation`: an allowance for each role leaf and total a decision may read).
+/// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
+/// and the fetch of each other contract a leaf reads).
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
@@ -808,7 +809,12 @@ fn reserve_unvalidated_state_work<C>(
         platform.state.last_block_info(),
         platform_version,
     )?);
-    reserved.extend(permission_reservation(action, platform_version)?);
+    reserved.extend(permission_reservation(
+        action,
+        platform.drive,
+        platform.state.last_block_info(),
+        platform_version,
+    )?);
     Ok(reserved)
 }
 

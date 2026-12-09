@@ -892,7 +892,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       document's listing unless the grantee may reprice it, and a barred identity acts on
 ///       its own documents only. A purchase keeps its listing, price and seller checks. Check
 ///       tx reserves, for a document action whose state it does not validate, an allowance for
-///       each role leaf and total its decision may read (`permission_reservation` `Some(0)`).
+///       each role leaf and total its decision may read, and the fetch of each other contract
+///       a leaf reads (`permission_reservation` `Some(0)`).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name (note 28)
