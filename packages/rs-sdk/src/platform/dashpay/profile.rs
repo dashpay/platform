@@ -446,6 +446,11 @@ fn contract_verdict(
 /// `platformPaymentAddress` cannot be set or changed (the rule
 /// `platformPaymentAddressKept`): which writes a contract takes is the
 /// contract's to say, so nothing here names a property or a rule.
+///
+/// The verdict holds the one refusal Platform would give, in Platform's
+/// order, where a schema error comes before a broken rule. A profile with
+/// both is therefore not refused here: its schema error is left to Platform
+/// with every other, and Platform refuses the write for that.
 fn refuse_a_broken_rule(verdict: Option<&SimpleConsensusValidationResult>) -> Result<(), Error> {
     let broken = verdict.and_then(|verdict| {
         verdict.errors.iter().find(|error| {
