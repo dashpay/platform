@@ -744,6 +744,34 @@ if (broken) {
 
 Rules come back in name order, the order consensus checks them in; `contract.documentPropertyConstraints` maps every document type that declares rules to its list. The `PropertyConstraintCondition`, `PropertyConstraintExpression` and `PropertyConstraintEqualityOperand` types spell out the rule grammar, and `violation` is one of `NotMet`, `Overflow`, `DivisionByZero`, `NegativeExponent` or `NotAnInteger`, the reason consensus would report.
 
+From protocol version 16 a rule may read `$actorId`, the identity signing the write. The check reads the identity passed as its third argument, and without one the document's owner, who signs a create and, unless another identity is named, every write the SDK builds:
+
+```ts
+// An editor's replace of someone else's document
+const broken = contract.checkDocumentPropertyConstraints(edited, stored, editorIdentityId);
+```
+
+## Document permissions
+
+From protocol version 16 a document type may declare `permissions`: named rules granting document actions (`create`, `replace`, `delete`, `erase`, `transfer`, `update_price`, `purchase`) to subjects (`$contractOwner`, `$owner`, `$creator`, `$authenticated`, or `@<role>`, a shared role the contract declares in `config.roles`). A contract lists them, and its roles as declared:
+
+```ts
+contract.documentTypePermissions('page');
+// { rules: [{ name: 'editorsFixText', roles: ['@editor'], actions: ['replace'],
+//             fields: ['text'], when: { equal: ['$old.status', { const: 'published' }] } }, ...],
+//   roles: ['editor'] }
+// undefined for a type without permissions, whose owner-only defaults and shortcut keywords decide
+
+contract.config.roles;
+// { editor: { $formatVersion: '0', documentType: 'editor', findBy: { identityId: '$actorId' } } }
+```
+
+Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). An identity the rules grant an action on a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`):
+
+```ts
+await sdk.documents.replace({ document: edited, identityKey: editorKey, signer: editorSigner, signerIdentityId: editorIdentityId });
+```
+
 ## How a document type is stored (`documentTypeLayout`)
 
 `documentTypeLayout(contract, documentTypeName, platformVersion)` returns the GroveDB layout of a document type as Drive writes it: the document type tree, the documents by id and, for each index, the property and value trees down to where the index ends. Each layer carries the tree or element type Drive writes there (a count or sum tree, a ranked indexed tree, a reference, an indexOnly item), the wrapper a continuation tree gets under an aggregating value tree, the indexes that use it, and conditions such as the tree a unique index falls back to when a value is null. It runs locally with Drive's own rules, those of protocol version 14 on (an earlier version is refused), so it needs no connection:
