@@ -1087,6 +1087,7 @@ mod idempotent_load_tests {
 
     use dashcore::{OutPoint, Transaction, Txid};
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
@@ -1610,7 +1611,7 @@ mod idempotent_load_tests {
                     TransactionRecord::new(
                         tx.clone(),
                         AccountType::Standard {
-                            index: 0,
+                            index: ChildIndex::ZERO,
                             standard_account_type: StandardAccountType::BIP44Account,
                         },
                         TransactionContext::Mempool,
@@ -1834,7 +1835,7 @@ mod idempotent_load_tests {
             dashcore::Address::from_script(&funding.output[0].script_pubkey, managed.network)
                 .expect("the funding pays a P2PKH address");
         let Some(PublicKeyType::ECDSA(pubkey)) =
-            ManagedAccountRef::Funds(&managed.accounts.standard_bip44_accounts[&0])
+            ManagedAccountRef::Funds(&managed.accounts.standard_bip44_accounts[&ChildIndex::ZERO])
                 .get_address_info(&address)
                 .and_then(|info| info.public_key)
         else {
