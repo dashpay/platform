@@ -286,8 +286,9 @@ fn platform_node_entry(
 }
 
 /// Insert a pre-derived platform-node (Ed25519) key batch into the
-/// managed `ProviderPlatformKeys` pool of a `ManagedWalletInfo` through
-/// [`insert_platform_node_key`], each key unused.
+/// managed `ProviderPlatformKeys` pool of a `ManagedWalletInfo`, each key
+/// unused. Entries have the shape [`insert_platform_node_key`] stores and are
+/// staged on a copy of the pool, so a refused key leaves the pool untouched.
 ///
 /// Called at registration (`PlatformWalletManager::register_wallet`),
 /// AFTER `ManagedWalletInfo::from_wallet` has created the (empty)
@@ -303,9 +304,9 @@ fn platform_node_entry(
 /// `AbsentHardened` pool on it.
 ///
 /// # Errors
-/// [`PlatformWalletError::KeyDerivation`] if the `ProviderPlatformKeys`
-/// account derivation path or a hardened child index cannot be built, or
-/// the pool refuses a key whose address it already holds at another index.
+/// [`PlatformWalletError::KeyDerivation`] if a hardened child index cannot
+/// be built, or the pool refuses a key whose address it already holds at
+/// another index.
 #[cfg(feature = "eddsa")]
 pub fn populate_platform_node_pool(
     wallet_info: &mut ManagedWalletInfo,
@@ -1430,23 +1431,16 @@ mod tests {
 mod platform_node_pool_tests {
     use super::*;
     use crate::changeset::provider_key_account::provider_key_test_wallet;
-    use key_wallet::Network;
 
     #[test]
     fn should_restore_used_bookkeeping_when_inserting_a_used_platform_node_key() {
-        use key_wallet::managed_account::address_pool::AddressPoolType;
-        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-
         let wallet = provider_key_test_wallet();
         let key = derive_platform_node_public_keys(&wallet, Network::Testnet, 8)
             .expect("platform-node derivation")
             .pop()
             .expect("derived key");
-        let payload = dashcore::address::Payload::PubkeyHash(
-            dashcore::PubkeyHash::from_byte_array(key.node_id),
-        );
-        let address = dashcore::Address::new(Network::Testnet, payload);
+        let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+        let address = Address::new(Network::Testnet, payload);
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
 
         insert_platform_node_key(
@@ -1478,16 +1472,12 @@ mod platform_node_pool_tests {
 
     #[test]
     fn should_refuse_a_platform_node_key_without_a_managed_account() {
-        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-
         let wallet = provider_key_test_wallet();
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
         wallet_info.accounts.provider_platform_keys = None;
-        let address = dashcore::Address::new(
+        let address = Address::new(
             Network::Testnet,
-            dashcore::address::Payload::PubkeyHash(dashcore::PubkeyHash::from_byte_array(
-                [0x42; 20],
-            )),
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x42; 20])),
         );
 
         let err = insert_platform_node_key(
@@ -1505,20 +1495,14 @@ mod platform_node_pool_tests {
 
     #[test]
     fn should_clear_stale_used_bookkeeping_when_a_platform_node_key_is_downgraded() {
-        use key_wallet::managed_account::address_pool::AddressPoolType;
-        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-
         let wallet = provider_key_test_wallet();
         let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 8)
             .expect("platform-node derivation");
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
 
         for key in [&keys[2], &keys[7]] {
-            let payload = dashcore::address::Payload::PubkeyHash(
-                dashcore::PubkeyHash::from_byte_array(key.node_id),
-            );
-            let address = dashcore::Address::new(Network::Testnet, payload);
+            let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+            let address = Address::new(Network::Testnet, payload);
             insert_platform_node_key(
                 &mut wallet_info,
                 Network::Testnet,
@@ -1531,10 +1515,8 @@ mod platform_node_pool_tests {
         }
 
         for (key, expected_highest) in [(&keys[7], Some(keys[2].index)), (&keys[2], None)] {
-            let payload = dashcore::address::Payload::PubkeyHash(
-                dashcore::PubkeyHash::from_byte_array(key.node_id),
-            );
-            let address = dashcore::Address::new(Network::Testnet, payload);
+            let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+            let address = Address::new(Network::Testnet, payload);
             insert_platform_node_key(
                 &mut wallet_info,
                 Network::Testnet,
@@ -1563,10 +1545,6 @@ mod platform_node_pool_tests {
 
     #[test]
     fn should_refuse_a_platform_node_key_without_a_hardened_pool() {
-        use key_wallet::managed_account::address_pool::AddressPoolType;
-        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-
         let wallet = provider_key_test_wallet();
         let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 1)
             .expect("platform-node derivation");
@@ -1577,7 +1555,7 @@ mod platform_node_pool_tests {
             .as_mut()
             .expect("managed platform-node account must exist");
         for pool in account.managed_account_type_mut().address_pools_mut() {
-            *pool = key_wallet::AddressPool::new_without_generation(
+            *pool = AddressPool::new_without_generation(
                 pool.base_path().clone(),
                 AddressPoolType::Absent,
                 pool.gap_limit(),
@@ -1586,11 +1564,9 @@ mod platform_node_pool_tests {
         }
 
         let key = &keys[0];
-        let address = dashcore::Address::new(
+        let address = Address::new(
             Network::Testnet,
-            dashcore::address::Payload::PubkeyHash(dashcore::PubkeyHash::from_byte_array(
-                key.node_id,
-            )),
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id)),
         );
         let result = insert_platform_node_key(
             &mut info,
