@@ -13,8 +13,8 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::crypto::contact_info::{
-    decode_private_data, derive_contact_info_keys, encode_private_data_bounded,
-    ContactInfoPrivateData,
+    decode_private_data, decode_private_data_exact, derive_contact_info_keys,
+    encode_private_data_bounded, ContactInfoPrivateData,
 };
 
 const CONTACT_INFO_PAGE: u32 = 100;
@@ -405,7 +405,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Set alias / note / hidden for an established contact, persist locally, and publish (create
     /// or update) the corresponding `contactInfo` document on Platform. An update keeps the
-    /// `acceptedAccounts` the existing document lists; a new document lists none.
+    /// `acceptedAccounts` the existing document lists; a new document lists none. An existing
+    /// document this wallet cannot read in full is left as it is: the call returns
+    /// [`PlatformWalletError::ContactInfoNotFullyReadable`] after the local update.
     ///
     /// DIP-15 privacy rule: with fewer than two established contacts the document write is skipped
     /// (a single contactInfo would be trivially linkable to the pair's contactRequest); the local
@@ -544,22 +546,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
             {
                 Ok(opened) if opened.contact_id == contact_id.to_buffer() => {
+                    // Replace only a payload read in full: a rewrite would drop the rest.
+                    let stored =
+                        decode_private_data_exact(&opened.private_data).map_err(|reason| {
+                            PlatformWalletError::ContactInfoNotFullyReadable {
+                                contact_id: *contact_id,
+                                reason,
+                            }
+                        })?;
                     // Keep the accounts the stored document accepted: this writer
                     // edits only alias / note / hidden.
-                    match decode_private_data(&opened.private_data) {
-                        Ok(stored) if !stored.accepted_accounts.is_empty() => {
-                            plaintext = encode_private_data_bounded(&ContactInfoPrivateData {
-                                accepted_accounts: stored.accepted_accounts,
-                                ..metadata
-                            })?;
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            identity = %identity_id,
-                            contact = %contact_id,
-                            error = %e,
-                            "stored contactInfo privateData does not decode; its acceptedAccounts are not kept"
-                        ),
+                    if !stored.accepted_accounts.is_empty() {
+                        plaintext = encode_private_data_bounded(&ContactInfoPrivateData {
+                            accepted_accounts: stored.accepted_accounts,
+                            ..metadata
+                        })?;
                     }
                     existing = Some((
                         raw.doc_id,
