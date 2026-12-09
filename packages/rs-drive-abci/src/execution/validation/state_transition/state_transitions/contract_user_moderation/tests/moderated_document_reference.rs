@@ -348,7 +348,8 @@ async fn should_check_a_pair_against_the_record_of_a_removed_post() {
 /// reference parse is generation 2, from protocol version 16), processed by the document
 /// reference validation protocol version 16 selects: that generation is handed the writer
 /// alone, so the create is an internal error naming the actor, never a reference checked as if
-/// `$ownerId` were written.
+/// `$ownerId` were written. The error is the transition's alone: a proposer leaves it out of
+/// the block and processes the rest of the block, a valid create beside it included.
 async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
     let mut actor_quote = quote_schema();
     actor_quote
@@ -394,6 +395,38 @@ async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
         result => panic!("expected the actor read to be an internal error, got {result:?}"),
     }
 
+    // Proposed in a block beside a valid create, the actor read fails its own transition and
+    // the block goes on: the create beside it executes
+    let (_, another_post) = setup.create_document_of_type(&setup.user, POST).await;
+    let state = setup.platform.state.load();
+    let platform_version = state.current_platform_version().expect("version");
+    let proposed = setup
+        .platform
+        .platform
+        .process_raw_state_transitions(
+            &[&users_quote, &another_post].map(|transition| {
+                transition
+                    .serialize_to_bytes()
+                    .expect("expected to serialize")
+            }),
+            &state,
+            &BlockInfo {
+                time_ms: BLOCK_TIME_MS,
+                ..Default::default()
+            },
+            &transaction,
+            platform_version,
+            true,
+            None,
+        )
+        .expect("the actor read does not stop the block");
+    match proposed.execution_results().as_slice() {
+        [StateTransitionExecutionResult::InternalError(message), executed] => {
+            assert!(message.contains("actor"), "{message}");
+            assert_success(executed);
+        }
+        results => panic!("expected the actor read to fail alone, got {results:?}"),
+    }
 }
 
 /// A writer gate written `$actorId`, the identity that signs the transition, is not evaluated
