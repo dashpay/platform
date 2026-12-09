@@ -2442,6 +2442,89 @@ mod tests {
             let is_valid = check_tx_is_valid(&platform, &result, platform_version);
             assert!(is_valid, "check_tx should accept valid transition");
         }
+
+        /// check_tx refuses, unpaid, an identity create from addresses carrying a key already
+        /// expired at the last block's time; a block would charge its inputs for it.
+        #[tokio::test]
+        async fn should_refuse_at_check_tx_an_identity_create_from_addresses_with_an_already_expired_key(
+        ) {
+            use crate::platform_types::platform_state::PlatformStateV0Methods;
+            use dpp::identity::accessors::IdentitySettersV0;
+            use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
+
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(PlatformConfig {
+                    testing_configs: PlatformTestConfig {
+                        disable_instant_lock_signature_verification: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let last_block_time_ms = platform.state.load().last_block_info().time_ms;
+
+            let mut rng = StdRng::seed_from_u64(582);
+            let mut address_signer = TestAddressSigner::new();
+            let address = address_signer.add_p2pkh([42u8; 32]);
+            let input_amount = dash_to_credits!(1.0);
+            setup_address_with_balance(
+                &mut platform,
+                address,
+                0,
+                input_amount + dash_to_credits!(0.1),
+            );
+
+            let (mut identity, mut identity_signer) =
+                create_identity_with_keys([42u8; 32], &mut rng, platform_version);
+            let (critical_key, critical_private_key) =
+                IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                    1,
+                    &mut rng,
+                    platform_version,
+                )
+                .expect("should create critical key");
+            let IdentityPublicKey::V0(critical_key_v0) = critical_key else {
+                panic!("expected a version 0 key");
+            };
+            let expired: IdentityPublicKey = IdentityPublicKeyV1::from_v0_with_limits(
+                critical_key_v0,
+                None,
+                Some(last_block_time_ms),
+            )
+            .into();
+            identity_signer.add_identity_public_key(expired.clone(), critical_private_key);
+            let mut public_keys = identity.public_keys().clone();
+            public_keys.insert(1, expired);
+            identity.set_public_keys(public_keys);
+
+            let transition = create_signed_identity_create_from_addresses_transition(
+                &identity,
+                &address_signer,
+                &identity_signer,
+                BTreeMap::from([(address, (1 as AddressNonce, input_amount))]),
+                None,
+                None,
+                platform_version,
+            )
+            .await;
+
+            let result = run_check_tx(
+                &platform,
+                &transition.serialize_to_bytes().expect("should serialize"),
+                platform_version,
+            );
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::StateError(
+                    StateError::IdentityPublicKeyAlreadyExpiredError(error)
+                )] if error.public_key_id() == 1,
+                "{:?}",
+                result.errors
+            );
+        }
     }
 
     // ==========================================
