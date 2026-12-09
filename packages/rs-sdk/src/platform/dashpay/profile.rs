@@ -38,6 +38,11 @@ use std::sync::Arc;
 
 const PROFILE_DOCUMENT_TYPE: &str = "profile";
 
+/// The property DashPay v4 (protocol version 16) reads the Platform address of a
+/// profile stored before it under: an address of a type no state transition
+/// credits any more, which the contract lets no create or replace carry.
+const LEGACY_PLATFORM_PAYMENT_ADDRESS: &str = "legacyPlatformPaymentAddress";
+
 /// Most owners one profile query can carry: the Platform `In` clause
 /// cardinality cap, which is also the document-query limit.
 pub(crate) const MAX_PROFILE_OWNERS_PER_QUERY: usize = 100;
@@ -50,8 +55,9 @@ pub(crate) const MAX_PROFILE_OWNERS_PER_QUERY: usize = 100;
 /// avatar image bytes. An update that changes `avatar_url` must set both hashes
 /// with it, and an update sets the two hashes together. Only the payment
 /// addresses can be cleared, through [`PaymentAddressUpdate::Remove`]. Address
-/// bytes are sent as given; Platform enforces their length, and decoding them
-/// (a transparent address type, an Orchard address) is the caller's check.
+/// bytes are sent as given; Platform enforces their length and type byte, and
+/// decoding them (a Core address, a Platform address, an Orchard address) is
+/// the caller's check.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProfileFields {
     /// Display name (1 to 25 chars per DIP-15)
@@ -66,7 +72,10 @@ pub struct ProfileFields {
     pub avatar_fingerprint: Option<[u8; 8]>,
     /// `corePaymentAddress`: version byte and HASH160
     pub core_payment_address: PaymentAddressUpdate,
-    /// `platformPaymentAddress`: version byte and HASH160
+    /// `platformPaymentAddress`: a Platform address in storage form. From
+    /// DashPay v4 (protocol version 16) a post-quantum one, 33 bytes: type
+    /// byte 2 (`P2pqkh`) or 3 (`P2pqsh`) and the 32-byte hash. Under DashPay v2
+    /// and v3, 21 bytes: type byte 0 or 1 and the HASH160.
     pub platform_payment_address: PaymentAddressUpdate,
     /// `shieldedAddress`: raw 43-byte Orchard address
     pub shielded_address: PaymentAddressUpdate,
@@ -322,6 +331,10 @@ fn ensure_unique_owners(owner_ids: &[Identifier]) -> Result<(), Error> {
 /// The replacement of `existing`: same id and owner, `fields` overlaid on its
 /// properties so a partial update keeps the others, revision incremented.
 ///
+/// One property is not kept: the Platform address of a profile stored before
+/// DashPay v4, which the contract refuses in every replace. The profile loses
+/// it with its first update, whatever the update changes.
+///
 /// Refuses two patches the schema cannot see on the merged document, because
 /// the stored avatar fills the gap, and that would leave a hash of a different
 /// image under the avatar: one of the two hashes alone, and a changed
@@ -353,10 +366,9 @@ fn replacement_document(
             "a changed avatarUrl needs its avatarHash and avatarFingerprint".to_string(),
         ));
     }
-    let properties = sanitized_properties(
-        dashpay_contract,
-        fields.overlay(existing.properties().clone()),
-    )?;
+    let mut merged = fields.overlay(existing.properties().clone());
+    merged.remove(LEGACY_PLATFORM_PAYMENT_ADDRESS);
+    let properties = sanitized_properties(dashpay_contract, merged)?;
     // An update can remove the profile's last property, which the profile
     // schema may not allow. Whether it does is the contract's to say, so the
     // verdict comes from dpp's check of the merged properties against the
@@ -558,7 +570,7 @@ mod tests {
         let original = ProfileFields {
             display_name: Some("Alice".into()),
             core_payment_address: PaymentAddressUpdate::Set(vec![0; 21]),
-            platform_payment_address: PaymentAddressUpdate::Set(vec![1; 21]),
+            platform_payment_address: PaymentAddressUpdate::Set(vec![2; 33]),
             shielded_address: PaymentAddressUpdate::Set(vec![2; 43]),
             ..Default::default()
         }
@@ -594,13 +606,88 @@ mod tests {
         assert!(!merged.contains_key("corePaymentAddress"));
         assert_eq!(
             merged.get("platformPaymentAddress").map(Value::to_bytes),
-            Some(Ok(vec![1; 21]))
+            Some(Ok(vec![2; 33]))
         );
         assert_eq!(
             merged.get("shieldedAddress").map(Value::to_bytes),
             Some(Ok(vec![3; 43]))
         );
         assert_eq!(text(merged, "displayName"), Some("Alice II"));
+    }
+
+    /// A profile stored before DashPay v4 reads back with its Platform address
+    /// under `legacyPlatformPaymentAddress`, which the contract refuses in a
+    /// replace. An update of anything leaves it out, and the replacement then
+    /// meets the profile's rules; sent back as read, it would break one.
+    #[test]
+    fn should_leave_the_legacy_platform_address_out_of_a_replacement() {
+        let contract = dashpay_contract();
+        let mut legacy_address = vec![1u8];
+        legacy_address.extend([9u8; 20]);
+        let mut stored = ProfileFields {
+            display_name: Some("Alice".into()),
+            core_payment_address: PaymentAddressUpdate::Set(vec![0; 21]),
+            ..Default::default()
+        }
+        .overlay(BTreeMap::new());
+        stored.insert(
+            LEGACY_PLATFORM_PAYMENT_ADDRESS.to_string(),
+            Value::Bytes(legacy_address),
+        );
+        let existing = profile_document(
+            Identifier::new([0xD3; 32]),
+            Identifier::new([0x10; 32]),
+            stored.clone(),
+            Some(1),
+        );
+        let broken_rules = |properties: &BTreeMap<String, Value>| {
+            contract
+                .validate_document_properties(
+                    PROFILE_DOCUMENT_TYPE,
+                    Value::from(properties.clone()),
+                    &DocumentSystemValues::default(),
+                    PlatformVersion::latest(),
+                )
+                .expect("dpp gives a verdict at the latest protocol version")
+                .errors
+        };
+        assert!(matches!(
+            broken_rules(&stored).as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::DocumentPropertyConstraintViolatedError(e)
+            )] if e.constraint() == "legacyPlatformPaymentAddressAbsent"
+        ));
+
+        for fields in [
+            ProfileFields {
+                display_name: Some("Alice II".into()),
+                ..Default::default()
+            },
+            ProfileFields {
+                platform_payment_address: PaymentAddressUpdate::Set({
+                    let mut address = vec![2u8];
+                    address.extend([7u8; 32]);
+                    address
+                }),
+                ..Default::default()
+            },
+        ] {
+            let sets_an_address = fields.platform_payment_address != PaymentAddressUpdate::Keep;
+            let replacement =
+                replacement_document(&existing, fields, &contract, PlatformVersion::latest())
+                    .unwrap();
+            let merged = replacement.properties();
+            assert!(!merged.contains_key(LEGACY_PLATFORM_PAYMENT_ADDRESS));
+            assert_eq!(
+                merged.contains_key("platformPaymentAddress"),
+                sets_an_address
+            );
+            assert_eq!(
+                merged.get("corePaymentAddress").map(Value::to_bytes),
+                Some(Ok(vec![0; 21]))
+            );
+            assert_eq!(broken_rules(merged), vec![]);
+        }
     }
 
     /// Removing an address on create just leaves it out.

@@ -24,7 +24,10 @@ mod deletion_tests {
             // 15, which reshapes the tree so the contract's node is billed fewer bytes to
             // reach (-47_280).
             // DashPay v3's privateContactRequest type makes its sibling node larger (+2_860).
-            1773020,
+            // From protocol version 16 the profile holds the Platform address of DashPay v4,
+            // 33 bytes where v3 has 21, after the presence byte of the 21-byte property it
+            // leaves out: 13 bytes more to remove (+5_980).
+            1779000,
         )
         .await;
     }

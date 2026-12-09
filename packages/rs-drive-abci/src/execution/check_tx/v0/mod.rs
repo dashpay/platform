@@ -787,7 +787,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            26003039190
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and two rules: 234 more bytes as definitions
+            26003141610
         );
 
         let check_result = platform
@@ -1478,7 +1480,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            26006078380
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and two rules: 234 more bytes as definitions
+            26006283220
         );
 
         let check_result = platform
@@ -1975,7 +1979,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            26003039190
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and two rules: 234 more bytes as definitions
+            26003141610
         );
 
         platform
@@ -2084,7 +2090,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            31003021690
+            // the DashPay v4 schema this copy holds adds the profile's post-quantum
+            // Platform address and two rules: 234 more bytes as definitions, read and stored
+            31003138150
         );
 
         let check_result = platform
@@ -2974,11 +2982,15 @@ mod tests {
             .expect("expected to set the document id");
 
         document.set("avatarUrl", "http://test.com/bob.jpg".into());
-        // The generator fills the payment addresses with random bytes, and from DashPay v3
-        // (protocol version 15) a rule holds each to its type byte, 0x00 or 0x01
+        // The generator fills the payment addresses with random bytes, and a rule holds each
+        // to its type byte: 0x00 or 0x01 for the Core address and, from DashPay v4 (protocol
+        // version 16), 0x02 or 0x03 for the Platform address, a post-quantum one in 33 bytes.
+        // v4 keeps the 21-byte address of the profiles stored before it, which no write may
+        // carry.
         if profile.properties().contains_key("corePaymentAddress") {
             document.set("corePaymentAddress", vec![0u8; 21].into());
-            document.set("platformPaymentAddress", vec![1u8; 21].into());
+            document.remove("legacyPlatformPaymentAddress");
+            document.set("platformPaymentAddress", vec![2u8; 33].into());
         }
 
         let mut altered_document = document.clone();

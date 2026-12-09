@@ -170,11 +170,12 @@ mod creation_tests {
     }
 
     /// Up to protocol version 14 the profile data trigger checks the type byte of
-    /// both DIP-33 payment addresses; from 15 the DashPay v3 rules
-    /// `corePaymentAddressType` and `platformPaymentAddressType` do.
+    /// both DIP-33 payment addresses; at 15 the DashPay v3 rules
+    /// `corePaymentAddressType` and `platformPaymentAddressType` do. From 16 the
+    /// Platform address of DashPay v4 is a post-quantum one (`dashpay_v4`).
     #[tokio::test]
     async fn should_enforce_profile_payment_address_type_bytes() {
-        for protocol_version in [14, PlatformVersion::latest().protocol_version] {
+        for protocol_version in [14, 15] {
             enforce_profile_payment_address_type_bytes_at(protocol_version).await;
         }
     }

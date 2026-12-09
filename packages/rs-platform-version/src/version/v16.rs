@@ -10,6 +10,7 @@ use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DR
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
+use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
 use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
@@ -660,6 +661,29 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
 ///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
 ///       data) are charged to nobody, as before.
+///
+/// 21. **A DashPay profile publishes a post-quantum Platform address**:
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract v4, loaded at genesis from
+///     this version and written over v3 by the upgrade to it (`transition_to_version_16`), as
+///     the upgrade to 15 wrote v3: without the contract update checks and without storage
+///     flags. Only `profile` changes. Since note 13 the Platform address a v3 profile
+///     publishes, a `P2pkh` or a `P2sh` one, can no longer be paid.
+///     - `platformPaymentAddress` is a new property of 33 bytes, last in position: the storage
+///       form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address (note 12). The
+///       `platformPaymentAddressType` rule holds the type byte to 2 or 3 when the profile
+///       carries the property; any other is `DocumentPropertyConstraintViolatedError` (10422),
+///       paid, and a value that is not 33 bytes is refused by the property's schema.
+///     - The property v3 names `platformPaymentAddress` keeps its position and its 21 bytes
+///       under the name `legacyPlatformPaymentAddress`. A document is stored by the positions
+///       of its properties, so a profile stored before this version reads back as it was
+///       written, the address under the new name, and nothing stored is rewritten. The
+///       `legacyPlatformPaymentAddressAbsent` rule refuses a create or a replace that carries
+///       it (10422): a stored one stays until its profile is next replaced, and that replace
+///       leaves it out.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
+///       them. The contract has no data trigger, as from protocol version 15.
+///     - No fee number changes. Stored as its definitions the contract takes 3,769 bytes where
+///       v3 would take 3,535.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
@@ -677,6 +701,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 21)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

@@ -1,20 +1,35 @@
 mod document;
 mod token;
 
-/// Sets valid DIP-33 payment addresses on a random profile document when the
-/// schema version carries the fields (dashpay v2, protocol version 14+): the
-/// generator fills them with random bytes, and a valid leading type byte (0x00
-/// P2PKH / 0x01 P2SH) is required, by the data trigger at protocol version 14 and
-/// by the DashPay v3 rules from 15.
+/// Sets valid payment addresses on a random profile document when the schema
+/// version carries the fields (dashpay v2, protocol version 14+): the generator
+/// fills them with random bytes, and a valid leading type byte is required, by
+/// the data trigger at protocol version 14 and by the profile's rules from 15.
+///
+/// The Core address is a DIP-33 one (0x00 P2PKH / 0x01 P2SH). Up to DashPay v3
+/// (protocol version 15) the Platform address is one too, in 21 bytes. From
+/// DashPay v4 (protocol version 16) it is a post-quantum one in 33 bytes (0x02
+/// P2PQKH / 0x03 P2PQSH), and the generator also fills the 21-byte property v4
+/// keeps for the profiles stored before it, which no write may carry.
 pub(crate) fn set_valid_profile_payment_addresses(
     document: &mut dpp::document::Document,
     profile: dpp::data_contract::document_type::DocumentTypeRef,
 ) {
     if profile.properties().contains_key("corePaymentAddress") {
         document.set("corePaymentAddress", vec![0u8; 21].into());
-        let mut platform_payment_address = vec![1u8];
-        platform_payment_address.extend([0u8; 20]);
-        document.set("platformPaymentAddress", platform_payment_address.into());
+        if profile
+            .properties()
+            .contains_key("legacyPlatformPaymentAddress")
+        {
+            document.remove("legacyPlatformPaymentAddress");
+            let mut platform_payment_address = vec![2u8];
+            platform_payment_address.extend([0u8; 32]);
+            document.set("platformPaymentAddress", platform_payment_address.into());
+        } else {
+            let mut platform_payment_address = vec![1u8];
+            platform_payment_address.extend([0u8; 20]);
+            document.set("platformPaymentAddress", platform_payment_address.into());
+        }
     }
 }
 

@@ -557,6 +557,19 @@ Four nodes: the `in`, the `byteAt` and two values. An address starting with `0x0
 }
 ```
 
+When no admitted type byte is 0, the short form no longer lets a profile leave the address out, because the missing byte reads as 0. The rule then tests for the property first. From protocol version 16 the DashPay `profile` holds its Platform address, a post-quantum one whose type byte is `0x02` or `0x03`, this way:
+
+```json
+"platformPaymentAddressType": {
+  "ifThen": [
+    { "present": "platformPaymentAddress" },
+    { "in": [{ "byteAt": ["platformPaymentAddress", 0] }, [2, 3]] }
+  ]
+}
+```
+
+The same contract keeps the 21-byte address of the profiles stored before that version readable and unwritable with one more rule, `{ "absent": "legacyPlatformPaymentAddress" }`: a stored document is not judged again, so the value stays until its profile is next replaced, and that replace has to leave it out.
+
 `startsWith` is the one to reach for when a run of bytes is checked: `{ "startsWith": ["content", { "const": "1220" }] }` holds a multihash of a SHA-256 digest in 3 nodes, where two `byteAt` comparisons in an `allOf` take 7.
 
 **A vote on a poll.** A single-choice ballot names its poll and an option by index. The poll holds two to three options, may close at `endsAt`, and may take several choices from one voter (`multiChoice`):

@@ -1014,16 +1014,36 @@ where
         Ok(())
     }
 
-    /// When transitioning to version 16 we add the emergency switches branch of the votes tree
-    /// (v16 note 2) and the tree of the public keys stored for platform addresses (v16 note
-    /// 12). The token marketplace is not part of version 16 (v16 note 1): its escrow trees and
-    /// the token market contract come with the upgrade to its version.
+    /// When transitioning to version 16 we replace the DashPay contract with its v4 (v16 note
+    /// 21) and add the emergency switches branch of the votes tree (v16 note 2) and the tree
+    /// of the public keys stored for platform addresses (v16 note 12). The token marketplace
+    /// is not part of version 16 (v16 note 1): its escrow trees and the token market contract
+    /// come with the upgrade to its version.
     fn transition_to_version_16(
         &self,
-        _block_info: &BlockInfo,
+        block_info: &BlockInfo,
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // DashPay contract v4 (v16 note 21): a profile publishes a post-quantum Platform
+        // address. The new property is last in position and the 21-byte one v3 has keeps its
+        // position under another name, so the profiles written under v1, v2 and v3 read back
+        // unchanged and none is rewritten; the upgrade replaces the contract without the
+        // contract update checks and without storage flags, as the one to v3 did. At this
+        // version a contract is written as its definitions, so the rewrite below finds this
+        // one in the form a chain born at this version stores it in and leaves it.
+        let dashpay_contract =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version)?;
+
+        self.drive.apply_contract(
+            &dashpay_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
         // The emergency switches branch of the votes tree (v16 note 2): the statuses and the
         // flips trees, empty. The same helper builds them at genesis
         // (`create_initial_state_structure_v5`), so both node populations build the same
@@ -2728,7 +2748,7 @@ mod tests {
 
         // The other declarations that replace the triggers survive the store too: the
         // stored contract holds what DashPay v3 loads with, whose values the dpp
-        // `dashpay_v3_tests` pin.
+        // `dashpay_tests` pin for the DashPay that follows it.
         let dashpay_v3_loaded =
             load_system_data_contract(SystemDataContract::Dashpay, platform_version_15)
                 .expect("expected to load DashPay v3");
@@ -2815,6 +2835,336 @@ mod tests {
             Some(10),
             "the upgrade creates the privateContactRequest store"
         );
+    }
+
+    /// The v15→v16 boundary through the production dispatcher: DashPay v4 replaces v3
+    /// without the contract update checks. A profile written under v3 with every payment
+    /// address is not rewritten and reads back under v4 with the same values, its Platform
+    /// address, one of the two types nothing credits from protocol version 16, under the name
+    /// v4 gives the property at that position. Its owner replaces it from then on by leaving
+    /// that address out, with a post-quantum one in its place.
+    #[tokio::test]
+    async fn should_upgrade_dashpay_on_transition_to_version_16_and_keep_a_v3_profile_readable_and_replaceable(
+    ) {
+        use crate::execution::validation::state_transition::tests::setup_identity;
+        use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use assert_matches::assert_matches;
+        use dpp::address_funds::PlatformAddress;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::ConsensusError;
+        use dpp::dash_to_credits;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contract::document_type::accessors::{
+            DocumentTypeV0Getters, DocumentTypeV2Getters,
+        };
+        use dpp::data_contract::document_type::random_document::{
+            CreateRandomDocument, DocumentFieldFillSize, DocumentFieldFillType,
+        };
+        use dpp::data_contract::DataContract;
+        use dpp::document::document_methods::DocumentMethodsV0;
+        use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::platform_value::{Bytes32, Value};
+        use dpp::serialization::PlatformSerializable;
+        use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+        use dpp::state_transition::batch_transition::BatchTransition;
+        use dpp::state_transition::StateTransition;
+        use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
+        use drive::query::DriveDocumentQuery;
+        use rand::rngs::StdRng;
+        use rand::SeedableRng;
+
+        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+        let platform_version_16 = PlatformVersion::get(16).expect("expected platform version 16");
+
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_state = platform.state.load();
+        let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
+
+        let dashpay_v3 = platform
+            .drive
+            .cache
+            .system_data_contracts
+            .load_dashpay(platform_version_15)
+            .expect("expected the dashpay system contract");
+        assert_eq!(dashpay_v3.version(), 3);
+
+        let process = |transition: StateTransition,
+                       state: &PlatformState,
+                       platform_version: &PlatformVersion| {
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition
+                        .serialize_to_bytes()
+                        .expect("expected serialized transition")],
+                    state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the state transition");
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            processing_result.into_execution_results().remove(0)
+        };
+        let stored_profiles =
+            |contract: &DataContract, platform_version: &PlatformVersion| -> Vec<Document> {
+                let query = DriveDocumentQuery::from_sql_expr(
+                    "select * from profile",
+                    contract,
+                    Some(&platform.config.drive),
+                    platform_version,
+                )
+                .expect("expected a document query");
+                platform
+                    .drive
+                    .query_documents(query, None, false, None, None)
+                    .expect("expected to query documents")
+                    .documents()
+                    .to_vec()
+            };
+
+        // A profile with every payment address, through the normal pipeline at 15
+        let profile_v3 = dashpay_v3
+            .document_type_for_name("profile")
+            .expect("expected the profile document type");
+        let mut rng = StdRng::seed_from_u64(441);
+        let entropy = Bytes32::random_with_rng(&mut rng);
+        let mut document = profile_v3
+            .random_document_with_identifier_and_entropy(
+                &mut rng,
+                identity.id(),
+                entropy,
+                DocumentFieldFillType::FillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+                platform_version_15,
+            )
+            .expect("expected a random v3 profile");
+        document
+            .set_id_for_creation(profile_v3, &entropy.0, 2, platform_version_15)
+            .expect("expected to set the document id");
+        let mut core_address = vec![0u8];
+        core_address.extend([3u8; 20]);
+        let mut legacy_platform_address = vec![1u8];
+        legacy_platform_address.extend([4u8; 20]);
+        document.set("corePaymentAddress", Value::Bytes(core_address));
+        document.set(
+            "platformPaymentAddress",
+            Value::Bytes(legacy_platform_address.clone()),
+        );
+        document.set("avatarUrl", "http://test.com/bob.jpg".into());
+        assert!(document.get("shieldedAddress").is_some());
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            profile_v3,
+            entropy.0,
+            &key,
+            2,
+            0,
+            None,
+            &signer,
+            platform_version_15,
+            None,
+        )
+        .await
+        .expect("expect to create documents batch transition");
+        assert_matches!(
+            process(create, &platform_state, platform_version_15),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let stored_under_v3 = stored_profiles(&dashpay_v3, platform_version_15);
+        assert_eq!(stored_under_v3.len(), 1, "expected one stored profile");
+        let stored_under_v3 = stored_under_v3
+            .into_iter()
+            .next()
+            .expect("expected the profile");
+
+        let transaction = platform.drive.grove.start_transaction();
+        platform
+            .perform_events_on_first_block_of_protocol_change(
+                &platform_state,
+                &mut PlatformState::clone(&platform_state),
+                &BlockInfo {
+                    time_ms: 2_000_000,
+                    height: 200,
+                    core_height: 200,
+                    epoch: Epoch::new(1).expect("expected epoch"),
+                },
+                &transaction,
+                15,
+                platform_version_16,
+            )
+            .expect("expected the protocol change events to succeed");
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        // What a node does once the block is committed
+        platform
+            .drive
+            .cache
+            .data_contracts
+            .merge_and_clear_block_cache();
+
+        // The stored contract is DashPay v4, as it loads
+        let (_fee, fetch_info) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                *SystemDataContract::Dashpay.id().as_bytes(),
+                None,
+                true,
+                None,
+                platform_version_16,
+            )
+            .expect("expected to fetch DashPay contract post-upgrade");
+        let dashpay_v4 = fetch_info
+            .expect("expected the DashPay contract")
+            .contract
+            .clone();
+        assert_eq!(dashpay_v4.version(), 4, "the upgrade stores DashPay v4");
+        let dashpay_v4_loaded =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version_16)
+                .expect("expected to load DashPay v4");
+        let profile_v4 = dashpay_v4
+            .document_type_for_name("profile")
+            .expect("expected the profile document type");
+        let profile_v4_loaded = dashpay_v4_loaded
+            .document_type_for_name("profile")
+            .expect("expected the loaded profile document type");
+        assert_eq!(
+            profile_v4
+                .property_constraints()
+                .keys()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "corePaymentAddressType",
+                "legacyPlatformPaymentAddressAbsent",
+                "platformPaymentAddressType"
+            ],
+            "the stored DashPay v4 keeps the profile's three rules"
+        );
+        assert_eq!(
+            profile_v4.property_constraints(),
+            profile_v4_loaded.property_constraints(),
+            "the stored rules are the ones DashPay v4 loads with"
+        );
+        assert_eq!(
+            profile_v4.properties(),
+            profile_v4_loaded.properties(),
+            "the stored profile properties are the ones DashPay v4 loads with"
+        );
+
+        // The profile is the document it was, its Platform address under the legacy name
+        let stored_under_v4 = stored_profiles(&dashpay_v4, platform_version_16);
+        assert_eq!(stored_under_v4.len(), 1, "the profile survives the upgrade");
+        let stored_under_v4 = stored_under_v4
+            .into_iter()
+            .next()
+            .expect("expected the profile");
+        let mut expected_properties = stored_under_v3.properties().clone();
+        let legacy_value = expected_properties
+            .remove("platformPaymentAddress")
+            .expect("expected the v3 profile to hold a Platform address");
+        assert_eq!(legacy_value, Value::Bytes(legacy_platform_address));
+        expected_properties.insert("legacyPlatformPaymentAddress".to_string(), legacy_value);
+        assert_eq!(stored_under_v4.properties(), &expected_properties);
+        assert_eq!(stored_under_v4.id(), stored_under_v3.id());
+        assert_eq!(stored_under_v4.owner_id(), stored_under_v3.owner_id());
+        assert_eq!(stored_under_v4.revision(), stored_under_v3.revision());
+        assert_eq!(stored_under_v4.created_at(), stored_under_v3.created_at());
+        assert_eq!(stored_under_v4.updated_at(), stored_under_v3.updated_at());
+
+        // From here the chain is at 16
+        let mut platform_state_16 = PlatformState::clone(&platform_state);
+        platform_state_16.set_current_protocol_version_in_consensus(16);
+        let replace = |document: Document, nonce| {
+            BatchTransition::new_document_replacement_transition_from_document(
+                document,
+                profile_v4,
+                &key,
+                nonce,
+                0,
+                None,
+                &signer,
+                platform_version_16,
+                None,
+            )
+        };
+
+        // A replace that sends the profile back as it was read is refused, and paid for
+        let mut as_read = stored_under_v4.clone();
+        as_read.increment_revision().expect("expected a revision");
+        as_read.set("displayName", "Bob".into());
+        let result = process(
+            replace(as_read, 3)
+                .await
+                .expect("expect to create documents batch transition"),
+            &platform_state_16,
+            platform_version_16,
+        );
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::BasicError(
+                    BasicError::DocumentPropertyConstraintViolatedError(e)
+                ),
+                ..
+            } if e.constraint() == "legacyPlatformPaymentAddressAbsent"
+        );
+        assert_eq!(
+            stored_profiles(&dashpay_v4, platform_version_16),
+            vec![stored_under_v4.clone()],
+            "a refused replace leaves the profile as it was"
+        );
+
+        // One that leaves the address out, with a post-quantum one in its place, is applied
+        let post_quantum_address = Value::Bytes(PlatformAddress::P2pqkh([8; 32]).to_bytes());
+        let mut replaced = stored_under_v4.clone();
+        replaced.increment_revision().expect("expected a revision");
+        replaced.set("displayName", "Bob".into());
+        replaced
+            .remove("legacyPlatformPaymentAddress")
+            .expect("expected the profile to hold the legacy address");
+        replaced.set("platformPaymentAddress", post_quantum_address.clone());
+        let result = process(
+            replace(replaced, 4)
+                .await
+                .expect("expect to create documents batch transition"),
+            &platform_state_16,
+            platform_version_16,
+        );
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let after_replace = stored_profiles(&dashpay_v4, platform_version_16);
+        assert_eq!(after_replace.len(), 1);
+        let after_replace = after_replace
+            .into_iter()
+            .next()
+            .expect("expected the profile");
+        expected_properties.remove("legacyPlatformPaymentAddress");
+        expected_properties.insert("platformPaymentAddress".to_string(), post_quantum_address);
+        expected_properties.insert("displayName".to_string(), "Bob".into());
+        assert_eq!(after_replace.properties(), &expected_properties);
+        assert_eq!(after_replace.id(), stored_under_v3.id());
+        assert_eq!(after_replace.revision(), Some(2));
     }
 
     // test_transition_to_version_9 removed: requires prior state from versions 4-8
