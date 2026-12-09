@@ -213,6 +213,8 @@ impl IdentityWallet {
         //   attempt, not a delivery, and the first relay that gets through commits it. Neither
         //   status proves the lock never reached the network, so a refusal names the lock as
         //   held: it stays tracked, and an earlier send may still confirm.
+        //   Once finality waits are cancelled, such a lock ends with `FinalityCancelled` before
+        //   the network is asked.
         // - A resumed lock the record proves final goes on without a relay; its keys are
         //   checked below, inside the funded-lock phase, where a refusal leaves it held as well,
         //   and its amount is what it is.
@@ -221,11 +223,20 @@ impl IdentityWallet {
             .unwrap_or(0);
         match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                if let Some(amount_duffs) = self
+                let amount_to_send = match self
                     .asset_locks
                     .amount_of_a_lock_a_resume_would_send(out_point)
                     .await
                 {
+                    Ok(amount_to_send) => amount_to_send,
+                    Err(error) => {
+                        return Err(self
+                            .asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await)
+                    }
+                };
+                if let Some(amount_duffs) = amount_to_send {
                     let checked = async {
                         let network_version =
                             refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values())

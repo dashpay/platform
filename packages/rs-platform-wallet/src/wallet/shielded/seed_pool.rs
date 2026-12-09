@@ -28,6 +28,11 @@
 //! via `DRIVE_SHIELDED_SNAPSHOT`. [`shielded_seed_pool_notes`] therefore
 //! hard-errors on `Network::Mainnet`.
 
+use std::future::Future;
+
+use dashcore::OutPoint;
+use tokio_util::sync::CancellationToken;
+
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::types::shielded::fetch_shielded_notes_count;
 use dpp::address_funds::OrchardAddress;
@@ -182,7 +187,14 @@ impl PlatformWallet {
         // Snapshot the starting count so the batch-total estimate is
         // stable for the whole run.
         let sdk = self.sdk_arc();
-        let start_notes = fetch_shielded_notes_count(&sdk).await.map_err(|e| {
+        let start_notes = seed_batch_checkpoint(
+            &self.asset_locks.finality_cancel,
+            None,
+            fetch_shielded_notes_count(&sdk),
+        )
+        .await
+        .map_err(|e| seed_refusal(e, false))?
+        .map_err(|e| {
             seed_refusal(
                 PlatformWalletError::ShieldedBuildError(format!(
                     "failed to fetch shielded notes count before seeding: {e}"
@@ -214,10 +226,14 @@ impl PlatformWallet {
         // Resolved only once seeding is actually needed, so the
         // already-satisfied no-op path above works even when the
         // shielded sub-wallet isn't bound.
-        let recipient = self
-            .seed_pool_recipient(account)
-            .await
-            .map_err(|e| seed_refusal(e, false))?;
+        let recipient = seed_batch_checkpoint(
+            &self.asset_locks.finality_cancel,
+            None,
+            self.seed_pool_recipient(account),
+        )
+        .await
+        .and_then(|recipient| recipient)
+        .map_err(|e| seed_refusal(e, false))?;
 
         // One prover handle for the whole run (zero-sized; shares the
         // process-global cached proving key).
@@ -227,6 +243,9 @@ impl PlatformWallet {
         let mut batches_submitted = 0u64;
 
         while pool_notes_now < target_total_notes {
+            seed_batch_checkpoint(&self.asset_locks.finality_cancel, None, async {})
+                .await
+                .map_err(|e| seed_refusal(e, batches_submitted > 0))?;
             let remaining = target_total_notes - pool_notes_now;
 
             // Notes this batch adds: 1 real + `dummy_outputs` fillers,
@@ -267,14 +286,30 @@ impl PlatformWallet {
 
             // Retries a finality timeout by resuming the batch's own lock.
             fund_seed_batch(
+                &self.asset_locks.finality_cancel,
                 batches_submitted,
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index: funding_account_index,
                     max_fee_duffs: None,
                 },
-                |funding| {
-                    self.shielded_fund_from_asset_lock(
+                |funding| async move {
+                    let out_point = match &funding {
+                        AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+                            Some(*out_point)
+                        }
+                        _ => None,
+                    };
+                    let token = &self.asset_locks.finality_cancel;
+                    let _shield_guard = tokio::select! {
+                        biased;
+                        _ = token.cancelled() => return Err(PlatformWalletError::FinalityCancelled(out_point)),
+                        guard = self.shield_guard.lock() => guard,
+                    };
+                    if token.is_cancelled() {
+                        return Err(PlatformWalletError::FinalityCancelled(out_point));
+                    }
+                    self.shielded_fund_from_asset_lock_inner(
                         coordinator,
                         funding,
                         vec![(recipient, None)],
@@ -288,6 +323,7 @@ impl PlatformWallet {
                         Some(CL_FALLBACK_TIMEOUT),
                         None,
                     )
+                    .await
                 },
             )
             .await?;
@@ -298,7 +334,14 @@ impl PlatformWallet {
             // condition (the proven batch's notes are now committed) and
             // the number the host shows. A poll failure here is fatal —
             // we can't tell whether to keep going.
-            pool_notes_now = fetch_shielded_notes_count(&sdk).await.map_err(|e| {
+            pool_notes_now = seed_batch_checkpoint(
+                &self.asset_locks.finality_cancel,
+                None,
+                fetch_shielded_notes_count(&sdk),
+            )
+            .await
+            .map_err(|e| seed_refusal(e, true))?
+            .map_err(|e| {
                 PlatformWalletError::ShieldedBuildError(format!(
                     "failed to fetch shielded notes count after seed batch {batches_submitted}: {e}"
                 ))
@@ -352,6 +395,23 @@ impl PlatformWallet {
     }
 }
 
+async fn seed_batch_checkpoint<T>(
+    token: &CancellationToken,
+    out_point: Option<OutPoint>,
+    read: impl Future<Output = T>,
+) -> Result<T, PlatformWalletError> {
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(PlatformWalletError::FinalityCancelled(out_point)),
+        result = async {
+            if out_point.is_some() {
+                tokio::time::sleep(SEED_BATCH_RETRY_PAUSE).await;
+            }
+            read.await
+        } => Ok(result),
+    }
+}
+
 /// Fund one seed batch with `fund`, starting from `funding`, and class its
 /// failure for the whole run ([`seed_batch_failure`]).
 ///
@@ -375,7 +435,9 @@ impl PlatformWallet {
 /// first. A timeout that names no held lock (the ChainLock upgrade after an
 /// InstantSend submission that may have reached a node) ends the run, since
 /// the retry would sign and submit a new shield transition for the batch.
+/// The retry pause ends early when `cancel` fires.
 async fn fund_seed_batch<F, Fut>(
+    cancel: &CancellationToken,
     batches_submitted: u64,
     mut funding: AssetLockFunding,
     mut fund: F,
@@ -406,7 +468,9 @@ where
                     out_point,
                     consume_invitation_voucher: false,
                 };
-                tokio::time::sleep(SEED_BATCH_RETRY_PAUSE).await;
+                seed_batch_checkpoint(cancel, Some(out_point), async {})
+                    .await
+                    .map_err(|e| seed_batch_failure(e, true))?;
             }
             // A retry resumes the lock this batch already broadcast, so the
             // batch dispatched even when the resume is refused.
@@ -458,6 +522,164 @@ fn estimate_batches(current: u64, target: u64, per_batch: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wallet::shielded::OrchardKeySet;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use crate::test_support::{fund_test_platform_wallet, test_platform_wallet_manager};
+    use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
+    use drive_proof_verifier::types::{NoParamQuery, ShieldedNotesCount};
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_during_notes_count_read_before_funding() {
+        assert_seed_read_cancelled(true, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_during_recipient_read_before_funding() {
+        assert_seed_read_cancelled(false, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_before_notes_count_read_before_funding() {
+        assert_seed_read_cancelled(true, true).await;
+    }
+
+    async fn assert_seed_read_cancelled(stall_count: bool, cancel_before: bool) {
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let signer =
+            fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 1_000_000).await;
+        let dir = tempfile::tempdir().expect("coordinator directory");
+        let coordinator = coordinator_at(dir.path());
+        let mut sdk = wallet.sdk().clone();
+        sdk.mock()
+            .expect_fetch(NoParamQuery {}, Some(ShieldedNotesCount(0)))
+            .await
+            .expect("notes count");
+        let _count_guard = stall_count.then(|| sdk.mock());
+        let _recipient_guard = wallet.shielded_keys.write().await;
+        let token = &wallet.asset_locks.finality_cancel;
+        if cancel_before {
+            token.cancel();
+        }
+        let seed = wallet.shielded_seed_pool_notes(
+            &coordinator,
+            &wallet_id,
+            0,
+            1,
+            0,
+            &signer,
+            |_| panic!("funding batch must not start"),
+            None,
+        );
+        tokio::pin!(seed);
+        let started = tokio::time::Instant::now();
+        if !cancel_before {
+            assert!(futures::poll!(&mut seed).is_pending());
+            token.cancel();
+        }
+        assert!(matches!(
+            futures::poll!(&mut seed),
+            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(None)))
+        ));
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        let wm = wallet.wallet_manager().read().await;
+        assert!(wm
+            .get_wallet_info(&wallet_id)
+            .expect("wallet")
+            .tracked_asset_locks
+            .is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_at_shield_guard_before_building() {
+        for cancel_in_progress in [false, true] {
+            for hold_guard in [false, true] {
+                if !cancel_in_progress && !hold_guard {
+                    continue;
+                }
+                let (manager, wallet_id) = test_platform_wallet_manager().await;
+                let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+                let signer =
+                    fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 1_000_000).await;
+                let dir = tempfile::tempdir().unwrap();
+                let coordinator = coordinator_at(dir.path());
+                let keys = OrchardKeySet::from_seed(&[42; 64], wallet.sdk().network, 0)
+                    .unwrap()
+                    .viewing_keys();
+                *wallet.shielded_keys.write().await = Some([(0, keys)].into());
+                let mut sdk = wallet.sdk().clone();
+                sdk.mock()
+                    .expect_fetch(NoParamQuery {}, Some(ShieldedNotesCount(0)))
+                    .await
+                    .unwrap();
+                let _guard = if hold_guard {
+                    Some(wallet.shield_guard.lock().await)
+                } else {
+                    None
+                };
+                let token = &wallet.asset_locks.finality_cancel;
+                let progress_calls = AtomicU32::new(0);
+                let seed = wallet.shielded_seed_pool_notes(
+                    &coordinator,
+                    &wallet_id,
+                    0,
+                    1,
+                    0,
+                    &signer,
+                    |_| {
+                        progress_calls.fetch_add(1, Ordering::SeqCst);
+                        if cancel_in_progress {
+                            token.cancel();
+                        }
+                    },
+                    None,
+                );
+                tokio::pin!(seed);
+                if !cancel_in_progress {
+                    assert!(futures::poll!(&mut seed).is_pending());
+                    assert_eq!(progress_calls.load(Ordering::SeqCst), 1);
+                    token.cancel();
+                }
+                assert!(matches!(
+                    futures::poll!(&mut seed),
+                    std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(None)))
+                ));
+                let wm = wallet.wallet_manager().read().await;
+                assert!(wm
+                    .get_wallet_info(&wallet_id)
+                    .unwrap()
+                    .tracked_asset_locks
+                    .is_empty());
+                assert_eq!(progress_calls.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_before_first_batch() {
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        assert!(matches!(
+            seed_batch_checkpoint(&token, None, async {}).await,
+            Err(PlatformWalletError::FinalityCancelled(None))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_retry_pause_immediately() {
+        let token = tokio_util::sync::CancellationToken::new();
+        let op = dashcore::OutPoint::null();
+        let start = tokio::time::Instant::now();
+        let pause = seed_batch_checkpoint(&token, Some(op), async {});
+        tokio::pin!(pause);
+        assert!(futures::poll!(&mut pause).is_pending());
+        token.cancel();
+        assert!(matches!(futures::poll!(&mut pause),
+            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(actual))))
+                if actual == op));
+        assert_eq!(tokio::time::Instant::now(), start);
+    }
 
     /// A refusal after the run dispatched (a committed batch, or this batch's
     /// own lock) is not `NotSent`, a held batch lock is not offered for the
@@ -535,7 +757,7 @@ mod tests {
         };
 
         let mut calls = Vec::new();
-        let error = fund_seed_batch(0, first_funding(), |funding| {
+        let error = fund_seed_batch(&CancellationToken::new(), 0, first_funding(), |funding| {
             calls.push(funding);
             let result = if calls.len() == 1 {
                 Err(PlatformWalletError::FinalityTimeout(out_point))
@@ -556,9 +778,11 @@ mod tests {
             ] if *resumed == out_point
         ));
 
-        let first = fund_seed_batch(0, first_funding(), |_| async { Err(refusal()) })
-            .await
-            .expect_err("the first attempt is refused");
+        let first = fund_seed_batch(&CancellationToken::new(), 0, first_funding(), |_| async {
+            Err(refusal())
+        })
+        .await
+        .expect_err("the first attempt is refused");
         assert_eq!(first.payment_delivery(), PaymentDelivery::NotSent);
     }
 
@@ -570,6 +794,7 @@ mod tests {
         let mut first = Some(first);
         let mut calls = Vec::new();
         let result = fund_seed_batch(
+            &CancellationToken::new(),
             0,
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 1,

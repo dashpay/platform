@@ -18,6 +18,7 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use super::sync::locate::{MinedHeightLocator, NoMinedHeightLocator};
 use super::tracked::TrackedAssetLock;
 use key_wallet_manager::WalletManager;
+use tokio_util::sync::CancellationToken;
 
 /// Manages the full asset lock lifecycle: build, broadcast, proof, and tracking.
 ///
@@ -36,6 +37,7 @@ pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
     /// Notified on InstantLock / ChainLock events by `LockNotifyHandler`.
     /// Used by `wait_for_proof()` and `wait_for_chain_lock()`.
     pub(super) lock_notify: Arc<Notify>,
+    pub(in crate::wallet) finality_cancel: CancellationToken,
     /// Transaction broadcaster — pluggable so the same `AssetLockManager`
     /// works with different broadcast backends:
     ///
@@ -161,6 +163,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             wallet_manager,
             wallet_id,
             lock_notify,
+            finality_cancel: CancellationToken::new(),
             broadcaster,
             persister,
             build_persist_serial: Arc::new(tokio::sync::Mutex::new(())),
@@ -171,6 +174,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             #[cfg(test)]
             build_serial_gate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// Bind finality waits to the owning wallet manager's lifetime.
+    pub(crate) fn with_finality_cancel(mut self, token: CancellationToken) -> Self {
+        self.finality_cancel = token;
+        self
     }
 
     /// Replace the mined-height locator the ChainLock-proof wait consults.
@@ -197,6 +206,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             wallet_manager: Arc::clone(&self.wallet_manager),
             wallet_id: self.wallet_id,
             lock_notify: Arc::clone(&self.lock_notify),
+            finality_cancel: self.finality_cancel.clone(),
             broadcaster: Arc::clone(&self.broadcaster),
             persister: self.persister.clone(),
             build_persist_serial: Arc::clone(&self.build_persist_serial),
