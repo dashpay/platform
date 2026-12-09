@@ -68,8 +68,8 @@ use crate::dpns_name_state_persistence::{
     build_dpns_name_state_entries, free_dpns_name_state_entries, DpnsNameStateFFI,
 };
 use crate::identity_persistence::{
-    free_identity_entry_ffi, free_identity_key_entry_ffi, IdentityEntryFFI, IdentityKeyEntryFFI,
-    IdentityKeyRemovalFFI,
+    free_identity_entry_ffi, free_identity_key_entry_ffi, platform_address_from_buffer,
+    IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
 };
 use crate::invitation_persistence::{build_invitation_entries, InvitationEntryFFI};
 use crate::platform_address_types::AddressBalanceEntryFFI;
@@ -7322,9 +7322,11 @@ unsafe fn profile_from_restore_row(row: &ContactProfileRestoreEntryFFI) -> DashP
         core_payment_address: row
             .core_payment_address_present
             .then(|| row.core_payment_address.to_vec()),
-        platform_payment_address: row
-            .platform_payment_address_present
-            .then(|| row.platform_payment_address.to_vec()),
+        platform_payment_address: platform_address_from_buffer(
+            &row.platform_payment_address,
+            row.platform_payment_address_len,
+            row.platform_payment_address_present,
+        ),
         shielded_address: row
             .shielded_address_present
             .then(|| row.shielded_address.to_vec()),
@@ -13844,8 +13846,9 @@ mod tests {
                 avatar_fingerprint_present: true,
                 core_payment_address: transparent_address(0x00, 0xC1),
                 core_payment_address_present: true,
-                platform_payment_address: [0; 21],
+                platform_payment_address: [0; 33],
                 platform_payment_address_present: false,
+                platform_payment_address_len: 0,
                 shielded_address: shielded_fixture(),
                 shielded_address_present: true,
                 public_message: public_message.as_ptr(),
@@ -13862,8 +13865,9 @@ mod tests {
                 avatar_fingerprint_present: false,
                 core_payment_address: [0; 21],
                 core_payment_address_present: false,
-                platform_payment_address: [0; 21],
+                platform_payment_address: [0; 33],
                 platform_payment_address_present: false,
+                platform_payment_address_len: 0,
                 shielded_address: [0; 43],
                 shielded_address_present: false,
                 public_message: std::ptr::null(),
@@ -13958,8 +13962,9 @@ mod tests {
             avatar_fingerprint_present: false,
             core_payment_address: transparent_address(0x05, 0xC1),
             core_payment_address_present: true,
-            platform_payment_address: transparent_address(0x01, 0xD1),
+            platform_payment_address: platform_buffer(&transparent_address(0x01, 0xD1)),
             platform_payment_address_present: true,
+            platform_payment_address_len: 21,
             shielded_address: [0xFF; 43],
             shielded_address_present: true,
             public_message: std::ptr::null(),
@@ -13973,6 +13978,67 @@ mod tests {
             Some(transparent_address(0x01, 0xD1).to_vec())
         );
         assert_eq!(profile.shielded_address, None);
+    }
+
+    /// `address` at the start of the buffer a restore row carries a Platform
+    /// address in.
+    fn platform_buffer(address: &[u8]) -> [u8; 33] {
+        let mut buffer = [0u8; 33];
+        buffer[..address.len()].copy_from_slice(address);
+        buffer
+    }
+
+    /// A restore row carries the Platform address a profile publishes at its
+    /// own length: 21 bytes for a P2PKH or P2SH address, 33 for a
+    /// post-quantum one. A length that is not the address's own, or one past
+    /// the buffer, restores no address and keeps the rest of the profile.
+    #[test]
+    fn should_restore_a_platform_address_of_either_size_at_its_length() {
+        use crate::wallet_restore_types::ContactProfileRestoreEntryFFI;
+        use dpp::address_funds::PlatformAddress;
+
+        let name = std::ffi::CString::new("Carol").unwrap();
+        let restore = |buffer: [u8; 33], len: u8, present: bool| {
+            let row = ContactProfileRestoreEntryFFI {
+                contact_id: [0xDD; 32],
+                display_name: name.as_ptr(),
+                bio: std::ptr::null(),
+                avatar_url: std::ptr::null(),
+                avatar_hash: [0; 32],
+                avatar_hash_present: false,
+                avatar_fingerprint: [0; 8],
+                avatar_fingerprint_present: false,
+                core_payment_address: [0; 21],
+                core_payment_address_present: false,
+                platform_payment_address: buffer,
+                platform_payment_address_present: present,
+                platform_payment_address_len: len,
+                shielded_address: [0; 43],
+                shielded_address_present: false,
+                public_message: std::ptr::null(),
+                checked_at_ms: 0,
+            };
+            let profile = unsafe { profile_from_restore_row(&row) };
+            assert_eq!(profile.display_name.as_deref(), Some("Carol"));
+            profile.platform_payment_address
+        };
+
+        for address in PlatformAddress::one_of_each_type() {
+            let bytes = address.to_bytes();
+            let buffer = platform_buffer(&bytes);
+            assert_eq!(
+                restore(buffer, bytes.len() as u8, true),
+                Some(bytes.clone()),
+                "{address:?}"
+            );
+            assert_eq!(restore(buffer, bytes.len() as u8, false), None);
+            assert_eq!(restore(buffer, bytes.len() as u8 - 1, true), None);
+            assert_eq!(restore(buffer, 0, true), None);
+            // Past the buffer: not cut down to the 33 bytes that would fit, which
+            // for a post-quantum address are the address itself.
+            assert_eq!(restore(buffer, 34, true), None, "{address:?}");
+            assert_eq!(restore(buffer, u8::MAX, true), None, "{address:?}");
+        }
     }
 
     /// Regression: ignored senders must be restored at load so a

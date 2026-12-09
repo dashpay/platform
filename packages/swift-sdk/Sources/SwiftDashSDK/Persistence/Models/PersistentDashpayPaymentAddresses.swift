@@ -11,6 +11,8 @@ public final class PersistentDashpayPaymentAddresses {
     public var ownerIdentityId: Data
     public var profileIdentityId: Data
     public var corePaymentAddress: Data?
+    /// Storage form of the profile's Platform address: 21 bytes for a P2PKH
+    /// or P2SH address, 33 for a post-quantum one, kept at its own length.
     public var platformPaymentAddress: Data?
     public var shieldedAddress: Data?
 

@@ -21,7 +21,10 @@ use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
 /// Payment address kind: `corePaymentAddress`, a Base58Check Core address.
 pub const DASHPAY_PROFILE_PAYMENT_ADDRESS_CORE: u32 = 0;
-/// Payment address kind: `platformPaymentAddress`, a bech32m Platform address.
+/// Payment address kind: the profile's Platform address, a bech32m Platform
+/// address of any type. The wallet keeps a post-quantum one in
+/// `postQuantumPlatformPaymentAddress` and a P2PKH or P2SH one in
+/// `platformPaymentAddress`.
 pub const DASHPAY_PROFILE_PAYMENT_ADDRESS_PLATFORM: u32 = 1;
 /// Payment address kind: `shieldedAddress`, a bech32m Orchard address.
 pub const DASHPAY_PROFILE_PAYMENT_ADDRESS_SHIELDED: u32 = 2;
