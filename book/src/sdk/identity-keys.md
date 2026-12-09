@@ -139,6 +139,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ECDSA_P384` | 10 | 49 bytes | Yes | ECDSA on the NIST P-384 curve with SHA-384. Classical. `AUTHENTICATION` only, at `MEDIUM` or with an expiry. From protocol version 16. |
 | `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 | `ML_DSA_44` | 12 | 1,312 bytes | Yes | ML-DSA-44 (FIPS 204), the smaller parameter set beside `ML_DSA_65`. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
+| `ML_KEM_768_ECDH_P384` | 13 | 1,233 bytes | No | ML-KEM-768 and ECDH on P-384 together (`id-MLKEM768-ECDH-P384-SHA3-256`), to encrypt to. Post-quantum. Signs nothing. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -176,6 +177,42 @@ the one implementation: `encapsulate`, `decapsulate`, `encapsulation_key_from_se
 - A transition that registers one is not active before protocol version 16.
 - The evonodes can stop new registrations of either type with its emergency switch,
   `KeyTypeMlKem768` or `KeyTypeMlKem1024`.
+
+An `ML_KEM_768_ECDH_P384` key is a hybrid key to encrypt to: an ML-KEM-768 key and a P-384 key
+used together, the composite key encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of
+the IETF Composite ML-KEM specification
+([draft-ietf-lamps-pq-composite-kem](https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/)).
+Whoever encapsulates to it makes an ML-KEM-768 shared secret and an ephemeral P-384 key
+exchange, and hashes both into one 32 byte secret,
+`SHA3-256(mlkemSS || tradSS || tradCT || tradPK || "MLKEM768-P384")`, so the secret stays
+hidden while either scheme holds. Every part is at security category 3, as `ML_DSA_65` and
+`ML_DSA_65_ECDSA_P384` are.
+
+- The key data is 1,233 bytes: the 1,184 byte ML-KEM-768 encapsulation key, then the 49 byte
+  compressed P-384 point. A ciphertext is 1,137 bytes: the 1,088 byte ML-KEM-768 ciphertext,
+  then the 49 byte compressed ephemeral point. The private key is 112 bytes: the 64 byte
+  ML-KEM seed, then the 48 byte P-384 scalar.
+- The specification writes its P-384 points uncompressed. This encoding differs only there, as
+  that of an `ML_DSA_65_ECDSA_P384` key does: the points enter the hash uncompressed, so the
+  shared secret is the specified one, and a key or a ciphertext converts to and from the
+  specification's with public operations.
+- It is one key type, not an `ML_KEM_768` key beside an `ECDSA_P384` key: the specification
+  forbids using either half by itself or in another key. A wallet derives both halves for this
+  key type alone, in the hardened tree under the number 13.
+- It is held to the rules of an ML-KEM key above: `ENCRYPTION` or `DECRYPTION` only, no proof
+  of possession, not unique, and never a signing key. Its data must be an encapsulation key:
+  the first half must pass the check of FIPS 203 section 7.2 and the second must be a
+  compressed point of the curve, or the key is refused with
+  `InvalidIdentityPublicKeyDataError` (10511).
+- It is a post-quantum key, so a new identity may add one (see
+  [No new classical keys](#no-new-classical-keys-from-protocol-version-16)).
+- Adding one checks no signature and is charged none. It pays for the bytes it stores and for
+  the hash it is found by, 106,000 credits.
+- The evonodes can stop new registrations with its emergency switch,
+  `KeyTypeMlKem768EcdhP384`. The switches of `ML_KEM_768` and `ECDSA_P384` do not reach it.
+
+`dpp::util::ml_kem_768_ecdh_p384` has the one implementation: `encapsulate`, `decapsulate`,
+`encapsulation_key_from_private_key` and `validate_encapsulation_key`.
 
 Platform stores and validates these keys. No system contract encrypts to them yet: DashPay
 still uses `ECDSA_SECP256K1` keys.
@@ -367,8 +404,8 @@ This distinction is critical for understanding how keys are stored and enforced:
   Only a hash is stored, of 20 bytes, or of 32 for ML_DSA_65_HASH256. Multiple identities can share the same hash. This
   makes sense for address-based key types where the same Dash address might legitimately
   be associated with multiple identities (e.g., through asset lock transactions).
-  `ML_KEM_768` and `ML_KEM_1024` are non-unique too, for another reason: the full key is
-  stored, but a key that cannot sign gives no proof of possession, so a unique type would
+  `ML_KEM_768`, `ML_KEM_1024` and `ML_KEM_768_ECDH_P384` are non-unique too, for another
+  reason: the full key is stored, but a key that cannot sign gives no proof of possession, so a unique type would
   let anyone register somebody else's public key first and keep its owner out.
 
 ### Core Address Key Types
@@ -540,6 +577,7 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **ECDSA_P384** (49 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ML_DSA_65_ECDSA_P384** (2,001 bytes): `RIPEMD160(SHA256(pubkey))`, of both halves together
 - **ML_DSA_44** (1,312 bytes): `RIPEMD160(SHA256(pubkey))`
+- **ML_KEM_768_ECDH_P384** (1,233 bytes): `RIPEMD160(SHA256(pubkey))`, of both halves together
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is
@@ -552,8 +590,9 @@ From protocol version 16, registering a key whose hash is computed pays for that
 a processing fee, at the SHA-256 + RIPEMD-160 rate of the
 [fee schedule](../fees/overview.md): 6,000 credits and 5,000 for each 64 byte block of
 the key's data. That is 11,000 credits for a key of up to 63 bytes, 101,000 for an
-`ML_KEM_768` key, 111,000 for an `ML_DSA_44` key, 131,000 for an `ML_KEM_1024` key,
-161,000 for an `ML_DSA_65` key and 166,000 for an `ML_DSA_65_ECDSA_P384` key. A key stored as-is pays nothing for a hash. Before protocol
+`ML_KEM_768` key, 106,000 for an `ML_KEM_768_ECDH_P384` key, 111,000 for an `ML_DSA_44`
+key, 131,000 for an `ML_KEM_1024` key, 161,000 for an `ML_DSA_65` key and 166,000 for an
+`ML_DSA_65_ECDSA_P384` key. A key stored as-is pays nothing for a hash. Before protocol
 version 16 no key paid for it.
 
 ## Key Lifecycle

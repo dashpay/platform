@@ -1171,7 +1171,7 @@ pub struct StateTransitionSigningOptions {
 /// The protocol version the newest key type among `keys` exists from, when one of them is of a
 /// type Platform did not start with (`KeyType::initial_protocol_version`): 16 for an ML_DSA_65,
 /// an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256, an ECDSA_P384, an
-/// ML_DSA_65_ECDSA_P384 or an ML_DSA_44 key.
+/// ML_DSA_65_ECDSA_P384, an ML_DSA_44 or an ML_KEM_768_ECDH_P384 key.
 fn later_key_type_initial_protocol_version(
     keys: &[IdentityPublicKeyInCreation],
 ) -> Option<ProtocolVersion> {
@@ -1184,9 +1184,9 @@ fn later_key_type_initial_protocol_version(
 /// The active range of a transition carrying `keys`: from the protocol version its newest key
 /// type exists from when one of them is of a type added after the first protocol version (16
 /// for an ML_DSA_65, an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256,
-/// an ECDSA_P384, an ML_DSA_65_ECDSA_P384 or an ML_DSA_44 key), from protocol version 14 when one of them is bound to a contract
-/// group or is a version 1 key (the format that can carry a budget or an expiry), `otherwise`
-/// when none is.
+/// an ECDSA_P384, an ML_DSA_65_ECDSA_P384, an ML_DSA_44 or an ML_KEM_768_ECDH_P384 key), from
+/// protocol version 14 when one of them is bound to a contract group or is a version 1 key (the
+/// format that can carry a budget or an expiry), `otherwise` when none is.
 ///
 /// Binaries from before protocol version 16 cannot decode those key types, so an earlier
 /// version must reject the transition without charging as they do. This is also what keeps the
@@ -1479,9 +1479,9 @@ impl StateTransition {
             }
             // A key bound to a contract group, and a version 1 key, exist from protocol version
             // 14, and an ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256,
-            // ECDSA_P384, ML_DSA_65_ECDSA_P384 or ML_DSA_44 key from 16, so a transition carrying
-            // one is inactive before that: an earlier version rejects it without charging,
-            // exactly as a binary that cannot decode it does.
+            // ECDSA_P384, ML_DSA_65_ECDSA_P384, ML_DSA_44 or ML_KEM_768_ECDH_P384 key from 16, so
+            // a transition carrying one is inactive before that: an earlier version rejects it
+            // without charging, exactly as a binary that cannot decode it does.
             StateTransition::IdentityCreate(st) => {
                 IdentityPublicKeyInCreation::identity_create_active_version_range(st.public_keys())
             }
@@ -2497,13 +2497,17 @@ impl StateTransition {
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransitionIdentitySigned.js#L108
             // is to return the error for the BIP13_SCRIPT_HASH
-            // An ML-KEM key encapsulates and cannot sign.
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange.
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
-                InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
-            )),
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => {
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
+                ))
+            }
         }?;
 
         self.set_signature_public_key_id(identity_public_key.id());
@@ -2604,11 +2608,13 @@ impl StateTransition {
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
             // is to return the error for the BIP13_SCRIPT_HASH
-            // An ML-KEM key encapsulates and cannot sign.
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange.
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => {
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => {
                 return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key_type),
                 ))
