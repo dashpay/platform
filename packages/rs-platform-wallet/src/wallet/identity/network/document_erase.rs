@@ -16,14 +16,13 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::DocumentV0Getters;
-use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, Purpose};
+use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{DataContract, Identifier};
 
-use super::document::{document_signing_key, SignerRef};
+use super::document::SignerRef;
 use super::signing_key::SigningAttempts;
-use super::{IdentityWallet, SigningScope, WALLET_SIGNING_KEY_TYPES};
+use super::{DocumentSigningScope, IdentityWallet, SigningRequirement};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
 /// A proved lifecycle, or a read that could not establish one.
@@ -131,19 +130,17 @@ fn select_erase_key(
     signer: &impl Signer<IdentityPublicKey>,
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
     let requirement = document_type.security_level_requirement();
-    let scope = SigningScope::DocumentType {
+    let scope = DocumentSigningScope::Type {
         contract_id,
         document_type_name: document_type.name(),
     };
-    document_signing_key(identity, signer, requirement, scope)?
+    SigningRequirement::document(requirement, scope)
+        .select_or_refuse(
+            identity,
+            signer,
+            &format!("a {} document transition", document_type.name()),
+        )
         .cloned()
-        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-            identity_id: identity.id(),
-            purposes: vec![Purpose::AUTHENTICATION],
-            security_levels: requirement.document_signing_levels(),
-            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: format!("a {} document transition", document_type.name()),
-        })
 }
 
 fn observation(history: Option<&DocumentHistory>) -> DocumentLifecycleObservation {
@@ -348,6 +345,7 @@ mod tests {
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::KeyType;
+    use dpp::identity::Purpose;
     use dpp::version::PlatformVersion;
 
     fn observed(state: DocumentHistoryState) -> DocumentLifecycleObservation {

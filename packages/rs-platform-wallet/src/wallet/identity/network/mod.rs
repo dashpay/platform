@@ -90,19 +90,16 @@ mod update;
 /// Reads a consensus signature refusal out of an SDK error, for tests outside this module.
 #[cfg(test)]
 pub(crate) use key_selection::tests::signature_refusal_of;
+pub(crate) use key_selection::usable_authentication_key;
 pub use key_selection::{
     check_signing_key, usable_signing_key, SigningBoundsCheck, SigningScope,
     PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
-pub(crate) use key_selection::{
-    has_group_bound_authentication_key, token_key_after_group_fallback,
-    token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
-    usable_authentication_key,
-};
+mod signing_requirement;
+pub(crate) use signing_requirement::Selection;
+pub use signing_requirement::{DocumentSigningScope, SigningRequirement};
 mod withdrawal;
-pub(crate) use withdrawal::{
-    check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
-};
+pub(crate) use withdrawal::{select_owner_withdrawal_key, select_transfer_withdrawal_key};
 
 // DashPay-contract operations, namespaced behind `IdentityWallet::dashpay()`.
 mod contact_info;
@@ -157,7 +154,6 @@ pub(crate) mod sdk_writer;
 mod seed_binding;
 mod signing_key;
 pub use seed_binding::SeedBindingVerification;
-pub(crate) use signing_key::credit_signing_key;
 
 // Token state-transition operations (same `IdentityWallet` impl blocks).
 // Bookkeeping (watch / sync / balance) lives on

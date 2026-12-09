@@ -27,11 +27,8 @@
 //!     post-broadcast GroveDB proof-verification recursion. The owner's
 //!     balance the proof carries (from protocol version 14) is kept.
 
-use super::key_selection::{
-    check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-    WALLET_SIGNING_KEY_TYPES,
-};
 use super::signing_key::SigningAttempts;
+use super::signing_requirement::{DocumentSigningScope, SigningRequirement};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -49,7 +46,7 @@ use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::{BinaryData, Value};
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
@@ -115,44 +112,6 @@ where
     }
 }
 
-/// The key that signs a document batch in `scope` whose document type requires
-/// `requirement`: an AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] at a level
-/// consensus accepts, in [`usable_signing_key`]'s order of preference.
-pub(super) fn document_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    requirement: SecurityLevel,
-    scope: SigningScope<'_>,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    usable_signing_key(
-        identity,
-        signer,
-        Purpose::AUTHENTICATION,
-        &requirement.document_signing_levels(),
-        &WALLET_SIGNING_KEY_TYPES,
-        scope,
-    )
-}
-
-/// Check a key the caller chose to sign a document batch in `scope` whose document type
-/// requires `requirement`, by the rules [`document_signing_key`] applies, except that any key
-/// type Platform verifies is accepted.
-pub(super) fn check_document_signing_key(
-    key: &IdentityPublicKey,
-    signer: &impl Signer<IdentityPublicKey>,
-    requirement: SecurityLevel,
-    scope: SigningScope<'_>,
-) -> Result<(), dash_sdk::Error> {
-    check_signing_key(
-        key,
-        signer,
-        &[Purpose::AUTHENTICATION],
-        &requirement.document_signing_levels(),
-        &PLATFORM_SIGNING_KEY_TYPES,
-        scope,
-    )
-}
-
 impl IdentityWallet {
     /// Register a freshly-fetched data contract into the SDK's shared
     /// context provider so the returned-proof verification after a document
@@ -191,7 +150,7 @@ impl IdentityWallet {
     ///      satisfies the document type's `security_level_requirement()`
     ///      and whose bounds cover the
     ///      document type and every type its create may consume (see
-    ///      [`document_signing_key`]). Returns a clear error
+    ///      [`SigningRequirement::document`]). Returns a clear error
     ///      if the owner identity isn't loaded or carries no qualifying
     ///      key.
     ///   4. Broadcasts via
@@ -320,14 +279,14 @@ impl IdentityWallet {
 
     /// The key a `document_type` state transition of `signing_identity_id`
     /// in `scope` is signed with when the caller names none:
-    /// [`document_signing_key`]'s choice among the owner identity's keys in
+    /// [`SigningRequirement::document`]'s choice among the owner identity's keys in
     /// the wallet manager. The wallet manager lock is released before
     /// `signer` is asked.
     pub(super) async fn select_document_signing_key<S>(
         &self,
         signing_identity_id: &Identifier,
         document_type: &DocumentType,
-        scope: SigningScope<'_>,
+        scope: DocumentSigningScope<'_>,
         signer: &S,
     ) -> Result<IdentityPublicKey, PlatformWalletError>
     where
@@ -342,21 +301,18 @@ impl IdentityWallet {
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*signing_identity_id))?
         };
-        let signing_key = document_signing_key(&identity, signer, required_level, scope)?
-            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                identity_id: *signing_identity_id,
-                purposes: vec![Purpose::AUTHENTICATION],
-                security_levels: required_level.document_signing_levels(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: format!("a {} document transition", document_type.name()),
-            })?;
+        let signing_key = SigningRequirement::document(required_level, scope).select_or_refuse(
+            &identity,
+            signer,
+            &format!("a {} document transition", document_type.name()),
+        )?;
         Ok(signing_key.clone())
     }
 
     /// [`Self::put_document_keeping_owner_balance`] of a document of
     /// `document_type`, signed with the key the wallet chooses for the
     /// document's owner with [`Self::select_document_signing_key`]: in a
-    /// [`SigningScope::DocumentCreate`] scope for a create, in the document
+    /// [`DocumentSigningScope::Create`] scope for a create, in the document
     /// type's scope for a change.
     ///
     /// A key the signer reports unavailable when asked to sign is passed
@@ -384,10 +340,10 @@ impl IdentityWallet {
             .sign_with_a_usable_key(
                 || async move {
                     let scope = match put {
-                        DocumentPut::Create => SigningScope::DocumentCreate {
+                        DocumentPut::Create => DocumentSigningScope::Create {
                             document_type: document_type.as_ref(),
                         },
-                        DocumentPut::Change => SigningScope::DocumentType {
+                        DocumentPut::Change => DocumentSigningScope::Type {
                             contract_id: document_type.data_contract_id(),
                             document_type_name: document_type.name(),
                         },
@@ -537,7 +493,7 @@ impl IdentityWallet {
     /// `owner_identity_id` from the in-process wallet manager, for
     /// [`Self::erase_document_with_signer`], which takes an explicit key.
     ///
-    /// The key must exist and pass [`check_document_signing_key`]:
+    /// The key must exist and pass [`SigningRequirement::check`]:
     /// AUTHENTICATION-purpose, a key type Platform verifies, at an accepted
     /// level, enabled, unexpired and inside its contract bounds. Signing with a
     /// non-AUTHENTICATION key, e.g. a TRANSFER/CRITICAL key, is rejected
@@ -583,15 +539,14 @@ impl IdentityWallet {
                 .before_dispatch()
             })?
             .clone();
-        check_document_signing_key(
-            &key,
-            signer,
+        SigningRequirement::document(
             requirement,
-            SigningScope::DocumentType {
+            DocumentSigningScope::Type {
                 contract_id: data_contract.id(),
                 document_type_name,
             },
         )
+        .check(&key, signer)
         .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
         Ok(key)
     }
@@ -680,7 +635,7 @@ impl IdentityWallet {
                     self.select_document_signing_key(
                         owner_identity_id,
                         document_type,
-                        SigningScope::DocumentType {
+                        DocumentSigningScope::Type {
                             contract_id: data_contract.id(),
                             document_type_name,
                         },
@@ -746,7 +701,7 @@ impl IdentityWallet {
                     self.select_document_signing_key(
                         owner_identity_id,
                         document_type_of(data_contract, document_type_name)?,
-                        SigningScope::DocumentType {
+                        DocumentSigningScope::Type {
                             contract_id: data_contract.id(),
                             document_type_name,
                         },
@@ -851,7 +806,7 @@ impl IdentityWallet {
                     self.select_document_signing_key(
                         owner_identity_id,
                         document_type_of(data_contract, document_type_name)?,
-                        SigningScope::DocumentType {
+                        DocumentSigningScope::Type {
                             contract_id: data_contract.id(),
                             document_type_name,
                         },
@@ -1032,7 +987,7 @@ impl IdentityWallet {
                     self.select_document_signing_key(
                         owner_identity_id,
                         document_type_of(data_contract, document_type_name)?,
-                        SigningScope::DocumentType {
+                        DocumentSigningScope::Type {
                             contract_id: data_contract.id(),
                             document_type_name,
                         },
@@ -1140,7 +1095,7 @@ impl IdentityWallet {
                     self.select_document_signing_key(
                         owner_identity_id,
                         document_type_of(data_contract, document_type_name)?,
-                        SigningScope::DocumentType {
+                        DocumentSigningScope::Type {
                             contract_id: data_contract.id(),
                             document_type_name,
                         },
@@ -1249,7 +1204,7 @@ impl IdentityWallet {
                     self.select_document_signing_key(
                         purchaser_identity_id,
                         document_type_of(data_contract, document_type_name)?,
-                        SigningScope::DocumentType {
+                        DocumentSigningScope::Type {
                             contract_id: data_contract.id(),
                             document_type_name,
                         },
@@ -1385,6 +1340,7 @@ mod tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::Identity;
+    use dpp::identity::{Purpose, SecurityLevel};
     use dpp::platform_value::platform_value;
     use dpp::version::PlatformVersion;
 
@@ -1421,16 +1377,16 @@ mod tests {
     }
 
     /// The scope of a write to existing documents of `document_type`.
-    fn type_scope(document_type: &DocumentType) -> SigningScope<'_> {
-        SigningScope::DocumentType {
+    fn type_scope(document_type: &DocumentType) -> DocumentSigningScope<'_> {
+        DocumentSigningScope::Type {
             contract_id: document_type.data_contract_id(),
             document_type_name: document_type.name(),
         }
     }
 
     /// The scope of a create of a `document_type` document.
-    fn create_scope(document_type: &DocumentType) -> SigningScope<'_> {
-        SigningScope::DocumentCreate {
+    fn create_scope(document_type: &DocumentType) -> DocumentSigningScope<'_> {
+        DocumentSigningScope::Create {
             document_type: document_type.as_ref(),
         }
     }
@@ -2282,15 +2238,16 @@ mod tests {
 
     const CONTRACT: [u8; 32] = [0xDA; 32];
 
-    fn scope() -> SigningScope<'static> {
-        SigningScope::DocumentType {
+    fn scope() -> DocumentSigningScope<'static> {
+        DocumentSigningScope::Type {
             contract_id: Identifier::from(CONTRACT),
             document_type_name: "note",
         }
     }
 
     fn pick(identity: &Identity, requirement: SecurityLevel) -> Option<u32> {
-        document_signing_key(identity, &KeyFilter(|_| true), requirement, scope())
+        SigningRequirement::document(requirement, scope())
+            .select(identity, &KeyFilter(|_| true))
             .unwrap()
             .map(|key| key.id())
     }
@@ -2344,14 +2301,13 @@ mod tests {
         let profile = dashpay
             .document_type_for_name("profile")
             .expect("the profile type");
-        let key = document_signing_key(
-            &identity,
-            &signer,
+        let key = SigningRequirement::document(
             profile.security_level_requirement(),
-            SigningScope::DocumentCreate {
+            DocumentSigningScope::Create {
                 document_type: profile,
             },
         )
+        .select(&identity, &signer)
         .expect("the signer reaches the keys")
         .expect("a HASH160 key signs a document write");
         assert_eq!(key.id(), 2, "the HIGH key, as the profile type requires");
@@ -2427,7 +2383,8 @@ mod tests {
     #[test]
     fn should_refuse_an_explicit_document_key_platform_would_refuse() {
         let check = |key: &IdentityPublicKey| {
-            check_document_signing_key(key, &KeyFilter(|_| true), SecurityLevel::HIGH, scope())
+            SigningRequirement::document(SecurityLevel::HIGH, scope())
+                .check(key, &KeyFilter(|_| true))
         };
         check(&key(1, SecurityLevel::HIGH)).expect("a HIGH key meets a HIGH requirement");
         assert!(
