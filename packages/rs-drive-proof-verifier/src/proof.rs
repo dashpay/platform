@@ -60,7 +60,10 @@ pub mod token_total_supply;
 pub mod yes_no_vote_polls;
 
 use crate::from_request::TryFromRequest;
-use crate::proof::identity_with_keys::{non_unique_v2_proof, IdentityWithKeysQuery};
+use crate::proof::identity_with_keys::{
+    identity_response_matches_request, keys_response_matches_request, non_unique_v2_proof,
+    unique_public_key_hash_response_matches_request, IdentityWithKeysQuery,
+};
 use crate::verify::{
     document_query_proof_bytes, require_supported_grovedb_proof_bytes,
     supported_grovedb_proof_bytes, verify_page_drive_proves, verify_tenderdash_proof,
@@ -379,6 +382,7 @@ impl FromProof<platform::GetIdentityRequest> for Identity {
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        identity_response_matches_request(&request, &response)?;
         // A V1 request selects keys. Its answer is an identity only when it holds every key.
         if let Some(query) =
             IdentityWithKeysQuery::from_identity_request(&request, platform_version)?
@@ -440,6 +444,7 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
 
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        unique_public_key_hash_response_matches_request(&request, &response)?;
         // A V1 request selects keys. Its answer is an identity only when it holds every key.
         if let Some(query) =
             IdentityWithKeysQuery::from_unique_public_key_hash_request(&request, platform_version)?
@@ -708,6 +713,9 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
 
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        // The answer must come in the request's version: a node below protocol version 16 does
+        // not serve V1, so what it proves is not an answer to a V1 request.
+        keys_response_matches_request(&request, &response)?;
         // A V1 request for all keys is answered with one page of them. The page is every key
         // the request asked for only when it is not full: a full one names the key the next
         // page starts after, which this type cannot carry.

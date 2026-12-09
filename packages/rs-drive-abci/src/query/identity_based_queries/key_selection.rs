@@ -9,14 +9,11 @@ use dapi_grpc::platform::v0::identity_key_selection::Selection;
 use dapi_grpc::platform::v0::{
     IdentityKeySelection as RequestedKeySelection, IdentityWithSelectedKeys, Proof,
 };
-use dpp::identity::{Purpose, SecurityLevel};
 use dpp::serialization::PlatformSerializable;
 use dpp::version::PlatformVersion;
 use drive::drive::identity::key::selection::{
-    ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityLookup, IdentityWithKeys,
-    SelectedIdentityKeys,
+    IdentityKeySelection, IdentityLookup, IdentityWithKeys,
 };
-use drive::error::query::QuerySyntaxError;
 use drive::error::Error as DriveError;
 use drive::util::grove_operations::GroveDBToUse;
 
@@ -29,10 +26,8 @@ fn selection_error(error: DriveError) -> QueryError {
 }
 
 /// Reads the keys a request selects. A request that names no selection asks for the first
-/// page of all keys.
-///
-/// The number of entries is checked as they are on the wire, before anything is built from
-/// them, so a request cannot make the node sort out a list longer than an answer can hold.
+/// page of all keys. Drive reads the entries, as it does for a client that verifies the
+/// answer, so the two refuse the same requests.
 pub(super) fn key_selection_from_request(
     keys: Option<RequestedKeySelection>,
     platform_version: &PlatformVersion,
@@ -40,70 +35,21 @@ pub(super) fn key_selection_from_request(
     let Some(Selection::SelectedKeys(selected)) = keys.and_then(|keys| keys.selection) else {
         return Ok(IdentityKeySelection::first_page());
     };
-    let max = platform_version.drive_abci.query.max_returned_elements as usize;
-    let named = selected.key_ids.len()
-        + selected.last_of_kinds.len()
-        + selected.current_contract_bound.len();
-    if named > max {
-        return Err(QueryError::Query(QuerySyntaxError::InvalidLimit(format!(
-            "a key selection names {named} keys, more than the {max} one response holds"
-        ))));
-    }
-    let purpose = |purpose: i32| {
-        Purpose::try_from(purpose).map_err(|_| {
-            QueryError::Query(QuerySyntaxError::InvalidKeyParameter(format!(
-                "purpose {purpose} not recognized"
-            )))
-        })
-    };
-    let last_of_kinds = selected
-        .last_of_kinds
-        .into_iter()
-        .map(|kind| {
-            let security_level = kind
-                .security_level
-                .map(|security_level| {
-                    u8::try_from(security_level)
-                        .ok()
-                        .and_then(|security_level| SecurityLevel::try_from(security_level).ok())
-                        .ok_or_else(|| {
-                            QueryError::Query(QuerySyntaxError::InvalidKeyParameter(format!(
-                                "security level {security_level} not recognized"
-                            )))
-                        })
-                })
-                .transpose()?;
-            IdentityKeyKind::try_from_purpose_and_security_level(
-                purpose(kind.purpose)?,
-                security_level,
-            )
-            .map_err(selection_error)
-        })
-        .collect::<Result<_, QueryError>>()?;
-    let current_contract_bound = selected
-        .current_contract_bound
-        .into_iter()
-        .map(|bound| {
-            Ok(ContractBoundKeyKind {
-                contract_id: bound.contract_id.try_into().map_err(|_| {
-                    QueryError::InvalidArgument(
-                        "contract_id must be a valid identifier (32 bytes long)".to_string(),
-                    )
-                })?,
-                document_type_name: bound.document_type_name,
-                purpose: purpose(bound.purpose)?,
-            })
-        })
-        .collect::<Result<_, QueryError>>()?;
-    let selection = IdentityKeySelection::Selected(SelectedIdentityKeys {
-        key_ids: selected.key_ids.into_iter().collect(),
-        last_of_kinds,
-        current_contract_bound,
-    });
-    selection
-        .validate(platform_version)
-        .map_err(selection_error)?;
-    Ok(selection)
+    IdentityKeySelection::selected_from_request_entries(
+        selected.key_ids,
+        selected
+            .last_of_kinds
+            .into_iter()
+            .map(|kind| (kind.purpose, kind.security_level))
+            .collect(),
+        selected
+            .current_contract_bound
+            .into_iter()
+            .map(|bound| (bound.contract_id, bound.document_type_name, bound.purpose))
+            .collect(),
+        platform_version,
+    )
+    .map_err(selection_error)
 }
 
 /// The wire form of an identity with its selected keys. The keys are in the order they are

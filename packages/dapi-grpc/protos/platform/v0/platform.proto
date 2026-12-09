@@ -570,7 +570,9 @@ message GetIdentityKeysResponse {
       // last key of the page, to read the next page after.
       optional uint32 next_start_after_key_id = 2;
       // For a request for all keys: the revision of the identity the page was
-      // read at. Two pages of one revision are of the same set of keys.
+      // read at. An identity update raises it; a change of a key's limits does
+      // not, so two pages are known to be of the same keys only when they are
+      // of one block (the height in each answer's metadata).
       optional uint64 identity_revision = 3 [ jstype = JS_STRING ];
     }
 

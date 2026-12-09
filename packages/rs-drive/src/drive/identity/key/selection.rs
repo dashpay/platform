@@ -218,6 +218,78 @@ impl IdentityKeySelection {
         matches!(self, IdentityKeySelection::AllKeys { .. })
     }
 
+    /// Reads keys named one by one off the entries of a request: the key ids, the kinds as a
+    /// purpose and an optional security level, and the contract bound kinds as a contract id,
+    /// an optional document type name and a purpose, each number as the request carries it.
+    ///
+    /// The node and the verifier both read a request here, so they refuse the same ones. The
+    /// entries are counted as the request lists them, before a repeated one is dropped: a
+    /// request cannot make its reader sort out a list longer than an answer holds, and one
+    /// that names a key a hundred and one times is refused as one that names too many.
+    pub fn selected_from_request_entries(
+        key_ids: Vec<KeyID>,
+        last_of_kinds: Vec<(i32, Option<u32>)>,
+        current_contract_bound: Vec<(Vec<u8>, Option<String>, i32)>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, Error> {
+        let max = platform_version.drive_abci.query.max_returned_elements as usize;
+        let named = key_ids.len() + last_of_kinds.len() + current_contract_bound.len();
+        if named > max {
+            return Err(Error::Query(QuerySyntaxError::InvalidLimit(format!(
+                "a key selection names {named} keys, more than the {max} one response holds"
+            ))));
+        }
+        let purpose = |purpose: i32| {
+            Purpose::try_from(purpose).map_err(|_| {
+                Error::Query(QuerySyntaxError::InvalidKeyParameter(format!(
+                    "purpose {purpose} not recognized"
+                )))
+            })
+        };
+        let last_of_kinds = last_of_kinds
+            .into_iter()
+            .map(|(kind_purpose, security_level)| {
+                let security_level = security_level
+                    .map(|security_level| {
+                        u8::try_from(security_level)
+                            .ok()
+                            .and_then(|security_level| SecurityLevel::try_from(security_level).ok())
+                            .ok_or_else(|| {
+                                Error::Query(QuerySyntaxError::InvalidKeyParameter(format!(
+                                    "security level {security_level} not recognized"
+                                )))
+                            })
+                    })
+                    .transpose()?;
+                IdentityKeyKind::try_from_purpose_and_security_level(
+                    purpose(kind_purpose)?,
+                    security_level,
+                )
+            })
+            .collect::<Result<_, Error>>()?;
+        let current_contract_bound = current_contract_bound
+            .into_iter()
+            .map(|(contract_id, document_type_name, bound_purpose)| {
+                Ok(ContractBoundKeyKind {
+                    contract_id: contract_id.try_into().map_err(|_| {
+                        Error::Query(QuerySyntaxError::InvalidKeyParameter(
+                            "contract_id must be a valid identifier (32 bytes long)".to_string(),
+                        ))
+                    })?,
+                    document_type_name,
+                    purpose: purpose(bound_purpose)?,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        let selection = IdentityKeySelection::Selected(SelectedIdentityKeys {
+            key_ids: key_ids.into_iter().collect(),
+            last_of_kinds,
+            current_contract_bound,
+        });
+        selection.validate(platform_version)?;
+        Ok(selection)
+    }
+
     /// Checks that the selection can be answered within one response: it names at most
     /// `max_returned_elements` keys, and a document type name is one a document type can have.
     pub fn validate(&self, platform_version: &PlatformVersion) -> Result<(), Error> {
@@ -253,8 +325,10 @@ pub struct IdentityWithKeys {
     pub id: Identifier,
     /// The balance of the identity. `None` when the request did not ask for it.
     pub balance: Option<Credits>,
-    /// The revision of the identity. It changes whenever a key is added or disabled, so two
-    /// answers with the same revision describe the same set of keys.
+    /// The revision of the identity. An identity update, which adds and disables keys, raises
+    /// it. Other changes to a key do not: a change of a key's limits, and the keys a
+    /// masternode identity is given by the network. So two answers with one revision are not
+    /// known to hold the same keys; only two answers of one block are.
     pub revision: Revision,
     /// The selected keys the identity holds.
     pub public_keys: BTreeMap<KeyID, IdentityPublicKey>,

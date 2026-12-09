@@ -1305,20 +1305,38 @@ impl MockResponse for IdentityWithKeys {
 
     /// A whole identity is fetched as its first page of keys and the pages after it once
     /// the network is known to serve them. A test that registered the whole [`Identity`] for
-    /// the request is answered as a node holding all its keys in one page that is not full
-    /// would answer, so such a test reads its identity back whichever way the SDK asks.
+    /// the request is answered as a node would answer: with the first page of its keys, and
+    /// the key the next page starts after when that page is full. An identity of less than a
+    /// page is read back whichever way the SDK asks; a larger one needs its other pages
+    /// registered too, as a node would be asked for them.
     fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
     where
         Self: Sized,
     {
         if !buf.starts_with(MOCKED_IDENTITY_KEYS_MARKER) {
             let identity = Identity::mock_deserialize(sdk, buf);
-            return Self {
+            let page_size = sdk.version().drive_abci.query.max_returned_elements as usize;
+            let whole = Self {
                 id: identity.id(),
                 balance: Some(identity.balance()),
                 revision: identity.revision(),
                 public_keys: identity.public_keys().clone(),
                 next_start_after: None,
+            };
+            let first_page: Vec<IdentityPublicKey> = whole
+                .public_keys_in_storage_order()
+                .into_iter()
+                .take(page_size)
+                .cloned()
+                .collect();
+            let next_start_after = first_page
+                .last()
+                .filter(|_| first_page.len() == page_size)
+                .map(|key| key.id());
+            return Self {
+                public_keys: first_page.into_iter().map(|key| (key.id(), key)).collect(),
+                next_start_after,
+                ..whole
             };
         }
         let (id, balance, revision, public_keys, next_start_after) =

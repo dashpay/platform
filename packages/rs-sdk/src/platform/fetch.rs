@@ -33,7 +33,10 @@ use std::fmt::Debug;
 
 use super::identities_contract_keys_query::asks_about_no_identity;
 use super::types::identity::IdentityRequest;
-use super::types::identity_with_keys::fetch_whole_identity;
+use super::types::identity_with_keys::{
+    fetch_whole_identity_with_proof, fetch_whole_identity_within, IdentityKeysPageQuery,
+    IdentityWithKeysQuery, WHOLE_IDENTITY_MAX_KEYS,
+};
 use super::DocumentQuery;
 
 /// Trait implemented by objects that can be fetched from Platform.
@@ -334,36 +337,73 @@ pub(super) fn check_before_sending<R, O: FromProof<R>>(
 /// Fetch a whole identity.
 ///
 /// On a network that runs protocol version 16 the identity is read page by page and put
-/// together here, so that an identity of any number of keys can be read; see
-/// [`fetch_whole_identity`]. To read some of an identity's keys only, fetch an
-/// [`IdentityWithKeys`].
+/// together here, so that an identity whose keys do not fit one answer can be read, up to
+/// [`WHOLE_IDENTITY_MAX_KEYS`] keys; see [`fetch_whole_identity_within`]. To read some of an
+/// identity's keys only, fetch an [`IdentityWithKeys`].
 #[async_trait::async_trait]
 impl Fetch for Identity {
     type Query = IdentityRequest;
     type Request = IdentityRequest;
 
-    // Every other fetch method lands here.
+    // `fetch` and `fetch_with_settings` land here.
+    async fn fetch_with_metadata<Q: Query<<Self as Fetch>::Query>>(
+        sdk: &Sdk,
+        query: Q,
+        settings: Option<RequestSettings>,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error> {
+        fetch_whole_identity_within(sdk, query, WHOLE_IDENTITY_MAX_KEYS, settings).await
+    }
+
+    /// An identity whose keys take more than one answer has no single proof, and is refused
+    /// here; see [`fetch_whole_identity_with_proof`].
     async fn fetch_with_metadata_and_proof<Q: Query<<Self as Fetch>::Query>>(
         sdk: &Sdk,
         query: Q,
         request_settings: Option<RequestSettings>,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error> {
-        fetch_whole_identity(sdk, query, request_settings).await
+        fetch_whole_identity_with_proof(sdk, query, request_settings).await
     }
 }
 
-/// Fetch an identity's balance and revision with the keys an
-/// [`IdentityWithKeysQuery`](super::types::identity_with_keys::IdentityWithKeysQuery) selects.
+/// Fetch an identity's balance and revision with the keys an [`IdentityWithKeysQuery`]
+/// selects.
+#[async_trait::async_trait]
 impl Fetch for IdentityWithKeys {
     type Query = IdentityRequest;
     type Request = IdentityRequest;
+
+    /// The identity with the keys a query asks for when its caller names none
+    /// ([`IdentityWithKeysQuery::default_keys`]). An identifier alone encodes the request for
+    /// a whole identity, which this type is not read from.
+    async fn fetch_by_identifier(sdk: &Sdk, id: Identifier) -> Result<Option<Self>, Error>
+    where
+        Identifier: Query<<Self as Fetch>::Query>,
+    {
+        Self::fetch(sdk, IdentityWithKeysQuery::by_id(id)).await
+    }
 }
 
-/// Fetch one page of all keys of an identity with an
-/// [`IdentityKeysPageQuery`](super::types::identity_with_keys::IdentityKeysPageQuery).
+/// Fetch one page of all keys of an identity with an [`IdentityKeysPageQuery`].
+#[async_trait::async_trait]
 impl Fetch for IdentityKeysPage {
     type Query = platform_proto::GetIdentityKeysRequest;
     type Request = platform_proto::GetIdentityKeysRequest;
+
+    /// The first page of the identity's keys. An identifier alone encodes the request for
+    /// every key in one answer, which this type is not read from.
+    async fn fetch_by_identifier(sdk: &Sdk, id: Identifier) -> Result<Option<Self>, Error>
+    where
+        Identifier: Query<<Self as Fetch>::Query>,
+    {
+        Self::fetch(
+            sdk,
+            IdentityKeysPageQuery {
+                identity_id: id,
+                start_after: None,
+            },
+        )
+        .await
+    }
 }
 
 impl Fetch for dpp::prelude::DataContract {

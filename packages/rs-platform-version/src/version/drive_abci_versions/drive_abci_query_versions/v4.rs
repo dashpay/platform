@@ -14,8 +14,9 @@ use versioned_feature_core::FeatureVersionBounds;
 /// storage order).
 ///
 /// `identity_based_queries.keys` accepts request V1 (the default), which can name the key a
-/// page of all keys starts after, with a proof. Its proof also holds the identity's revision,
-/// so a client reading several pages can tell that the identity changed between two of them.
+/// page of all keys starts after, with a proof. Its proof also holds the identity's revision.
+/// Pages are proved one by one and can be of different blocks: a client puts them together
+/// only when they are all of one block, which the height of each answer's metadata tells.
 ///
 /// The earlier request versions stay accepted (`min_version` 0) and keep answering with the
 /// whole identity, because a client sends them until it has verified an answer signed by a

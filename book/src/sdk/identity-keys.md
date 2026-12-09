@@ -805,16 +805,19 @@ out a key in its middle or ends before 100 keys does not verify as a page, and a
 proof for one cursor does not verify for another. A lookup by key hash proves the
 index entry that names the identity in the same proof.
 
-**Pages come from different blocks.** Each page is proved on its own, so the
-identity can change between two of them. Every page carries the identity's
-revision, which changes whenever a key is added or disabled; pages of one
-revision are of one set of keys.
+**Pages come from different blocks.** Each page is proved on its own, by a node
+answering at the block it has reached, so a key can change between two pages.
+Only pages of one block are known to be one set of keys, and the height in each
+answer's signed metadata tells which block a page is of. The identity's revision
+does not tell: an identity update raises it, but a change of a key's limits does
+not, and neither do the keys the network gives a masternode identity. A caller
+that pages itself compares the heights and starts over when they differ.
 
 **In the Rust SDK:**
 
 ```rust
 // The whole identity. On a network at protocol version 16 the SDK reads the first
-// page, then the pages after it, and starts over if the revision changes.
+// page, then the pages after it, and starts over when they are not all of one block.
 let identity = Identity::fetch(&sdk, identity_id).await?;
 
 // Balance, revision and the default keys: the last key of every kind, and the
@@ -843,6 +846,26 @@ request goes out only once a verified answer shows the network at protocol
 version 16, and the identity is read whole before that. An SDK that has not seen
 the network's version yet asks for it first, with one proved query that is not
 repeated until the epoch ends.
+
+Three limits apply to an identity read whole in pages:
+
+- **One block.** The pages are put together only when they are all of one block.
+  The read starts over when they are not, up to five times, and then fails: a
+  large identity on a busy chain may need the pages read by hand.
+- **A budget of keys.** `Identity::fetch` reads up to `WHOLE_IDENTITY_MAX_KEYS`
+  (15,000, as many as a node ever answered a whole identity with) and refuses an
+  identity that holds more, instead of cutting it. Reading the identity of someone
+  else therefore costs at most that much; code that needs one of its keys should
+  ask for that key. `fetch_whole_identity_within` takes another budget.
+- **No single proof past one page.** `fetch_with_metadata_and_proof` returns the
+  identity with its proof when its keys fit the first page, whose proof is then the
+  proof of the identity. An identity of a full page or more is refused there: it
+  takes one proof per page, and none proves the identity alone. Fetch the pages
+  with their proofs instead.
+
+`IdentityWithKeys` and `IdentityKeysPage` are read only from the requests that
+select keys. A request for a whole identity, or for every key, is refused for them
+before it is sent, since no answer to it could be read as either.
 
 **Older clients.** A client that only knows the earlier requests is answered as
 before, at every protocol version: the whole identity, which it cannot read when

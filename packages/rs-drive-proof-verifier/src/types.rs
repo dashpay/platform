@@ -77,8 +77,10 @@ pub use drive::drive::identity::key::selection::{
 pub struct IdentityKeysPage {
     /// The id of the identity.
     pub identity_id: Identifier,
-    /// The revision of the identity the page was read at. It changes whenever a key is added
-    /// or disabled, so two pages of one revision are of the same set of keys.
+    /// The revision of the identity the page was read at. An identity update raises it; a
+    /// change of a key's limits and the keys a masternode identity is given do not. So two
+    /// pages of one revision are not known to be of the same keys: only two pages of one
+    /// block are, which the height in each page's metadata tells.
     pub revision: Revision,
     /// The keys of the page.
     pub public_keys: BTreeMap<KeyID, IdentityPublicKey>,

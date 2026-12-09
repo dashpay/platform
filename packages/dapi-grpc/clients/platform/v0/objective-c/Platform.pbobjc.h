@@ -2480,7 +2480,9 @@ GPB_FINAL @interface GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys : GP
 @property(nonatomic, readwrite) BOOL hasNextStartAfterKeyId;
 /**
  * For a request for all keys: the revision of the identity the page was
- * read at. Two pages of one revision are of the same set of keys.
+ * read at. An identity update raises it; a change of a key's limits does
+ * not, so two pages are known to be of the same keys only when they are
+ * of one block (the height in each answer's metadata).
  **/
 @property(nonatomic, readwrite) uint64_t identityRevision;
 

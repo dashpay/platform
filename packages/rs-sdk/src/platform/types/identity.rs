@@ -488,6 +488,31 @@ mod tests {
         }
     }
 
+    /// The newest request version goes out exactly when both the stored version and the
+    /// version the network has proven select it: V2, which is answered with a page of keys,
+    /// from protocol 16, V1 from protocol 14, and V0 before any verified answer.
+    #[test]
+    fn should_send_the_nonunique_request_version_of_the_proven_network() {
+        for (stored, verified, expected) in [
+            (16, 16, 2),
+            (16, 17, 2),
+            (16, 15, 1),
+            (15, 16, 1),
+            (15, 15, 1),
+            (14, 16, 1),
+            (16, 14, 1),
+            (13, 16, 0),
+            (16, 13, 0),
+            (16, 0, 0),
+        ] {
+            assert_eq!(
+                encoded_version(stored, verified),
+                expected,
+                "stored {stored}, verified {verified}"
+            );
+        }
+    }
+
     /// The lookup's response has no generic accessor, so its metadata is read per version;
     /// it selects the verification rules before the proof is checked.
     #[test]

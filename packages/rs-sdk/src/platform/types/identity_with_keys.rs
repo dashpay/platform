@@ -9,7 +9,8 @@
 //!   and revision with the keys the query selects. A query that selects nothing asks for
 //!   [`IdentityWithKeysQuery::default_keys`].
 //! * [`Identity`] is still fetched whole. On a network that serves the new requests the SDK
-//!   reads the first page of its keys, then the pages after it, and puts them together.
+//!   reads the first page of its keys, then the pages after it, and puts them together when
+//!   they are all of one block, up to [`WHOLE_IDENTITY_MAX_KEYS`] keys.
 //! * [`IdentityKeysPage`] is one page of all keys after a given key, for a caller that pages
 //!   itself.
 
@@ -34,8 +35,9 @@ use dapi_grpc::platform::v0::{
     GetIdentityKeysRequest, GetIdentityRequest, IdentityKeySelection as RequestedKeySelection,
     KeyRequestType, Proof, ResponseMetadata,
 };
-use dpp::identity::{Identity, IdentityV0, KeyID, Purpose};
+use dpp::identity::{Identity, IdentityV0, KeyID, Purpose, IDENTITY_MAX_KEYS};
 use dpp::prelude::Identifier;
+use dpp::system_data_contracts::SystemDataContract;
 use drive_proof_verifier::key_selection_to_request;
 use drive_proof_verifier::types::{
     ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityKeysPage, IdentityLookup,
@@ -46,16 +48,15 @@ use rs_dapi_client::RequestSettings;
 /// The document type of the DashPay contract whose bound keys the default selection reads.
 const DASHPAY_CONTACT_REQUEST: &str = "contactRequest";
 
-/// The id of the DashPay system contract, `Bwr4WHCPz5rFVAD87RqTs3izo4zpzwsEdKPWUT1NS1C7`. It
-/// is spelled out so that an SDK built without the contract can still name it; a test holds
-/// it to the contract's own id.
-pub(crate) const DASHPAY_CONTRACT_ID: [u8; 32] = [
-    162, 161, 180, 172, 111, 239, 34, 234, 42, 26, 104, 232, 18, 54, 68, 179, 87, 135, 95, 107, 65,
-    44, 24, 16, 146, 129, 193, 70, 231, 178, 113, 188,
-];
+/// How many times a whole identity is read again when its pages were not all of one block.
+const WHOLE_IDENTITY_ATTEMPTS: usize = 5;
 
-/// How many times a whole identity is read again when its keys changed between two pages.
-const WHOLE_IDENTITY_ATTEMPTS: usize = 3;
+/// The most keys [`Identity::fetch`](crate::platform::Fetch::fetch) puts a whole identity
+/// together from: as many as a node ever answered a whole identity with. An identity that
+/// holds more is refused, not cut: read the keys that are needed with an
+/// [`IdentityWithKeysQuery`], read it page by page, or raise the budget with
+/// [`fetch_whole_identity_within`].
+pub const WHOLE_IDENTITY_MAX_KEYS: usize = IDENTITY_MAX_KEYS as usize;
 
 /// A request for an identity's balance and revision with some of its keys.
 ///
@@ -113,7 +114,7 @@ impl IdentityWithKeysQuery {
             current_contract_bound: [Purpose::ENCRYPTION, Purpose::DECRYPTION]
                 .into_iter()
                 .map(|purpose| ContractBoundKeyKind {
-                    contract_id: DASHPAY_CONTRACT_ID,
+                    contract_id: SystemDataContract::Dashpay.id().to_buffer(),
                     document_type_name: Some(DASHPAY_CONTACT_REQUEST.to_string()),
                     purpose,
                 })
@@ -297,57 +298,149 @@ impl IdentityRequest {
     }
 }
 
-/// Fetches a whole identity.
+/// How a whole identity is read.
+enum WholeIdentityRead {
+    /// With the request as the query encoded it, answered with every key in one answer.
+    InOneAnswer(IdentityRequest),
+    /// Page by page, starting with this request for the first page of all keys.
+    InPages(IdentityRequest),
+}
+
+/// Decides how a whole identity is read.
 ///
 /// The request the query encodes to is answered with every key of the identity in one
 /// answer. On a network proven to run protocol version 16 the identity is read page by page
-/// instead ([`fetch_whole_identity_in_pages`]), so that an identity of any number of keys can
-/// be read. When no verified answer has shown the network's version yet, the network is
-/// asked for it first, with one proved query that is not repeated before the epoch ends.
-pub(crate) async fn fetch_whole_identity<Q: Query<IdentityRequest>>(
+/// instead, so that an identity whose keys do not fit one answer can be read. When no
+/// verified answer has shown the network's version yet, the network is asked for it first,
+/// with one proved query that is not repeated before the epoch ends. A network below the
+/// version, or an SDK pinned below it, reads the identity in one answer, as before.
+async fn whole_identity_read<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
     request_settings: Option<RequestSettings>,
-) -> Result<(Option<Identity>, ResponseMetadata, Proof), Error> {
+) -> Result<WholeIdentityRead, Error> {
     let request = query.query(&sdk.query_settings())?;
     let Some(paged) = request.for_first_page_of_all_keys()? else {
-        return fetch_proved::<Identity, _>(sdk, request, request_settings).await;
+        return Ok(WholeIdentityRead::InOneAnswer(request));
     };
     let Some(requirement) = ProtocolRequirement::of_request(&paged) else {
-        return fetch_proved::<Identity, _>(sdk, request, request_settings).await;
+        return Ok(WholeIdentityRead::InOneAnswer(request));
     };
-    // A network below the version, or an SDK pinned below it, is refused here: the identity
-    // is then read whole, as before.
     let serves_pages = sdk
         .ensure_network_serves(Some(requirement), request_settings)
         .await
         .is_ok()
         && sdk.query_settings().network_protocol_basis() >= requirement.protocol_version;
-    if !serves_pages {
-        return fetch_proved::<Identity, _>(sdk, request, request_settings).await;
+    Ok(if serves_pages {
+        WholeIdentityRead::InPages(paged)
+    } else {
+        WholeIdentityRead::InOneAnswer(request)
+    })
+}
+
+/// Fetches a whole identity of at most `max_keys` keys, with the metadata of the block it was
+/// read at.
+///
+/// [`Identity::fetch`](crate::platform::Fetch::fetch) calls this with
+/// [`WHOLE_IDENTITY_MAX_KEYS`]. A caller that means to read a larger identity whole passes its
+/// own budget; one that needs a few keys of an identity it does not control should fetch an
+/// [`IdentityWithKeys`] instead, which is one answer of at most a hundred keys.
+///
+/// On a network that serves pages the identity is read page by page
+/// ([`fetch_whole_identity_in_pages`]); the budget applies there. On any other network it is
+/// read in one answer, which the transport's receive limit bounds as before.
+pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
+    sdk: &Sdk,
+    query: Q,
+    max_keys: usize,
+    request_settings: Option<RequestSettings>,
+) -> Result<(Option<Identity>, ResponseMetadata), Error> {
+    match whole_identity_read(sdk, query, request_settings).await? {
+        WholeIdentityRead::InOneAnswer(request) => {
+            fetch_proved::<Identity, _>(sdk, request, request_settings)
+                .await
+                .map(|(identity, metadata, _)| (identity, metadata))
+        }
+        WholeIdentityRead::InPages(first_page) => {
+            fetch_whole_identity_in_pages(sdk, first_page, max_keys, request_settings).await
+        }
     }
-    fetch_whole_identity_in_pages(sdk, paged, request_settings).await
+}
+
+/// Fetches a whole identity with the proof of it.
+///
+/// One proof holds a whole identity when its keys fit one answer: always on a network that is
+/// answered in one answer, and on a network that serves pages when the first page is not
+/// full. An identity of more keys takes one proof per page, and none of them proves the
+/// identity alone, so it is refused here rather than returned with a proof of a part of it.
+/// Fetch its pages with their proofs instead: the first as an [`IdentityWithKeys`], the ones
+/// after it as [`IdentityKeysPage`].
+pub(crate) async fn fetch_whole_identity_with_proof<Q: Query<IdentityRequest>>(
+    sdk: &Sdk,
+    query: Q,
+    request_settings: Option<RequestSettings>,
+) -> Result<(Option<Identity>, ResponseMetadata, Proof), Error> {
+    let first_page = match whole_identity_read(sdk, query, request_settings).await? {
+        WholeIdentityRead::InOneAnswer(request) => {
+            return fetch_proved::<Identity, _>(sdk, request, request_settings).await
+        }
+        WholeIdentityRead::InPages(first_page) => first_page,
+    };
+    let (first, metadata, proof) =
+        fetch_proved::<IdentityWithKeys, _>(sdk, first_page, request_settings).await?;
+    let identity = match first {
+        None => None,
+        Some(IdentityWithKeys {
+            id,
+            balance: Some(balance),
+            revision,
+            public_keys,
+            next_start_after: None,
+        }) => Some(
+            IdentityV0 {
+                id,
+                public_keys,
+                balance,
+                revision,
+            }
+            .into(),
+        ),
+        Some(_) => {
+            return Err(Error::InvalidRequest(
+                "the identity's keys take more than one answer, so no single proof holds the \
+                 whole identity: fetch it without its proof, or fetch its pages with theirs \
+                 (IdentityWithKeys for the first, IdentityKeysPage for the ones after it)"
+                    .to_string(),
+            ))
+        }
+    };
+    Ok((identity, metadata, proof))
 }
 
 /// Reads an identity page by page and puts it together: the first page of its keys with its
 /// balance and revision, then the page after each full page.
 ///
-/// Pages are proved one by one and can be of different blocks. Each carries the identity's
-/// revision, which changes whenever a key is added or disabled, so pages of one revision are
-/// of one set of keys. When a page shows another revision, or shows that the identity is
-/// gone, the read starts over.
+/// Each page is proved on its own, by a node that answers at the block it has reached, so two
+/// pages can be of different blocks, and a key can change between them. Nothing in a page
+/// shows that: the identity's revision does not change when a key's limits change, nor when
+/// the network gives a masternode identity another key. So pages are put together only when
+/// they are all of one block, which the height of each answer's signed metadata tells. When a
+/// page is of another block, or shows that the identity is gone, the read starts over, up to
+/// [`WHOLE_IDENTITY_ATTEMPTS`] times.
 ///
-/// The metadata and proof returned are the first page's.
+/// The identity is refused, not cut, when it holds more than `max_keys` keys: a caller that
+/// reads the identity of someone else is not made to read whatever number of keys it holds.
 async fn fetch_whole_identity_in_pages(
     sdk: &Sdk,
     first_page: IdentityRequest,
+    max_keys: usize,
     request_settings: Option<RequestSettings>,
-) -> Result<(Option<Identity>, ResponseMetadata, Proof), Error> {
+) -> Result<(Option<Identity>, ResponseMetadata), Error> {
     for _ in 0..WHOLE_IDENTITY_ATTEMPTS {
-        let (first, metadata, proof) =
+        let (first, metadata, _) =
             fetch_proved::<IdentityWithKeys, _>(sdk, first_page.clone(), request_settings).await?;
         let Some(first) = first else {
-            return Ok((None, metadata, proof));
+            return Ok((None, metadata));
         };
         let IdentityWithKeys {
             id,
@@ -361,40 +454,57 @@ async fn fetch_whole_identity_in_pages(
                 "the first page of an identity's keys came without its balance".to_string(),
             ));
         };
-        let mut changed = false;
+        let over_budget = |held: usize| {
+            (held > max_keys).then(|| {
+                Error::InvalidRequest(format!(
+                    "identity {id} holds more than the {max_keys} keys a whole identity is read \
+                     up to: read the keys that are needed (IdentityWithKeys), read it page by \
+                     page (IdentityKeysPage), or raise the budget (fetch_whole_identity_within)"
+                ))
+            })
+        };
+        if let Some(error) = over_budget(public_keys.len()) {
+            return Err(error);
+        }
+        let mut of_one_block = true;
         while let Some(start_after) = next_start_after {
-            let page = IdentityKeysPage::fetch_with_settings(
+            let (page, page_metadata) = IdentityKeysPage::fetch_with_metadata(
                 sdk,
                 IdentityKeysPageQuery {
                     identity_id: id,
                     start_after: Some(start_after),
                 },
-                request_settings.unwrap_or_default(),
+                request_settings,
             )
             .await?;
             match page {
-                Some(page) if page.revision == revision => {
+                Some(page) if page_metadata.height == metadata.height => {
+                    if let Some(error) = over_budget(public_keys.len() + page.public_keys.len()) {
+                        return Err(error);
+                    }
                     public_keys.extend(page.public_keys);
                     next_start_after = page.next_start_after;
                 }
                 _ => {
-                    changed = true;
+                    of_one_block = false;
                     break;
                 }
             }
         }
-        if !changed {
+        if of_one_block {
             let identity = IdentityV0 {
                 id,
                 public_keys,
                 balance,
                 revision,
             };
-            return Ok((Some(identity.into()), metadata, proof));
+            return Ok((Some(identity.into()), metadata));
         }
-        tracing::debug!(identity = %id, "identity changed while its keys were read; reading it again");
+        tracing::debug!(identity = %id, "the pages of an identity's keys were of different blocks; reading it again");
     }
     Err(Error::Generic(format!(
-        "the identity kept changing while its keys were read page by page ({WHOLE_IDENTITY_ATTEMPTS} attempts)"
+        "the pages of the identity's keys were not all of one block in {WHOLE_IDENTITY_ATTEMPTS} \
+         attempts, so they are not known to be one set of keys: try again, read the keys that \
+         are needed (IdentityWithKeys), or read it page by page (IdentityKeysPage)"
     )))
 }

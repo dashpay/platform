@@ -1,5 +1,5 @@
 use super::identity_with_keys::{
-    IdentityKeysPageQuery, IdentityWithKeysQuery, DASHPAY_CONTRACT_ID,
+    fetch_whole_identity_within, IdentityKeysPageQuery, IdentityWithKeysQuery,
 };
 use crate::platform::types::identity::{IdentityRequest, PublicKeyHash};
 use crate::platform::{Fetch, Query};
@@ -152,18 +152,148 @@ async fn should_read_the_page_after_a_full_last_page() {
 }
 
 #[tokio::test]
-async fn should_not_put_together_pages_read_at_different_revisions() {
-    // The identity changes between the first page and the second every time it is read.
+async fn should_not_put_together_pages_of_different_blocks() {
+    // The second page is answered at a later block than the first every time. Its revision
+    // is the first page's: a key's limits can change without the revision changing, so only
+    // the block tells that the two pages are of one set of keys.
     let identity = identity_of(250);
     let mut sdk = sdk_on(Some(16));
-    register_pages(&mut sdk, &identity, |page| 5 + page).await;
+    register_pages(&mut sdk, &identity, |_| 5).await;
+    sdk.mock().set_response_height_for::<IdentityKeysPage, _>(
+        IdentityKeysPageQuery {
+            identity_id: identity.id(),
+            start_after: Some(99),
+        },
+        1,
+    );
 
     let error = Identity::fetch(&sdk, identity.id())
         .await
-        .expect_err("pages of different revisions are not one identity");
+        .expect_err("pages of different blocks are not one identity");
     assert!(
-        matches!(&error, Error::Generic(message) if message.contains("kept changing")),
+        matches!(&error, Error::Generic(message) if message.contains("not all of one block")),
         "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_refuse_an_identity_of_more_keys_than_the_budget_and_not_cut_it() {
+    let identity = identity_of(250);
+    let mut sdk = sdk_on(Some(16));
+    register_pages(&mut sdk, &identity, |_| 5).await;
+
+    for budget in [99, 100, 199, 249] {
+        let error = fetch_whole_identity_within(&sdk, identity.id(), budget, None)
+            .await
+            .expect_err("an identity over the budget is refused");
+        assert!(
+            matches!(&error, Error::InvalidRequest(message) if message.contains("holds more than")),
+            "budget {budget}: {error:?}"
+        );
+    }
+    let (fetched, _) = fetch_whole_identity_within(&sdk, identity.id(), 250, None)
+        .await
+        .expect("an identity within the budget is read");
+    assert_eq!(fetched, Some(identity));
+}
+
+#[tokio::test]
+async fn should_return_a_proof_only_for_an_identity_one_answer_holds() {
+    // The keys of a small identity fit one page, whose proof is the proof of the identity.
+    let small = identity_of(3);
+    let mut sdk = sdk_on(Some(16));
+    register_pages(&mut sdk, &small, |_| 5).await;
+    let (fetched, _, _) = Identity::fetch_with_metadata_and_proof(&sdk, small.id(), None)
+        .await
+        .expect("expected the identity with its proof");
+    assert_eq!(fetched, Some(small));
+
+    // An identity of exactly one full page needs the empty page after it to be known whole,
+    // and a larger one needs every page: no single proof holds either.
+    for key_count in [100, 250] {
+        let identity = identity_of(key_count);
+        let mut sdk = sdk_on(Some(16));
+        register_pages(&mut sdk, &identity, |_| 5).await;
+        let error = Identity::fetch_with_metadata_and_proof(&sdk, identity.id(), None)
+            .await
+            .expect_err("no single proof holds an identity of several pages");
+        assert!(
+            matches!(&error, Error::InvalidRequest(message) if message.contains("no single proof")),
+            "{key_count} keys: {error:?}"
+        );
+        // Without its proof the same identity is read.
+        assert_eq!(
+            Identity::fetch(&sdk, identity.id())
+                .await
+                .expect("expected the fetch to succeed"),
+            Some(identity)
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_before_sending_a_request_the_result_cannot_be_read_from() {
+    // An identifier alone encodes the requests answered with a whole identity, or with every
+    // key. Sent for a page or for selected keys, a node would answer and the answer could not
+    // be read, which would count against the node: they are refused here instead.
+    let sdk = sdk_on(None);
+    let id = Identifier::new([4; 32]);
+    let error = IdentityWithKeys::fetch(&sdk, id)
+        .await
+        .expect_err("a whole identity request is not sent for selected keys");
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    let error = IdentityKeysPage::fetch(&sdk, id)
+        .await
+        .expect_err("a request for every key is not sent for a page");
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn should_fetch_by_identifier_with_the_request_the_result_is_read_from() {
+    let identity = identity_of(3);
+    let mut sdk = sdk_on(Some(16));
+    let with_keys = IdentityWithKeys {
+        id: identity.id(),
+        balance: Some(identity.balance()),
+        revision: identity.revision(),
+        public_keys: keys_of(&identity, 0..1),
+        next_start_after: None,
+    };
+    sdk.mock()
+        .expect_fetch(
+            IdentityWithKeysQuery::by_id(identity.id()),
+            Some(with_keys.clone()),
+        )
+        .await
+        .expect("expected to register the answer");
+    assert_eq!(
+        IdentityWithKeys::fetch_by_identifier(&sdk, identity.id())
+            .await
+            .expect("expected the fetch to succeed"),
+        Some(with_keys)
+    );
+
+    let page = IdentityKeysPage {
+        identity_id: identity.id(),
+        revision: identity.revision(),
+        public_keys: keys_of(&identity, 0..3),
+        next_start_after: None,
+    };
+    sdk.mock()
+        .expect_fetch(
+            IdentityKeysPageQuery {
+                identity_id: identity.id(),
+                start_after: None,
+            },
+            Some(page.clone()),
+        )
+        .await
+        .expect("expected to register the page");
+    assert_eq!(
+        IdentityKeysPage::fetch_by_identifier(&sdk, identity.id())
+            .await
+            .expect("expected the fetch to succeed"),
+        Some(page)
     );
 }
 
@@ -218,21 +348,34 @@ async fn should_read_an_identity_whole_until_the_network_is_proven_at_protocol_1
 }
 
 /// Tests across the workspace register a whole identity for an identity fetch. They must
-/// read it back on a mock SDK of any network version, the ones that page included.
+/// read it back on a mock SDK of any network version, the ones that page included. The mock
+/// answers as a node would: an identity of a page or more needs its other pages registered.
 #[tokio::test]
 async fn should_read_back_a_whole_identity_a_test_registered_on_a_network_that_pages() {
-    let identity = identity_of(250);
+    let small = identity_of(99);
     let mut sdk = sdk_on(Some(16));
     sdk.mock()
-        .expect_fetch(identity.id(), Some(identity.clone()))
+        .expect_fetch(small.id(), Some(small.clone()))
         .await
         .expect("expected to register the identity");
     assert_eq!(
-        Identity::fetch(&sdk, identity.id())
+        Identity::fetch(&sdk, small.id())
             .await
             .expect("expected the fetch to succeed"),
-        Some(identity)
+        Some(small)
     );
+
+    for key_count in [100, 250] {
+        let large = identity_of(key_count);
+        let mut sdk = sdk_on(Some(16));
+        sdk.mock()
+            .expect_fetch(large.id(), Some(large.clone()))
+            .await
+            .expect("expected to register the identity");
+        Identity::fetch(&sdk, large.id())
+            .await
+            .expect_err("the page after a full first page was not registered");
+    }
 }
 
 #[test]
@@ -301,13 +444,9 @@ async fn should_fetch_an_identity_with_the_default_keys() {
     assert_eq!(selected.last_of_kinds.len(), 6);
     assert_eq!(selected.current_contract_bound.len(), 2);
     for bound in &selected.current_contract_bound {
-        assert_eq!(bound.contract_id, DASHPAY_CONTRACT_ID.to_vec());
+        assert_eq!(bound.contract_id, SystemDataContract::Dashpay.id().to_vec());
         assert_eq!(bound.document_type_name.as_deref(), Some("contactRequest"));
     }
-    assert_eq!(
-        DASHPAY_CONTRACT_ID,
-        SystemDataContract::Dashpay.id().to_buffer()
-    );
 }
 
 #[test]
