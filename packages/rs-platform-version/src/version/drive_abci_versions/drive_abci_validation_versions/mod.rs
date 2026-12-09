@@ -359,8 +359,9 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// - `None` (protocol version 15 and below): no document type declares permissions, so no
     ///   decision is made.
     /// - `Some(0)` (protocol version 16+): an allowance (`lookup_query_credits_reserved`) for
-    ///   each leaf of each role a rule that may decide the action names, each other contract
-    ///   those leaves read, and each total those rules' conditions read, twice for a replace.
+    ///   each leaf of each role a rule that may decide the action names and each total those
+    ///   rules' conditions read, twice for a replace, and the fetch of each other contract
+    ///   those leaves read, as Drive prices it.
     ///
     /// Mempool admission only: a block makes the decision and bills what it reads.
     pub permission_reservation: OptionalFeatureVersion,
