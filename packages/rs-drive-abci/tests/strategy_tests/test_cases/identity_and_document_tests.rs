@@ -1916,7 +1916,7 @@ mod tests {
     /// `$ownerId` index paths, and its proof verifies.
     #[stack_size(4 * 1024 * 1024)]
     #[test]
-    async fn run_chain_replaces_by_other_identities_on_a_type_with_permissions() {
+    async fn should_write_replaces_by_other_identities_in_the_owners_name_over_many_blocks() {
         let platform_version = PlatformVersion::latest();
         let contract_value = contract_json(
             json!({}),
