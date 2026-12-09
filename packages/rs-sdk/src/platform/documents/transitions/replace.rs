@@ -1,5 +1,6 @@
 use crate::platform::transition::broadcast::BroadcastStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::waitable::proof_binds_document_write;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
@@ -213,7 +214,9 @@ impl Sdk {
     /// Replaces an existing document on the platform.
     ///
     /// This method broadcasts a document replacement transition to update an existing
-    /// document with new data. The result contains the updated document.
+    /// document with new data. The result contains the updated document. On a document
+    /// type with permissions the proof shows the document at the proof's block, not that
+    /// this replace wrote it: no stronger proof exists for such a write.
     ///
     /// # Arguments
     ///
@@ -248,6 +251,10 @@ impl Sdk {
         let platform_version = self.version();
 
         let put_settings = replace_document_transition_builder.settings;
+        let data_contract = Arc::clone(&replace_document_transition_builder.data_contract);
+        let document_type = data_contract
+            .document_type_for_name(&replace_document_transition_builder.document_type_name)
+            .map_err(|e| Error::Protocol(e.into()))?;
 
         trace!("document_replace: signing state transition");
         let state_transition = replace_document_transition_builder
@@ -256,9 +263,21 @@ impl Sdk {
         trace!("document_replace: state transition signed");
 
         trace!("document_replace: broadcasting and awaiting response");
-        let proof_result = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-            .await?;
+        // On a type with permissions another identity may replace or reprice a document in its
+        // owner's name, leaving the same document, so the proof shows the state the write
+        // leaves, not that this write executed: no stronger proof exists for it
+        let proof_result = if proof_binds_document_write(document_type, true) {
+            state_transition
+                .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
+                .await?
+        } else {
+            state_transition
+                .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(
+                    self,
+                    put_settings,
+                )
+                .await?
+        };
         trace!("document_replace: broadcast completed");
 
         match proof_result {

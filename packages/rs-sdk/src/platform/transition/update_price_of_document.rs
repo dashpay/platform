@@ -2,7 +2,7 @@ use crate::{Error, Sdk};
 
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::Waitable;
+use super::waitable::{proof_binds_document_write, wait_for_document_and_owner_balance, Waitable};
 use crate::platform::transition::put_settings::PutSettings;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentType;
@@ -35,7 +35,9 @@ pub trait UpdatePriceOfDocument<S: Signer<IdentityPublicKey>>: Waitable {
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>;
 
-    /// Updates the price of a document on platform and waits for the response
+    /// Updates the price of a document on platform and waits for the response. On a
+    /// document type with permissions the proof shows the document at the proof's block,
+    /// not that this update wrote it: no stronger proof exists for such a write.
     #[allow(clippy::too_many_arguments)]
     async fn update_price_of_document_and_wait_for_response(
         &self,
@@ -87,6 +89,7 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
+        let proves_execution = proof_binds_document_write(document_type.as_ref(), true);
         let state_transition = prepare_price_update_state_transition(
             self,
             price,
@@ -101,6 +104,14 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
 
         let broadcast = state_transition.broadcast(sdk, settings).await;
         wait_after_broadcast(broadcast, async move {
+            // On a type with permissions another identity may reprice a document in its
+            // owner's name, leaving the same document, so the proof shows the state the update
+            // leaves, not that this update executed: no stronger proof exists for it
+            if !proves_execution {
+                return wait_for_document_and_owner_balance(sdk, state_transition, settings)
+                    .await
+                    .map(|(document, _owner_balance)| document);
+            }
             Self::wait_for_response(sdk, state_transition, settings).await
         })
         .await
