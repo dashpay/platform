@@ -40,20 +40,40 @@ function removeArguments(text, args) {
  * error is replaced by one that says what failed, with Core's error code and
  * Core's message with every argument removed from it.
  *
+ * A failure without a Core error code, such as an answer that is not JSON,
+ * can carry the whole answer. For a call whose answer holds a secret the call
+ * did not send, a new seed or a derived secret key, `redactResponse` keeps
+ * nothing of such a failure but what failed.
+ *
  * @param {RpcClient} rpcClient - with callWithParams (see createRpcClient)
  * @param {string} method - e.g. `protx`
  * @param {string} command - the method's command, e.g. `pq_keygen`
  * @param {Array<*>} args - the command's arguments
  * @param {string} failure - what failed, as the operator reads it
+ * @param {Object} [options]
+ * @param {boolean} [options.redactResponse=false] - Core's answer can hold a
+ *   secret
  * @return {Promise<*>} Core's result
  */
-export default async function callCorePq(rpcClient, method, command, args, failure) {
+export default async function callCorePq(
+  rpcClient,
+  method,
+  command,
+  args,
+  failure,
+  { redactResponse = false } = {},
+) {
   try {
     const { result } = await rpcClient.callWithParams(method, [command, ...args]);
 
     return result;
   } catch (e) {
     const code = Number.isInteger(e?.code) ? e.code : null;
+
+    if (code === null && redactResponse) {
+      throw new CorePqError(`${failure}: no readable answer from Core`);
+    }
+
     const detail = removeArguments(String(e?.message ?? e), args);
 
     throw new CorePqError(

@@ -72,6 +72,7 @@ export async function generateOperatorPqKey(rpcClient, role) {
     'pq_keygen',
     [getCoreRoleName(role)],
     `Core could not generate the ${PQ_OPERATOR_ROLE_NAMES[role]}`,
+    { redactResponse: true },
   );
 
   return {
@@ -98,6 +99,7 @@ export async function getOperatorPqPublicKey(rpcClient, role, seed) {
     'pq_keygen',
     [getCoreRoleName(role), seed],
     `Core could not read the ${PQ_OPERATOR_ROLE_NAMES[role]} from its seed`,
+    { redactResponse: true },
   );
 
   return {
@@ -123,6 +125,7 @@ export async function deriveBls24SecretKey(rpcClient, seed) {
     'fromseed',
     [seed],
     'Core could not derive the BLS24-509 secret key from its seed',
+    { redactResponse: true },
   );
 
   return {
@@ -151,6 +154,7 @@ export async function createOperatorPqProof(rpcClient, role, seed, proTxHash) {
     'pq_pop',
     [getCoreRoleName(role), seed, proTxHash],
     `Core could not make the proof of possession of the ${PQ_OPERATOR_ROLE_NAMES[role]}`,
+    { redactResponse: true },
   );
 
   return {

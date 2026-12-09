@@ -139,4 +139,47 @@ describe('callCorePq', () => {
     expect(error.code).to.be.null();
     expect(error.message).to.equal('failed: connect ECONNREFUSED 127.0.0.1:9998');
   });
+
+  // A key RPC can return a secret the call never sent: a new seed, a derived
+  // secret key. An answer that is not JSON comes back whole in the error, so
+  // for those calls nothing of such a failure is kept.
+  describe('for a call whose answer holds secrets', () => {
+    const newSeed = 'e5f60718'.repeat(8);
+
+    it('should report a failure without a Core error code in a fixed message', async () => {
+      rpcClient.callWithParams.rejects(new Error(
+        `Dash JSON-RPC: HTTP 200: {"result":{"seed":"${newSeed}","publicKey":`,
+      ));
+
+      const error = await callCorePq(
+        rpcClient,
+        'protx',
+        'pq_keygen',
+        ['operator'],
+        'failed',
+        { redactResponse: true },
+      ).catch((e) => e);
+
+      expect(error).to.be.an.instanceOf(CorePqError);
+      expect(error.code).to.be.null();
+      expect(error.message).to.equal('failed: no readable answer from Core');
+    });
+
+    // Core's own errors carry no result
+    it('should keep Core\'s error, without the arguments, when Core sends one', async () => {
+      rpcClient.callWithParams.rejects(coreError(`seed must be hexadecimal string (not '${seed}')`, -8));
+
+      const error = await callCorePq(
+        rpcClient,
+        'bls24',
+        'fromseed',
+        [seed],
+        'failed',
+        { redactResponse: true },
+      ).catch((e) => e);
+
+      expect(error.code).to.equal(-8);
+      expect(error.message).to.equal("failed: Core error -8: seed must be hexadecimal string (not '***')");
+    });
+  });
 });

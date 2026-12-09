@@ -262,4 +262,39 @@ describe('operatorPqKeys', () => {
       });
     });
   });
+
+  // An answer that is not JSON comes back whole in the client's error, and
+  // the answers of these calls hold seeds and secret keys
+  describe('when Core\'s answer cannot be read', () => {
+    const body = `{"result":{"seed":"${SEED}","secret":"${BLS24_SECRET_KEY}","pop":"`;
+
+    const calls = {
+      generateOperatorPqKey: () => generateOperatorPqKey(rpcClient, PQ_OPERATOR_ROLES.OPERATOR),
+      getOperatorPqPublicKey: () => getOperatorPqPublicKey(
+        rpcClient,
+        PQ_OPERATOR_ROLES.OPERATOR,
+        BLS24_SEED,
+      ),
+      deriveBls24SecretKey: () => deriveBls24SecretKey(rpcClient, BLS24_SEED),
+      createOperatorPqProof: () => createOperatorPqProof(
+        rpcClient,
+        PQ_OPERATOR_ROLES.OPERATOR,
+        BLS24_SEED,
+        PRO_TX_HASH,
+      ),
+    };
+
+    Object.entries(calls).forEach(([name, call]) => {
+      it(`should keep what Core returned out of the error of ${name}`, async () => {
+        rpcClient.callWithParams.rejects(new Error(`Dash JSON-RPC: HTTP 200: ${body}`));
+
+        const error = await call().catch((e) => e);
+
+        expect(error).to.be.an.instanceOf(CorePqError);
+        expect(error.message).to.not.contain(SEED);
+        expect(error.message).to.not.contain(BLS24_SECRET_KEY);
+        expect(error.message).to.match(/: no readable answer from Core$/);
+      });
+    });
+  });
 });
