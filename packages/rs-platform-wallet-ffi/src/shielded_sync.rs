@@ -228,8 +228,8 @@ pub unsafe extern "C" fn platform_wallet_manager_local_shielded_balance_snapshot
 // ---------------------------------------------------------------------------
 
 /// Start the shielded sync manager in the background. After a stop whose
-/// drain timed out, the loop reports running while every pass bails, until a
-/// later drain (a stop or a rebuild) succeeds.
+/// drain timed out, passes bail while the timed-out pass still runs; the latch
+/// clears on its own once that pass releases the sync slot.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_start(
     handle: Handle,
