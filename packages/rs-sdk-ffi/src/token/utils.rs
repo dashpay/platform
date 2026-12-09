@@ -45,7 +45,8 @@ pub unsafe fn convert_state_transition_creation_options(
         action_fee_agreement: None,
         // A token transition joins no contest, so `options.contest_fund` is not read
         contest_fund: None,
-        // A token transition acts on no document, so it is always signed by its owner
+        // A token transition acts on no document, so it is always signed by its owner:
+        // `options.signer_identity_id` is not read
         signer_identity_id: None,
     })
 }

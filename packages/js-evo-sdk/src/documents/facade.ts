@@ -152,6 +152,10 @@ export class DocumentsFacade {
    * document.revision += 1n;
    * document.properties = { ...document.properties, name: 'New name' };
    * await sdk.documents.replace({ document, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async replace(options: wasm.DocumentReplaceOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -163,6 +167,10 @@ export class DocumentsFacade {
    * indexOnly type the proof shows the document's entry gone at the proof's
    * block, not that this delete removed it: no stronger proof exists for one.
    * A delete carries no revision: pass the document as fetched.
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async delete(options: wasm.DocumentDeleteOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -195,6 +203,10 @@ export class DocumentsFacade {
    * if (document?.revision === undefined) throw new Error('no stored revision');
    * document.revision += 1n;
    * await sdk.documents.transfer({ document, recipientId, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async transfer(options: wasm.DocumentTransferOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -238,6 +250,10 @@ export class DocumentsFacade {
    * if (document?.revision === undefined) throw new Error('no stored revision');
    * document.revision += 1n;
    * await sdk.documents.setPrice({ document, price: 5000000n, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async setPrice(options: wasm.DocumentSetPriceOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
