@@ -11,7 +11,7 @@ use crate::version::drive_versions::{
 };
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::PlatformVersion;
-use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+use crate::version::system_data_contract_versions::v6::SYSTEM_DATA_CONTRACT_VERSIONS_V6;
 use crate::version::v16::PLATFORM_V16;
 
 pub const TEST_PROTOCOL_VERSION_6: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 6;
@@ -28,7 +28,7 @@ pub const TEST_PROTOCOL_VERSION_6: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 ///   `estimated_cost_for_prefunded_specialized_balance_update` 2 and
 ///   `add_estimation_costs_for_contract_fee_pot_update` 1: the layers that hold an escrow are
 ///   described as deep as they are;
-/// - `SYSTEM_DATA_CONTRACT_VERSIONS_V5`: the token market contract v1.
+/// - `SYSTEM_DATA_CONTRACT_VERSIONS_V6`: the token market contract v1.
 pub const TEST_PLATFORM_V6: PlatformVersion = PlatformVersion {
     protocol_version: TEST_PROTOCOL_VERSION_6,
     drive: DriveVersion {
@@ -60,7 +60,7 @@ pub const TEST_PLATFORM_V6: PlatformVersion = PlatformVersion {
         },
         ..PLATFORM_V16.drive
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5,
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V6,
     ..PLATFORM_V16
 };
 
@@ -110,7 +110,7 @@ mod tests {
             .methods
             .prefunded_specialized_balances
             .estimated_cost_for_prefunded_specialized_balance_update = 2;
-        expected.system_data_contracts = SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+        expected.system_data_contracts = SYSTEM_DATA_CONTRACT_VERSIONS_V6;
         assert_eq!(format!("{mock:?}"), format!("{expected:?}"));
     }
 }

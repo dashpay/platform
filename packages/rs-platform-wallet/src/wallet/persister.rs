@@ -729,6 +729,10 @@ impl WalletPersister {
     /// was later dropped, or a host that skips account writes — would be
     /// trusted on restart beside the previous account. The in-memory marker is
     /// untouched, so the running process keeps its rotation self-heal.
+    ///
+    /// A store says nothing of the disk on a backend that buffers. A caller
+    /// that acts on the record being durable uses [`Self::store_durably`],
+    /// and does not follow this with a flush of its own.
     pub(crate) fn store(&self, changeset: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
         self.inner
             .store(self.wallet_id, self.as_the_backend_keeps_it(changeset))
@@ -756,6 +760,13 @@ impl WalletPersister {
     /// [`persists_outbound_account_markers`](crate::changeset::persists_outbound_account_markers)).
     pub(crate) fn persists_outbound_account_markers(&self) -> bool {
         crate::changeset::persists_outbound_account_markers(self.inner.as_ref())
+    }
+
+    /// Whether [`Self::store_durably`] commits a store in one step on this
+    /// backend ([`PlatformWalletPersistence::store_and_commit`]). Every
+    /// [`NotDurable::Store`] then says nothing of the changeset was staged.
+    pub(crate) fn offers_store_and_commit(&self) -> bool {
+        self.inner.offers_store_and_commit()
     }
 
     /// Preserve backend failure kinds, granting retry only when the backend
@@ -810,6 +821,12 @@ impl WalletPersister {
 
     /// Flush this wallet's records, counted in the ledger of its id
     /// ([`FlushLedger::flush`]).
+    ///
+    /// Its success is no proof that a record stored before it is on disk:
+    /// another flush may have taken the record and dropped it
+    /// ([`Self::store_durably`] answers for one changeset, `flush_durably`
+    /// for everything stored earlier). After a store
+    /// that was the commit it only notifies the host.
     pub(crate) fn flush(&self) -> Result<(), PersistenceError> {
         self.flush_ledger.flush(self.inner.as_ref(), self.wallet_id)
     }
