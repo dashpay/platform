@@ -6805,11 +6805,15 @@ mod tests {
     /// after that snapshot, not before it.
     #[tokio::test]
     async fn should_register_an_outbound_account_only_once_the_contact_payment_gate_is_free() {
-        use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
+        use crate::wallet::identity::network::contacts::{
+            registration_rendezvous, ExternalAccountRegistration,
+        };
 
         let (manager, persister, wallet_id) = make_wallet().await;
         let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0x01; 32]);
+        // A contact no other test registers, so the rendezvous holds only
+        // this registration.
+        let contact = Identifier::from([0x7D; 32]);
         let shared_key = [0x55u8; 32];
         let payload = encrypted_contact_xpub(&owner, &contact, &shared_key);
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
@@ -6841,9 +6845,18 @@ mod tests {
             zeroize::Zeroizing::new(shared_key),
         ));
 
-        // A payment holds the gate: the registration writes nothing, and it
-        // is not holding the manager lock while it waits.
+        // A payment holds the gate. The registration is met at the
+        // rendezvous right before it asks for the gate, so everything it
+        // does ahead of that is done and only the gate can keep it pending:
+        // it writes nothing, and it is not holding the manager lock while it
+        // waits.
         let payment = iw.persister.lock_contact_payments().await;
+        registration_rendezvous::install(contact, 2);
+        tokio::select! {
+            _ = registration_rendezvous::wait(&contact) => {}
+            _ = &mut registration => panic!("the registration finished while the gate was held"),
+        }
+        registration_rendezvous::remove(&contact);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), &mut registration)
                 .await

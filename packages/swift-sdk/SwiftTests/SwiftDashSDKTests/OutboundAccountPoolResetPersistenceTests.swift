@@ -14,6 +14,7 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
     private let owner = Data(repeating: 0x01, count: 32)
     private let contact = Data(repeating: 0x02, count: 32)
     private let otherContact = Data(repeating: 0x03, count: 32)
+    private let newContact = Data(repeating: 0x04, count: 32)
 
     private func key(friend: Data) -> PlatformWalletPersistenceHandler.AccountLookupKey {
         .init(typeTag: outboundTypeTag, index: 0, standardTag: 0, registrationIndex: 0,
@@ -28,8 +29,9 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
     }
 
     /// A wallet with the outbound account of `contact`, two pool rows of its
-    /// previous xpub and a TXO linked to the first, and the outbound account
-    /// of another contact with one row.
+    /// previous xpub and a TXO linked to the first, the outbound account of
+    /// another contact with one row, and one of a third contact with no row
+    /// yet. Every account carries highest-used indices.
     private func seed(_ container: ModelContainer) throws {
         let context = ModelContext(container)
         let wallet = PersistentWallet(walletId: walletId, network: .testnet)
@@ -37,11 +39,14 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
         for (friend, addresses) in [
             (contact, ["yOldXpubAddress0", "yOldXpubAddress1"]),
             (otherContact, ["yOtherContactAddress0"]),
+            (newContact, []),
         ] {
             let account = PersistentAccount(
                 wallet: wallet, accountType: outboundTypeTag, accountIndex: 0, accountTypeName: "Contact")
             account.userIdentityId = owner
             account.friendIdentityId = friend
+            account.externalHighestUsed = 4
+            account.internalHighestUsed = 2
             context.insert(account)
             for (index, address) in addresses.enumerated() {
                 let row = PersistentCoreAddress(
@@ -59,6 +64,13 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
         txo.coreAddress = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentCoreAddress>(
             predicate: #Predicate { $0.address == "yOldXpubAddress0" })).first)
         try context.save()
+    }
+
+    /// `[external, internal]` highest-used indices stored for `friend`'s account.
+    private func highestUsed(_ container: ModelContainer, friend: Data) throws -> [Int32] {
+        let account = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentAccount>())
+            .first { $0.friendIdentityId == friend })
+        return [account.externalHighestUsed, account.internalHighestUsed]
     }
 
     private func storedAddresses(_ container: ModelContainer) throws -> [String] {
@@ -89,6 +101,10 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
         let txos = try ModelContext(container).fetch(FetchDescriptor<PersistentTxo>())
         XCTAssertEqual(txos.count, 1, "the reset keeps funds history")
         XCTAssertNil(txos.first?.coreAddress)
+        XCTAssertEqual(
+            try highestUsed(container, friend: contact), [-1, -1],
+            "the indices described the pool that was dropped")
+        XCTAssertEqual(try highestUsed(container, friend: otherContact), [4, 2])
     }
 
     /// A rebuild from the same xpub derives the same addresses: the row is
@@ -129,40 +145,46 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
             ["yOldXpubAddress0", "yOldXpubAddress1", "yOtherContactAddress0"])
         let txo = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentTxo>()).first)
         XCTAssertEqual(txo.coreAddress?.address, "yOldXpubAddress0")
+        XCTAssertEqual(try highestUsed(container, friend: contact), [4, 2])
     }
 
     /// The reset deletes at the commit every row the round did not write
     /// again, so the new pool of a reset account that cannot be written (its
     /// account read fails here, after the reset's own read was served) fails
     /// the round instead of being skipped: skipped, the round would commit
-    /// the account with its pool gone. An account the round did not reset
-    /// keeps the tolerant skip.
+    /// the account with its pool gone. The same holds for a reset account
+    /// that had no row yet (a first registration): skipped, the round would
+    /// commit the account without the pool it carries. An account the round
+    /// did not reset keeps the tolerant skip.
     func testAPoolThatCannotBeWrittenToAResetAccountFailsTheRound() throws {
-        let container = try DashModelContainer.createInMemory()
-        try seed(container)
-        let handler = PlatformWalletPersistenceHandler(
-            modelContainer: container, network: .testnet,
-            modelFetcher: FetchFaultInjector(faulting: PersistentAccount.self, afterServing: 1))
+        for reset in [contact, newContact] {
+            let container = try DashModelContainer.createInMemory()
+            try seed(container)
+            let handler = PlatformWalletPersistenceHandler(
+                modelContainer: container, network: .testnet,
+                modelFetcher: FetchFaultInjector(faulting: PersistentAccount.self, afterServing: 1))
 
-        handler.beginChangeset(walletId: walletId)
-        try handler.resetAccountAddressPools(walletId: walletId, keys: [key(friend: contact)])
-        XCTAssertTrue(
-            handler.persistAccountAddresses(
-                walletId: walletId, accountKey: key(friend: otherContact),
-                entries: [entry("yOtherContactAddress1", index: 1)]),
-            "an account the round did not reset keeps the tolerant skip")
-        XCTAssertFalse(
-            handler.persistAccountAddresses(
-                walletId: walletId, accountKey: key(friend: contact),
-                entries: [entry("yNewXpubAddress0", index: 0)]),
-            "the pool of a reset account that could not be written fails the round")
-        _ = handler.endChangeset(walletId: walletId, success: false)
+            handler.beginChangeset(walletId: walletId)
+            try handler.resetAccountAddressPools(walletId: walletId, keys: [key(friend: reset)])
+            XCTAssertTrue(
+                handler.persistAccountAddresses(
+                    walletId: walletId, accountKey: key(friend: otherContact),
+                    entries: [entry("yOtherContactAddress1", index: 1)]),
+                "an account the round did not reset keeps the tolerant skip")
+            XCTAssertFalse(
+                handler.persistAccountAddresses(
+                    walletId: walletId, accountKey: key(friend: reset),
+                    entries: [entry("yNewXpubAddress0", index: 0)]),
+                "the pool of a reset account that could not be written fails the round")
+            _ = handler.endChangeset(walletId: walletId, success: false)
 
-        XCTAssertEqual(
-            try storedAddresses(container),
-            ["yOldXpubAddress0", "yOldXpubAddress1", "yOtherContactAddress0"])
-        let txo = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentTxo>()).first)
-        XCTAssertEqual(txo.coreAddress?.address, "yOldXpubAddress0")
+            XCTAssertEqual(
+                try storedAddresses(container),
+                ["yOldXpubAddress0", "yOldXpubAddress1", "yOtherContactAddress0"])
+            let txo = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentTxo>()).first)
+            XCTAssertEqual(txo.coreAddress?.address, "yOldXpubAddress0")
+            XCTAssertEqual(try highestUsed(container, friend: reset), [4, 2])
+        }
     }
 
     /// An account Rust registers for the first time has no row to drop.

@@ -260,9 +260,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// writes it; the rows still here when the round commits are deleted in
     /// that save. Emptied when the round ends, either way.
     private var roundResetCoreAddressRows: [String: PersistentCoreAddress] = [:]
-    /// The accounts those rows were under. A pool write of the open round
-    /// that cannot resolve one of them fails the round (see
-    /// `persistAccountAddresses`). Emptied with the rows.
+    /// The accounts the open round reset, with or without rows to park. A
+    /// pool write of the open round that cannot resolve one of them fails
+    /// the round (see `persistAccountAddresses`). Emptied with the rows.
     private var roundResetAccountKeys: Set<AccountLookupKey> = []
     /// Number of persistence rounds committed by this handler, read and
     /// compared on `serialQueue`. The store reconcile classifies rows off
@@ -5941,11 +5941,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// address sync (e.g. a same-round, not-yet-committed first registration) must
     /// NOT roll back and wedge the whole persistence round.
     ///
-    /// Also returns `false` when the account is one whose rows the open round
-    /// reset (see `resetAccountAddressPools`) and it cannot be resolved here,
-    /// by a miss or by a read that failed. The reset deletes at the commit
-    /// every row of the account the round did not write again, so a skipped
-    /// write would commit the account with its pool gone.
+    /// Also returns `false` when the account is one the open round reset (see
+    /// `resetAccountAddressPools`) and it cannot be resolved here, by a miss
+    /// or by a read that failed. The reset deletes at the commit every row of
+    /// the account the round did not write again, so a skipped write would
+    /// commit the account without the pool the round carries for it.
     func persistAccountAddresses(
         walletId: Data,
         accountKey: AccountLookupKey,
@@ -6050,7 +6050,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// deleted. Rust asks for it in the round that registers an outbound
     /// DashPay account. Rows are kept by address, so an account rebuilt
     /// under another xpub would otherwise keep the previous xpub's addresses
-    /// beside the new ones.
+    /// beside the new ones. The account's highest-used indices describe the
+    /// pool that is dropped, so they go back to "none" here; a usage delta
+    /// later in the round sets them again.
     ///
     /// The rows are deleted at the commit and not here, so a row the new
     /// pool carries again (a rebuild from the same xpub) is written in
@@ -6070,9 +6072,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 guard let account = try fetchAccountChecked(walletId: walletId, key: key) else {
                     continue
                 }
+                roundResetAccountKeys.insert(key)
+                account.externalHighestUsed = -1
+                account.internalHighestUsed = -1
                 for row in account.coreAddresses where !row.isDeleted {
                     roundResetCoreAddressRows[row.address] = row
-                    roundResetAccountKeys.insert(key)
                 }
             }
         }

@@ -661,6 +661,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // which would leave the previous xpub's rows beside the new pool.
         // No caller holds the gate: the payment paths run their drain before
         // they take it.
+        //
+        // The gate does not order the Core event adapter, which stores its
+        // changesets outside it: an event projected against the account this
+        // one replaces can be stored after the round below and write that
+        // account's used rows back. The next launch then finds a pool the
+        // account does not derive and rebuilds it once more, and that
+        // rebuild resets again. Closing this needs the adapter's pool rows
+        // to carry which build of the account they were read from.
         let _payment_guard = self.persister.lock_contact_payments().await;
         let mut wm = self.wallet_manager.write().await;
         // Only on this handle's wallet generation, under the guard held to

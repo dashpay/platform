@@ -507,11 +507,18 @@ pub type FreeWalletLockedOutpointsFn =
 /// carries again in place. Nothing the host deletes together with an address
 /// row may stay attached to a dropped one (a coin, in a store that links
 /// coins to their address row). Each spec names its account only: the xpub
-/// pointer is null and its length zero. Fired inside the round's begin/end
-/// bracket, after the account registrations and before the pool snapshots,
-/// only on rounds that carry a reset. An account with no stored rows is not
-/// an error. A non-zero return fails the round like any other per-kind
-/// callback.
+/// pointer is null and its length zero. A host that keeps a highest-used
+/// index per pool beside the rows resets it with them. Fired inside the
+/// round's begin/end bracket, after the account registrations and before
+/// the pool snapshots, only on rounds that carry a reset. An account with
+/// no stored rows is not an error. A non-zero return fails the round like
+/// any other per-kind callback.
+///
+/// The reset deletes, so it is asked only of a host whose rounds commit or
+/// roll back whole: one that wires the begin/end pair and attests
+/// [`PersistenceCapabilities::ATOMIC_CHANGESETS`]. Any other host could not
+/// take the deletion back when a later callback of the round fails, and is
+/// not asked.
 pub type ResetAccountAddressPoolsFn = unsafe extern "C" fn(
     context: *mut c_void,
     wallet_id: *const u8,
@@ -800,11 +807,12 @@ pub struct PersistenceCallbacksExtension {
         unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize),
     >,
     /// See [`ResetAccountAddressPoolsFn`]. Appended under the same version as
-    /// every slot above. A host whose `struct_size` stops before it, or that
-    /// leaves it null, is not asked to reset anything and keeps the stored
-    /// rows of a rebuilt outbound DashPay account: the next launch then finds
-    /// a pool the account does not derive and rebuilds the account, as every
-    /// host did before the slot existed.
+    /// every slot above. A host whose `struct_size` stops before it, that
+    /// leaves it null, or whose rounds are not atomic, is not asked to reset
+    /// anything and keeps the stored rows of a rebuilt outbound DashPay
+    /// account: the next launch then finds a pool the account does not
+    /// derive and rebuilds the account, as every host did before the slot
+    /// existed.
     pub on_reset_account_address_pools_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -2604,7 +2612,13 @@ impl PlatformWalletPersistence for FFIPersister {
         // rebuilt under another xpub, an account derives other addresses at
         // the same indices. The slot is size-negotiated; a host without it
         // is not asked and keeps the old rows, as before the slot existed.
-        if !changeset.account_pool_resets.is_empty() {
+        // Neither is a host whose rounds are not atomic: it could not take
+        // the deletion back when a later callback of this round fails.
+        if !changeset.account_pool_resets.is_empty()
+            && self
+                .persistence_capabilities()
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+        {
             if let Some(cb) = self.reset_account_address_pools_callback {
                 let specs = build_account_pool_reset_specs(&changeset.account_pool_resets);
                 let result = unsafe {
@@ -11204,8 +11218,9 @@ mod tests {
     /// A rebuilt outbound account reaches the host as one round: its row,
     /// then the reset of its stored pool, then the new pool. The reset names
     /// the account and carries no xpub. A host without the slot is not asked
-    /// and stores the rest of the round, as before the slot existed; a host
-    /// whose reset fails fails the round.
+    /// and stores the rest of the round, as before the slot existed, and
+    /// neither is a host that does not attest atomic rounds, which could not
+    /// take the deletion back; a host whose reset fails fails the round.
     #[test]
     fn should_reset_an_account_pool_between_its_registration_and_its_pool_snapshot() {
         use key_wallet::account::AccountType;
@@ -11299,7 +11314,7 @@ mod tests {
             account_pool_resets: vec![account_type],
             ..PlatformWalletChangeSet::default()
         };
-        let persister = |host: &Host, slot: bool| {
+        let persister = |host: &Host, slot: bool, capabilities: PersistenceCapabilities| {
             FFIPersister::new_with_persistence_capabilities_and_extensions(
                 PersistenceCallbacks {
                     context: host as *const Host as *mut c_void,
@@ -11309,7 +11324,7 @@ mod tests {
                     on_persist_account_address_pools_fn: Some(pools),
                     ..PersistenceCallbacks::default()
                 },
-                PersistenceCapabilities::NONE,
+                capabilities,
                 PersistenceExtensionCallbacks {
                     reset_account_address_pools: slot.then_some(reset as _),
                     ..Default::default()
@@ -11317,8 +11332,9 @@ mod tests {
             )
         };
 
+        let atomic = PersistenceCapabilities::ATOMIC_CHANGESETS;
         let host = Host::default();
-        persister(&host, true)
+        persister(&host, true, atomic)
             .store([42; 32], round.clone())
             .expect("a rebuild round stores");
         assert_eq!(
@@ -11335,18 +11351,30 @@ mod tests {
         assert_eq!(*host.ended_with_success.lock(), vec![true]);
 
         let host = Host::default();
-        persister(&host, false)
+        persister(&host, false, atomic)
             .store([42; 32], round.clone())
             .expect("a host without the slot stores the rest of the round");
         assert_eq!(*host.calls.lock(), vec!["registrations 1", "pools 1"]);
         assert_eq!(*host.ended_with_success.lock(), vec![true]);
+
+        let host = Host::default();
+        persister(&host, true, PersistenceCapabilities::NONE)
+            .store([42; 32], round.clone())
+            .expect("a host without atomic rounds stores the rest of the round");
+        assert_eq!(
+            *host.calls.lock(),
+            vec!["registrations 1", "pools 1"],
+            "a host that could not roll the deletion back is not asked to reset"
+        );
 
         let host = Host {
             fail_reset: true,
             ..Host::default()
         };
         assert!(
-            persister(&host, true).store([42; 32], round).is_err(),
+            persister(&host, true, atomic)
+                .store([42; 32], round)
+                .is_err(),
             "a reset the host could not apply fails the round"
         );
         assert_eq!(*host.ended_with_success.lock(), vec![false]);

@@ -2523,6 +2523,12 @@ pub struct PlatformWalletChangeSet {
     ///
     /// A backend that does not act on it keeps the old rows, as before the
     /// field existed.
+    ///
+    /// The reset orders only the rounds it shares a merge or the
+    /// contact-payment gate with. A round stored after it can still carry
+    /// rows read from the account it replaced (the Core event adapter reads
+    /// pool rows from the live wallet and stores them later, outside that
+    /// gate); the next launch then rebuilds the account once more.
     #[cfg_attr(feature = "serde", serde(default))]
     pub account_pool_resets: Vec<AccountType>,
     /// Deferred contact-crypto ops enqueued by the seedless background sweep
