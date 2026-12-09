@@ -542,11 +542,12 @@ where
 /// Project one event and fold it into its wallet's entry of `batch`, in
 /// channel order.
 ///
-/// A `SyncHeightAdvanced` is first classified against the wallet's
-/// [`RewindBarrier`]: one emitted before the latest rewind contributes no
-/// height, and the first advance of a newer rewind epoch replaces the
-/// batch's height instead of max-merging with it — a pre-rewind height is
-/// higher than the rescan's by construction, and the max would keep it.
+/// A `SyncHeightAdvanced`, or the checkpoint of a `ChainTruncated`, is first
+/// classified against the wallet's [`RewindBarrier`]: one emitted before the
+/// latest rewind contributes no height, and the first advance of a newer
+/// rewind epoch replaces the batch's height instead of max-merging with it —
+/// a pre-rewind height is higher than the rescan's by construction, and the
+/// max would keep it.
 ///
 /// An advance for a wallet id with no wallet registered under it — removed,
 /// or rolled back — contributes nothing: nothing may persist a cursor for a
@@ -561,7 +562,9 @@ async fn project_event_into_batch(
 ) {
     let wallet_id = event.wallet_id();
     let advance_epoch = match event {
-        WalletEvent::SyncHeightAdvanced { .. } => Some({
+        // A truncation's checkpoint is counted like an advance: a rewind made
+        // while it is queued makes it stale (see `PlatformWalletInfo::truncate_above`).
+        WalletEvent::SyncHeightAdvanced { .. } | WalletEvent::ChainTruncated { .. } => Some({
             let mut wm = wallet_manager.write().await;
             match wm.get_wallet_info_mut(&wallet_id) {
                 Some(info) => info.rewind_barrier.take_next(),
@@ -572,11 +575,6 @@ async fn project_event_into_batch(
                     None
                 }
             }
-        }),
-        WalletEvent::ChainTruncated { .. } => Some({
-            let wm = wallet_manager.read().await;
-            wm.get_wallet_info(&wallet_id)
-                .map(|info| info.rewind_barrier.epoch())
         }),
         _ => None,
     };
@@ -6887,6 +6885,27 @@ mod tests {
             Some(1_002),
             "the new branch's advance flows"
         );
+    }
+
+    /// A contact rewind that runs while the fork's `ChainTruncated` is still
+    /// queued, followed by a rescan that climbs past the fork, leaves the
+    /// truncation's checkpoint looking current by epoch and height. Storing
+    /// it would put the durable cursor at the fork above the rescan's rows
+    /// still in the channel, so the barrier drops it and keeps the truncation.
+    #[tokio::test]
+    async fn should_drop_a_queued_truncation_checkpoint_a_later_rewind_overtook() {
+        let (manager, mut receiver, wallet_id) = engine_wallet(0).await;
+        let durable = super::DurableCursors::default();
+        engine_advance(&manager, wallet_id, 1_000).await;
+        project(&manager, &durable, &mut receiver, 1).await;
+        follow_fork(&manager, wallet_id, 1_000, 900).await; // queued
+        rewind(&manager, wallet_id, 100).await;
+        engine_advance(&manager, wallet_id, 1_100).await; // the rescan climbs past the fork
+
+        let mut batch = project(&manager, &durable, &mut receiver, 1).await;
+        super::drop_watermarks_above_the_live_cursor(&manager, &mut batch).await;
+        assert_eq!(batch[&wallet_id].core.synced_height, None);
+        assert_eq!(batch[&wallet_id].core.truncations.len(), 1);
     }
 
     /// A wallet removed and registered again under the same id shares the

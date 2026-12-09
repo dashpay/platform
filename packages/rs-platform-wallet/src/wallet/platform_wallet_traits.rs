@@ -213,6 +213,10 @@ impl WalletInfoInterface for PlatformWalletInfo {
         self.generation
             .fence_restored(truncation.restored_outpoints.iter().copied());
         self.note_in_memory_rewind(before);
+        // key-wallet emits one `ChainTruncated` per wallet it truncates; its
+        // checkpoint is counted after this truncation's own rewind, so only a
+        // later rewind marks it stale.
+        self.rewind_barrier.note_emitted();
         Ok(truncation)
     }
 
