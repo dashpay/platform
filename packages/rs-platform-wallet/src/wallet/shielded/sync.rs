@@ -1048,9 +1048,11 @@ where
         return Ok(superseded(leaves_committed));
     }
 
-    // An inconsistent tree withholds only the checkpoint and the watermarks:
-    // the notes and spends below sit at chain positions, and no spend can
-    // witness against this tree anyway until a rebuild rescans it.
+    // An inconsistent tree withholds only the checkpoint and the watermarks.
+    // The notes and spends below sit at chain positions, and a spend uses a
+    // witness only when its root is an anchor Platform recorded, so a note in
+    // a misplaced leaf, or past every checkpoint, cannot be spent until a
+    // rebuild rescans it.
     let inconsistent = check_tree_size(
         leaves_committed,
         tree_height,

@@ -25,7 +25,8 @@ use futures::{Stream, StreamExt};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use super::{sync_notes_from_stream, MultiSyncNotesResult, StoreEpoch};
+use super::{sync_notes_from_stream, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
+use crate::error::PlatformWalletError;
 use crate::wallet::shielded::activity::{
     ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
 };
@@ -339,6 +340,62 @@ async fn should_fail_a_pending_spend_whose_single_input_another_transition_spent
         result.changeset.nullifiers_spent.get(&id),
         Some(&vec![input]),
         "the note is spent all the same"
+    );
+    assert!(unspent(&store, id).is_empty());
+    assert!(
+        store.pending_redrives(id).expect("records").is_empty(),
+        "its transition is never broadcast again"
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A pass that finds the local tree holds more leaves than the chain still
+/// fails the spend: only the checkpoint and the cursors wait for a rebuild.
+#[tokio::test]
+async fn should_fail_a_pending_spend_another_transition_spent_on_an_inconsistent_tree() {
+    let path = temp_tree_path("inconsistent");
+    let store = open(&path);
+    let (id, _) = subwallet();
+    let input = nullifier(0xA1);
+    {
+        let mut store = store.write().await;
+        save_unconfirmed_spend(&mut store, id, SPEND, &single_input_spend(), &[input]);
+        // Two local leaves against the one-note pool below.
+        store.set_tree_sync_height(1_000).expect("height");
+        for n in [9, 10] {
+            store.append_commitment(&cmx(n), true).expect("leaf");
+        }
+    }
+
+    let outcome = sync_notes_from_stream(
+        &store,
+        &StoreEpoch::default().watch(),
+        &[subwallet()],
+        None,
+        &CancellationToken::new(),
+        move |_, _| futures::stream::iter(vec![Ok(pool(vec![scanned(input, cmx(9))]))]),
+    )
+    .await
+    .expect("the pass commits");
+
+    let NoteSyncOutcome::TreeInconsistent {
+        result,
+        error:
+            PlatformWalletError::ShieldedTreeInconsistent {
+                local_leaf_count: 2,
+                chain_leaf_count: 1,
+            },
+    } = outcome
+    else {
+        panic!("expected an inconsistent tree, got {outcome:?}");
+    };
+    let store = store.read().await;
+    assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
+    assert_eq!(
+        reported(&result, id, SPEND),
+        vec![ShieldedActivityStatus::Failed],
+        "the host is told"
     );
     assert!(unspent(&store, id).is_empty());
     assert!(

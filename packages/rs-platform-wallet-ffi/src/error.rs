@@ -969,9 +969,10 @@ pub enum PlatformWalletFFIResultCode {
     /// while the spend is assembled, before any proof is built or anything
     /// broadcast, and the note reservations are released, so nothing left the
     /// wallet: RETRYABLE. For a credit pool note, the next shielded sync
-    /// checkpoints the tree at its size. For a token pool note, a sync gets
-    /// past it only when its scan reads the missing positions: the scan
-    /// resumes from the lowest account watermark rounded down to a chunk
+    /// checkpoints the tree at its size, unless it reports the tree
+    /// inconsistent: then only a rebuild gets past it. For a token pool note,
+    /// a sync gets past it only when its scan reads the missing positions: the
+    /// scan resumes from the lowest account watermark rounded down to a chunk
     /// boundary, so a gap before that point returns 88 after every sync until
     /// a scan starts at or before it (a shielded Clear restarts the scan from
     /// position 0). Only those cases: a store that cannot produce the path
