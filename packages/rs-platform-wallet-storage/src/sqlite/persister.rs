@@ -19,13 +19,14 @@ use crate::sqlite::backup::{self, BackupKind};
 use crate::sqlite::buffer::{Buffer, PendingWrites};
 use crate::sqlite::config::{FlushMode, LoadPolicy, SqlitePersisterConfig, Synchronous};
 use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
-use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadDegradation, LoadSite, SiteCoords};
+use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
 use crate::sqlite::rehydrate::{
-    apply_persisted_core_state, build_wallet, restore_provider_platform_node_pool,
+    apply_persisted_core_state_with_stale_contacts, build_wallet,
+    restore_provider_platform_node_pool,
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
-use crate::sqlite::schema::core_pool::UnverifiedContactAddresses;
+use crate::sqlite::schema::core_pool::StaleContactAddresses;
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -1932,7 +1933,7 @@ fn load_wallet_snapshot(
 
     let account_manifest =
         schema::accounts::load_state(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let (mut core_state, mut utxo_accounts) =
+    let (core_state, mut utxo_accounts) =
         schema::core_state::load_state(conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     // Pre-keyed rehydration: each `ManagedIdentity` leaves the loader
@@ -1963,7 +1964,7 @@ fn load_wallet_snapshot(
     // Merge after restore, when the excluded external contact addresses are known.
     let pool = schema::core_pool::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
     let utxo = schema::core_state::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
-    let merge_used = |excluded: &UnverifiedContactAddresses| {
+    let merge_used = |excluded: &StaleContactAddresses| {
         let mut union: std::collections::HashMap<
             dashcore::Address,
             Option<schema::core_pool::OwningAccount>,
@@ -2064,45 +2065,23 @@ fn load_wallet_snapshot(
     }
     let excluded =
         schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
-    let mut used_core_addresses = merge_used(&excluded)?;
-    // A stale row cannot identify the owner. A reciprocal receiving pool may hold the address.
-    let accounts = wallet_info.accounts.all_accounts();
-    let held = |addr: &_| accounts.iter().any(|a| a.contains_address(addr));
-    used_core_addresses.retain(|addr, _| !excluded.contains_key(addr) || held(addr));
-    // Exclude these coins before discovery, direct placement and the fallback account.
-    let mut withheld = BTreeMap::new();
-    core_state.new_utxos.retain(|coin| {
-        if let Some(account) = excluded.get(&coin.address) {
-            if held(&coin.address) {
-                utxo_accounts.remove(&coin.outpoint);
-                return true;
-            }
-            *withheld.entry(*account).or_default() += 1;
-            return false;
+    let used_core_addresses = merge_used(&excluded)?;
+    // A stale row cannot identify the owner: the bounded funds-account search places
+    // these coins, and one it does not reach is withheld instead of falling back.
+    for coin in &core_state.new_utxos {
+        if excluded.contains_key(&coin.address) {
+            utxo_accounts.remove(&coin.outpoint);
         }
-        true
-    });
-    for (account, affected) in withheld {
-        ctx.note_degraded(
-            LoadSite::UnverifiedContactUtxo,
-            SiteCoords {
-                wallet_id: Some(wallet_id),
-                account_type: &account,
-                contact: contact_log_id(&wallet_id, &account),
-                affected,
-                detail: None,
-            },
-            "unspent outputs match excluded external contact rows",
-        );
     }
     // Provider key-material accounts hold no funds, so only the ECDSA
     // half feeds the UTXO/balance projection here.
-    apply_persisted_core_state(
+    apply_persisted_core_state_with_stale_contacts(
         &mut wallet_info,
         &account_manifest.ecdsa,
         &core_state,
         &utxo_accounts,
         &used_core_addresses,
+        &excluded,
         ctx,
     )
     .map_err(PersistenceError::from)?;

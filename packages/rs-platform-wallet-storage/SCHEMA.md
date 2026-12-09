@@ -423,19 +423,22 @@ row.
 ### `core_address_pool`
 
 A live reservation (`used = 0` and `reserved_at IS NOT NULL`) on a
-`standard_bip44` receive or change address must have `key_class = 0`.
-Strict refuses the file if a BIP44 reservation has another class. Recovery
-skips the affected wallet. A release writes to the class-zero primary key,
+`standard_bip44` or `standard_bip32` receive or change address must have
+`key_class = 0`. Strict refuses the file if a standard reservation has another
+class. Recovery skips the affected wallet. The check runs when at least one
+account of the wallet is restored; without one, nothing can hand the address
+out. A release writes to the class-zero primary key,
 so restoring a reservation from another class in memory would leave the
 original claim on disk.
 
 For an external DashPay payment account, both policies compare each stored
 address with the child at its index under the contact's current extended
 public key. An address known at a different index in the same pool fails
-validation. For a stale contact address, the row stays on disk and the wallet
-issues addresses from the current key. If another restored pool holds the
-old address, it can still claim its coins. Otherwise the loader withholds
-the unspent outputs. Load
+validation, as does a typed row whose public key does not produce its script.
+For a stale contact address, the row stays on disk and the wallet issues
+addresses from the current key. Its coins and used marks go through the
+bounded funds-account search, so a reciprocal receiving account still claims
+them. The loader withholds the unspent outputs no funds account reaches. Load
 diagnostics count mismatched rows and withheld outputs per contact using a
 wallet-scoped contact tag.
 

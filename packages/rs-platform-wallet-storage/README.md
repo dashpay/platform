@@ -85,14 +85,16 @@ search (`UnresolvedUtxoAddress`), pool rows above their derivation budget
 took back (`UnrestoredPoolReservation`). A used or reserved one-time funding
 key above that budget or without a matching restored pool instead fails
 the wallet: Strict aborts the load; Recovery drops that wallet and reports
-`WalletRehydration`. A live standard BIP44 reservation under a nonzero key
-class also fails its wallet.
+`WalletRehydration`. A live standard (BIP44 or BIP32) reservation under a
+nonzero key class also fails its wallet; the check runs once the wallet has a
+restored account.
 
 An external DashPay pool row that no longer matches the contact's current
-key is reported as `UnverifiedContactPoolRow`. An address known at a different
-index in that contact pool fails validation. If no other restored pool holds
-the stale address, the loader reports its unspent outputs as
-`UnverifiedContactUtxo` and excludes them from the balance while the stale row
+key is reported as `StaleContactPoolRow`. An address known at a different
+index in that contact pool fails validation, as does a typed row whose key
+does not produce its script. If no funds account derives the stale address
+within the bounded search, the loader reports its unspent outputs as
+`StaleContactUtxo` and excludes them from the balance while the stale row
 survives. Persisting the first new-key address issued at that index overwrites
 the row. On the next load, `fallback_account`
 places the old coin in the first funds account and the loader reports

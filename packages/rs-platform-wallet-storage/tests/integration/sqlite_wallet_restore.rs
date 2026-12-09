@@ -1758,32 +1758,49 @@ fn should_restore_pools_of_a_standard_account_registered_under_the_legacy_label(
 }
 
 #[test]
-fn should_refuse_a_bip44_reservation_under_a_nonzero_key_class() {
+fn should_refuse_a_standard_reservation_under_a_nonzero_key_class() {
     use key_wallet::account::StandardAccountType;
     use key_wallet::managed_account::address_pool::AddressPoolType;
+    use platform_wallet_storage::WalletStorageError;
 
-    let account = AccountType::Standard {
-        index: 0,
-        standard_account_type: StandardAccountType::BIP44Account,
-    };
-    for pool_type in [AddressPoolType::External, AddressPoolType::Internal] {
-        assert_pool_corruption_is_typed_and_isolated(
-            |wallet, info| {
-                with_pool(info, account, pool_type, |pool| {
-                    reserve_next(pool, &account_key_source(wallet, account), 1000)
-                });
-                "UPDATE core_address_pool SET key_class = 1
-                 WHERE wallet_id = ?1 AND account_type = 'standard_bip44' AND key_class = 0
-                   AND used = 0 AND reserved_at = 1000"
-                    .into()
-            },
-            "standard BIP44 reservation has a nonzero key class",
-        );
+    const REASON: &str = "standard reservation has a nonzero key class";
+    for (standard_account_type, label) in [
+        (StandardAccountType::BIP32Account, "standard_bip32"),
+        (StandardAccountType::BIP44Account, "standard_bip44"),
+    ] {
+        let account = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type,
+        };
+        for pool_type in [AddressPoolType::External, AddressPoolType::Internal] {
+            let mut sick =
+                Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default)
+                    .unwrap();
+            if sick.accounts.account_of_type(account).is_none() {
+                sick.add_account(account, None).unwrap();
+            }
+            assert_wallet_corruption_is_isolated(
+                sick,
+                |wallet, info| {
+                    with_pool(info, account, pool_type, |pool| {
+                        reserve_next(pool, &account_key_source(wallet, account), 1000)
+                    });
+                    format!(
+                        "UPDATE core_address_pool SET key_class = 1
+                         WHERE wallet_id = ?1 AND account_type = '{label}' AND key_class = 0
+                           AND used = 0 AND reserved_at = 1000"
+                    )
+                },
+                |error| matches!(error, WalletStorageError::BlobDecode { reason } if *reason == REASON),
+                "blob_decode",
+                REASON,
+            );
+        }
     }
 }
 
 const EXTERNAL_CONTACT: AccountType = AccountType::DashpayExternalAccount {
-    index: 0,
+    index: ChildIndex::ZERO,
     user_identity_id: [1; 32],
     friend_identity_id: [2; 32],
 };
@@ -1892,8 +1909,8 @@ fn reopen_rotated_contact(policy: platform_wallet_storage::LoadPolicy) {
         .into_iter()
         .map(|(site, count)| (site.as_str(), count))
         .collect();
-    assert_eq!(counts["unverified_contact_pool_row"], 1);
-    assert_eq!(counts["unverified_contact_utxo"], 1);
+    assert_eq!(counts["stale_contact_pool_row"], 1);
+    assert_eq!(counts["stale_contact_utxo"], 1);
 }
 
 #[test]
@@ -1908,11 +1925,22 @@ fn should_reopen_rotated_external_contact_under_recovery() {
 
 #[test]
 fn should_restore_a_reciprocal_receivers_coin_after_contact_key_rotation() {
+    restore_reciprocal_receivers_coin(true);
+}
+
+/// The receiver's saved window ends at index 9; bounded discovery still reaches index 10.
+#[test]
+fn should_restore_a_reciprocal_receivers_coin_just_beyond_its_saved_window() {
+    restore_reciprocal_receivers_coin(false);
+}
+
+fn restore_reciprocal_receivers_coin(receiver_covers_shared: bool) {
+    use key_wallet::account::derivation::AccountDerivation;
     use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
     use platform_wallet_storage::{LoadPolicy, LoadSite};
 
     let receiver = AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: [2; 32],
         friend_identity_id: [1; 32],
     };
@@ -1928,10 +1956,21 @@ fn should_restore_a_reciprocal_receivers_coin_after_contact_key_rotation() {
             pool.address_at_index(12).unwrap(),
         )
     });
+    assert_eq!(
+        wallet
+            .accounts
+            .account_of_type(receiver)
+            .unwrap()
+            .derive_address_at(Absent, 10, None)
+            .unwrap(),
+        shared
+    );
     with_pool(&mut info, receiver, Absent, |pool| {
-        pool.generate_addresses(3, &account_key_source(&wallet, receiver))
-            .unwrap();
-        assert_eq!(pool.address_at_index(10).unwrap(), shared);
+        if receiver_covers_shared {
+            pool.generate_addresses(3, &account_key_source(&wallet, receiver))
+                .unwrap();
+        }
+        assert_eq!(pool.address_at_index(10).is_some(), receiver_covers_shared);
     });
     let coin = contact_coin(&shared);
     let mut spent = contact_coin(&spent_address);
@@ -1985,10 +2024,7 @@ fn should_restore_a_reciprocal_receivers_coin_after_contact_key_rotation() {
             }
         });
         let report = db.last_load_degradation();
-        assert_eq!(
-            report.by_site.get(&LoadSite::UnverifiedContactPoolRow),
-            Some(&3)
-        );
+        assert_eq!(report.by_site.get(&LoadSite::StaleContactPoolRow), Some(&3));
         assert_eq!(report.total, 3, "{:?}", report.by_site);
     }
 }
@@ -2048,14 +2084,8 @@ fn should_classify_sparse_contact_rows_beyond_the_derivation_budget() {
         report.by_site.get(&LoadSite::PoolRowBeyondDerivationBudget),
         Some(&1)
     );
-    assert_eq!(
-        report.by_site.get(&LoadSite::UnverifiedContactPoolRow),
-        Some(&1)
-    );
-    assert_eq!(
-        report.by_site.get(&LoadSite::UnverifiedContactUtxo),
-        Some(&1)
-    );
+    assert_eq!(report.by_site.get(&LoadSite::StaleContactPoolRow), Some(&1));
+    assert_eq!(report.by_site.get(&LoadSite::StaleContactUtxo), Some(&1));
     assert_eq!(report.total, 3, "{:?}", report.by_site);
 }
 
@@ -2079,4 +2109,36 @@ fn should_refuse_a_current_contact_address_stored_at_the_wrong_index() {
             reason,
         );
     }
+}
+
+/// A typed row is stale only when its key produces its script; a damaged script is refused.
+#[test]
+fn should_refuse_a_typed_contact_row_whose_script_does_not_match_its_key() {
+    use key_wallet::account::derivation::AccountDerivation;
+    use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
+
+    const REASON: &str = "core pool row conflicts with its derived address or key";
+    let foreign = contact_wallet(3, WalletAccountCreationOptions::None)
+        .accounts
+        .account_of_type(EXTERNAL_CONTACT)
+        .unwrap()
+        .derive_address_at(Absent, 1, None)
+        .unwrap();
+    let script: String = foreign
+        .script_pubkey()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_wallet_corruption_is_isolated(
+        contact_wallet(1, WalletAccountCreationOptions::None),
+        |_, _| {
+            format!("UPDATE core_address_pool SET script = X'{script}'
+                     WHERE wallet_id = ?1 AND account_type = 'dashpay_external' AND address_index = 1
+                       AND public_key IS NOT NULL")
+        },
+        |error| matches!(error, platform_wallet_storage::WalletStorageError::BlobDecode { reason } if *reason == REASON),
+        "blob_decode",
+        REASON,
+    );
 }
