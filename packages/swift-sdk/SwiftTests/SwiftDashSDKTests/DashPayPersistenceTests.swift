@@ -690,6 +690,10 @@ final class DashPayContactPersistenceTests: XCTestCase {
                     outgoing.payment_channel_broken = true
                     outgoing.accepted_accounts = acceptedPtr.baseAddress
                     outgoing.accepted_accounts_len = UInt(accepted.count)
+                    // Relationship-level: Rust replicates the outbound-account
+                    // marker onto both established rows.
+                    outgoing.has_external_account_reference = true
+                    outgoing.external_account_reference = 11
 
                     var incoming = outgoing
                     incoming.is_outgoing = false
@@ -743,6 +747,10 @@ final class DashPayContactPersistenceTests: XCTestCase {
             XCTAssertEqual(row.coreHeightCreatedAt, 99)
             XCTAssertEqual(row.createdAtMillis, 1_700_000_000_123)
             XCTAssertTrue(row.paymentChannelBroken)
+            XCTAssertEqual(
+                row.externalAccountReference, 11,
+                "the flagged outbound-account marker must be stored on both rows"
+            )
         }
         let outgoingRow = try XCTUnwrap(rows.first(where: \.isOutgoing))
         let incomingRow = try XCTUnwrap(rows.first(where: { !$0.isOutgoing }))
@@ -914,6 +922,132 @@ final class DashPayContactPersistenceTests: XCTestCase {
                 "restore must rebuild accepted_accounts, not reset them to empty"
             )
         }
+    }
+
+    // MARK: Outbound-account marker
+
+    /// `EstablishedContact::external_account_reference` arrives on both rows
+    /// of an established contact and on no pending row. It is stored as
+    /// handed over, a marker of zero included, and a later round that
+    /// carries none clears it: the snapshot is authoritative.
+    func testUpsertStoresTheOutboundAccountMarkerOfAnEstablishedContact() throws {
+        var outgoing = makeSnapshot(isOutgoing: true, accountReference: 5)
+        outgoing.externalAccountReference = 0
+        var incoming = makeSnapshot(isOutgoing: false, accountReference: 9)
+        incoming.externalAccountReference = 0
+        let pending = makeSnapshot(contactId: otherSenderId, isOutgoing: false)
+        applyContacts(upserts: [outgoing, incoming, pending])
+
+        var rows = try fetchContactRows()
+        XCTAssertEqual(rows.count, 3)
+        for row in rows where row.contactIdentityId == contactId {
+            XCTAssertEqual(
+                row.externalAccountReference, 0,
+                "a marker of zero is a marker, not its absence"
+            )
+        }
+        let pendingRow = try XCTUnwrap(rows.first { $0.contactIdentityId == otherSenderId })
+        XCTAssertNil(pendingRow.externalAccountReference)
+
+        applyContacts(upserts: [
+            makeSnapshot(isOutgoing: true, accountReference: 5),
+            makeSnapshot(isOutgoing: false, accountReference: 9),
+        ])
+        rows = try fetchContactRows()
+        for row in rows {
+            XCTAssertNil(
+                row.externalAccountReference,
+                "a round without the marker must clear the stored one"
+            )
+        }
+    }
+
+    /// The stored marker is handed back on both rows of the contact when the
+    /// wallet list is loaded from a store that was closed and opened again,
+    /// so the Rust wallet keeps the contact's outbound account instead of
+    /// rebuilding it on every launch. A contact stored without a marker is
+    /// handed back without one.
+    func testRestoreHandsBackTheOutboundAccountMarkerAfterTheStoreIsReopened() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("wallet.store")
+        let marker: UInt32 = 0x0ABC_DEF1
+
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: url)
+            let handler = PlatformWalletPersistenceHandler(
+                modelContainer: container,
+                network: .testnet
+            )
+            let context = ModelContext(container)
+            let wallet = PersistentWallet(walletId: walletId, network: .testnet)
+            context.insert(wallet)
+            let account = PersistentAccount(
+                wallet: wallet,
+                accountType: 0,
+                accountIndex: 0,
+                accountTypeName: "standard"
+            )
+            account.accountExtendedPubKeyBytes = Data(repeating: 0xEE, count: 78)
+            context.insert(account)
+            let owner = PersistentIdentity(identityId: ownerId, isLocal: false, network: .testnet)
+            owner.wallet = wallet
+            context.insert(owner)
+            try context.save()
+
+            var outgoing = makeSnapshot(isOutgoing: true, accountReference: 5)
+            outgoing.externalAccountReference = marker
+            var incoming = makeSnapshot(isOutgoing: false, accountReference: marker)
+            incoming.externalAccountReference = marker
+            handler.beginChangeset(walletId: walletId)
+            try handler.persistContacts(
+                walletId: walletId,
+                upserts: [
+                    outgoing,
+                    incoming,
+                    makeSnapshot(contactId: otherSenderId, isOutgoing: true),
+                    makeSnapshot(contactId: otherSenderId, isOutgoing: false),
+                ],
+                removedSent: [],
+                removedIncoming: [],
+                ignored: []
+            )
+            XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+        }
+
+        let reopened = try DashModelContainer.create(url: url)
+        let handler = PlatformWalletPersistenceHandler(modelContainer: reopened, network: .testnet)
+        let (entries, count, errored) = handler.loadWalletList()
+        XCTAssertFalse(errored)
+        XCTAssertEqual(count, 1)
+        let entriesPtr = try XCTUnwrap(entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entriesPtr)) }
+
+        var marked = 0
+        var unmarked = 0
+        let walletEntry = entriesPtr[0]
+        for iIdx in 0..<Int(walletEntry.identities_count) {
+            let identity = walletEntry.identities![iIdx]
+            for cIdx in 0..<Int(identity.contacts_count) {
+                let contact = identity.contacts![cIdx]
+                let rowContactId = withUnsafeBytes(of: contact.contact_id) { Data($0) }
+                if rowContactId == contactId {
+                    XCTAssertTrue(contact.has_external_account_reference)
+                    XCTAssertEqual(contact.external_account_reference, marker)
+                    marked += 1
+                } else {
+                    XCTAssertFalse(
+                        contact.has_external_account_reference,
+                        "a contact stored without a marker must be handed back without one"
+                    )
+                    unmarked += 1
+                }
+            }
+        }
+        XCTAssertEqual(marked, 2, "both direction rows must carry the marker")
+        XCTAssertEqual(unmarked, 2)
     }
 
     // MARK: Changeset atomicity vs app-facing writers
