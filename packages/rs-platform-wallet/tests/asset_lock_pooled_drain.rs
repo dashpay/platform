@@ -34,7 +34,7 @@ async fn drain_pooled<B: TransactionBroadcaster + ?Sized, S: ExtendedPubKeySigne
 }
 
 #[test]
-fn pooled_drain_surface_is_public() {
+fn should_expose_pooled_drain_surface() {
     assert_eq!(ASSET_LOCK_FUNDING_SOURCES.len(), 3);
     assert_ne!(
         AssetLockBuildAmount::DrainAll {

@@ -989,8 +989,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Pass [`ASSET_LOCK_FUNDING_SOURCES`] with
     /// [`AssetLockBuildAmount::DrainAll`] to drain BIP44, BIP32 and every
     /// DashPay receiving account into one asset lock with no change output.
-    /// CoinJoin funding remains drain-only and unpooled (enforced by
-    /// key-wallet's builder).
+    ///
+    /// * An empty `funding_sources` slice does **not** select zero sources:
+    ///   key-wallet substitutes [`AccountTypePreference::DEFAULT`] (BIP44 and
+    ///   BIP32 at `source_index`, without DashPay or CoinJoin), so `DrainAll`
+    ///   with an empty slice drains those default accounts.
+    /// * For exact forms (`Exact`, `ExactWithFeeCeiling`), the first source
+    ///   supplies the change address (see
+    ///   [`Self::build_asset_lock_transaction_with_funding`]).
+    /// * `DrainAll` consumes the final (spendable, unreserved) inputs of the
+    ///   selected sources, not necessarily every coin those accounts hold.
+    /// * CoinJoin funding remains drain-only and unpooled (enforced by
+    ///   key-wallet's builder).
+    /// * Unlike the crate-private `create_wallet_drain_asset_lock_proof`, this
+    ///   passes no operation context, so the tracked lock row is persisted
+    ///   best-effort, matching
+    ///   [`Self::create_funded_asset_lock_proof_with_funding`].
     pub async fn create_funded_asset_lock_proof_with_sources<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -7255,6 +7269,26 @@ mod tests {
             matches!(second_err, PlatformWalletError::TransactionBroadcast(_)),
             "retry after rejection must rebuild across both accounts, got {second_err:?}"
         );
+        {
+            let captured = broadcaster.captured.lock().expect("captured mutex");
+            assert_eq!(captured.len(), 2);
+            let mut first_inputs: Vec<OutPoint> = captured[0]
+                .input
+                .iter()
+                .map(|input| input.previous_output)
+                .collect();
+            let mut retry_inputs: Vec<OutPoint> = captured[1]
+                .input
+                .iter()
+                .map(|input| input.previous_output)
+                .collect();
+            first_inputs.sort_unstable();
+            retry_inputs.sort_unstable();
+            assert_eq!(
+                retry_inputs, first_inputs,
+                "retry after rejection must re-select the same inputs across every contributing account"
+            );
+        }
     }
 
     #[tokio::test]
@@ -7302,8 +7336,12 @@ mod tests {
             )
             .await;
         assert!(
-            mixed_pool.is_err(),
-            "CoinJoin must never be pooled with transparent sources"
+            matches!(
+                &mixed_pool,
+                Err(PlatformWalletError::AssetLockTransaction(msg))
+                    if msg.contains("CoinJoin funding cannot be pooled with other sources")
+            ),
+            "expected CoinJoin-pooling refusal, got {mixed_pool:?}"
         );
         assert_eq!(broadcaster.calls(), 0);
     }
