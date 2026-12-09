@@ -4818,6 +4818,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     existing.contactAcceptedAccounts = entry.contactAcceptedAccounts
                     existing.encryptedShieldedAddress = entry.encryptedShieldedAddress
                     existing.contactShieldedAddress = entry.contactShieldedAddress
+                    existing.externalAccountReference = entry.externalAccountReference
                     if existing.owner !== owner {
                         existing.owner = owner
                     }
@@ -4844,6 +4845,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     row.contactAcceptedAccounts = entry.contactAcceptedAccounts
                     row.encryptedShieldedAddress = entry.encryptedShieldedAddress
                     row.contactShieldedAddress = entry.contactShieldedAddress
+                    row.externalAccountReference = entry.externalAccountReference
                     backgroundContext.insert(row)
                 }
             }
@@ -5043,6 +5045,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// The raw 43-byte shielded address the wallet read from the
         /// contact's request — incoming row of an established contact only.
         var contactShieldedAddress: Data? = nil
+        /// `EstablishedContact::external_account_reference` — the request
+        /// reference the contact's outbound account was built from.
+        /// Established rows only (replicated onto both directions); nil
+        /// for pending rows.
+        var externalAccountReference: UInt32? = nil
     }
 
     /// Owned snapshot of a `ContactRequestRemovalFFI` row. Carries
@@ -9400,6 +9407,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         copyBytes(address, into: &row.contact_shielded_address)
                     }
 
+                    // The outbound-account marker, handed back as stored.
+                    // Without it Rust restores no marker and rebuilds the
+                    // contact's outbound account on this launch.
+                    if let reference = contact.externalAccountReference {
+                        row.has_external_account_reference = true
+                        row.external_account_reference = reference
+                    }
+
                     // Relationship-wide (both directions carry it): feed the
                     // DIP-15 accepted-account acceptances back so the FFI row
                     // rebuild restores them instead of resetting to empty.
@@ -11484,6 +11499,9 @@ private func persistContactsCallback(
                 encryptedShieldedAddress: encryptedShieldedAddress,
                 contactShieldedAddress: e.has_contact_shielded_address
                     ? withUnsafeBytes(of: e.contact_shielded_address) { Data($0) }
+                    : nil,
+                externalAccountReference: e.has_external_account_reference
+                    ? e.external_account_reference
                     : nil
             ))
         }
