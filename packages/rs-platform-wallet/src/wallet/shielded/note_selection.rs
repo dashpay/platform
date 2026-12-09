@@ -279,7 +279,7 @@ impl TokenPoolSpendKind {
 }
 
 /// A serialized action with every field at its largest.
-fn largest_action() -> SerializedAction {
+pub(super) fn largest_action() -> SerializedAction {
     SerializedAction {
         nullifier: [0; 32],
         rk: [0; 32],
@@ -291,7 +291,7 @@ fn largest_action() -> SerializedAction {
 }
 
 /// The most actions one shielded bundle may carry at `platform_version`.
-fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
+pub(super) fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
     usize::from(
         platform_version
             .system_limits
