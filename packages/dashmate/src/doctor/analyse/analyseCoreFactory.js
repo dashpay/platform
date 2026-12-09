@@ -67,9 +67,14 @@ it meets all network requirements.`,
         },
         OPERATOR_KEY_CHANGED: {
           description: 'The operator key for the masternode has been changed.',
-          solution: chalk`Set the operator private key that matches the new registration, then restart
-the node, as Core reads the key only when it starts:
-  {bold.cyanBright dashmate config set ${cfg} core.masternode.operator.privateKey <operatorPrivateKey>}
+          // The key is edited into the file rather than passed as an
+          // argument, which the shell history and the process list keep
+          solution: chalk`Put the operator private key that matches the new registration into
+configs.${config.getName()}.core.masternode.operator.privateKey by editing ~/.dashmate/config.json
+(config.json in your dashmate home directory if it is not the default one) while no
+dashmate command runs. Core reads the key only when it starts, so then render the
+service files and restart the node:
+  {bold.cyanBright dashmate config render ${cfg}}
   {bold.cyanBright dashmate restart ${cfg} --safe}`,
           severity: SEVERITY.HIGH,
         },
