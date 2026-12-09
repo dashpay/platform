@@ -366,10 +366,12 @@ impl DataContractConfig {
         Ok(())
     }
 
-    /// The config version a config without a format version is read as: the platform
-    /// version's default, or 3, the version carrying shared roles, for one declaring them.
-    /// A platform version admitting no config of version 3 refuses one declaring roles.
-    fn version_to_read(
+    /// The config version a config without a format version is read as at `platform_version`:
+    /// the platform version's default, or 3, the version carrying shared roles, for one
+    /// declaring them (`declares_roles`: its `roles` is present and not null). A platform
+    /// version admitting no config of version 3 refuses one declaring roles. A client tagging
+    /// a config it assembles asks this rather than keeping a rule of its own.
+    pub fn version_to_read(
         declares_roles: bool,
         platform_version: &PlatformVersion,
     ) -> Result<u16, ProtocolError> {

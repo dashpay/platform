@@ -33,6 +33,7 @@ use async_trait::async_trait;
 use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
+use dpp::data_contract::config::{property as config_property, DataContractConfig};
 use dpp::data_contract::full_validation_is_built_in;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
@@ -165,18 +166,52 @@ impl IdentityWallet {
         &self,
         refused_at: &PlatformVersion,
     ) -> Result<&'static PlatformVersion, PlatformWalletError> {
-        let Some(validated_from) = PLATFORM_VERSIONS.iter().find(|later| {
-            later.protocol_version > refused_at.protocol_version
-                && full_validation_is_built_in(later)
-        }) else {
-            // No later version this build validates a contract at: the build refuses it again
+        self.network_version_from_the_first_that(
+            refused_at,
+            full_validation_is_built_in,
+            "a data contract validated before it is signed",
+        )
+        .await
+    }
+
+    /// The protocol version to assemble a new contract at again, after dpp refused its
+    /// config's `roles` at `refused_at`, the SDK's version, as a version admitting no config
+    /// version 3 (`DataContractConfig::version_to_read`). As for full validation, an SDK that
+    /// has not heard from the network yet can run below the version a network past it is at,
+    /// so the first version admitting roles is required of the network through the SDK's
+    /// protocol gate, which refuses with `ProtocolVersionNotActive` on a network below it.
+    async fn version_admitting_config_roles(
+        &self,
+        refused_at: &PlatformVersion,
+    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+        self.network_version_from_the_first_that(
+            refused_at,
+            |later| DataContractConfig::version_to_read(true, later).is_ok(),
+            "a data contract config declaring roles",
+        )
+        .await
+    }
+
+    /// The SDK's version once the network is required to be at the first protocol version
+    /// after `refused_at` that `admits`, asked through the SDK's protocol gate for `feature`.
+    /// Where no later version admits it, the SDK's version, at which the build refuses again.
+    async fn network_version_from_the_first_that(
+        &self,
+        refused_at: &PlatformVersion,
+        admits: impl Fn(&PlatformVersion) -> bool,
+        feature: &'static str,
+    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+        let Some(required) = PLATFORM_VERSIONS
+            .iter()
+            .find(|later| later.protocol_version > refused_at.protocol_version && admits(later))
+        else {
             return Ok(self.sdk.version());
         };
         self.sdk
             .ensure_protocol_requirement(ProtocolRequirement {
-                protocol_version: validated_from.protocol_version,
+                protocol_version: required.protocol_version,
                 method: "broadcast_state_transition",
-                feature: Some("a data contract validated before it is signed"),
+                feature: Some(feature),
             })
             .await?;
         Ok(self.sdk.version())
@@ -221,12 +256,13 @@ impl IdentityWallet {
     /// - `description`: plain (non-JSON) string.
     /// - `config_json`: `DataContractConfig` JSON, or `None`. The
     ///   function always tags the assembled config with the
-    ///   protocol-required `$formatVersion` (the running
-    ///   `PlatformVersion`'s `contract_versions.config
-    ///   .default_current_version`) — since protocol v12 the network
+    ///   protocol-required `$formatVersion`: the version dpp reads it as
+    ///   at the running `PlatformVersion`, its default config version or,
+    ///   for a config declaring `roles` where that version admits one, the
+    ///   config version carrying them — since protocol v12 the network
     ///   rejects a V0 config, so a hardcoded "0" tag would fail. A
-    ///   flags-only or absent config deserializes into a valid V1
-    ///   because every `DataContractConfigV1` field has a serde
+    ///   flags-only or absent config deserializes into a valid config of
+    ///   the tagged version because every field of the config has a serde
     ///   default.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_data_contract_with_signer<S>(
@@ -261,9 +297,9 @@ impl IdentityWallet {
         // structure validator enforces
         // `config().version() >= contract_versions.config.min_version`,
         // and that minimum is 1 for v12+. We therefore tag every
-        // config we build with the protocol's
-        // `default_current_version` (which equals `min_version` here)
-        // rather than a hardcoded "0".
+        // config we build with the version dpp reads it as at the
+        // running protocol version (`build_config_object`) rather than
+        // a hardcoded "0".
         //
         // The contract is built at the SDK's version under full validation. Where dpp
         // refuses that as not supported at a version it does not validate a document type's
@@ -271,12 +307,25 @@ impl IdentityWallet {
         // and built again at it ([`Self::version_validating_a_new_contract`]), once.
         let mut platform_version = self.sdk.version();
         let mut asked_the_network = false;
+        // A config that does not parse is refused where it is assembled, after the fields
+        // before it, as it always was
+        let declares_roles = matches!(
+            parse_optional_json("config_json", config_json),
+            Ok(Some(serde_json::Value::Object(config))) if config_declares_roles(&config)
+        );
         let data_contract = loop {
-            let config_format_version = platform_version
-                .dpp
-                .contract_versions
-                .config
-                .default_current_version;
+            // A config declaring roles needs a protocol version admitting config version 3,
+            // which the SDK's own version may be below on a network past it: that version is
+            // required of the network first, once, as for full validation below
+            if declares_roles
+                && !asked_the_network
+                && DataContractConfig::version_to_read(true, platform_version).is_err()
+            {
+                asked_the_network = true;
+                platform_version = self
+                    .version_admitting_config_roles(platform_version)
+                    .await?;
+            }
 
             // 2. Build the V1 serialization format with a placeholder id.
             //    The SDK's `DataContractCreateTransition::new_from_data_contract`
@@ -336,7 +385,7 @@ impl IdentityWallet {
             // the serialization format's `#[serde(default)]`; this keeps the
             // emitted config aligned with the running protocol version. See
             // `build_config_object` for the full assembly contract.
-            let config_obj = build_config_object(config_json, config_format_version)?;
+            let config_obj = build_config_object(config_json, platform_version)?;
             format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
 
             // Round-trip through a string instead of `from_value` —
@@ -1225,11 +1274,10 @@ fn merge_map_section(
 /// `DataContractConfig` is itself a `#[serde(tag = "$formatVersion")]`
 /// enum; the Swift form-builder shape sends a bare flags dict (e.g.
 /// `{"canBeDeleted": true}`) or omits config entirely. We tag the dict
-/// with `config_format_version` so the tagged-enum dispatch picks a
-/// variant the network will accept — since protocol v12 the network
-/// rejects a V0 config, so the caller passes the running
-/// `PlatformVersion`'s `contract_versions.config.default_current_version`
-/// (1 on v12) rather than a hardcoded "0". `DataContractConfigV1` is
+/// with a config version so the tagged-enum dispatch picks a variant the
+/// network will accept — since protocol v12 the network rejects a V0
+/// config, so the tag follows the running `PlatformVersion` (1 on v12)
+/// rather than a hardcoded "0". `DataContractConfigV1` is
 /// `#[serde(rename_all = "camelCase", default)]`, so a flags-only (or
 /// empty) dict deserializes into a valid V1 — every field, including
 /// `sized_integer_types: true`, has a serde default.
@@ -1242,6 +1290,13 @@ fn merge_map_section(
 /// it), and honoring a caller-supplied "0" on v12+ would only earn a
 /// network rejection.
 ///
+/// The tag is the version dpp reads a config without a format version as
+/// at `platform_version` (`DataContractConfig::version_to_read`): the
+/// version's default, or the config version carrying shared roles for a
+/// config declaring `roles` where the version admits one. Where it does
+/// not, the config is refused here. The config itself is checked when the
+/// assembled contract format is parsed.
+///
 /// Inputs:
 ///   - `None` / empty `config_json` -> empty map, then the version tag.
 ///   - `Some(object)` -> that object's fields preserved, then the tag.
@@ -1249,7 +1304,7 @@ fn merge_map_section(
 ///     `PlatformWalletError::InvalidIdentityData`.
 fn build_config_object(
     config_json: Option<&str>,
-    config_format_version: u16,
+    platform_version: &PlatformVersion,
 ) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
     let mut config_obj = match parse_optional_json("config_json", config_json)? {
         Some(serde_json::Value::Object(map)) => map,
@@ -1260,11 +1315,25 @@ fn build_config_object(
         }
         None => serde_json::Map::new(),
     };
+    config_obj.remove("$formatVersion");
+    let config_format_version =
+        DataContractConfig::version_to_read(config_declares_roles(&config_obj), platform_version)
+            .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!("Invalid config_json: {e}"))
+        })?;
     config_obj.insert(
         "$formatVersion".to_string(),
         serde_json::Value::String(config_format_version.to_string()),
     );
     Ok(config_obj)
+}
+
+/// Whether `config`, a contract config as JSON, declares shared roles: its `roles` is
+/// present and not null.
+fn config_declares_roles(config: &serde_json::Map<String, serde_json::Value>) -> bool {
+    config
+        .get(config_property::ROLES)
+        .is_some_and(|roles| !roles.is_null())
 }
 
 #[cfg(test)]
@@ -2093,6 +2162,145 @@ mod tests {
         }
     }
 
+    /// A wallet whose SDK starts at protocol version 14, as an SDK does before it has heard
+    /// from the network, on a network whose proved epoch answers give the latest protocol
+    /// version, and whose nonce read for `owner` answers 3; with the signer it signs with.
+    async fn wallet_at_14_on_a_network_at_the_latest_version(
+        owner: Identifier,
+    ) -> (
+        std::sync::Arc<crate::PlatformWallet>,
+        super::super::signing_key::tests::MismatchedStoredKeys,
+    ) {
+        use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
+        use crate::wallet::persister::NoPlatformPersistence;
+        use dash_sdk::platform::types::epoch::EpochQuery;
+        use dash_sdk::platform::LimitQuery;
+        use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
+        use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
+        use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_initial_version(PlatformVersion::get(14).expect("protocol version 14"))
+            .build()
+            .expect("mock sdk");
+        let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+            index: 0,
+            first_block_time: 0,
+            first_block_height: 0,
+            first_core_block_height: 0,
+            fee_multiplier_permille: 0,
+            protocol_version: dpp::version::LATEST_VERSION,
+        });
+        sdk.mock()
+            .expect_fetch::<ExtendedEpochInfo, _>(
+                LimitQuery {
+                    query: EpochQuery::genesis(),
+                    limit: Some(1),
+                    start_info: None,
+                },
+                Some(epoch.clone()),
+            )
+            .await
+            .expect("expects the epoch probe");
+        sdk.mock()
+            .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+                LimitQuery {
+                    query: EpochQuery::ascending_from(0),
+                    limit: Some(2),
+                    start_info: None,
+                },
+                Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+            )
+            .await
+            .expect("expects the epoch refresh");
+        sdk.mock()
+            .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the nonce read");
+        let wallet =
+            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        (wallet, MismatchedStoredKeys::new(&[]))
+    }
+
+    /// The `member` type the role of [`CONFIG_DECLARING_ROLES`] finds, as a document schema
+    /// the wallet takes.
+    const MEMBER_DOCUMENT_SCHEMAS: &str = r#"{"member": {"type": "object", "documentsMutable": false, "canBeDeleted": true, "indices": [{"name": "byIdentity", "properties": [{"identityId": "asc"}], "unique": true}], "properties": {"identityId": {"type": "identifier", "position": 0}}, "required": ["identityId"], "additionalProperties": false}}"#;
+
+    /// A config declaring roles needs a protocol version admitting config version 3. An SDK
+    /// that starts below it, on a network at the latest version, asks for the network's
+    /// version before the contract is built: the create goes as far as the broadcast, where
+    /// the roles would have been refused at the SDK's starting version.
+    #[tokio::test]
+    async fn should_build_a_contract_declaring_roles_at_the_network_s_version_from_an_sdk_below_it()
+    {
+        use super::super::signing_key::tests::assert_sent_once_with_the_next_key;
+
+        let owner = Identifier::default();
+        let (wallet, signer) = wallet_at_14_on_a_network_at_the_latest_version(owner).await;
+
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                MEMBER_DOCUMENT_SCHEMAS,
+                None,
+                None,
+                None,
+                None,
+                Some(CONFIG_DECLARING_ROLES),
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+    }
+
+    /// Where the network cannot be shown at a protocol version admitting config version 3
+    /// (here the mock answers no epoch query), a contract declaring roles is refused with the
+    /// SDK's `ProtocolVersionNotActive`, naming the first version that admits them, before
+    /// anything is signed, in every build of dpp.
+    #[tokio::test]
+    async fn should_refuse_a_contract_declaring_roles_as_not_active_below_a_version_admitting_them()
+    {
+        use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        let owner = Identifier::default();
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_initial_version(PlatformVersion::get(14).expect("protocol version 14"))
+            .build()
+            .expect("mock sdk");
+        let wallet =
+            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[]);
+
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                MEMBER_DOCUMENT_SCHEMAS,
+                None,
+                None,
+                None,
+                None,
+                Some(CONFIG_DECLARING_ROLES),
+                &signer,
+            )
+            .await
+            .expect_err("the network is not shown admitting roles");
+
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required, .. })
+                    if *required == 16
+            ),
+            "{error:?}"
+        );
+        assert!(signer.asked().is_empty(), "{error:?}");
+    }
+
     /// A contract with no document type has no schema for dpp to hold to JSON Schema, so it
     /// is built under full validation at protocol version 14 in every build: the create goes
     /// on at the version the SDK started with, and the network is asked nothing first (the
@@ -2333,7 +2541,7 @@ mod tests {
     #[test]
     fn build_config_object_none_emits_protocol_version_tag() {
         let version = latest_config_version();
-        let obj = build_config_object(None, version).expect("None config builds");
+        let obj = build_config_object(None, PlatformVersion::latest()).expect("None config builds");
         assert_eq!(
             obj.get("$formatVersion"),
             Some(&serde_json::Value::String(version.to_string())),
@@ -2346,7 +2554,8 @@ mod tests {
     #[test]
     fn build_config_object_empty_string_behaves_like_none() {
         let version = latest_config_version();
-        let obj = build_config_object(Some(""), version).expect("empty config builds");
+        let obj =
+            build_config_object(Some(""), PlatformVersion::latest()).expect("empty config builds");
         assert_eq!(
             obj.get("$formatVersion"),
             Some(&serde_json::Value::String(version.to_string()))
@@ -2357,7 +2566,7 @@ mod tests {
     #[test]
     fn build_config_object_flags_object_preserves_caller_fields() {
         let version = latest_config_version();
-        let obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version)
+        let obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), PlatformVersion::latest())
             .expect("flags-only config builds");
         // Caller field preserved verbatim ...
         assert_eq!(
@@ -2378,7 +2587,7 @@ mod tests {
         // a caller-set wire-level tag is replaced with the protocol's
         // required version so the emitted config is always acceptable.
         let version = latest_config_version();
-        let obj = build_config_object(Some(r#"{"$formatVersion":"0"}"#), version)
+        let obj = build_config_object(Some(r#"{"$formatVersion":"0"}"#), PlatformVersion::latest())
             .expect("config with caller tag builds");
         assert_eq!(
             obj.get("$formatVersion"),
@@ -2389,9 +2598,8 @@ mod tests {
 
     #[test]
     fn build_config_object_rejects_non_object_json() {
-        let version = latest_config_version();
         for bad in [r#"[]"#, r#""x""#, r#"5"#] {
-            let err = build_config_object(Some(bad), version)
+            let err = build_config_object(Some(bad), PlatformVersion::latest())
                 .expect_err("non-object config_json must be rejected");
             assert!(
                 matches!(err, PlatformWalletError::InvalidIdentityData(_)),
@@ -2413,9 +2621,8 @@ mod tests {
     #[test]
     fn build_config_object_output_validates_at_latest_version() {
         let platform_version = PlatformVersion::latest();
-        let version = latest_config_version();
 
-        let config_obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version)
+        let config_obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), platform_version)
             .expect("flags-only config builds");
 
         // Minimal serialization-format payload: one trivial document type
@@ -2471,5 +2678,151 @@ mod tests {
             contract.is_ok(),
             "assembled config must validate at the latest version: {contract:?} (errors: {errors:?})"
         );
+    }
+
+    /// A config declaring one shared role: the `member` whose `identityId` is the acting
+    /// identity.
+    const CONFIG_DECLARING_ROLES: &str = r#"{"roles":{"member":{"$formatVersion":"0","documentType":"member","findBy":{"identityId":"$actorId"}}}}"#;
+
+    /// The contract the wallet assembles from `config_obj` and one `member` type keyed by a
+    /// unique `identityId`, built at `platform_version`, with full validation where this build
+    /// has it at that version (it has none below protocol version 15 without dpp's
+    /// `legacy-schema-validation`).
+    fn contract_with_config(
+        config_obj: serde_json::Map<String, serde_json::Value>,
+        platform_version: &PlatformVersion,
+    ) -> Result<DataContract, ProtocolError> {
+        let placeholder = bs58::encode(Identifier::default().to_buffer()).into_string();
+        let format_value = json!({
+            "$formatVersion": "1",
+            "id": placeholder,
+            "ownerId": placeholder,
+            "version": INITIAL_DATA_CONTRACT_VERSION,
+            "documentSchemas": {
+                "member": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": true,
+                    "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+                    "properties": { "identityId": { "type": "identifier", "position": 0 } },
+                    "required": ["identityId"],
+                    "additionalProperties": false
+                }
+            },
+            "config": config_obj,
+        });
+        let format: DataContractInSerializationFormat =
+            serde_json::from_str(&format_value.to_string()).map_err(|error| {
+                ProtocolError::Generic(format!("the format does not deserialize: {error}"))
+            })?;
+        DataContract::try_from_platform_versioned(
+            format,
+            full_validation_is_built_in(platform_version),
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// From protocol version 16 a config declaring shared roles is tagged with config version
+    /// 3, the version carrying them, while the default stays 2: the contract the wallet
+    /// assembles keeps its roles and builds.
+    #[test]
+    fn build_config_object_tags_a_config_declaring_roles_as_version_3_where_admitted() {
+        use dpp::data_contract::config::v3::DataContractConfigGettersV3;
+
+        let platform_version = PlatformVersion::latest();
+        let config_obj = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version)
+            .expect("a config declaring roles builds");
+        assert_eq!(
+            config_obj.get("$formatVersion"),
+            Some(&serde_json::Value::String("3".to_string()))
+        );
+        let contract = contract_with_config(config_obj, platform_version)
+            .expect("the contract builds with its roles");
+        assert_eq!(contract.config().version(), 3);
+        assert!(contract
+            .config()
+            .roles()
+            .is_some_and(|roles| roles.contains_key("member")));
+        // and it converts for a create transition into a format active at that version
+        let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &contract,
+            platform_version,
+        )
+        .expect("the contract converts for a transition");
+        assert!(carried.is_carried_by_a_transition_at(platform_version.protocol_version));
+    }
+
+    /// A config declaring no roles is tagged with the protocol version's default config
+    /// version, as before protocol version 16: at 14 and 15, which admit no config version 3,
+    /// and at the latest version, whose default stays 2. That holds for an absent or
+    /// flags-only config, for a caller's own tag, which is replaced, for `roles: null`, and for
+    /// a moderated config naming its moderator in base58, as a client writes it; each
+    /// assembles into a contract, the moderated one with its moderator.
+    #[test]
+    fn build_config_object_tags_a_config_declaring_no_roles_with_the_default_version() {
+        let moderator = Identifier::from([0x11; 32]);
+        let moderated = json!({ "moderation": {
+            "moderators": {
+                "$type": "appointedModerators",
+                "identities": [bs58::encode(moderator.to_buffer()).into_string()]
+            },
+            "banlist": true
+        } })
+        .to_string();
+        for platform_version in [
+            PlatformVersion::get(14).expect("protocol version 14"),
+            PlatformVersion::get(15).expect("protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            let protocol_version = platform_version.protocol_version;
+            let default = platform_version
+                .dpp
+                .contract_versions
+                .config
+                .default_current_version;
+            for (config_json, moderators) in [
+                (None, BTreeSet::new()),
+                (Some(r#"{"canBeDeleted":true}"#), BTreeSet::new()),
+                (Some(r#"{"$formatVersion":"0"}"#), BTreeSet::new()),
+                (Some(r#"{"roles":null}"#), BTreeSet::new()),
+                (Some(moderated.as_str()), BTreeSet::from([moderator])),
+            ] {
+                let config_obj = build_config_object(config_json, platform_version)
+                    .unwrap_or_else(|error| panic!("{config_json:?} builds: {error:?}"));
+                assert_eq!(
+                    config_obj.get("$formatVersion"),
+                    Some(&serde_json::Value::String(default.to_string())),
+                    "protocol version {protocol_version}, {config_json:?}"
+                );
+                let contract =
+                    contract_with_config(config_obj, platform_version).unwrap_or_else(|error| {
+                        panic!("protocol version {protocol_version}, {config_json:?}: {error:?}")
+                    });
+                assert_eq!(
+                    named_moderators(&contract),
+                    moderators,
+                    "protocol version {protocol_version}, {config_json:?}"
+                );
+            }
+        }
+    }
+
+    /// Protocol versions 14 and 15 admit no config version 3, so a config declaring roles is
+    /// refused when it is tagged, naming the roles, rather than tagged with a version that
+    /// cannot hold them.
+    #[test]
+    fn build_config_object_refuses_roles_at_protocol_versions_14_and_15() {
+        for protocol_version in [14, 15] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("a known protocol version");
+            match build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version) {
+                Err(PlatformWalletError::InvalidIdentityData(message)) => assert!(
+                    message.contains("roles"),
+                    "protocol version {protocol_version}: {message}"
+                ),
+                other => panic!("protocol version {protocol_version}: {other:?}"),
+            }
+        }
     }
 }
