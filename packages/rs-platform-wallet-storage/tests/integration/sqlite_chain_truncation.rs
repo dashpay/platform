@@ -903,6 +903,38 @@ async fn should_hand_back_a_coin_funded_after_a_fork_dropped_the_winner_of_its_s
     }
 }
 
+/// A relayed re-spend of a coin a fork handed back rebuilds the transaction
+/// the fork returned to the mempool; the miner keeps one copy of it.
+#[tokio::test]
+async fn should_never_mine_a_transaction_twice() {
+    let mut chain = Chain::funded().await;
+    chain.drain();
+    let mut miner = Miner::default();
+    for step in [
+        Step::Spend {
+            relayed_first: false,
+            locked: false,
+        },
+        Step::Reorg {
+            depth: 1,
+            remine: false,
+        },
+        Step::Spend {
+            relayed_first: true,
+            locked: false,
+        },
+        Step::Block,
+    ] {
+        miner.apply(&mut chain, &step).await;
+    }
+    for block in &miner.blocks {
+        let mut seen = BTreeSet::new();
+        for tx in block {
+            assert!(seen.insert(tx.txid()), "a block holds {} twice", tx.txid());
+        }
+    }
+}
+
 /// A truncation is several writes: rows deleted, records rewritten, coins
 /// released, heights lowered. One that fails part-way must leave none behind.
 #[tokio::test]
@@ -1035,7 +1067,13 @@ impl Miner {
                 let lock = locked.then(|| instant_lock(&spend));
                 if *relayed_first || lock.is_some() {
                     chain.relay(&spend, lock).await;
-                    self.mempool.push(spend);
+                    if !self
+                        .mempool
+                        .iter()
+                        .any(|queued| queued.txid() == spend.txid())
+                    {
+                        self.mempool.push(spend);
+                    }
                 } else {
                     self.mine(chain, vec![spend]).await;
                 }
