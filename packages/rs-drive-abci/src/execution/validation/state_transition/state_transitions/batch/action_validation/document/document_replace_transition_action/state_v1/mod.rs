@@ -103,8 +103,12 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
             let mut judged: Option<(Value, DocumentSystemValues)> = None;
             for property in self.changed_data_fields() {
                 if let Some(condition) = conditions.get(property) {
+                    // The writer is the owner and signs the replace: the batch transformer
+                    // refuses a replace by anyone else. A condition reads the actor from
+                    // `parse_property_constraints` 2 (protocol version 16) only, so handing it
+                    // is inert for every earlier version this generation serves
                     let (data, system) = judged.get_or_insert_with(|| {
-                        self.condition_inputs(owner_id, self.stored_system_values())
+                        self.condition_inputs(owner_id, owner_id, self.stored_system_values())
                     });
                     if !condition.holds(data, system).unwrap_or(true) {
                         continue;
@@ -145,7 +149,7 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
         // updated in this block, for every time and height a `where` entry reads; and the
         // values the type's rules read of the documents its references point at are
         // collected from those documents, every such reference being checked on every replace
-        let system = self.condition_system_values(owner_id, None);
+        let system = self.condition_system_values(owner_id, owner_id, None);
         let mut referenced_documents = BTreeMap::new();
         let reference_result = self.base().validate_document_references(
             self.data(),
@@ -226,11 +230,13 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
 
     /// The system values of the document the replace writes, as a
     /// `propertyConstraints` rule judges a replace: the stored creation and
-    /// transfer, this block as the update, its revision, `owner_id`, the writer,
-    /// and `stored`, the version it replaces as the rules judged read it.
+    /// transfer, this block as the update, its revision, `owner_id`, its owner,
+    /// `actor_id`, the identity signing the replace, and `stored`, the version
+    /// it replaces as the rules judged read it.
     fn condition_system_values(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored: Option<StoredVersion>,
     ) -> DocumentSystemValues;
 
@@ -243,6 +249,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
     fn condition_inputs(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored_system: Option<&StoredSystemValues>,
     ) -> (Value, DocumentSystemValues);
 }
@@ -290,11 +297,12 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
     fn condition_inputs(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored_system: Option<&StoredSystemValues>,
     ) -> (Value, DocumentSystemValues) {
         let data = Value::from(self.data().clone());
         let Some(stored_system) = stored_system else {
-            return (data, self.condition_system_values(owner_id, None));
+            return (data, self.condition_system_values(owner_id, actor_id, None));
         };
         // The stored properties go into the data, so the system values carry
         // the rest alone
@@ -302,6 +310,7 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
             data_with_stored_properties(data, Value::from(self.stored_properties())),
             self.condition_system_values(
                 owner_id,
+                actor_id,
                 Some(StoredVersion::without_properties(stored_system.clone())),
             ),
         )
@@ -310,6 +319,7 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
     fn condition_system_values(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored: Option<StoredVersion>,
     ) -> DocumentSystemValues {
         DocumentSystemValues {
@@ -329,6 +339,7 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
             stored,
             changed_fields: None,
             referenced_documents: false,
+            actor_id: Some(actor_id),
         }
     }
 }

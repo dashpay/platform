@@ -623,16 +623,19 @@ mod distinct_from_tests {
             property_constraint_reads: Default::default(),
         });
 
+        // The sender signs a transfer, the buyer a purchase
+        let sender = fixture.identity.id();
+        let buyer = transferred.owner_id();
         for (name, before, at) in [
             (
                 "transfer",
-                transfer.validate_structure(platform_version_13),
-                transfer.validate_structure(platform_version),
+                transfer.validate_structure(sender, platform_version_13),
+                transfer.validate_structure(sender, platform_version),
             ),
             (
                 "purchase",
-                purchase.validate_structure(platform_version_13),
-                purchase.validate_structure(platform_version),
+                purchase.validate_structure(buyer, platform_version_13),
+                purchase.validate_structure(buyer, platform_version),
             ),
         ] {
             let before = before.expect("structure validation should run");

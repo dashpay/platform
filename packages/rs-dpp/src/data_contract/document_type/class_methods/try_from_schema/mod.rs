@@ -21,16 +21,17 @@ use crate::data_contract::document_type::definition::{
 };
 use crate::data_contract::document_type::held_definition::DeclaredRef;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
 };
 use crate::data_contract::document_type::property_constraints::typed as typed_rules;
 use crate::data_contract::document_type::property_constraints::{
-    either_version_path, parse_delete_constraints, parse_property_constraints, referenced_path,
-    referenced_read, stored_version_path, whole_integer, AffixPosition, AggregateBinding,
-    AggregateKind, AggregateRead, ElementKind, EqualityKind, PropertyConstraint, PropertyRead,
-    SystemChange, SystemProperty, SystemRead, SystemValue, REFERENCED_DOCUMENT_PREFIX,
-    STORED_DOCUMENT_PREFIX, STORED_OWNER_ID,
+    actor_operand_parsed, either_version_path, parse_delete_constraints,
+    parse_property_constraints, referenced_path, referenced_read, stored_version_path,
+    whole_integer, AffixPosition, AggregateBinding, AggregateKind, AggregateRead, ElementKind,
+    EqualityKind, PropertyConstraint, PropertyRead, SystemChange, SystemProperty, SystemRead,
+    SystemValue, REFERENCED_DOCUMENT_PREFIX, STORED_DOCUMENT_PREFIX, STORED_OWNER_ID,
 };
 use crate::data_contract::document_type::reference_lookup::{
     clearable_once_its_document_is_deleted, owner_can_change,
@@ -4426,8 +4427,10 @@ pub(super) fn apply_property_constraints(
         // (`aggregate_binding_kind`), and `validate_property_constraint_aggregates` admits a
         // byte array key bound to one; and a filter may match a key by the elements of an
         // array (`aggregate_elements_parsed`), which `validate_rule_limits` counts as the
-        // state reads it makes
-        Some(0) | Some(1) => apply_property_constraints_v0(
+        // state reads it makes. Version 2 (protocol version 16) also differs in the parse
+        // alone: a rule reads the actor (`actor_operand_parsed`), which the reads checked here
+        // admit as no property of the type (`validate_property_constraint_reads`)
+        Some(0) | Some(1) | Some(2) => apply_property_constraints_v0(
             document_type,
             typed,
             schema_defs,
@@ -4483,6 +4486,7 @@ fn apply_property_constraints_v0(
             true,
             true,
             &structure_error,
+            platform_version,
         )?;
     }
 
@@ -4670,6 +4674,7 @@ fn apply_delete_constraints_v0(
             false,
             false,
             &structure_error,
+            platform_version,
         )?;
     }
 
@@ -5095,7 +5100,11 @@ pub(super) fn property_read_error(
 /// `referenced` operand may read a document one of the type's references
 /// points at: what it reads is checked against the referenced type once it is
 /// in hand ([`referenced_reads_error`]), and which reference it reads through
-/// by [`validate_referencing_rules`].
+/// by [`validate_referencing_rules`]. Where the grammar reads the actor
+/// (`parse_property_constraints` 2), `$actorId` compared as an identifier is no
+/// property of the document but the identity signing the write, which an
+/// indexOnly type reads nowhere; read any other way, or through `$old.`, it
+/// names a property no type has, refused as such.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_property_constraint_reads(
     document_type: &DocumentTypeV2,
@@ -5106,6 +5115,7 @@ pub(super) fn validate_property_constraint_reads(
     allow_stored_reads: bool,
     allow_referenced_reads: bool,
     structure_error: &dyn Fn(String) -> DataContractError,
+    platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     // What a rule reads of a referenced document is checked with its reference
     if !allow_referenced_reads && constraint.reads_referenced() {
@@ -5114,7 +5124,12 @@ pub(super) fn validate_property_constraint_reads(
              propertyConstraints rule does: its writes are the ones that check the references"
         )));
     }
+    let reads_the_actor = actor_operand_parsed(platform_version)
+        .map_err(|error| structure_error(format!("{subject} {error}")))?;
     for (path, read) in constraint.own_property_reads() {
+        if reads_the_actor && path == ACTOR_ID && read == PropertyRead::Identifier {
+            continue;
+        }
         let lookup = stored_path(path, subject, allow_stored_reads).map_err(structure_error)?;
         if let Some(error) = property_read_error(
             DocumentTypeRef::V2(document_type),
@@ -5149,6 +5164,14 @@ pub(super) fn validate_property_constraint_reads(
         return Err(structure_error(format!(
             "{subject} compares $ownerId, which a delete of an indexOnly document \
              does not carry"
+        )));
+    }
+    // Nor who signs it: the delete judges the row it carries, as the create wrote it. Only
+    // reached where the actor is read, since the loop above refuses `$actorId` elsewhere
+    if document_type.index_only && constraint.reads_actor() {
+        return Err(structure_error(format!(
+            "{subject} compares {ACTOR_ID}, which a delete of an indexOnly document judges its \
+             row without"
         )));
     }
     for read in constraint.system_reads() {
@@ -5295,6 +5318,20 @@ pub(super) fn validate_referencing_rules(
                 return Err(error(format!("reads through \"{reference}\", {reason}")));
             }
         }
+        // A rule reading the actor is judged on every write, each signed by its own actor.
+        // Only `parse_property_constraints` 2 reads it, so this refuses nothing a type
+        // registered under an earlier generation declares
+        let moderator_fields = document_type.moderator_changeable_fields();
+        if constraint.reads_actor()
+            && (can_change_owner || can_change_price || can_restore || !moderator_fields.is_empty())
+        {
+            return Err(error(format!(
+                "reads a document a reference points at and {ACTOR_ID}, the identity signing \
+                 each write, which a transfer, a purchase, a price update and a moderator's \
+                 change or restore of the type's documents are judged with too: they check no \
+                 reference, so they could not judge the rule"
+            )));
+        }
         if can_change_owner && constraint.reads_change(SystemChange::Transfer) {
             return Err(error(
                 "reads a document a reference points at and what a transfer or a purchase \
@@ -5316,7 +5353,6 @@ pub(super) fn validate_referencing_rules(
         // judged against, the reason named as precisely as the rule allows: a
         // field it reads, of either version, or keys a total over the type's
         // own documents by, `$revision`, or a total
-        let moderator_fields = document_type.moderator_changeable_fields();
         if !moderator_fields.is_empty() && constraint.reads_changed_fields(moderator_fields) {
             let moderated_field = constraint
                 .own_property_reads()
@@ -6255,7 +6291,8 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
             &AGGREGATE_KEY_GRAMMAR_V0,
             rules_of,
         ),
-        Some(1) => validate_property_constraint_aggregates_with(
+        // Version 2 reads the actor in a rule, which no filter key takes
+        Some(1) | Some(2) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
             typed,

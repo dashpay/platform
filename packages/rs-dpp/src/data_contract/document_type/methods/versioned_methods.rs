@@ -6,6 +6,7 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::methods::{
     state_generated_paths_left_out, DocumentTypeBasicMethods,
 };
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property_constraints::{
     data_with_referenced_documents, data_with_stored_properties, DocumentSystemValues,
     PropertyConstraint, SystemChange,
@@ -1107,8 +1108,8 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     }
 
     /// An error when consensus judges the write and `system` lacks a total the rule `name`
-    /// reads, or what it reads of the stored version, which would otherwise leave the
-    /// rule unjudged.
+    /// reads, what it reads of the stored version, or the actor it reads, which would
+    /// otherwise leave the rule unjudged.
     fn expect_every_read(
         &self,
         name: &str,
@@ -1128,6 +1129,14 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
             return Err(ProtocolError::CorruptedCodeExecution(format!(
                 "rule {name} of document type {} reads the stored version through $old., which \
                  consensus did not give",
+                self.name()
+            )));
+        }
+        // Only `parse_property_constraints` 2 reads the actor, so no rule a type registered
+        // under an earlier generation holds reads it, and this refuses nothing there
+        if constraint.unread_actor(system) {
+            return Err(ProtocolError::CorruptedCodeExecution(format!(
+                "rule {name} of document type {} reads {ACTOR_ID}, which consensus did not give",
                 self.name()
             )));
         }

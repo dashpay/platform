@@ -1255,6 +1255,75 @@ async fn should_judge_a_field_change_by_the_rules_reading_what_it_changes() {
         .is_some_and(|level| level.equal_underlying_data(&Value::U64(5))));
 }
 
+/// A badge whose `level`, which only moderators write, its owner never sets: a rule reading
+/// `$actorId` (protocol version 16), the identity signing each write.
+fn owner_never_levels_badge_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["level"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "level": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
+        },
+        "required": ["title"],
+        "propertyConstraints": {
+            "ownerNeverLevels": {
+                "anyOf": [
+                    { "absent": "level" },
+                    { "notEqual": ["$actorId", "$ownerId"] }
+                ]
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// A moderator's change of a field is judged with the moderator as the actor: a rule holding
+/// the field to writers other than the document's owner admits it, where reading the owner as
+/// the actor would refuse it and reading no actor would fail the change as an internal error.
+#[tokio::test]
+async fn should_judge_a_field_change_with_the_moderator_as_the_actor() {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| {
+            add_document_type(contract, POST, post_schema(true));
+            add_document_type(contract, BADGE, owner_never_levels_badge_schema());
+        },
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (badge, create) = setup
+        .create_document_of_type_with(&setup.user, BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+
+    let raise = setup
+        .moderate(
+            &setup.moderator,
+            change_action(BADGE, badge.id(), platform_value!({ "level": 2u64 })),
+        )
+        .await;
+    assert_success(&setup.process(&raise, &transaction));
+
+    // The owner's own replace, keeping the level the moderator set, is refused
+    let stored = setup
+        .stored_document(BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    let mut retitled = stored;
+    retitled.set("title", Value::Text("second".to_string()));
+    retitled.increment_revision().unwrap();
+    let retitle = replacement_of(&setup, &setup.user, BADGE, retitled).await;
+    assert_paid_with_code(
+        &setup.process(&retitle, &transaction),
+        DOCUMENT_PROPERTY_CONSTRAINT_VIOLATED,
+    );
+}
+
 const SEAL: &str = "seal";
 
 /// A seal whose `mark`, a byte array, only moderators write

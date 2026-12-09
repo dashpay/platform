@@ -89,7 +89,8 @@ pub(super) fn check_document_type_definition(
 }
 
 /// [`check_document_type_definition`] of `check_document_type_schema` 3, as the schema check of
-/// that generation: the same rules, with `permissions` a keyword a definition may declare.
+/// that generation: the same rules, with `permissions` a keyword a definition may declare, and
+/// `$actorId` a writer a reference names and a property a rule reads.
 pub(super) fn check_document_type_definition_admitting_permissions(
     name: &str,
     definition: &DocumentTypeDefinitionV0,
@@ -186,7 +187,8 @@ struct Place<'a> {
     /// The name of the document type the definition is of.
     document_type_name: &'a str,
     /// The rules of the generation of the check, chosen by its entry point: under
-    /// [`SchemaRules::Protocol15WithPermissions`] a reference may name the writer `$actorId`.
+    /// [`SchemaRules::Protocol15WithPermissions`] a reference may name the writer `$actorId`,
+    /// and a rule may read it.
     rules: SchemaRules,
     platform_version: &'a PlatformVersion,
 }
@@ -254,6 +256,13 @@ impl<'a> Place<'a> {
     fn is_writer_name(&self, text: &str) -> bool {
         text == "$ownerId"
             || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
+    }
+
+    /// Whether `text`, a property a rule reads, is `$actorId`, the identity signing the write,
+    /// as the schema check of the same generation reads it: under
+    /// [`SchemaRules::Protocol15WithPermissions`] alone, never through `$old.`.
+    fn is_rule_actor(&self, text: &str) -> bool {
+        self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID
     }
 
     // ---- limits ----

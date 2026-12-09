@@ -194,6 +194,7 @@ pub(super) fn validate_document_type_permissions_v0(
                 true,
                 false,
                 &error,
+                platform_version,
             )?;
             let nodes = when.node_count();
             if nodes > usize::from(max_nodes) {
