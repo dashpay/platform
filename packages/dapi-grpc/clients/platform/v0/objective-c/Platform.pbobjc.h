@@ -2319,8 +2319,10 @@ GPB_FINAL @interface GetIdentityKeysRequest_GetIdentityKeysRequestV1 : GPBMessag
 @property(nonatomic, readwrite) BOOL hasLimit;
 
 /**
- * Offset for pagination through the keys, as in V0. A request for all
- * keys sets none: it names the key to start after.
+ * Kept from V0, where it skips keys of a request for all keys answered
+ * without a proof. No V1 request is paged with it: a request for all keys
+ * sets none and names the key to start after, a request for specific keys
+ * ignores it, and a search refuses one above 0.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Value *offset;
 /** Test to see if @c offset has been set. */
@@ -2466,7 +2468,11 @@ typedef GPB_ENUM(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNum
 
 GPB_FINAL @interface GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys : GPBMessage
 
-/** The keys, in the order they are stored */
+/**
+ * The keys. For a request for all keys: in the order they are stored,
+ * which the next page continues. For any other request: as V0 orders
+ * them, a search by purpose, then by security level.
+ **/
 @property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *keysBytesArray;
 /** The number of items in @c keysBytesArray without causing the array to be created. */
 @property(nonatomic, readonly) NSUInteger keysBytesArray_Count;

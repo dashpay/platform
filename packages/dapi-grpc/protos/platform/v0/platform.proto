@@ -534,8 +534,10 @@ message GetIdentityKeysRequest {
     // Limit on the number of keys to be returned. A request for all keys is
     // always answered with a page of at most 100 keys, and sets no limit.
     google.protobuf.UInt32Value limit = 3;
-    // Offset for pagination through the keys, as in V0. A request for all
-    // keys sets none: it names the key to start after.
+    // Kept from V0, where it skips keys of a request for all keys answered
+    // without a proof. No V1 request is paged with it: a request for all keys
+    // sets none and names the key to start after, a request for specific keys
+    // ignores it, and a search refuses one above 0.
     google.protobuf.UInt32Value offset = 4;
     bool prove = 5; // Flag to request a proof as the response
     // For a request for all keys: the id of the last key of the page before.
@@ -565,7 +567,10 @@ message GetIdentityKeysResponse {
   }
   message GetIdentityKeysResponseV1 {
     message Keys {
-      repeated bytes keys_bytes = 1; // The keys, in the order they are stored
+      // The keys. For a request for all keys: in the order they are stored,
+      // which the next page continues. For any other request: as V0 orders
+      // them, a search by purpose, then by security level.
+      repeated bytes keys_bytes = 1;
       // For a request for all keys answered with a full page: the id of the
       // last key of the page, to read the next page after.
       optional uint32 next_start_after_key_id = 2;

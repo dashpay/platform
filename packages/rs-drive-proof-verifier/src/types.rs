@@ -89,8 +89,11 @@ pub struct IdentityKeysPage {
     pub next_start_after: Option<KeyID>,
 }
 
-impl From<IdentityWithKeys> for IdentityKeysPage {
-    fn from(identity: IdentityWithKeys) -> Self {
+impl IdentityKeysPage {
+    /// The page a verified answer to a request for all keys holds. Not for an answer to a
+    /// request that named its keys: that one holds no key to continue after, which in a page
+    /// says that no key follows.
+    pub(crate) fn from_all_keys_answer(identity: IdentityWithKeys) -> Self {
         Self {
             identity_id: identity.id,
             revision: identity.revision,

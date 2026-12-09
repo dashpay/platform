@@ -580,7 +580,7 @@ impl FromProof<GetIdentityKeysRequest> for IdentityKeysPage {
         require_request_version_served(metadata, 1, |queries| &queries.keys)?;
         let page = query
             .verify(proof, metadata, platform_version, provider)?
-            .map(IdentityKeysPage::from);
+            .map(IdentityKeysPage::from_all_keys_answer);
         Ok((page, metadata.clone(), proof.clone()))
     }
 }

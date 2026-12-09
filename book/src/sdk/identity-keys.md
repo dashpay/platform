@@ -797,13 +797,17 @@ V1 reads the pages after it and takes no `limit` or `offset` for a request for a
 keys, since the size of a page is the protocol's: a client verifying a proof has
 to know it without being told.
 
-**What a proof shows.** The answer is one GroveDB proof of the balance, the
-revision and the selected keys, verified against exactly the query the request
-describes (`Drive::verify_identity_with_keys`). A proof of every key does not
-verify as a page, a page does not verify as a whole identity, a page that leaves
-out a key in its middle or ends before 100 keys does not verify as a page, and a
-proof for one cursor does not verify for another. A lookup by key hash proves the
-index entry that names the identity in the same proof.
+**What a proof shows.** The answer to one of the three identity requests is one
+GroveDB proof of the balance, the revision and the selected keys. The answer to
+`getIdentityKeys` V1 for all keys is one proof of the revision and the page of
+keys, without the balance. Either is verified against exactly the query the
+request describes (`Drive::verify_identity_with_keys`). A proof of every key does
+not verify as a page, and a page does not verify as a whole identity. A page that
+leaves out a key in its middle does not verify, nor does one that stops before
+100 keys while keys remain: a page of fewer than 100 keys verifies only when the
+proof shows that no key follows. A proof for one cursor does not verify for
+another. A lookup by key hash proves the index entry that names the identity in
+the same proof.
 
 **Pages come from different blocks.** Each page is proved on its own, by a node
 answering at the block it has reached, so a key can change between two pages.
@@ -850,7 +854,7 @@ repeated until the epoch ends.
 Three limits apply to an identity read whole in pages:
 
 - **One block.** The pages are put together only when they are all of one block.
-  The read starts over when they are not, up to three times. After that the
+  The read starts over when they are not, for three attempts in all. After that the
   identity is read in one answer, with the earlier request, as on a network that
   serves no pages: an identity of many pages on a chain whose blocks come faster
   than its pages are read stays readable as long as one answer holds it. Only an
@@ -869,9 +873,11 @@ Three limits apply to an identity read whole in pages:
   do not fit one answer has no single proof: fetch its pages with their proofs
   instead.
 
-`IdentityWithKeys` and `IdentityKeysPage` are read only from the requests that
-select keys. A request for a whole identity, or for every key, is refused for them
-before it is sent, since no answer to it could be read as either.
+`IdentityWithKeys` and `IdentityKeysPage` are read only from the requests of the
+new versions: the identity requests that select keys, and `getIdentityKeys` V1 for
+all keys. An earlier request, for a whole identity or for every key in one answer,
+is refused for them before it is sent, since no answer to it could be read as
+either. So is a request that asks for no proof.
 
 **Older clients.** A client that only knows the earlier requests is answered as
 before, at every protocol version: the whole identity, which it cannot read when
