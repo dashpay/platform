@@ -36,6 +36,7 @@ use dpp::voting::votes::Vote;
 pub use drive_proof_verifier::types::emergency_switches::{
     EmergencySwitchFlips, EmergencySwitchStatuses,
 };
+use rs_dapi_client::RequestSettings;
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 use web_time::Instant;
@@ -44,6 +45,12 @@ use web_time::Instant;
 /// limit it was made with, so the SDK always states one; this is the default query limit of a
 /// node.
 pub const DEFAULT_EMERGENCY_SWITCH_FLIPS_LIMIT: u16 = 100;
+
+/// How many more times the read of the switches that follows a refusal is tried when it
+/// fails. The caller gets its refusal only after that read, and the read is best effort (the
+/// next refusal reads again), so it does not spend the SDK's whole retry budget on nodes
+/// that do not answer: at the default request timeout, two tries end within 20 seconds.
+const READ_AFTER_REFUSAL_RETRIES: usize = 1;
 
 /// The query of where each emergency switch stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -343,9 +350,21 @@ impl Sdk {
     /// The SDK keeps the snapshot of the latest block it read this way, for
     /// [`Sdk::stopped_key_types`].
     pub async fn emergency_switch_snapshot(&self) -> Result<EmergencySwitchSnapshot, Error> {
-        let (statuses, metadata) =
-            EmergencySwitchStatuses::fetch_with_metadata(self, EmergencySwitchStatusesQuery, None)
-                .await?;
+        self.read_emergency_switches(None).await
+    }
+
+    /// [`Self::emergency_switch_snapshot`], under the caller's request `settings` (the SDK's
+    /// own when `None`).
+    async fn read_emergency_switches(
+        &self,
+        settings: Option<RequestSettings>,
+    ) -> Result<EmergencySwitchSnapshot, Error> {
+        let (statuses, metadata) = EmergencySwitchStatuses::fetch_with_metadata(
+            self,
+            EmergencySwitchStatusesQuery,
+            settings,
+        )
+        .await?;
         let snapshot = EmergencySwitchSnapshot::new(statuses, &metadata)?;
         self.last_switches_read.keep(snapshot.clone());
         Ok(snapshot)
@@ -405,7 +424,11 @@ impl Sdk {
         if !gates_a_key_type {
             return;
         }
-        if let Err(error) = self.emergency_switch_snapshot().await {
+        let settings = RequestSettings {
+            retries: Some(READ_AFTER_REFUSAL_RETRIES),
+            ..Default::default()
+        };
+        if let Err(error) = self.read_emergency_switches(Some(settings)).await {
             tracing::warn!(%error, "could not read the emergency switches after a refusal");
         }
     }
@@ -462,7 +485,7 @@ mod tests {
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dpp::state_transition::StateTransition;
-    use rs_dapi_client::{ExecutionResponse, RequestSettings};
+    use rs_dapi_client::ExecutionResponse;
 
     fn flips_request(
         query: impl Query<GetEmergencySwitchFlipsRequest>,
