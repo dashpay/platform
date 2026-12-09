@@ -223,10 +223,9 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
 /// a constant of it: 0 through generation 4, 1 through generation 5, which reads `permissions`.
 /// The tables pair the two slots so that a definition builds the type its schema builds: every
 /// version and mock selecting a definition build selects the schema parser it builds through,
-/// protocol version 16 selecting 0 and the mock exercising document permissions 1.
+/// protocol version 16 selecting 1.
 #[test]
 fn should_pair_each_definition_build_with_the_schema_generation_it_builds_through() {
-    use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
     use platform_version::version::PLATFORM_VERSIONS;
     let mut selected = BTreeMap::new();
     for platform_version in PLATFORM_VERSIONS.iter().chain(test_versions().iter()) {
@@ -255,9 +254,8 @@ fn should_pair_each_definition_build_with_the_schema_generation_it_builds_throug
         );
         selected.insert(platform_version.protocol_version, definition);
     }
-    assert_eq!(selected.get(&16), Some(&0));
-    assert_eq!(selected.get(&TEST_PROTOCOL_VERSION_5), Some(&1));
-    assert!(TEST_PLATFORM_V5
+    assert_eq!(selected.get(&16), Some(&1));
+    assert!(PlatformVersion::latest()
         .dpp
         .contract_versions
         .document_type_versions
@@ -271,13 +269,7 @@ fn test_versions() -> Vec<PlatformVersion> {
     use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
     use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
     use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    vec![
-        TEST_PLATFORM_V2,
-        TEST_PLATFORM_V3,
-        TEST_PLATFORM_V4,
-        TEST_PLATFORM_V5,
-    ]
+    vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4]
 }
 
 /// Generation 0 of `try_from_definition` reads no `permissions`, whatever schema parser a
@@ -285,8 +277,7 @@ fn test_versions() -> Vec<PlatformVersion> {
 /// schema parser of the table would read them, and builds through generation 4 only.
 #[test]
 fn should_refuse_permissions_in_definition_build_0_whatever_the_schema_parser_selected() {
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    let mut paired_with_5 = TEST_PLATFORM_V5.clone();
+    let mut paired_with_5 = PlatformVersion::latest().clone();
     paired_with_5
         .dpp
         .contract_versions
@@ -330,7 +321,7 @@ fn should_refuse_permissions_in_definition_build_0_whatever_the_schema_parser_se
 }
 
 /// Every document type of the worked examples of document permissions builds from its
-/// definition as from its schema at the mock version selecting the permission tables, under the
+/// definition as from its schema at the latest protocol version, under the
 /// rules of registration and as a contract already holds it alike: its rules and the roles they
 /// name included, so a definition declaring `permissions` never builds a type that drops them.
 /// A rule registration refuses is refused from the definition too.
@@ -343,9 +334,8 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     use crate::tests::fixtures::document_permissions::{
         club, dpns_like, forge, forum, grants, marketplace, tasks,
     };
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
-    let platform_version = &TEST_PLATFORM_V5;
+    let platform_version = PlatformVersion::latest();
     let both_ways =
         |contract: &DataContract, name: &str, schema: &serde_json::Value, full_validation: bool| {
             let schema = Value::from(schema.clone());
@@ -459,17 +449,18 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     assert!(with_permissions > 20, "{with_permissions}");
 }
 
-/// Parser generation 4, which protocol version 16 registers schemas with, reads no
-/// `permissions`. A definition declaring them is refused there on every read, validating or
-/// not, as registration refuses the schema it writes back: it never builds a document type
-/// without the rules it holds. Under the rules of registration both entry points refuse, each
-/// billing the size of what it was given first, as the depth check bills a schema before the
-/// schema check refuses the keyword; a read of a contract already held bills nothing.
+/// Parser generation 4, which tables without document permissions register schemas with, reads no
+/// `permissions`. A definition declaring them is refused there on every read, validating or not, as
+/// registration refuses the schema it writes back: it never builds a document type without the
+/// rules it holds. Under the rules of registration both entry points refuse, each billing the size
+/// of what it was given first, as the depth check bills a schema before the schema check refuses
+/// the keyword; a read of a contract already held bills nothing.
 #[test]
 fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
-    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let parser_4 = &without_document_permissions(PlatformVersion::latest());
     assert_eq!(
-        version_16
+        parser_4
             .dpp
             .contract_versions
             .document_type_versions
@@ -487,7 +478,7 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
         )
         .expect("sets");
     let definition =
-        DocumentTypeDefinition::try_from_schema(&schema, version_16).expect("the schema reads");
+        DocumentTypeDefinition::try_from_schema(&schema, parser_4).expect("the schema reads");
     let sizes = |operations: &[ProtocolValidationOperation]| -> Vec<u64> {
         operations
             .iter()
@@ -499,7 +490,7 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
             })
             .collect()
     };
-    let config = DataContractConfig::default_for_version(version_16).expect("expected a config");
+    let config = DataContractConfig::default_for_version(parser_4).expect("expected a config");
     let mut of_the_schema = vec![];
     DocumentType::try_from_schema(
         Identifier::new([1; 32]),
@@ -512,7 +503,7 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
         &config,
         true,
         &mut of_the_schema,
-        version_16,
+        parser_4,
     )
     .expect_err("registration refuses the keyword");
     assert_eq!(sizes(&of_the_schema).len(), 1);
@@ -534,7 +525,7 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
             full_validation,
             ContestedPatterns::CompiledOnBuild,
             &mut operations,
-            version_16,
+            parser_4,
         );
         let error = built.expect_err(&format!(
             "expected the definition to be refused (full validation: {full_validation})"
@@ -556,8 +547,8 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
     }
 }
 
-/// References reading `$actorId` (`apply_property_reference` 2, at the mock version exercising
-/// document permissions) build from a definition as from its schema, validating or not: a
+/// References reading `$actorId` (`apply_property_reference` 2, at the latest protocol version)
+/// build from a definition as from its schema, validating or not: a
 /// where equality and a notEqual and contains bound, inside an `anyOf` and a nested `allOf`, and
 /// on the elements of a typed array. The DPNS-like worked example holds a findBy source and a
 /// validWhen param reading the actor, built both ways by
@@ -566,10 +557,9 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
 #[test]
 fn should_build_references_reading_the_actor_from_a_definition_as_from_a_schema() {
     use crate::data_contract::document_type::permissions::ACTOR_ID;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use serde_json::json;
 
-    let platform_version = &TEST_PLATFORM_V5;
+    let platform_version = PlatformVersion::latest();
     let config = DataContractConfig::default_for_version(platform_version).expect("a config");
     let identifier = |position: u32| json!({ "type": "identifier", "position": position });
     let member = |where_value: serde_json::Value| json!({ "type": "permanentDocument", "documentType": "member", "where": where_value });

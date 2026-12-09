@@ -66,15 +66,17 @@ fn updates() -> [(&'static str, JsonValue, bool); 2] {
     ]
 }
 
+/// The latest protocol version selects generation 4, which runs generation 3 first and then
+/// compares the permissions, so the updates below reach generation 3 there.
 #[test]
-fn should_select_generation_3_at_the_latest_protocol_version() {
+fn should_reach_generation_3_at_the_latest_protocol_version() {
     assert_eq!(
         PlatformVersion::latest()
             .dpp
             .validation
             .document_type
             .validate_update,
-        3
+        4
     );
     assert_eq!(
         PlatformVersion::get(15)

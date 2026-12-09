@@ -123,18 +123,20 @@ fn should_round_trip_a_contract_with_a_cross_contract_role() {
     // The form a contract is written in at the version, roles included
     let written_form = DataContractInSerializationFormat::try_from_platform_versioned(
         contract.clone(),
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
     )
-    .expect("the contract writes at the permission tables");
+    .expect("the contract writes at the latest protocol version");
     let json = serde_json::to_value(&written_form).expect("the contract writes as JSON");
     assert_eq!(
         json["config"]["roles"]["hasProfile"]["contractId"],
         json!(base58(3))
     );
-    let from_json =
-        DataContract::from_json(json, true, &TEST_PLATFORM_V5).expect("the JSON reads back");
+    let from_json = DataContract::from_json(json, true, PlatformVersion::latest())
+        .expect("the JSON reads back");
 
-    let value = contract.to_value(&TEST_PLATFORM_V5).expect("to_value");
+    let value = contract
+        .to_value(PlatformVersion::latest())
+        .expect("to_value");
     // The value writes the other contract's id as text, the form the role grammar reads it in
     let contract_id = value
         .get_value("config")
@@ -143,14 +145,15 @@ fn should_round_trip_a_contract_with_a_cross_contract_role() {
         .and_then(|role| role.get_value("contractId"))
         .expect("the role's contractId");
     assert_eq!(contract_id, &platform_value::Value::Text(base58(3)));
-    let from_value =
-        DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the value reads back");
+    let from_value = DataContract::from_value(value, true, PlatformVersion::latest())
+        .expect("the value reads back");
 
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    let from_bytes = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5)
-        .expect("the bytes read back");
+    let from_bytes =
+        DataContract::versioned_deserialize_untrusted(&bytes, true, PlatformVersion::latest())
+            .expect("the bytes read back");
 
     for read in [from_json, from_value, from_bytes] {
         assert_eq!(roles_of(&read), roles_of(&contract));
@@ -682,7 +685,7 @@ fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
     contract["config"]["roles"]["deep"] = versioned_role(role_nested(40));
     contract["documentSchemas"]["event"]["permissions"]["deepCancels"] =
         json!({ "roles": "@deep", "actions": ["delete"] });
-    let max_depth = TEST_PLATFORM_V5
+    let max_depth = PlatformVersion::latest()
         .system_limits
         .max_reference_expression_depth;
     for (full_validation, refusal) in [
@@ -707,7 +710,7 @@ fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
                 let value = platform_value::to_value(&contract).expect("converts");
-                DataContract::from_value(value, full_validation, &TEST_PLATFORM_V5)
+                DataContract::from_value(value, full_validation, PlatformVersion::latest())
                     .map(|_| ())
                     .map_err(|error| error.to_string())
             })
@@ -725,7 +728,7 @@ fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
 /// refused at registration.
 #[test]
 fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
-    let max_depth = TEST_PLATFORM_V5
+    let max_depth = PlatformVersion::latest()
         .system_limits
         .max_reference_expression_depth;
     assert!(usize::from(max_depth) < MAX_ROLE_EXPRESSION_DECODE_DEPTH);
@@ -748,13 +751,13 @@ fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
 fn should_hold_a_role_to_the_protocol_depth_limit_under_full_validation_only() {
     use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 
-    let max_depth = TEST_PLATFORM_V5
+    let max_depth = PlatformVersion::latest()
         .system_limits
         .max_reference_expression_depth;
     let mut contract = club();
     contract["config"]["roles"]["admin"] = versioned_role(role_nested(usize::from(max_depth) + 1));
     let value = platform_value::to_value(&contract).expect("the contract converts");
-    assert!(DataContract::from_value(value, false, &TEST_PLATFORM_V5).is_ok());
+    assert!(DataContract::from_value(value, false, PlatformVersion::latest()).is_ok());
     refused(
         &contract,
         &format!(
@@ -875,11 +878,12 @@ fn should_refuse_a_one_operand_role_decoded_from_bytes_as_read_from_json() {
     contract.set_config(DataContractConfig::V3(config));
     // The form a contract create transition carries: the schemas, no compiled types
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    let refusal = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5)
-        .expect_err("the one-operand anyOf is refused")
-        .to_string();
+    let refusal =
+        DataContract::versioned_deserialize_untrusted(&bytes, true, PlatformVersion::latest())
+            .expect_err("the one-operand anyOf is refused")
+            .to_string();
     assert!(
         refusal.contains(
             "names the role \"@admin\", which at anyOf must list at least two operands: a single \
@@ -918,7 +922,7 @@ fn should_refuse_a_role_read_from_a_value_as_a_contract_structure_error() {
              own"
         );
         let from_value = register(&contract);
-        let from_json = DataContract::from_json(contract.clone(), true, &TEST_PLATFORM_V5);
+        let from_json = DataContract::from_json(contract.clone(), true, PlatformVersion::latest());
         for read in [from_value, from_json] {
             let Err(ProtocolError::ConsensusError(error)) = &read else {
                 panic!("expected a consensus error, {prefix}: {read:?}");
@@ -967,7 +971,7 @@ fn should_refuse_roles_in_a_config_below_version_3_whether_they_read_or_not() {
     for role in [valid.clone(), malformed] {
         let contract = with_config("2", role);
         let from_value = register(&contract);
-        let from_json = DataContract::from_json(contract.clone(), true, &TEST_PLATFORM_V5);
+        let from_json = DataContract::from_json(contract.clone(), true, PlatformVersion::latest());
         for read in [from_value, from_json] {
             assert!(
                 matches!(
@@ -1047,10 +1051,12 @@ fn should_refuse_a_role_bounded_by_a_float_of_2_pow_52_however_the_contract_is_r
     with_admin_rank_bound(&mut contract, 4_503_599_627_370_496.0);
     // The form a contract create transition carries: the schemas, no compiled types
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    let trusted = DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5);
-    let untrusted = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5);
+    let trusted =
+        DataContract::versioned_deserialize_trusted(&bytes, false, PlatformVersion::latest());
+    let untrusted =
+        DataContract::versioned_deserialize_untrusted(&bytes, true, PlatformVersion::latest());
     for read in [trusted, untrusted] {
         match &read {
             Err(ProtocolError::ConsensusError(error)) => {
@@ -1063,9 +1069,12 @@ fn should_refuse_a_role_bounded_by_a_float_of_2_pow_52_however_the_contract_is_r
     let mut contract = accepted(&club());
     with_admin_rank_bound(&mut contract, 4_503_599_627_370_495.0);
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    assert!(DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5).is_ok());
+    assert!(
+        DataContract::versioned_deserialize_trusted(&bytes, false, PlatformVersion::latest())
+            .is_ok()
+    );
 }
 
 /// A role's condition bounded by the actor is named as the role writes it, `"$actorId"`, in a
@@ -1146,7 +1155,7 @@ fn should_register_a_role_without_type_whatever_kind_its_type_is() {
         DocumentReferenceKind::Deletable
     );
     let roles = contract.config().roles().expect("a config V3");
-    let admin = compile_role(roles["admin"].declaration(), &TEST_PLATFORM_V5)
+    let admin = compile_role(roles["admin"].declaration(), PlatformVersion::latest())
         .expect("the table compiles roles")
         .expect("the role compiles");
     assert!(
@@ -1248,7 +1257,7 @@ fn should_compile_the_actor_to_its_own_variants() {
     let compiled = |declaration: Value| -> RoleTarget {
         let role = ContractRole::from_json(versioned_role(declaration)).expect("the role reads");
         let ContractRole::V0(role) = role;
-        compile_role(&role.declaration, &TEST_PLATFORM_V5)
+        compile_role(&role.declaration, PlatformVersion::latest())
             .expect("the table compiles roles")
             .expect("the role compiles")
     };
@@ -1510,7 +1519,7 @@ fn should_compile_each_shared_role_once_per_contract_build() {
     assert_eq!(compiles, declared, "registered from schemas");
     let value = platform_value::to_value(&contract).expect("converts");
     let (read, compiles) =
-        compiles_during(|| DataContract::from_value(value, false, &TEST_PLATFORM_V5));
+        compiles_during(|| DataContract::from_value(value, false, PlatformVersion::latest()));
     read.expect("the contract reads without registration");
     // Read without registration, no contract-wide check compiles the role no type names
     assert_eq!(compiles, declared - 1, "read from schemas");
@@ -1534,7 +1543,7 @@ fn should_compile_each_shared_role_once_per_contract_build() {
 /// are judged before any role is compiled.
 #[test]
 fn should_refuse_too_many_roles_or_a_role_past_the_expression_limits_before_compiling_one() {
-    let limits = &TEST_PLATFORM_V5.system_limits;
+    let limits = &PlatformVersion::latest().system_limits;
     let leaf = |seed: u16| {
         json!({
             "documentType": "admin",
@@ -1633,7 +1642,7 @@ fn should_refuse_a_contract_whose_types_copy_roles_past_the_expanded_size_cap_be
     )
     .expect("measures");
     let capped_at = |size: u64| {
-        let mut capped = TEST_PLATFORM_V5.clone();
+        let mut capped = PlatformVersion::latest().clone();
         capped.system_limits.max_expanded_definitions_size =
             Some(u32::try_from(size).expect("the size fits"));
         capped

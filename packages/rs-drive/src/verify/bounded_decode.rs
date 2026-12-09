@@ -447,18 +447,19 @@ mod tests {
             }
         }
         assert!(decode_proof_data_contract(&stored, PlatformVersion::latest()).is_ok());
-        // Held as schemas, the latest version stores it as protocol version 15 does
+        // Held as schemas, the latest version stores it in the format protocol version 15
+        // stores it in, its document types compiled in the latest version's form
         let with_schemas = contract
             .serialize_to_storage_bytes(version_15())
             .expect("serialize the contract for storage");
         assert_eq!(with_schemas[0], COMPILED_CONTRACT_FORMAT_TAG);
-        assert_eq!(
-            contract
-                .serialize_to_storage_bytes(PlatformVersion::latest())
-                .expect("serialize the contract for storage"),
-            with_schemas
-        );
-        assert!(decode_proof_data_contract(&with_schemas, PlatformVersion::latest()).is_ok());
+        let with_schemas_at_latest = contract
+            .serialize_to_storage_bytes(PlatformVersion::latest())
+            .expect("serialize the contract for storage");
+        assert_eq!(with_schemas_at_latest[0], COMPILED_CONTRACT_FORMAT_TAG);
+        for stored in [with_schemas, with_schemas_at_latest] {
+            assert!(decode_proof_data_contract(&stored, PlatformVersion::latest()).is_ok());
+        }
     }
 
     /// A contract's contested regexes are read back from a proof uncompiled, so decoding a forged

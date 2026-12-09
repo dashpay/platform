@@ -18,7 +18,7 @@ fn updated(mut contract: Value) -> Value {
 fn update_errors(old: &Value, new: &Value) -> Vec<u32> {
     let old = accepted(old);
     let new = accepted(new);
-    old.validate_update(&new, &BlockInfo::default(), &TEST_PLATFORM_V5)
+    old.validate_update(&new, &BlockInfo::default(), PlatformVersion::latest())
         .expect("the update is judged")
         .errors
         .iter()
@@ -34,7 +34,7 @@ fn incompatible_paths(old: &Value, new: &Value) -> (Vec<String>, Vec<u32>) {
     let mut paths = Vec::new();
     let mut others = Vec::new();
     for error in old
-        .validate_update(&new, &BlockInfo::default(), &TEST_PLATFORM_V5)
+        .validate_update(&new, &BlockInfo::default(), PlatformVersion::latest())
         .expect("the update is judged")
         .errors
     {
@@ -142,7 +142,7 @@ fn should_refuse_changing_the_roles_or_lowering_the_config() {
     let mut lowered = accepted(&updated(old.clone()));
     lowered.set_config(DataContractConfig::V2(DataContractConfigV2::default()));
     let errors: Vec<u32> = stored
-        .validate_update(&lowered, &BlockInfo::default(), &TEST_PLATFORM_V5)
+        .validate_update(&lowered, &BlockInfo::default(), PlatformVersion::latest())
         .expect("the update is judged")
         .errors
         .iter()

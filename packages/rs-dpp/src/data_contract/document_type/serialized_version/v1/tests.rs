@@ -275,12 +275,12 @@ mod stored_form {
     use crate::tests::fixtures::document_permissions::{club, dpns_like};
     use crate::util::hash::hash_single;
     use platform_serialization::PLATFORM_BINCODE_CONFIG;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use serde_json::Value as JsonValue;
 
     fn registered(contract: JsonValue) -> DataContract {
         let value = platform_value::to_value(contract).expect("the contract converts");
-        DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the contract registers")
+        DataContract::from_value(value, true, PlatformVersion::latest())
+            .expect("the contract registers")
     }
 
     fn compiled(
@@ -303,7 +303,7 @@ mod stored_form {
     fn should_store_generation_1_as_pinned_and_read_it_back() {
         let contract = registered(club());
         let event = contract.document_type_for_name("event").expect("event");
-        let form = compiled(event, &TEST_PLATFORM_V5);
+        let form = compiled(event, PlatformVersion::latest());
         assert!(matches!(form, DocumentTypeInSerializationFormat::V1(_)));
         let bytes = form.serialize_to_bytes().expect("the form serializes");
         assert_eq!(bytes.len(), 393);
@@ -316,7 +316,11 @@ mod stored_form {
             .expect("the stored form decodes");
         assert_eq!(decoded, form);
         assert!(decoded
-            .is_compiled_from(event, ContractSchemaDefinitions::None, &TEST_PLATFORM_V5)
+            .is_compiled_from(
+                event,
+                ContractSchemaDefinitions::None,
+                PlatformVersion::latest()
+            )
             .expect("the comparison runs"));
         let read_back = decoded
             .into_document_type("event", contract.id(), event.schema().clone())
@@ -331,7 +335,7 @@ mod stored_form {
     #[test]
     fn should_count_the_roles_a_type_names_in_its_compiled_size_floor() {
         let contract = registered(club());
-        let mut generation_0 = TEST_PLATFORM_V5.clone();
+        let mut generation_0 = PlatformVersion::latest().clone();
         generation_0
             .dpp
             .contract_versions
@@ -341,10 +345,10 @@ mod stored_form {
             let document_type = document_type.as_ref();
             let floor = DocumentTypeInSerializationFormat::compiled_size_floor(
                 document_type,
-                &TEST_PLATFORM_V5,
+                PlatformVersion::latest(),
             )
             .expect("the floor is measured");
-            let compiled_size = compiled(document_type, &TEST_PLATFORM_V5)
+            let compiled_size = compiled(document_type, PlatformVersion::latest())
                 .serialize_to_bytes()
                 .expect("the form serializes")
                 .len() as u64;
@@ -380,7 +384,7 @@ mod stored_form {
         let registrar = contract
             .document_type_for_name("registrar")
             .expect("registrar");
-        let mut generation_0 = TEST_PLATFORM_V5.clone();
+        let mut generation_0 = PlatformVersion::latest().clone();
         generation_0
             .dpp
             .contract_versions
@@ -388,7 +392,7 @@ mod stored_form {
         let v0 = compiled(registrar, &generation_0)
             .serialize_to_bytes()
             .expect("generation 0 serializes");
-        let v1 = compiled(registrar, &TEST_PLATFORM_V5)
+        let v1 = compiled(registrar, PlatformVersion::latest())
             .serialize_to_bytes()
             .expect("generation 1 serializes");
         assert_eq!(v1.len(), v0.len() + 1);

@@ -345,13 +345,11 @@ async fn should_check_a_pair_against_the_record_of_a_removed_post() {
 }
 
 /// A create of a quote whose post reference, `reference`, reads `$actorId` (read where the
-/// reference parse is generation 2, the mock version exercising document permissions), processed
-/// by the document reference validation the mock inherits from protocol version 16: that
-/// generation is handed the writer alone, so the create is an internal error naming the actor,
-/// never a reference checked as if `$ownerId` were written.
+/// reference parse is generation 2, from protocol version 16), processed by the document
+/// reference validation protocol version 16 selects: that generation is handed the writer
+/// alone, so the create is an internal error naming the actor, never a reference checked as if
+/// `$ownerId` were written.
 async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-
     let mut actor_quote = quote_schema();
     actor_quote
         .set_value(
@@ -367,12 +365,12 @@ async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
         .expect("sets");
     let setup = Setup::new_at_with(
         Some(moderators_without_lists()),
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
         |contract| {
             // Parsed at the version that reads the actor
             for (name, schema) in [(POST, moderated_post_schema()), (QUOTE, actor_quote)] {
                 contract
-                    .set_document_schema(name, schema, true, &mut vec![], &TEST_PLATFORM_V5)
+                    .set_document_schema(name, schema, true, &mut vec![], PlatformVersion::latest())
                     .expect("expected to add the document type");
             }
         },
@@ -395,6 +393,7 @@ async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
         }
         result => panic!("expected the actor read to be an internal error, got {result:?}"),
     }
+
 }
 
 /// A writer gate written `$actorId`, the identity that signs the transition, is not evaluated

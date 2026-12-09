@@ -787,7 +787,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            26003039190
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            26003039230
         );
 
         let check_result = platform
@@ -1478,7 +1480,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            26006078380
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            26006078460
         );
 
         let check_result = platform
@@ -1975,7 +1979,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            26003039190
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            26003039230
         );
 
         platform
@@ -2084,7 +2090,9 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
-            31003021690
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the updated contract's five types, none declaring permissions)
+            31003021740
         );
 
         let check_result = platform

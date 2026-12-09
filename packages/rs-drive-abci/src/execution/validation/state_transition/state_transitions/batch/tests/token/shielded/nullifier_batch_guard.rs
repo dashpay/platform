@@ -2268,18 +2268,23 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // validation hash of the case that fetches it covers its schema and the bytes the
         // fetch loads (3,667 for 3,675). With those two put back in the text it is the hash
         // pinned before; the properties are stored as the type they were.
+        // From protocol version 16 a document type stored compiled is in form 1, which holds its
+        // permissions. The payment cases' contract, held as schemas, is stored one byte longer
+        // for its one document type: that moved the roots of the payment cases, and the
+        // validation hash of the case that fetches it covers the bytes the fetch loads (3,668
+        // for 3,667). With that count put back in the text it is the hash pinned before.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
                 "c0e9fb97e97dae4d067a956c843bd735d1137269a266ebb02ab9611bca17e1ea",
             ),
             "valid-payment" => (
-                "83ae5b969711414e9effc878eb3e74fd3b860c459f00acf934e6dd0120b88bb7",
-                "0ace32fbacf67074fa676bb490545eb66d826799e1e129ac38118f1e8427b18f",
+                "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
+                "9628052ec26ff8ce32d51ee643b646a995fc672530364b0aff951b4c3c170fec",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "46597892d64eeaf8fd8cc0376b9441283e59e62fa86ea2338ab5c7fcc7eba64d",
+                "81fc2e4f5536d8594bf462529dafaae815b0ec7fffcfe864e510aa4e21da992b",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",

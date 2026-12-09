@@ -242,7 +242,6 @@ mod tests {
     use crate::data_contract::config::DataContractConfig;
     use crate::version::PlatformVersion;
     use platform_value::platform_value;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
     fn with_a_role() -> DataContractConfig {
         DataContractConfig::V3(DataContractConfigV3 {
@@ -331,29 +330,31 @@ mod tests {
     /// roles may be, since a config with roles is refused first; where it is 3, it stays.
     #[test]
     fn should_lower_a_config_v3_only_where_the_version_cannot_carry_it() {
-        let latest = PlatformVersion::latest();
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
         let empty = DataContractConfig::V3(DataContractConfigV3::default());
         assert_eq!(
             empty
                 .clone()
-                .config_valid_for_platform_version(latest)
+                .config_valid_for_platform_version(version_15)
                 .version(),
             2
         );
         assert_eq!(
             empty
-                .config_valid_for_platform_version(&TEST_PLATFORM_V5)
+                .config_valid_for_platform_version(PlatformVersion::latest())
                 .version(),
             3
         );
         let roles = with_a_role();
-        assert!(roles.ensure_admitted_by_platform_version(latest).is_err());
         assert!(roles
-            .ensure_admitted_by_platform_version(&TEST_PLATFORM_V5)
+            .ensure_admitted_by_platform_version(version_15)
+            .is_err());
+        assert!(roles
+            .ensure_admitted_by_platform_version(PlatformVersion::latest())
             .is_ok());
         assert_eq!(
             roles
-                .config_valid_for_platform_version(&TEST_PLATFORM_V5)
+                .config_valid_for_platform_version(PlatformVersion::latest())
                 .version(),
             3
         );
@@ -391,7 +392,7 @@ mod tests {
         };
         assert_structure_error(DataContractConfig::from_value(
             platform_value!({ "roles": { "member": declaration.clone() } }),
-            &TEST_PLATFORM_V5,
+            PlatformVersion::latest(),
         ));
         let contract = BTreeMap::from([(
             config::property::ROLES.to_string(),
@@ -401,6 +402,33 @@ mod tests {
             DataContractConfigV3::get_contract_configuration_properties_v3(&contract)
                 .map(DataContractConfig::V3),
         );
+    }
+
+    /// A config value without a format version, as the contract factory reads one, is read as
+    /// the default config of the platform version, except one declaring roles: from protocol
+    /// version 16 that one is read as a config V3 with its roles, and one declaring none as the
+    /// default, a V2. Protocol version 15, which admits no config V3, refuses the roles.
+    #[test]
+    fn should_read_a_config_value_declaring_roles_as_version_3_where_admitted() {
+        let latest = PlatformVersion::latest();
+        let declaring = platform_value!({
+            "roles": { "member": {
+                "$formatVersion": "0",
+                "documentType": "member",
+                "findBy": { "identityId": "$actorId" },
+            } },
+        });
+        let read = DataContractConfig::from_value(declaring.clone(), latest)
+            .expect("the latest version reads the roles");
+        assert_eq!(read, with_a_role());
+        let plain = DataContractConfig::from_value(platform_value!({}), latest)
+            .expect("the latest version reads a config");
+        assert_eq!(plain.version(), 2);
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        assert!(matches!(
+            DataContractConfig::from_value(declaring, version_15),
+            Err(ProtocolError::NotSupported(message)) if message.contains("roles")
+        ));
     }
 
     /// A config below version 3 has no place for roles. Every way a config is read refuses one
