@@ -220,7 +220,9 @@ pub unsafe extern "C" fn platform_wallet_wallet_id_from_mnemonic(
 ///
 /// A null or empty `passphrase` gives the id
 /// [`platform_wallet_wallet_id_from_mnemonic`] gives. A phrase in no supported
-/// wordlist fails with `ErrorInvalidParameter`.
+/// wordlist fails with `ErrorInvalidParameter`, and so does a passphrase the
+/// create export refuses (`PASSPHRASE_RESOLVER_BUFFER_CAPACITY` bytes or
+/// more): an id is given only for a wallet that can be created and resolved.
 ///
 /// # Safety
 /// `mnemonic` must point to a valid null-terminated UTF-8 C string,
@@ -237,11 +239,7 @@ pub unsafe extern "C" fn platform_wallet_wallet_id_from_mnemonic_with_passphrase
     check_ptr!(out_wallet_id);
 
     let mnemonic = unwrap_result_or_return!(CStr::from_ptr(mnemonic).to_str());
-    let passphrase = if passphrase.is_null() {
-        ""
-    } else {
-        unwrap_result_or_return!(CStr::from_ptr(passphrase).to_str())
-    };
+    let passphrase = unwrap_result_or_return!(resolver_passphrase_from_c_str(passphrase));
     let wallet_id =
         unwrap_result_or_return!(wallet_id_for_mnemonic(mnemonic, passphrase, network.into()));
     ptr::copy_nonoverlapping(wallet_id.as_ptr(), out_wallet_id, 32);
@@ -370,6 +368,17 @@ mod tests {
         assert_eq!(
             wallet_id(ptr::null(), c("TREZOR").as_ptr()),
             Err(ErrorNullPointer)
+        );
+
+        // The passphrases the create export refuses get no id here either.
+        let longest = "a".repeat(rs_sdk_ffi::PASSPHRASE_RESOLVER_BUFFER_CAPACITY - 1);
+        assert_eq!(
+            wallet_id(english.as_ptr(), c(&longest).as_ptr()),
+            Ok(wallet_id_for_mnemonic(ENGLISH, &longest, Network::Testnet).unwrap())
+        );
+        assert_eq!(
+            wallet_id(english.as_ptr(), c(&format!("{longest}a")).as_ptr()),
+            Err(ErrorInvalidParameter)
         );
     }
 

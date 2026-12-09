@@ -32,7 +32,6 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PlatformWalletPersistence;
 use platform_wallet::{claim_spv_quorum_lease, PlatformWalletManager};
 use platform_wallet::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
-use rs_sdk_ffi::PASSPHRASE_RESOLVER_BUFFER_CAPACITY;
 use std::os::raw::c_void;
 use std::sync::Arc;
 
@@ -687,23 +686,10 @@ unsafe fn create_wallet_from_mnemonic_impl(
 
     let mnemonic_str = unwrap_result_or_return!(std::ffi::CStr::from_ptr(mnemonic).to_str());
     // Borrowed from the caller's buffer: the passphrase is never copied here.
-    let passphrase_str = if passphrase.is_null() {
-        ""
-    } else {
-        unwrap_result_or_return!(std::ffi::CStr::from_ptr(passphrase).to_str())
-    };
-    // The wallet signs through a mnemonic resolver, whose passphrase buffer
-    // holds this many bytes with the trailing NUL. A wallet created with a
-    // longer passphrase could never derive a key again.
-    if passphrase_str.len() >= PASSPHRASE_RESOLVER_BUFFER_CAPACITY {
-        return PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!(
-                "BIP-39 passphrase must be shorter than \
-                 {PASSPHRASE_RESOLVER_BUFFER_CAPACITY} bytes"
-            ),
-        );
-    }
+    // The wallet signs through a mnemonic resolver, so a passphrase no
+    // resolver could return is refused: the wallet could never derive a key
+    // again.
+    let passphrase_str = unwrap_result_or_return!(resolver_passphrase_from_c_str(passphrase));
 
     let network: Network = network.into();
 
@@ -2967,6 +2953,7 @@ mod big_stack_polling_tests {
     use crate::wallet::platform_wallet_destroy;
     use crate::wallet_restore_types::WalletRestoreEntryFFI;
     use platform_wallet::wallet_id_for_mnemonic;
+    use rs_sdk_ffi::PASSPHRASE_RESOLVER_BUFFER_CAPACITY;
     use std::ffi::CString;
     use std::os::raw::c_char;
     use std::sync::{Arc, Mutex, PoisonError};

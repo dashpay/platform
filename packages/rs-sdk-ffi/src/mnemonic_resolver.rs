@@ -64,14 +64,36 @@ use zeroize::Zeroizing;
 /// zero-on-drop.
 pub const MNEMONIC_RESOLVER_BUFFER_CAPACITY: usize = 1024;
 
-/// Maximum BIP-39 passphrase length, in bytes (excluding the trailing NUL),
-/// the resolver buffer can hold.
+/// Size in bytes of the buffer a passphrase callback writes into. A
+/// passphrase is at most one byte shorter, which leaves room for a trailing
+/// NUL: see [`check_resolver_passphrase`].
 ///
 /// BIP-39 does not bound the passphrase. This is the limit of the resolver
 /// contract, which keeps the Rust buffer on the stack and wiped on drop. It is
-/// far beyond what a person types. A wallet created with a longer passphrase
-/// could never be resolved, so wallet creation refuses one.
+/// far beyond what a person types.
 pub const PASSPHRASE_RESOLVER_BUFFER_CAPACITY: usize = 1024;
+
+/// Whether `passphrase` can be the BIP-39 passphrase of a wallet that derives
+/// through a resolver: shorter than [`PASSPHRASE_RESOLVER_BUFFER_CAPACITY`]
+/// bytes and without a NUL.
+///
+/// A host passes a passphrase to Rust as a C string and returns it from the
+/// passphrase callback by length. A NUL would end the first and not the
+/// second, and a longer one would not fit the buffer: either way the wallet
+/// created and the wallet resolved would differ. This is the one rule for
+/// both directions, so a passphrase that wallet creation and the wallet-id
+/// lookup accept is one [`resolve_mnemonic_and_passphrase`] accepts.
+pub fn check_resolver_passphrase(passphrase: &str) -> Result<(), MnemonicResolveError> {
+    if passphrase.len() >= PASSPHRASE_RESOLVER_BUFFER_CAPACITY {
+        return Err(MnemonicResolveError::InvalidPassphraseLength(
+            passphrase.len(),
+        ));
+    }
+    if passphrase.contains('\0') {
+        return Err(MnemonicResolveError::PassphraseContainsNul);
+    }
+    Ok(())
+}
 
 /// Resolver result codes returned by [`MnemonicResolveCallback`].
 ///
@@ -147,7 +169,8 @@ pub type MnemonicResolveCallback = unsafe extern "C" fn(
 ///   duration of the call only.
 /// - `out_passphrase_utf8`: writable buffer for the UTF-8 passphrase, exactly
 ///   as the user typed it (BIP-39's NFKD normalization is applied in Rust).
-///   Capacity is [`PASSPHRASE_RESOLVER_BUFFER_CAPACITY`] bytes.
+///   Capacity is [`PASSPHRASE_RESOLVER_BUFFER_CAPACITY`] bytes; a passphrase
+///   is shorter than that and has no NUL byte.
 /// - `out_capacity`: equal to [`PASSPHRASE_RESOLVER_BUFFER_CAPACITY`].
 /// - `out_len`: receives the byte count written to `out_passphrase_utf8`.
 ///   Must be set on success.
@@ -159,6 +182,8 @@ pub type MnemonicResolveCallback = unsafe extern "C" fn(
 /// - `SUCCESS` with `*out_len == 0`: the wallet has no passphrase. The buffer
 ///   is not read.
 /// - `SUCCESS` with `*out_len > 0`: the wallet's passphrase.
+/// - `SUCCESS` without writing `*out_len`: an error, like a length no
+///   passphrase has.
 /// - Any other value, [`mnemonic_resolver_result::NOT_FOUND`] included: the
 ///   passphrase could not be read, and nothing is derived.
 ///
@@ -349,13 +374,17 @@ pub enum MnemonicResolveError {
     /// [`mnemonic_resolver_result::NOT_FOUND`] included. Carries the code.
     #[error("mnemonic resolver: could not read the wallet's passphrase")]
     PassphraseResolverFailed(i32),
-    /// The passphrase callback reported a length beyond the buffer. Carries
-    /// the length.
+    /// The passphrase callback reported a length no passphrase has (the
+    /// buffer's size or more), or did not report one. Carries the length.
     #[error("mnemonic resolver: returned invalid passphrase length")]
     InvalidPassphraseLength(usize),
     /// The passphrase bytes are not UTF-8.
     #[error("mnemonic resolver: returned a passphrase that is not valid UTF-8")]
     InvalidPassphraseUtf8,
+    /// The passphrase has a NUL byte, which no wallet's passphrase has: see
+    /// [`check_resolver_passphrase`].
+    #[error("mnemonic resolver: returned a passphrase with a NUL byte")]
+    PassphraseContainsNul,
 }
 
 /// Reads the mnemonic and the BIP-39 passphrase of `wallet_id` through the
@@ -415,6 +444,10 @@ pub unsafe fn resolve_mnemonic_and_passphrase<T>(
         Zeroizing::new([0u8; PASSPHRASE_RESOLVER_BUFFER_CAPACITY]);
     let mut passphrase_len: usize = 0;
     if let Some(resolve_passphrase) = vtable.resolve_passphrase {
+        // Out of range until the callback writes it: a callback that returns
+        // `SUCCESS` without reporting a length is a framing error, not a
+        // wallet without a passphrase.
+        passphrase_len = usize::MAX;
         match resolve_passphrase(
             ctx,
             wallet_id.as_ptr(),
@@ -438,6 +471,7 @@ pub unsafe fn resolve_mnemonic_and_passphrase<T>(
     }
     let passphrase = std::str::from_utf8(&passphrase_buf[..passphrase_len])
         .map_err(|_| MnemonicResolveError::InvalidPassphraseUtf8)?;
+    check_resolver_passphrase(passphrase)?;
 
     Ok(use_secrets(mnemonic, passphrase))
 }
@@ -552,6 +586,42 @@ mod tests {
         mnemonic_resolver_result::SUCCESS
     }
 
+    /// Writes a passphrase and returns `SUCCESS` without reporting its length.
+    unsafe extern "C" fn passphrase_without_a_length(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        out: *mut c_char,
+        _capacity: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        std::ptr::copy_nonoverlapping(b"TREZOR".as_ptr(), out.cast::<u8>(), 6);
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    /// Reports a length equal to the buffer's size: one byte more than a
+    /// passphrase may have.
+    unsafe extern "C" fn passphrase_filling_the_buffer(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        out: *mut c_char,
+        capacity: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        std::ptr::write_bytes(out.cast::<u8>(), b'a', capacity);
+        *out_len = capacity;
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    unsafe extern "C" fn passphrase_with_a_nul(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        out: *mut c_char,
+        capacity: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        write(b"TRE\0ZOR", out, capacity, out_len)
+    }
+
     unsafe extern "C" fn passphrase_not_utf8(
         _ctx: *const c_void,
         _wallet_id: *const u8,
@@ -640,12 +710,42 @@ mod tests {
                 passphrase_not_utf8,
                 MnemonicResolveError::InvalidPassphraseUtf8,
             ),
+            (
+                passphrase_without_a_length,
+                MnemonicResolveError::InvalidPassphraseLength(usize::MAX),
+            ),
+            (
+                passphrase_filling_the_buffer,
+                MnemonicResolveError::InvalidPassphraseLength(PASSPHRASE_RESOLVER_BUFFER_CAPACITY),
+            ),
+            (
+                passphrase_with_a_nul,
+                MnemonicResolveError::PassphraseContainsNul,
+            ),
         ] {
             assert_eq!(
                 resolved_seed(resolve_phrase, Some(passphrase)),
                 Err(expected)
             );
         }
+    }
+
+    #[test]
+    fn should_accept_the_passphrases_a_resolver_can_return() {
+        let longest = "a".repeat(PASSPHRASE_RESOLVER_BUFFER_CAPACITY - 1);
+        assert_eq!(check_resolver_passphrase(""), Ok(()));
+        assert_eq!(check_resolver_passphrase("TREZOR"), Ok(()));
+        assert_eq!(check_resolver_passphrase(&longest), Ok(()));
+        assert_eq!(
+            check_resolver_passphrase(&format!("{longest}a")),
+            Err(MnemonicResolveError::InvalidPassphraseLength(
+                PASSPHRASE_RESOLVER_BUFFER_CAPACITY
+            ))
+        );
+        assert_eq!(
+            check_resolver_passphrase("TRE\0ZOR"),
+            Err(MnemonicResolveError::PassphraseContainsNul)
+        );
     }
 
     #[test]

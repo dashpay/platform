@@ -215,7 +215,8 @@ impl From<MnemonicResolveError> for ResolveFailure {
             | MnemonicResolveError::InvalidMnemonicUtf8
             | MnemonicResolveError::PassphraseBufferTooSmall
             | MnemonicResolveError::InvalidPassphraseLength(_)
-            | MnemonicResolveError::InvalidPassphraseUtf8 => Self::permanent(result),
+            | MnemonicResolveError::InvalidPassphraseUtf8
+            | MnemonicResolveError::PassphraseContainsNul => Self::permanent(result),
         }
     }
 }

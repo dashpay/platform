@@ -260,7 +260,8 @@ impl From<MnemonicResolveError> for MnemonicResolverSignerError {
             MnemonicResolveError::PassphraseBufferTooSmall
             | MnemonicResolveError::PassphraseResolverFailed(_)
             | MnemonicResolveError::InvalidPassphraseLength(_)
-            | MnemonicResolveError::InvalidPassphraseUtf8 => Self::Passphrase(error),
+            | MnemonicResolveError::InvalidPassphraseUtf8
+            | MnemonicResolveError::PassphraseContainsNul => Self::Passphrase(error),
         }
     }
 }

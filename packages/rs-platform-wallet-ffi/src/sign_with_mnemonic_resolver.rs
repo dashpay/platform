@@ -81,9 +81,8 @@ fn resolve_error_tag(error: MnemonicResolveError) -> u8 {
         MnemonicResolveError::MnemonicResolverFailed(_)
         | MnemonicResolveError::InvalidMnemonicLength(_)
         | MnemonicResolveError::PassphraseResolverFailed(_)
-        | MnemonicResolveError::InvalidPassphraseLength(_) => {
-            SIGN_WITH_RESOLVER_ERR_RESOLVER_FAILED
-        }
+        | MnemonicResolveError::InvalidPassphraseLength(_)
+        | MnemonicResolveError::PassphraseContainsNul => SIGN_WITH_RESOLVER_ERR_RESOLVER_FAILED,
         MnemonicResolveError::InvalidMnemonicUtf8 | MnemonicResolveError::InvalidPassphraseUtf8 => {
             SIGN_WITH_RESOLVER_ERR_INVALID_UTF8
         }
