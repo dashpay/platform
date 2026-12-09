@@ -2108,7 +2108,9 @@ impl FFIPersister {
     /// The book is empty, and the host is not asked, unless the persister
     /// attests `PLATFORM_P2PQKH_ADDRESSES`: a wallet takes no such address
     /// from a backend that does not, so rows read without it would only be
-    /// refused further on.
+    /// refused further on. A host that declares the bit and wires the load
+    /// slot without its free slot fails the load instead: it says it stores
+    /// these addresses, and an empty book would hide them.
     fn load_p2pqkh_addresses(
         &self,
         wallet_id: &[u8; 32],
@@ -2117,19 +2119,24 @@ impl FFIPersister {
             return Ok(P2pqkhAddressBook::default());
         };
         if !self
-            .persistence_capabilities()
+            .declared_capabilities
             .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
         {
             return Ok(P2pqkhAddressBook::default());
         }
-        // Fail closed on a half-wired pair, like the outpoint-lock load:
-        // without the free callback every load would leak the host's array.
+        // Without the free callback every load would leak the host's array.
         let Some(free) = self.load_wallet_p2pqkh_addresses_free_callback else {
             return Err(PersistenceError::backend(
                 "on_load_wallet_p2pqkh_addresses_fn requires \
                  on_load_wallet_p2pqkh_addresses_free_fn; wire both or neither",
             ));
         };
+        if !self
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
+        {
+            return Ok(P2pqkhAddressBook::default());
+        }
         let mut entries_ptr: *const P2pqkhAddressEntryFFI = std::ptr::null();
         let mut count: usize = 0;
         let rc = unsafe {
@@ -15826,6 +15833,35 @@ mod p2pqkh_address_tests {
 
         assert!(persister.load_p2pqkh_addresses(&WALLET).is_err());
         drop(persister);
+    }
+
+    #[test]
+    fn should_fail_the_load_of_a_declaring_host_that_wires_no_free_slot() {
+        let sink = Sink {
+            stored: vec![P2pqkhAddressEntryFFI::from(&entry(0, None, false))],
+            ..Sink::default()
+        };
+        let half_wired = || PersistenceExtensionCallbacks {
+            load_wallet_p2pqkh_addresses_free: None,
+            ..trio()
+        };
+        let declaring = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            with_wallet_list(&sink),
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+            half_wired(),
+        );
+        assert!(declaring.load_p2pqkh_addresses(&WALLET).is_err());
+
+        let undeclared = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            with_wallet_list(&sink),
+            PersistenceCapabilities::NONE,
+            half_wired(),
+        );
+        assert!(undeclared
+            .load_p2pqkh_addresses(&WALLET)
+            .expect("an undeclared host keeps the empty book")
+            .is_empty());
+        assert_eq!(*sink.loads.lock().unwrap(), 0);
     }
 
     #[test]
