@@ -5,6 +5,7 @@
 
 use std::future::Future;
 
+use dash_sdk::platform::transition::masternode_vote_keys::is_owner_identity;
 use dash_sdk::platform::Fetch;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -35,9 +36,10 @@ pub(super) fn enabled_key_hash(identity: &Identity, purpose: Purpose) -> Option<
 }
 
 /// What `list` and the node's Platform identities know about the keys of
-/// `pro_tx_hash` (wire order). `fetch` reads one identity by id. `Ok(None)`
-/// when the node is neither on the list nor has an owner identity; a node
-/// absent from the list keeps its list fields `None`.
+/// `pro_tx_hash` (wire order). `fetch` reads one identity by id; one at the
+/// owner id that is no owner identity counts as none. `Ok(None)` when the
+/// node is neither on the list nor has an owner identity; a node absent from
+/// the list keeps its list fields `None`.
 pub(super) async fn key_reference_from_list_and_identities<F, Fut, E>(
     list: &CurrentMasternodeList,
     pro_tx_hash: &[u8; 32],
@@ -50,7 +52,9 @@ where
     let listed = list.key_reference(pro_tx_hash);
     let mut display = *pro_tx_hash;
     display.reverse();
-    let owner_identity = fetch(Identifier::from(display)).await?;
+    let owner_identity = fetch(Identifier::from(display))
+        .await?
+        .filter(is_owner_identity);
     if listed.is_none() && owner_identity.is_none() {
         return Ok(None);
     }
@@ -74,6 +78,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// list's fields, owner and payout key hashes from its owner identity,
     /// the operator payout key hash from its operator identity. Nothing is
     /// persisted.
+    ///
+    /// `pro_tx_hash` is in wire order.
     ///
     /// Fails with [`PlatformWalletError::MasternodeListUnavailable`] while
     /// the masternode list does not follow the chain. `Ok(None)` when the
@@ -278,7 +284,7 @@ mod tests {
     /// key.
     #[tokio::test]
     async fn should_return_the_owner_identity_keys_of_a_node_absent_from_the_list() {
-        let pro_tx_hash = [7u8; 32];
+        let pro_tx_hash: [u8; 32] = std::array::from_fn(|i| i as u8);
         let owner_id = Identifier::from(display(&pro_tx_hash));
         let owner = identity_with(
             owner_id,
@@ -300,6 +306,52 @@ mod tests {
             }))
         );
         assert_eq!(requested, vec![owner_id]);
+    }
+
+    /// An ordinary identity: an authentication key next to its transfer key.
+    fn ordinary_identity(id: Identifier) -> Identity {
+        identity_with(
+            id,
+            vec![
+                key(
+                    0,
+                    Purpose::AUTHENTICATION,
+                    KeyType::ECDSA_HASH160,
+                    [0x22; 20],
+                    false,
+                ),
+                key(1, Purpose::TRANSFER, KeyType::ECDSA_HASH160, CURRENT, false),
+            ],
+        )
+    }
+
+    /// An identity at the derived id that is no masternode owner identity
+    /// does not make an unlisted hash a masternode.
+    #[tokio::test]
+    async fn should_return_nothing_for_an_unlisted_hash_whose_identity_is_no_owner_identity() {
+        let pro_tx_hash: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let identity = ordinary_identity(Identifier::from(display(&pro_tx_hash)));
+
+        let (found, _) =
+            reference_with(&list_of(vec![masternode(1)]), &pro_tx_hash, vec![identity]).await;
+
+        assert_eq!(found, Ok(None));
+    }
+
+    /// A listed node keeps its list keys, but an identity at its owner id
+    /// that is no owner identity lends it no owner or payout key.
+    #[tokio::test]
+    async fn should_take_no_owner_keys_from_an_identity_that_is_no_owner_identity() {
+        let pro_tx_hash = [1u8; 32];
+        let identity = ordinary_identity(Identifier::from(display(&pro_tx_hash)));
+
+        let (found, _) =
+            reference_with(&list_of(vec![masternode(1)]), &pro_tx_hash, vec![identity]).await;
+
+        assert_eq!(
+            found,
+            Ok(Some(MasternodeKeyReference::from_summary(&masternode(1))))
+        );
     }
 
     /// Neither the list nor Platform knows the node.
