@@ -24,7 +24,7 @@ use drive::state_transition_action::StateTransitionAction;
 /// * `Ok(CheckTxReservation)`: the bounds reserving the decisions, none before protocol version
 ///   16, where no document type declares permissions, and none for an action on a type that
 ///   declares none.
-/// * `Err(Error)` when the method version is unknown, or pricing a contract fetch fails.
+/// * `Err(Error)` when the method version is unknown.
 pub(in crate::execution::validation::state_transition) fn permission_reservation(
     action: &StateTransitionAction,
     drive: &Drive,

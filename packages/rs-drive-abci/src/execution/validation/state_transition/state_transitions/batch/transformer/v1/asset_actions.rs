@@ -200,7 +200,7 @@ impl BatchTransitionJudgedAssetActionTransformerV1 for BatchTransition {
         execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee_result));
 
         // The `countOf` and `sumOf` totals the rules judging the change read, and the stored
-        // version they read through `$old.`, read with the stored owner as the document's
+        // version `$old.` reads, with the stored owner as the document's owner
         attach_property_constraint_reads(
             drive,
             contract,
