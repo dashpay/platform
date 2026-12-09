@@ -366,6 +366,8 @@ impl ShieldedSyncManager {
 
     /// Lock order: `host_intent`, then the pass-cancel lock, the gate's
     /// bookkeeping and the registry. Nothing takes them the other way round.
+    /// A [`start`](Self::start) holds it while the registry reaps a prior loop
+    /// thread, up to the registry's reap backstop (1 s by default).
     fn lock_host_intent(&self) -> MutexGuard<'_, HostIntent> {
         self.host_intent
             .lock()

@@ -3031,6 +3031,12 @@ mod tests {
             let mgr = Arc::clone(&mgr);
             async move { mgr.rebuild_shielded_tree().await }
         });
+        // The rebuild snapshots the loop right after taking this lock.
+        wait_until(
+            || mgr.shielded_rebuild_lock.try_lock().is_err(),
+            "the rebuild has begun",
+        )
+        .await;
         release.send(()).expect("lock holder");
         stopper.join().expect("stop");
         rebuild.await.expect("rebuild task").expect("rebuild");
