@@ -85,6 +85,41 @@ type PropertyPath = String;
 
 pub const INITIAL_DATA_CONTRACT_VERSION: u32 = 1;
 
+/// Whether this build of dpp makes the full validation of a contract at `platform_version`,
+/// the rules of registration, which `full_validation: true` asks of the constructors and
+/// decoders of a [`DataContract`].
+///
+/// It makes none without the `validation` feature. With it, it makes none at protocol
+/// versions 1 to 14 unless it also has `legacy-schema-validation`: full validation there
+/// holds a document type's schema to JSON Schema, which only a node builds, and asking a
+/// build without it returns `ProtocolError::NotSupported`
+/// ([`leaves_out_the_schema_checks_of`]). An SDK is built that way.
+///
+/// A caller that publishes a contract asks for full validation and takes that error. A
+/// caller that loads a contract it already trusts, one it stored itself, passes this as
+/// `full_validation`: the contract is checked wherever this build checks one, and loaded as
+/// it is where it does not.
+pub fn full_validation_is_built_in(platform_version: &PlatformVersion) -> bool {
+    cfg!(feature = "validation") && !leaves_out_the_schema_checks_of(platform_version)
+}
+
+/// Whether this build refuses the full validation of a document type's schema at
+/// `platform_version` as not supported: a build with `validation` and without
+/// `legacy-schema-validation`, at a protocol version whose full validation holds a schema to
+/// JSON Schema (`check_document_type_schema` 0, protocol versions 1 to 14).
+pub(crate) fn leaves_out_the_schema_checks_of(platform_version: &PlatformVersion) -> bool {
+    let holds_schemas_to_json_schema = platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+        == 0;
+    cfg!(feature = "validation")
+        && !cfg!(feature = "legacy-schema-validation")
+        && holds_schemas_to_json_schema
+}
+
 // Define static empty BTreeMaps and Vecs
 static EMPTY_GROUPS: Lazy<BTreeMap<GroupContractPosition, Group>> = Lazy::new(BTreeMap::new);
 static EMPTY_TOKENS: Lazy<BTreeMap<TokenContractPosition, TokenConfiguration>> =
@@ -151,6 +186,11 @@ impl PlatformSerializableWithPlatformVersion for DataContract {
     /// ([`DataContractInSerializationFormat::try_from_data_contract_for_client`]): from
     /// protocol version 16 a contract held as typed definitions as them, and read back held
     /// as them.
+    ///
+    /// This is the write a node answers a query with, and it lowers a contract to what
+    /// `platform_version` carries without an error. A client saving a contract it holds calls
+    /// [`DataContract::serialize_whole_to_bytes`] instead, which gives these bytes or refuses
+    /// where they would read back as another contract.
     fn serialize_to_bytes_with_platform_version(
         &self,
         platform_version: &PlatformVersion,
@@ -488,6 +528,11 @@ fn build_untrusted_without_validation(
 /// registration where this build has them for the format, and otherwise without validation,
 /// bounded. The one format a build can lack them for is format version 3, without the
 /// `validation` feature.
+///
+/// A contract of JSON schemas is always built under them. In a build with `validation` and
+/// without `legacy-schema-validation`, at protocol versions 1 to 14, that build is refused as
+/// not supported ([`leaves_out_the_schema_checks_of`]): a contract of schemas is not built
+/// there without the rules of registration, which bound what it is built into.
 fn reopen_untrusted_format(
     format: DataContractInSerializationFormat,
     platform_version: &PlatformVersion,
@@ -683,9 +728,11 @@ impl DataContract {
     /// So the two differ for one format in one build: a contract of typed definitions, in a
     /// build without the rules of registration. [`versioned_deserialize_untrusted`] asked
     /// for full validation refuses it there as not supported, and this reads it without
-    /// validation. A contract of JSON schemas is read the same by both, in every build. A
-    /// caller that must have a contract of definitions validated asks that reader, and a
-    /// caller that wants no validation of any format asks it for none.
+    /// validation. A contract of JSON schemas is read the same by both, in every build: in a
+    /// build with `validation` and without `legacy-schema-validation`, as an SDK's is, both
+    /// refuse one at protocol versions 1 to 14 as not supported. A caller that must have a
+    /// contract of definitions validated asks that reader, and a caller that wants no
+    /// validation of any format asks it for none.
     ///
     /// Building a contract of typed definitions takes the `json-conversion` feature: without
     /// it one that declares a document type or `$defs` is refused as not supported, here as
@@ -817,6 +864,9 @@ impl DataContract {
     /// activation of protocol version 16 hashes otherwise than it did before. To tell whether
     /// two contracts are the same, compare their ids and versions, or what they declare
     /// ([`Self::declares_the_same_as`]).
+    ///
+    /// The bytes hashed are the plain write's, lowered to what `platform_version` carries. A
+    /// client hashing a contract it holds calls [`Self::hash_whole`].
     pub fn hash(&self, platform_version: &PlatformVersion) -> Result<Vec<u8>, ProtocolError> {
         Ok(hash_double_to_vec(
             self.serialize_to_bytes_with_platform_version(platform_version)?,

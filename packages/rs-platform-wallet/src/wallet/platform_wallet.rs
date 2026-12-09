@@ -20,7 +20,11 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
-use super::identity::network::TopUpScope;
+use super::identity::network::{
+    identity_create_size_for_inputs, identity_funding_fee_for_inputs,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, IdentityFundingInputs,
+    NoStoredKeyAddressSigner, TopUpScope,
+};
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
@@ -53,6 +57,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::AddressInfos;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
@@ -61,7 +66,8 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 #[cfg(feature = "shielded")]
 use {
     super::identity::network::{
-        dashpay_contract, restore_journaled_private_payments, JournaledPrivatePayment,
+        dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
+        JournaledPrivatePayment,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
@@ -73,7 +79,8 @@ use {
     },
     super::shielded::tips::PreparedTipAccount,
     super::shielded::token_pool_identity::{
-        token_direct_purchase_to_pool_from_identity, token_shield_from_identity, TokenPoolDepositor,
+        token_direct_purchase_to_pool_from_identity, token_mint_to_pool_from_identity,
+        token_shield_from_identity, TokenPoolDepositor,
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
@@ -945,7 +952,7 @@ impl PlatformWallet {
     pub async fn register_from_addresses<IS, AS>(
         &self,
         identity: &Identity,
-        inputs: BTreeMap<PlatformAddress, Credits>,
+        inputs: IdentityFundingInputs,
         output: Option<(PlatformAddress, Credits)>,
         identity_index: u32,
         identity_signer: &IS,
@@ -961,18 +968,86 @@ impl PlatformWallet {
         // reconciled absolutes carry that height as their pin
         // (`AddressFunds::as_of_height`), so the sync's delta replay drops
         // the credit instead of re-applying it on top (ADDR-09).
-        let (registered_identity, address_infos, proof_height) = self
-            .identity
-            .register_from_addresses(
-                identity,
-                inputs,
-                output,
-                identity_index,
-                identity_signer,
-                input_address_signer,
-                settings,
-            )
-            .await?;
+        let (registered_identity, address_infos, proof_height) = match inputs {
+            IdentityFundingInputs::Explicit(inputs) => {
+                self.identity
+                    .register_from_addresses(
+                        identity,
+                        inputs,
+                        output,
+                        identity_index,
+                        identity_signer,
+                        input_address_signer,
+                        settings,
+                    )
+                    .await?
+            }
+            IdentityFundingInputs::Auto {
+                account_index,
+                amount,
+            } => {
+                // The fee is estimated at the version the keys are checked at, with the fee
+                // increase the create is submitted with, which Drive applies to the processing
+                // before it checks that the paying input can afford it; the registration
+                // checks the keys again before it signs.
+                let user_fee_increase = settings
+                    .and_then(|settings| settings.user_fee_increase)
+                    .unwrap_or(0);
+                let network_version =
+                    refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values())
+                        .await?;
+                let fee_for_inputs = identity_funding_fee_for_inputs(
+                    identity.public_keys().values(),
+                    output.is_some(),
+                    user_fee_increase,
+                    network_version,
+                )?;
+                let create_size = identity_create_size_for_inputs(
+                    identity.public_keys().values(),
+                    output,
+                    user_fee_increase,
+                );
+                let excluded: BTreeMap<PlatformAddress, Credits> = output.into_iter().collect();
+                let total = amount
+                    .checked_add(output.map_or(0, |(_, credits)| credits))
+                    .ok_or(PlatformWalletError::InputSumOverflow)?;
+                let inputs = self
+                    .platform
+                    .auto_select_identity_funding_inputs(
+                        account_index,
+                        total,
+                        &excluded,
+                        fee_for_inputs,
+                        create_size,
+                        input_address_signer,
+                    )
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                // The selection reserved the paying input's fee without the storage of an
+                // input's public key, so a witness asking for one is refused before it is
+                // sent.
+                let address_signer = NoStoredKeyAddressSigner::new(input_address_signer);
+                match self
+                    .identity
+                    .register_from_addresses(
+                        identity,
+                        inputs,
+                        output,
+                        identity_index,
+                        identity_signer,
+                        &address_signer,
+                        settings,
+                    )
+                    .await
+                {
+                    Ok(registered) => registered,
+                    Err(_) if address_signer.refused_a_stored_key() => {
+                        return Err(stored_input_key_refusal());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
         self.platform
             .reconcile_address_infos(&address_infos, proof_height, "identity registration")
             .await;
@@ -3101,6 +3176,88 @@ impl PlatformWallet {
         .await
     }
 
+    /// Mint `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` straight into the token's shielded pool
+    /// (`TokenTransition::MintToPool`): one note to `shielded_account`'s
+    /// default Orchard address. The tokens are new supply, so no balance of
+    /// the identity changes. `identity_id` must be an identity this wallet
+    /// manages; `signer` signs with its AUTHENTICATION key at CRITICAL level,
+    /// as its other token transitions do, and the identity pays the fee in
+    /// credits. No seed is needed: the note is addressed with the account's
+    /// viewing keys.
+    ///
+    /// The identity mints by itself. A token whose verified configuration
+    /// does not let it (a manual minting rule that names someone else or a
+    /// group, a fixed mint destination) is refused before anything is proved
+    /// with [`PlatformWalletError::TokenMintToPoolNotPermitted`]; no group
+    /// mint into a pool is proposed or co-signed here. `public_note` is
+    /// passed on as given. The token's maximum supply and a paused token are
+    /// Platform's to refuse, after the broadcast.
+    ///
+    /// Returns once the result proof shows the token's pool. That proof does
+    /// not show the mint executed, so the note appears once a shielded sync
+    /// finds it; the manager's
+    /// [`ShieldedTokenPurchaser::mint_to_pool_from_identity`](crate::manager::shielded_token_purchase::ShieldedTokenPurchaser::mint_to_pool_from_identity)
+    /// requests that sync. A mint whose outcome is unknown
+    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]), a refusal by
+    /// Platform after the broadcast included, is settled as a shield is
+    /// ([`Self::shielded_token_shield_from_identity`]): by the next deposit
+    /// of the same identity into the same pool, built on the same nonce or
+    /// refused with [`PlatformWalletError::ShieldedIdentityDebitPending`]
+    /// until a sync has looked for the first. Once a sync has found the
+    /// note, the next call is a new mint of `amount`.
+    ///
+    /// Refused as not sent, admitted and single-flight as
+    /// [`Self::shielded_token_shield_from_identity`] is.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_mint_to_pool_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        public_note: Option<String>,
+        signer: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let (_admission, _shield_guard) =
+            self.admit_single_flight_shielded_spend(coordinator).await?;
+        let (keys, signing_key) = self
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::MintToPool,
+                signer,
+            )
+            .await?;
+        token_mint_to_pool_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolDepositor {
+                wallet_id: self.wallet_id,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keys,
+            &signing_key,
+            amount,
+            public_note,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
     /// What a deposit `identity_id` signs into a token's shielded pool needs
     /// of this wallet: the viewing keys of `shielded_account`, which address
     /// the note, and the key the identity signs its token transitions with
@@ -3866,6 +4023,22 @@ impl PlatformWallet {
         // locally, or the store fails; an occupied slot is not detected) is logged and swallowed
         // rather than surfaced as an error, since the identity exists on chain. A routine sync
         // does not restore a missed one; see `IdentityManager::record_new_identity`.
+        //
+        // The flow records no origin for the keys, so none takes a breadcrumb by its type. A key
+        // of a type the wallet derives but does not stamp by type (`ML_DSA_65` among them) takes
+        // its slot's breadcrumb when the wallet derives it from `seed` at
+        // `(identity_index, key_id)`: the spend above checked that `seed` derives the wallet's
+        // bound viewing key. The check runs before the wallet manager is locked.
+        let seed_verified = match <&[u8; 64]>::try_from(seed) {
+            Ok(seed) => seed_verified_key_ids(
+                seed,
+                self.sdk.network,
+                identity_index,
+                identity.public_keys().values(),
+                "shielded_identity_create_from_pool",
+            ),
+            Err(_) => BTreeSet::new(),
+        };
         {
             let mut wm = self.wallet_manager.write().await;
             match wm.get_wallet_info_mut(&self.wallet_id) {
@@ -3873,7 +4046,7 @@ impl PlatformWallet {
                     identity,
                     identity_index,
                     self.wallet_id,
-                    NewIdentityKeyOrigin::Unrecorded,
+                    NewIdentityKeyOrigin::Unrecorded { seed_verified },
                     "shielded_identity_create_from_pool",
                     &self.persister,
                 ),

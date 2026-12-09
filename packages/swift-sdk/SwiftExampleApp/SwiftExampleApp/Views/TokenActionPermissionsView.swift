@@ -1024,6 +1024,29 @@ struct TokenActionPermissionsView: View {
                 }
             }
 
+            // Recorded events. A public read, so it needs no identity.
+            Section {
+                NavigationLink {
+                    TokenHistoryView(token: token, identity: resolvedIdentity)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.title3)
+                            .frame(width: 28)
+                            .foregroundColor(.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("History")
+                                .font(.body)
+                            Text("Page through this token's recorded events")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .accessibilityIdentifier("tokenActions.history")
+            }
+
             // Action rows
             if let identity = resolvedIdentity {
                 Section("Actions") {

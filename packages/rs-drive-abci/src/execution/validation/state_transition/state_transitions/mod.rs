@@ -127,6 +127,7 @@ pub(crate) mod test_helpers;
 
 #[cfg(test)]
 pub(in crate::execution) mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::dpns::set_dpns_preorder_hashes;
     use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
@@ -140,7 +141,9 @@ pub(in crate::execution) mod tests {
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::tests::json_document::json_document_to_contract_with_ids;
+    use dpp::tests::json_document::{
+        json_document_to_contract_with_ids, written_for_protocol_version,
+    };
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
     use platform_version::version::PlatformVersion;
@@ -775,7 +778,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(owner_address),
                     voting_address: rng.gen(),
-                    payout_address: Some(payout_address),
+                    payout_address: Some(stored_payout_address(payout_address)),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
@@ -921,7 +924,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(rng.gen()),
                     voting_address,
-                    payout_address: Some(rng.gen()),
+                    payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
@@ -1029,6 +1032,10 @@ pub(in crate::execution) mod tests {
         let contract_id = DataContract::generate_data_contract_id_v0(identity_cow.id(), nonce);
 
         data_contract.set_id(contract_id);
+        // The contract's bytes were written before a property named its integer type: a
+        // contract registered from protocol version 16 names each
+        let data_contract = written_for_protocol_version(data_contract, platform_version)
+            .expect("expected the contract to name its integer types");
 
         // Create and sign the data contract create transition
         let state_transition = DataContractCreateTransition::new_from_data_contract(

@@ -13,6 +13,15 @@ use crate::data_contract::document_type::definition::v0::reference::Reference;
 use crate::data_contract::document_type::permissions::RoleTarget;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use std::collections::btree_map::Entry;
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+thread_local! {
+    /// How many roles this thread has compiled, for the tests counting the compiles of a build.
+    pub(in crate::data_contract) static ROLES_COMPILED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 /// The role `declaration`, compiled by the generation of the role compiler `platform_version`
 /// selects (`compile_role`). The inner `Err` is the refusal of a declaration no role takes, the
@@ -30,6 +39,8 @@ pub fn compile_role(
     declaration: &Reference,
     platform_version: &PlatformVersion,
 ) -> Result<Result<RoleTarget, String>, ProtocolError> {
+    #[cfg(test)]
+    ROLES_COMPILED.set(ROLES_COMPILED.get() + 1);
     match platform_version
         .dpp
         .contract_versions
@@ -49,6 +60,40 @@ pub fn compile_role(
             known_versions: vec![0],
             received: version,
         }),
+    }
+}
+
+/// The shared roles of a contract as one build of it compiles them: each at most once, when the
+/// first document type naming it is parsed, or by the contract-wide checks for a role no type
+/// names. Every later reader takes what that compile gave, a refusal included, so a build
+/// compiles a role once however many document types name it.
+#[derive(Debug, Default)]
+pub(in crate::data_contract) struct RoleCompilations {
+    compiled: BTreeMap<String, Result<RoleTarget, String>>,
+}
+
+impl RoleCompilations {
+    /// The role `name`, declared as `declaration`, compiled ([`compile_role`]): by this call the
+    /// first time the build asks for it, as that compile gave it afterwards. The outer `Err` is
+    /// the internal error of [`compile_role`], which leaves nothing recorded.
+    pub(in crate::data_contract) fn compiled(
+        &mut self,
+        name: &str,
+        declaration: &Reference,
+        platform_version: &PlatformVersion,
+    ) -> Result<Result<&RoleTarget, &str>, ProtocolError> {
+        let compiled = match self.compiled.entry(name.to_string()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(compile_role(declaration, platform_version)?),
+        };
+        Ok(compiled.as_ref().map_err(String::as_str))
+    }
+
+    /// Every role the build compiled, by name, with what its compile gave.
+    pub(in crate::data_contract) fn into_compiled(
+        self,
+    ) -> BTreeMap<String, Result<RoleTarget, String>> {
+        self.compiled
     }
 }
 

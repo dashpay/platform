@@ -22,6 +22,7 @@ use dpp::identity::{IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
+use super::signing_key::SigningAttempts;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -29,6 +30,49 @@ use crate::wallet::identity::crypto::contact_info::{
     decode_private_data, derive_contact_info_keys, encode_private_data_bounded,
     ContactInfoPrivateData,
 };
+
+/// How many `contactInfo` documents [`DashPayView::fetch_contact_info_docs`] asks for at a time.
+const CONTACT_INFO_PAGE: u32 = 100;
+
+/// The query for a page of `identity_id`'s `contactInfo` documents, from `start`, that
+/// [`DashPayView::fetch_contact_info_docs`] sends.
+pub(super) fn contact_info_docs_query(
+    identity_id: &Identifier,
+    start: Option<
+        dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start,
+    >,
+) -> Result<dash_sdk::platform::DocumentQuery, PlatformWalletError> {
+    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+    use dpp::platform_value::platform_value;
+
+    Ok(dash_sdk::platform::DocumentQuery {
+        select: dash_sdk::drive::query::SelectProjection::documents(),
+        data_contract: super::dashpay_contract()?,
+        document_type_name: "contactInfo".to_string(),
+        where_clauses: vec![WhereClause {
+            field: "$ownerId".to_string(),
+            operator: WhereOperator::Equal,
+            value: platform_value!(identity_id),
+        }],
+        time_range_clauses: vec![],
+        integer_range_clauses: vec![],
+        sub_queries: vec![],
+        group_by: vec![],
+        having: vec![],
+        // Load-bearing, not cosmetic: drive answers a bare
+        // secondary-index equality with a verified proof of ABSENCE
+        // (same trap the contact-request queries hit). The order-by
+        // binds the query to the ownerIdAndUpdatedAt index and gives
+        // the deterministic order pagination relies on.
+        order_by_clauses: vec![OrderClause {
+            field: "$updatedAt".to_string(),
+            ascending: true,
+        }],
+        limit: CONTACT_INFO_PAGE,
+        offset: None,
+        start,
+    })
+}
 
 /// One decrypted `contactInfo` document — the fields the sweep applies. (The
 /// publish path's update-vs-create needs `doc_id`/`revision`/`derivation_index`
@@ -90,47 +134,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ) -> Result<(Vec<RawContactInfoDoc>, std::collections::BTreeMap<u32, u32>), PlatformWalletError>
     {
         use dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
-        use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
         use dash_sdk::platform::FetchMany;
         use dpp::document::DocumentV0Getters;
-        use dpp::platform_value::platform_value;
-
-        let dashpay_contract = super::dashpay_contract()?;
 
         // Paginated retrieve-all — no truncation. contactInfos are owner-scoped
         // (bounded by the contact count), but a wallet with >100 contacts would
         // otherwise silently drop the rest, like the old contact-request fetch.
-        const CONTACT_INFO_PAGE: u32 = 100;
         let mut docs: Vec<(Identifier, Option<Document>)> = Vec::new();
         let mut start: Option<Start> = None;
         loop {
-            let query = dash_sdk::platform::DocumentQuery {
-                select: dash_sdk::drive::query::SelectProjection::documents(),
-                data_contract: std::sync::Arc::clone(&dashpay_contract),
-                document_type_name: "contactInfo".to_string(),
-                where_clauses: vec![WhereClause {
-                    field: "$ownerId".to_string(),
-                    operator: WhereOperator::Equal,
-                    value: platform_value!(identity_id),
-                }],
-                time_range_clauses: vec![],
-                integer_range_clauses: vec![],
-                sub_queries: vec![],
-                group_by: vec![],
-                having: vec![],
-                // Load-bearing, not cosmetic: drive answers a bare
-                // secondary-index equality with a verified proof of ABSENCE
-                // (same trap the contact-request queries hit). The order-by
-                // binds the query to the ownerIdAndUpdatedAt index and gives
-                // the deterministic order pagination relies on.
-                order_by_clauses: vec![OrderClause {
-                    field: "$updatedAt".to_string(),
-                    ascending: true,
-                }],
-                limit: CONTACT_INFO_PAGE,
-                offset: None,
-                start: start.clone(),
-            };
+            let query = contact_info_docs_query(identity_id, start.clone())?;
 
             let page = Document::fetch_many(&self.sdk, query)
                 .await
@@ -542,7 +555,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let dashpay_contract = super::dashpay_contract()?;
 
         // 1. Local state first — works offline and feeds SwiftData.
-        let (established_count, identity_index, identity, root_key_id) = {
+        let (established_count, identity_index, root_key_id) = {
             let mut wm = self.wallet_manager.write().await;
             let info = wm
                 .get_wallet_info_mut(&self.wallet_id)
@@ -565,8 +578,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             let established_count = managed.dashpay().established_contacts().len();
             let identity_index = managed.identity_index;
-            // The signing key is chosen below, after the lock: signer callbacks must not hold it.
-            let identity = managed.identity.clone();
             // Shared own-ECDH-root selector (same policy as the
             // contact-request send path); `Option` preserved — a missing
             // key defers the publish rather than erroring here.
@@ -576,7 +587,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 )
                 .ok()
                 .map(|k| k.id());
-            (established_count, identity_index, identity, root_key_id)
+            (established_count, identity_index, root_key_id)
         };
 
         // 2. DIP-15 privacy gate.
@@ -597,22 +608,34 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
             return Ok(ContactInfoPublishOutcome::SkippedWatchOnly);
         };
-        let signing_key = super::usable_authentication_key(
-            &identity,
-            signer,
-            dashpay_contract.id(),
-            "contactInfo",
-            &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-            &WALLET_SIGNING_KEY_TYPES,
-        )?
-        .cloned()
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(
-                "No HIGH or CRITICAL authentication key found on identity \
-                 (required for document state transitions)"
-                    .to_string(),
-            )
-        })?;
+        // A key the signer reports unavailable when asked to sign is passed over and the next
+        // eligible key signs the put below (`SigningAttempts`): the SDK signs the document
+        // before it broadcasts, so nothing was sent with a key passed over. The first key is
+        // chosen here, so an identity with none refuses before the documents are read.
+        let attempts = SigningAttempts::new(signer);
+        let select_signing_key = || async {
+            // The identity as the wallet holds it when the key is chosen, read after the lock
+            // above is released (signer callbacks must not hold it): a key disabled or added
+            // while the host was signing is judged as it stands.
+            let identity = self.sender_identity_now(identity_id).await?;
+            super::usable_authentication_key(
+                &identity,
+                &attempts,
+                dashpay_contract.id(),
+                "contactInfo",
+                &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+                &WALLET_SIGNING_KEY_TYPES,
+            )?
+            .cloned()
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(
+                    "No HIGH or CRITICAL authentication key found on identity \
+                     (required for document state transitions)"
+                        .to_string(),
+                )
+            })
+        };
+        let signing_key = select_signing_key().await?;
         let root_key_id = root_key_id.ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
                 "Identity has no ECDSA_SECP256K1 encryption key (required for contactInfo)"
@@ -760,13 +783,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             })?
             .to_owned_document_type();
 
-        let (_document, owner_balance, metadata) = self
-            .sdk_writer
-            .put_document(super::sdk_writer::PutDocumentParams {
-                document,
-                document_type,
-                signing_public_key: signing_key,
-                signer: signer as &(dyn Signer<IdentityPublicKey> + Send + Sync),
+        let (document, document_type) = (&document, &document_type);
+        let (_document, owner_balance, metadata) = attempts
+            .sign_with_a_usable_key_after(signing_key, select_signing_key, |signing_public_key| {
+                self.sdk_writer
+                    .put_document(super::sdk_writer::PutDocumentParams {
+                        document: document.clone(),
+                        document_type: document_type.clone(),
+                        signing_public_key,
+                        signer: &attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
+                    })
             })
             .await?;
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)

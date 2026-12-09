@@ -127,6 +127,7 @@ use crate::consensus::state::emergency_switch::emergency_switch_flip_unchanged_e
 use crate::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
 use crate::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
 use crate::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use crate::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use crate::consensus::state::voting::masternode_incorrect_voter_identity_id_error::MasternodeIncorrectVoterIdentityIdError;
 use crate::consensus::state::voting::masternode_incorrect_voting_address_error::MasternodeIncorrectVotingAddressError;
 use crate::consensus::state::voting::masternode_not_found_error::MasternodeNotFoundError;
@@ -813,6 +814,11 @@ pub enum StateError {
 
     #[error(transparent)]
     EmergencySwitchAlreadyOffError(EmergencySwitchAlreadyOffError),
+
+    // A withdrawal above what the Core-anchored limit always admits, while Platform holds
+    // fewer total credits than such a withdrawal needs (protocol version 16).
+    #[error(transparent)]
+    LargeWithdrawalTotalCreditsTooLowError(LargeWithdrawalTotalCreditsTooLowError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1833,6 +1839,14 @@ mod tests {
                 EmergencySwitchAlreadyOffError::new(EmergencySwitch::StopTransfersToCore)
             )),
             189
+        );
+        // A large withdrawal from a Platform that holds too little (protocol version 16): the
+        // tail of the enum.
+        assert_eq!(
+            discriminant_of(StateError::LargeWithdrawalTotalCreditsTooLowError(
+                LargeWithdrawalTotalCreditsTooLowError::new(4, 3, 1, 2)
+            )),
+            190
         );
     }
 }

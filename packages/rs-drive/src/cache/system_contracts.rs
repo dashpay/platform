@@ -251,7 +251,7 @@ impl SystemDataContracts {
             SystemDataContract::DecisionProposals => {
                 DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION
             }
-            // Written to state by the transition to protocol version 16.
+            // Written to state by the transition to protocol version 17.
             SystemDataContract::TokenMarket => TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
             // Never served from this cache: `WalletUtils` is only ever read from grovedb, and
             // the reserved `FeatureFlags` slot has no implementation.
@@ -513,8 +513,10 @@ mod tests {
     fn should_serve_token_market_only_from_its_activation_version() {
         let contracts = SystemDataContracts::new();
 
+        // No protocol version of this release starts the token marketplace: the mock version
+        // with it does.
         let token_marketplace_version =
-            platform_version(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION);
+            &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
 
         for before in [14, TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION - 1] {
             assert!(contracts

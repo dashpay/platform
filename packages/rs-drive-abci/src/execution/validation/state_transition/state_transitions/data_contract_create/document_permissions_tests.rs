@@ -50,7 +50,7 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::document_permissions::{
-    as_operand, club, dpns_like, forum, grants, versioned_role,
+    as_operand, club, dpns_like, forum, grants, marketplace, versioned_role,
 };
 use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
 use platform_version::version::PlatformVersion;
@@ -112,6 +112,31 @@ async fn create_transition(
     (state_transition, id)
 }
 
+/// The create transition of `contract`, a contract a client refuses to build a transition of
+/// because a node refuses it: the transition of the club, which a client does build, made to
+/// carry `contract` in its place and signed again, and the id it gives the contract.
+async fn create_transition_carrying(
+    owner: &Owner,
+    mut contract: DataContract,
+    built_at: &PlatformVersion,
+) -> (StateTransition, Identifier) {
+    let (mut state_transition, id) = create_transition(owner, parsed(&club()), built_at).await;
+    contract.set_id(id);
+    contract.set_owner_id(owner.identity.id());
+    let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &contract, built_at,
+    )
+    .expect("the contract is carried");
+    resign_with_contract(
+        &mut state_transition,
+        |serialized| *serialized = carried,
+        &owner.key,
+        &owner.signer,
+    )
+    .await;
+    (state_transition, id)
+}
+
 fn bytes_of(state_transition: &StateTransition) -> Vec<u8> {
     state_transition
         .serialize_to_bytes()
@@ -136,8 +161,20 @@ fn process_create(owner: &Owner, bytes: Vec<u8>, platform_version: &PlatformVers
 
 /// Sends `contract` as an update signed with the contract nonce `nonce`.
 async fn process_update(owner: &Owner, contract: DataContract, nonce: u64) -> Outcome {
+    process_update_carrying(owner, contract, None, nonce).await
+}
+
+/// Sends an update signed with the contract nonce `nonce`: of `contract`, or, where a client
+/// refuses to build an update of what a node refuses, the update of `contract` made to carry
+/// `carried` in its place and signed again.
+async fn process_update_carrying(
+    owner: &Owner,
+    contract: DataContract,
+    carried: Option<DataContract>,
+    nonce: u64,
+) -> Outcome {
     let contract_id = contract.id();
-    let state_transition = DataContractUpdateTransition::new_from_data_contract(
+    let mut state_transition = DataContractUpdateTransition::new_from_data_contract(
         contract,
         &owner.identity.clone().into_partial_identity_info(),
         owner.key.id(),
@@ -149,6 +186,20 @@ async fn process_update(owner: &Owner, contract: DataContract, nonce: u64) -> Ou
     )
     .await
     .expect("the update transition is built");
+    if let Some(carried) = carried {
+        let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &carried,
+            &TEST_PLATFORM_V5,
+        )
+        .expect("the contract is carried");
+        resign_with_contract(
+            &mut state_transition,
+            |serialized| *serialized = carried,
+            &owner.key,
+            &owner.signer,
+        )
+        .await;
+    }
     let bytes = state_transition
         .serialize_to_bytes()
         .expect("the transition serializes");
@@ -185,11 +236,13 @@ fn assert_executed(outcome: &Outcome, what: &str) {
     );
 }
 
-/// The worked examples of the forum, the public grants, the DPNS-like registry and the club.
-fn examples() -> [(&'static str, Value); 4] {
+/// The worked examples of the forum, the public grants, the collectible marketplace, the
+/// DPNS-like registry and the club.
+fn examples() -> [(&'static str, Value); 5] {
     [
         ("forum", forum()),
         ("grants", grants()),
+        ("marketplace", marketplace()),
         ("dpns", dpns_like()),
         ("club", club()),
     ]
@@ -715,7 +768,7 @@ fn club_with_senior(where_entries: Value, rule: Option<Value>) -> Value {
         "where": where_entries
     }));
     let event = &mut contract["documentSchemas"]["event"];
-    event["properties"]["minLevel"] = json!({ "type": "integer", "minimum": 0, "position": 2 });
+    event["properties"]["minLevel"] = json!({ "type": "u64", "minimum": 0, "position": 2 });
     event["properties"]["alias"] = json!({ "type": "string", "maxLength": 32, "position": 3 });
     event["required"] = json!(["title", "startsAt", "minLevel", "alias"]);
     event["immutable"] = json!(["minLevel", "alias"]);
@@ -808,7 +861,7 @@ async fn should_check_the_where_of_a_role_in_the_contract_with_a_type_an_update_
     // in kind alone
     let outcome = process_update(
         &owner,
-        with_notice(json!({ "type": "integer", "minimum": 0, "position": 0 })),
+        with_notice(json!({ "type": "u64", "minimum": 0, "position": 0 })),
         2,
     )
     .await;
@@ -1051,7 +1104,7 @@ async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
         "documentsMutable": false,
         "canBeDeleted": true,
         "properties": {
-            "alias": { "type": "integer", "minimum": 0, "position": 0 },
+            "alias": { "type": "u64", "minimum": 0, "position": 0 },
             "text": { "type": "string", "maxLength": 63, "position": 1 }
         },
         "required": ["alias", "text"],
@@ -1194,7 +1247,8 @@ async fn should_refuse_a_create_carrying_a_role_the_grammar_refuses_as_a_contrac
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
     let mut contract = parsed(&club());
     with_one_operand_role(&mut contract, "admin", "admin");
-    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
+    let (state_transition, _) =
+        create_transition_carrying(&owner, contract, &TEST_PLATFORM_V5).await;
     let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
     assert_paid_contract_structure_error(
         &outcome,
@@ -1206,7 +1260,8 @@ async fn should_refuse_a_create_carrying_a_role_the_grammar_refuses_as_a_contrac
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
     let mut contract = parsed(&club());
     with_one_operand_role(&mut contract, "spare", "member");
-    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
+    let (state_transition, _) =
+        create_transition_carrying(&owner, contract, &TEST_PLATFORM_V5).await;
     let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
     assert_paid_contract_structure_error_in_block(
         &outcome,
@@ -1231,11 +1286,12 @@ async fn should_refuse_an_update_carrying_a_role_the_grammar_refuses_as_a_contra
 
     let mut next = club();
     next["version"] = json!(2);
-    let mut changed = parsed(&next);
-    changed.set_id(id);
-    changed.set_owner_id(owner.identity.id());
+    let mut next_club = parsed(&next);
+    next_club.set_id(id);
+    next_club.set_owner_id(owner.identity.id());
+    let mut changed = next_club.clone();
     with_one_operand_role(&mut changed, "admin", "admin");
-    let outcome = process_update(&owner, changed, 2).await;
+    let outcome = process_update_carrying(&owner, next_club, Some(changed), 2).await;
     assert_paid_contract_structure_error(
         &outcome,
         "document type \"event\" names the role \"@admin\", which at anyOf must list at least \
@@ -1294,7 +1350,8 @@ async fn should_refuse_a_create_carrying_a_role_bounded_by_a_float_of_2_pow_52()
         ContractRole::V0(ContractRoleV0 { declaration }),
     );
     contract.set_config(DataContractConfig::V3(config));
-    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
+    let (state_transition, _) =
+        create_transition_carrying(&owner, contract, &TEST_PLATFORM_V5).await;
     let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
     assert_paid_contract_structure_error(
         &outcome,

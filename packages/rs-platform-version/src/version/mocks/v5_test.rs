@@ -10,6 +10,7 @@ use crate::version::drive_abci_versions::drive_abci_validation_versions::{
     DriveAbciStateTransitionValidationVersions, DriveAbciValidationVersions,
 };
 use crate::version::drive_abci_versions::DriveAbciVersion;
+use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::v16::PLATFORM_V16;
@@ -20,7 +21,13 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// Protocol version 16 with the document permission slots set, overridden here rather than in
 /// table constants of their own: no protocol version selects them yet, and a table constant
 /// marks where a released protocol version froze it. No network runs this version: it
-/// exercises the permission model where no protocol version selects it. The slots:
+/// exercises the permission model where no protocol version selects it.
+///
+/// Its number is above every protocol version's, so it passes every check of an initial
+/// protocol version, the token marketplace's (17) among them. It takes the Drive and system
+/// contract tables of the marketplace mock (`TEST_PLATFORM_V6`), so that the marketplace it
+/// passes the check of exists: genesis registers the token market contract and creates the
+/// escrow trees. Every other table is protocol version 16's. The slots:
 /// - `try_from_schema` 5: parses a document type's `permissions` and the shared roles of
 ///   `config.roles` its rules name, and `try_from_definition` 1 builds a definition through it;
 /// - `check_document_type_schema` 3: the native schema check of generation 1 admitting
@@ -105,7 +112,7 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
         },
         ..PLATFORM_V16.drive_abci
     },
-    ..PLATFORM_V16
+    ..TEST_PLATFORM_V6
 };
 
 #[cfg(test)]
@@ -168,7 +175,16 @@ mod tests {
             format!("{:?}", mock.drive_abci.methods),
             format!("{:?}", v16.drive_abci.methods)
         );
-        assert_eq!(format!("{:?}", mock.drive), format!("{:?}", v16.drive));
+        // Drive and the system contracts are the marketplace mock's: the mock's number passes
+        // the marketplace's check of an initial protocol version
+        assert_eq!(
+            format!("{:?}", mock.drive),
+            format!("{:?}", TEST_PLATFORM_V6.drive)
+        );
+        assert_eq!(
+            format!("{:?}", mock.system_data_contracts),
+            format!("{:?}", TEST_PLATFORM_V6.system_data_contracts)
+        );
         // The permission check of role leaves is the only change to the validation table
         let mut expected = v16_validation.clone();
         expected
@@ -177,8 +193,8 @@ mod tests {
         assert_eq!(format!("{mock_validation:?}"), format!("{expected:?}"));
     }
 
-    /// The mock differs from protocol version 16 in the permission slots alone, its limits
-    /// included: every other slot is protocol version 16's.
+    /// The mock's DPP tables and limits differ from protocol version 16's in the permission
+    /// slots alone. Its Drive and system contract tables are the marketplace mock's.
     #[test]
     fn should_differ_from_protocol_version_16_in_the_permission_slots_only() {
         let mock = &TEST_PLATFORM_V5;

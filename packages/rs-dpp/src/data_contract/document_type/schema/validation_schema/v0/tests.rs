@@ -17,9 +17,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-/// The validation schema of `root` as generation 0 of the builder builds it.
+/// The validation schema of `root` as generation 0 of the builder builds it at protocol
+/// version 15, where a `type` names no integer type.
 fn built(root: &Value) -> Result<ValidationSchema, DataContractError> {
-    ValidationSchema::try_from_root_v0(root)
+    ValidationSchema::try_from_root_v0(root, false)
 }
 
 fn build(root: Value) -> ValidationSchema {

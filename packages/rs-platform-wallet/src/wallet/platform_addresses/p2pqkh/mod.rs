@@ -2,11 +2,13 @@
 //!
 //! - [`derivation`]: how a key and its address are derived from the wallet's seed.
 //! - [`book`]: the addresses a wallet holds and what Platform is proven to hold for each.
+//! - `scan`: the addresses in the wallet's balance sync pass.
 //! - [`signer`]: signing a spend from one with a key derived from the seed.
 //! - `wallet`: what [`PlatformAddressWallet`](super::PlatformAddressWallet) offers of them.
 
 pub mod book;
 pub mod derivation;
+pub(crate) mod scan;
 pub mod signer;
 mod wallet;
 #[cfg(test)]

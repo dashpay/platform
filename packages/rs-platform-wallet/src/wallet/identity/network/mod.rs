@@ -59,11 +59,26 @@ mod dpns;
 mod dpns_marketplace;
 mod identity_handle;
 mod key_admission;
+pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
 mod key_limits;
 mod key_selection;
 mod loading;
+mod master_key_lookup;
 mod multiple_choice_proposal;
+mod new_identity_keys;
+#[cfg(feature = "shielded")]
+pub(crate) use new_identity_keys::seed_verified_key_ids;
+pub use new_identity_keys::{
+    classical_new_identity_keys, new_identity_funding_minimum, new_identity_funding_minimum_now,
+    new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
+    NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+};
 mod register_from_addresses;
+pub use register_from_addresses::IdentityFundingInputs;
+pub(crate) use register_from_addresses::{
+    identity_create_size_for_inputs, identity_funding_fee_for_inputs, stored_input_key_refusal,
+    NoStoredKeyAddressSigner,
+};
 mod registration;
 mod state_transition_summary;
 mod top_up;
@@ -183,12 +198,6 @@ pub use state_transition_summary::{
     BatchedTransitionSummary, BatchedTransitionTarget, DataContractSummary, StateTransitionSummary,
     StateTransitionSummaryKind,
 };
-
-// Helpers declared on `identity_handle.rs` that siblings reach
-// through `use super::*;`. Sibling-only — re-exporting here just
-// avoids each sibling having to spell out `identity_handle::` on
-// every call site.
-pub(super) use identity_handle::derive_identity_auth_key_hash;
 
 /// Process-wide cached DashPay data contract.
 ///

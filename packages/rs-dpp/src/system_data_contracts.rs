@@ -10,6 +10,26 @@ use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 pub use data_contracts::*;
 use platform_version::version::PlatformVersion;
 
+/// Every system contract the latest protocol version has: each of `SystemDataContract::ALL`
+/// but the reserved `FeatureFlags` slot, which no version has, and the token market contract
+/// before its protocol version (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). Every other
+/// system contract exists at the latest version. For the tests that load each of them: one
+/// that does not load is a failure, not a contract to leave out.
+#[cfg(test)]
+pub(crate) fn system_data_contracts_at_latest() -> Vec<SystemDataContract> {
+    use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
+
+    let latest = PlatformVersion::latest().protocol_version;
+    SystemDataContract::ALL
+        .into_iter()
+        .filter(|system_contract| match system_contract {
+            SystemDataContract::FeatureFlags => false,
+            SystemDataContract::TokenMarket => latest >= TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+            _ => true,
+        })
+        .collect()
+}
+
 pub trait ConfigurationForSystemContract {
     fn configuration_in_platform_version(
         &self,
@@ -98,7 +118,9 @@ impl ConfigurationForSystemContract for SystemDataContract {
     }
 }
 
-/// Builds a system contract from its source, with full validation, under its published id.
+/// Builds a system contract from its source, under its published id, with full validation
+/// except where this build refuses that as not supported
+/// (`DataContractFactory::create_own_with_id`): a node's build refuses it nowhere.
 ///
 /// The contract is parsed under the published id rather than one derived from the owner and
 /// a nonce and renamed afterwards: the document types remember the contract id they belong
@@ -120,7 +142,7 @@ fn create_data_contract(
         .source(platform_version)
         .map_err(|e| ProtocolError::Generic(e.to_string()))?;
 
-    let mut data_contract = factory.create_with_id(
+    let mut data_contract = factory.create_own_with_id(
         Identifier::from(id_bytes),
         Identifier::from(owner_id_bytes),
         0,
@@ -141,7 +163,11 @@ fn create_data_contract(
 /// schemas. From protocol version 16 a contract is stored as its typed definitions alone
 /// (`contract_storage_serialization_version` 3), in the form it is held in, so the contract
 /// is rebuilt here from the definitions its schemas read as, as a node reads it back from
-/// state. A system contract registered at genesis or by a protocol upgrade is then stored as
+/// state. The schemas of a system contract's source say `"type": "integer"`, which every
+/// protocol version below 16 reads, and a definition names the type an integer property is
+/// stored as: the names are those of the types the source's bounds and the contract's
+/// `sizedIntegerTypes` give ([`DataContract::naming_integer_types`]), the ones the first block
+/// of protocol version 16 writes for the same contract already in state. A system contract registered at genesis or by a protocol upgrade is then stored as
 /// one registered by a transition is, a chain born at a version stores it as a chain upgraded
 /// to that version does, and applying it again compares definitions with the definitions in
 /// state. A schema of a system contract that reads as no definition is an error of the
@@ -158,9 +184,13 @@ fn held_as_a_node_stores_it(
         // A contract is stored with its schemas
         0..=2 => Ok(contract),
         3 => {
+            // The sources serve every protocol version, and say `"type": "integer"` as the
+            // ones before protocol version 16 read it: a definition names the type each
+            // integer property is stored as
+            let named = contract.naming_integer_types(platform_version)?;
             let definitions =
                 DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-                    &contract,
+                    &named,
                     platform_version,
                 )?;
             DataContract::try_from_platform_versioned(
@@ -2093,7 +2123,7 @@ mod token_market_tests {
     use crate::document::transfer::Transferable;
     use crate::nft::TradeMode;
     use crate::system_data_contracts::token_market_contract::v1::document_types::{ask, bid};
-    use platform_version::version::v16::PLATFORM_V16;
+    use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
 
     /// The order types are what the marketplace transitions rely on: only they create orders,
     /// orders stay mutable and deletable so a partial fill can rewrite them and a close can
@@ -2101,9 +2131,11 @@ mod token_market_tests {
     /// `depth` index sums what the order holds in escrow.
     #[test]
     fn should_load_the_order_types_the_marketplace_writes() {
-        // The token marketplace starts with protocol version 16.
-        let contract = load_system_data_contract(SystemDataContract::TokenMarket, &PLATFORM_V16)
-            .expect("the token market contract loads with full validation");
+        // No protocol version of this release starts the token marketplace: the mock version
+        // with it does.
+        let contract =
+            load_system_data_contract(SystemDataContract::TokenMarket, &TEST_PLATFORM_V6)
+                .expect("the token market contract loads with full validation");
         assert_eq!(contract.id(), token_market_contract::ID);
         assert_eq!(contract.owner_id(), token_market_contract::OWNER_ID);
         assert_eq!(contract.document_types().len(), 2);
