@@ -10,7 +10,6 @@ use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DR
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
-use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
 use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
@@ -26,25 +25,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// v16 hosts these consensus changes:
 ///
-/// 1. **Token marketplace state**: the token marketplace starts with this version
-///    (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). This version admits tradeable tokens
-///    (`marketplaceRules.tradeMode` `Tradeable`) and creates the escrow trees and the token
-///    market contract that listings and offers will use; the transitions that place and fill
-///    orders come in follow-ups. Protocol v15 and earlier hold none of it (v15 note 17).
-///    - A token configuration, or a configuration update, that makes a token tradeable is
-///      admitted; before this version it is refused unpaid as not active.
-///    - `create_initial_state_structure` 5 (`DRIVE_VERSION_V11`) creates the two escrow trees at
-///      genesis, and the upgrade to this version (`transition_to_version_16`) inserts them
-///      through the same helper, `Drive::insert_token_order_escrow_trees`.
-///    - `calculate_total_tokens_balance` 2 counts the escrowed tokens in the token
-///      conservation check, and the escrow methods (`order_escrow`) are active
-///      (`DRIVE_TOKEN_METHOD_VERSIONS_V3`).
-///    - The escrow keys sit deeper in their layers than the keys beside them, so the cost
-///      estimators of the balances, the token balances, the prefunded specialized balances and
-///      the contract fee pots keep a deeper description of those layers (`DRIVE_VERSION_V11`).
-///    - The token market contract v1 (`token_market: 1`, `SYSTEM_DATA_CONTRACT_VERSIONS_V5`) is
-///      registered at genesis and stored without storage flags by the upgrade. Its `ask` and
-///      `bid` types hold the open orders.
+/// 1. **Token marketplace state**: not part of this version. The token marketplace starts with
+///    protocol version 17 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), the version that brings
+///    the transitions placing and filling its orders. This version holds none of it, as
+///    protocol v15 holds none (v15 note 17):
+///    - A token configuration, or a configuration update, that makes a token tradeable
+///      (`marketplaceRules.tradeMode` `Tradeable`) is refused unpaid as not active.
+///    - Genesis creates no escrow trees and registers no token market contract, and the upgrade
+///      to this version (`transition_to_version_16`) inserts neither.
+///    - The tables keep the token methods, the cost estimators and the system contract versions
+///      of protocol v15 (`DRIVE_TOKEN_METHOD_VERSIONS_V2`, `token_market: 0`), and
+///      `create_initial_state_structure` 5 creates no escrow tree: generation 6 adds them. The marketplace's
+///      code is selected by no protocol version and is tested under the mock version
+///      `TEST_PLATFORM_V6`.
 ///
 /// 2. **Emergency switches**: off switches for single features, defined in code and flipped by
 ///    the evonodes (`EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION`). A share of the evonodes
@@ -92,7 +85,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
 ///    `try_from_definition` 1, which builds a document type from a `DocumentTypeDefinition`, the
 ///    typed form of its schema, to the document type its schema builds (through parser
-///    generation 5, note 20), and
+///    generation 5, note 21), and
 ///    `create_document_types_from_definitions` 0, which builds every document type of a
 ///    contract from its definitions, as serialization format version 3 holds them.
 ///    - A contract create or update transition carries its contract in format version 3
@@ -645,7 +638,31 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       so it does not mine a larger withdrawal. This version does not wait for V24: a network
 ///       must have V24 active on Core before it activates protocol version 16.
 ///
-/// 20. **Document permissions are registered**: a document type may declare `permissions`,
+/// 20. **A unique key pays for the hash it is found by**: a key of a unique type (an
+///     ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S, ECDSA_P384,
+///     ML_DSA_65_ECDSA_P384 or ML_DSA_44 key) is found by a hash the node computes from the
+///     key's data, and from this version registering one pays for that hash, as registering a
+///     key of a type that is not unique does (note 5).
+///     - `insert_reference_to_unique_key` 1 (`DRIVE_VERSION_V11`) returns the `Sha256RipeMD160`
+///       operation, when the cost is estimated and when the key is written. Generation 0 built
+///       that operation and left it out of what it returned, so in protocol versions 1 to 15
+///       no unique key pays for its hash.
+///     - The price is that of the hashing rates the fee schedule already has, 6,000 credits
+///       and 5,000 for each 64 byte block of the key's data: 11,000 credits for an
+///       ECDSA_SECP256K1 key (16,000 for one registered uncompressed, 65 bytes), a BLS12_381,
+///       an SLH_DSA_SHA2_128S and an ECDSA_P384 key, 111,000 for an ML_DSA_44 key (1,312
+///       bytes), 161,000 for an ML_DSA_65 key (1,952 bytes) and 166,000 for an
+///       ML_DSA_65_ECDSA_P384 key (2,001 bytes). No fee number changes.
+///     - It is a processing fee of every transition that registers a unique key:
+///       `IdentityCreate`, `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool` and
+///       an `IdentityUpdate` that adds one. The storage fee of a key does not change.
+///     - Of the classical unique types, a transition of this version registers only the keys
+///       note 15 still allows (a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
+///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
+///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
+///       data) are charged to nobody, as before.
+///
+/// 21. **Document permissions are registered**: a document type may declare `permissions`,
 ///     named rules granting the actions on its documents to subjects, and a contract may
 ///     declare shared roles in its config (`config.roles`) for the rules to name. This version
 ///     parses, checks, freezes and stores them; no generation it selects evaluates them on a
@@ -685,22 +702,21 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       enforcement.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles (note 20)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles (note 21)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions (note 20)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions (note 21)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
-        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 20)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 21)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

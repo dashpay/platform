@@ -48,7 +48,9 @@ use crate::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
     PlatformSerializableWithPlatformVersion,
 };
-use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use crate::system_data_contracts::{
+    load_system_data_contract, system_data_contracts_at_latest, SystemDataContract,
+};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -101,10 +103,8 @@ fn corpus_contracts() -> Vec<(String, DataContract)> {
 /// read from state stored before protocol version 16 does. A system contract is loaded held
 /// as its definitions from that version, so each is given the schemas they write back to.
 fn system_contracts() -> Vec<(String, DataContract)> {
-    SystemDataContract::ALL
+    system_data_contracts_at_latest()
         .into_iter()
-        // A reserved slot, with no contract at any version
-        .filter(|system_contract| *system_contract != SystemDataContract::FeatureFlags)
         .map(|system_contract| {
             let contract = load_system_data_contract(system_contract, PlatformVersion::latest())
                 .unwrap_or_else(|error| panic!("{system_contract:?} does not load: {error}"))
@@ -630,7 +630,7 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
     );
     assert_eq!(
         contracts,
-        SystemDataContract::ALL.len() - 1 + CORPUS_CONTRACTS + written_contracts().len()
+        system_data_contracts_at_latest().len() + CORPUS_CONTRACTS + written_contracts().len()
     );
     assert_eq!(fully_validated + refused_under_full_validation, contracts);
     assert!(fully_validated > contracts / 2, "{fully_validated}");
@@ -1370,7 +1370,10 @@ fn should_measure_every_contract_stored_as_definitions_with_its_compiled_documen
         }
         contracts += 1;
     }
-    assert_eq!(contracts, CORPUS_CONTRACTS + 12 + 2);
+    assert_eq!(
+        contracts,
+        CORPUS_CONTRACTS + system_data_contracts_at_latest().len() + 2
+    );
 }
 
 /// Contracts written for the floor of a compiled document type: objects nested in objects,

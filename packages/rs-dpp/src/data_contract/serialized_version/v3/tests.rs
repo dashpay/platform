@@ -24,7 +24,7 @@ use crate::serialization::{
     JsonConvertible, PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted, ValueConvertible,
 };
-use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use crate::system_data_contracts::{load_system_data_contract, system_data_contracts_at_latest};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -88,10 +88,8 @@ pub(super) fn corpus_contracts_as_stored() -> Vec<(String, DataContract)> {
 /// Every system contract the latest protocol version has.
 pub(super) fn system_contracts() -> Vec<(String, DataContract)> {
     let platform_version = PlatformVersion::latest();
-    SystemDataContract::ALL
+    system_data_contracts_at_latest()
         .into_iter()
-        // A reserved slot, with no contract at any version
-        .filter(|system_contract| *system_contract != SystemDataContract::FeatureFlags)
         .map(|system_contract| {
             let contract = load_system_data_contract(system_contract, platform_version)
                 .unwrap_or_else(|error| panic!("{system_contract:?} does not load: {error}"));
@@ -327,7 +325,7 @@ fn should_build_every_contract_from_its_definitions_as_from_its_schemas() {
         differences.len(),
         differences.join("\n")
     );
-    let system = SystemDataContract::ALL.len() - 1;
+    let system = system_data_contracts_at_latest().len();
     assert_eq!(tally.contracts, system + CORPUS_CONTRACTS, "{tally:?}");
     assert!(tally.document_types > CORPUS_DOCUMENT_TYPES, "{tally:?}");
     // Every contract builds as Drive holds it, and today's rules register all but a few
@@ -543,7 +541,7 @@ fn should_read_back_every_contract_in_format_version_3_from_its_bytes_and_its_js
     }
     assert_eq!(
         contracts,
-        SystemDataContract::ALL.len() - 1 + CORPUS_CONTRACTS
+        system_data_contracts_at_latest().len() + CORPUS_CONTRACTS
     );
     assert_eq!(rewritten, contracts);
     assert_eq!(values_read + values_refused_as_format_version_1, contracts);
@@ -589,7 +587,10 @@ fn should_store_every_contract_built_from_its_definitions_and_read_it_back() {
         );
         stored += 1;
     }
-    assert_eq!(stored, SystemDataContract::ALL.len() - 1 + CORPUS_CONTRACTS);
+    assert_eq!(
+        stored,
+        system_data_contracts_at_latest().len() + CORPUS_CONTRACTS
+    );
 }
 
 /// A definition read from a schema, written back and read again, is the definition it was:

@@ -11,7 +11,7 @@ pub struct DriveTokenMethodVersions {
     pub update: DriveTokenUpdateMethodVersions,
     pub calculate_total_tokens_balance: FeatureVersion,
     pub distribution: DriveTokenDistributionMethodVersions,
-    /// The escrow of the token marketplace (protocol version 16): the tokens open listings hold
+    /// The escrow of the token marketplace (protocol version 17): the tokens open listings hold
     /// and the credits open offers hold.
     pub order_escrow: DriveTokenOrderEscrowMethodVersions,
 }

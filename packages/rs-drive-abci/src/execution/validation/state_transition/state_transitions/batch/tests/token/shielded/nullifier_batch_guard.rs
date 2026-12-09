@@ -748,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "661b4f08581feda46d8cadf55dc824b7e5988a95307902718da29c4afd0e94f8"
+        "d54b8d0f8785704cd1824caf1b9fc11dc103036f5be703f663ba6c63af29fbc6"
     );
     assert_eq!(
         pool.platform
@@ -1787,12 +1787,12 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
 
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution() {
-    // PROTOCOL_VERSION_16: the token market contract joins the genesis contracts tree, which
-    // changes the actual processing fee.
+    // PROTOCOL_VERSION_16: as protocol version 15: the token market contract, which would
+    // change the actual processing fee, comes with the token marketplace in 17.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
-        3_870_440,
-        92_739_560,
+        3_916_360,
+        92_785_480,
     )
     .await;
 }
@@ -2268,6 +2268,9 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // validation hash of the case that fetches it covers its schema and the bytes the
         // fetch loads (3,667 for 3,675). With those two put back in the text it is the hash
         // pinned before; the properties are stored as the type they were.
+        // The token marketplace's escrow trees and the token market contract, which a chain
+        // born at protocol version 16 held until the marketplace moved to 17, left every root
+        // again, and so every settled hash, and no validation hash.
         // From protocol version 16 a document type stored compiled is in form 1, which holds its
         // permissions. The payment cases' contract, held as schemas, is stored one byte longer
         // for its one document type: that moved the roots of the payment cases, and the
@@ -2276,39 +2279,39 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "c0e9fb97e97dae4d067a956c843bd735d1137269a266ebb02ab9611bca17e1ea",
+                "247ac52377847e8b2e878d0ce8ba7448a8df53cf592ddf81d6296e6e9be33ff1",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "9628052ec26ff8ce32d51ee643b646a995fc672530364b0aff951b4c3c170fec",
+                "66f923570f8fcd372372adbb525958aca24fa22501935bc1299b9cdd9d188742",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "81fc2e4f5536d8594bf462529dafaae815b0ec7fffcfe864e510aa4e21da992b",
+                "adc5381a3c5bd7db08203a6a9abfcd8957cfa5b79d6351e0ace785cc174edfb2",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "2164ab0bacd4e52493c1bfda746c744c61202b9987b01dfbfafecc5ec631dd26",
+                "7da05ab5eb1af937d0ebeb521098fbbdd7ab1a54d144aa6070856e2567b4d0d6",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "9f59f150d7eff42a47f8b66a81411e3afb8b7ee27208e72822ce417867f2ac52",
+                "37f2a03314ca079a4f77fee45067f225e4c1e843e21192ac4b7d3a2b0cad548c",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "41b5ec79ded8df1d340571741a3c82f2782a90547810c2577fb58b83554a7bda",
+                "8732395672cefa756c024b538ee030e8dc774de6a96828596126cc8db10dd3da",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "792a9c115bf14abee0d4ac408b5ea9ee66f7bce77bd255513efb0981ce592eb4",
+                "8631a181687f3aa7dd2b916fe561b6e2d02c6e3839888731a99707c95aa34b54",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "646e8174611b013ef8d1e8349773176a6afb80e4e4a534a885e77d110b95049d",
+                "ab2e078431a9638967f2136fff5a25df664558ec8160c0abe2f7d172000cae2e",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "585ea4ca603587200e0718b7c80555fdd19b81f6c1389128aabce25d291f643c",
+                "b2feaa96af088c81a8cdc1854830ad3cc9cf94f3918115007653da3745fbd660",
             ),
             _ => unreachable!("enumerated characterization case"),
         };
