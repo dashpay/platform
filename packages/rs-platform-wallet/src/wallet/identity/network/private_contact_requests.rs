@@ -16183,6 +16183,35 @@ mod tests {
         .await;
     }
 
+    /// A stored 16-byte contactInfo whose bytes after its fields start non-zero is not the older
+    /// Dash Evo Tool padding, which starts with a zero byte, and is not replaced.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_16_byte_contact_info_whose_padding_starts_non_zero() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0x11, 0x00, 0x00]);
+        assert_eq!(stored.len(), 16);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnknownTrailingData { len: 3 },
+        )
+        .await;
+    }
+
+    /// A stored contactInfo of a newer minor version is not replaced even when the bytes after
+    /// the v0 fields are all zero: in that version they may be a field.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_zero_padded_contact_info_of_a_newer_minor_version() {
+        let mut stored = contact_info_fields(1);
+        stored.extend_from_slice(&[0; 4]);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnsupportedVersion { major: 0, minor: 1 },
+        )
+        .await;
+    }
+
     /// A stored contactInfo padded the way older Dash Evo Tool versions padded (a zero byte,
     /// then any bytes, to 16 in all) is read in full and replaced.
     #[tokio::test]
