@@ -96,14 +96,15 @@ fn should_answer_every_reader_from_definitions_as_from_the_schemas_they_write_ba
         tally.add(&answers);
     }
     // No contract of the network declares moderation, `requiredSince` or action fees: the
-    // tests below reach those readers' answers
+    // tests below reach those readers' answers. The system contracts are those of the latest
+    // protocol version, which has no token market contract
     assert_eq!(
         tally,
         Tally {
-            contracts: 761,
+            contracts: 760,
             required_since: 0,
             moderator_abilities: 0,
-            moderation_refusals: vec![761, 8, 761, 761, 761, 761],
+            moderation_refusals: vec![760, 8, 760, 760, 760, 760],
             charging_moderators: 0,
             member_position_order: 2,
             pattern_refusals: vec![0, 0, 0],
@@ -897,7 +898,7 @@ fn should_judge_every_contract_updated_through_definitions_as_through_schemas() 
         differences.len(),
         differences.join("\n")
     );
-    assert_eq!(judged, 753, "updates judged");
+    assert_eq!(judged, 752, "updates judged");
 }
 
 /// The schemas the check_tx depth check reads: the raw schemas and `$defs` of format version 1

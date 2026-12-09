@@ -10,7 +10,6 @@ use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DR
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
-use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
 use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
@@ -26,25 +25,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// v16 hosts these consensus changes:
 ///
-/// 1. **Token marketplace state**: the token marketplace starts with this version
-///    (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). This version admits tradeable tokens
-///    (`marketplaceRules.tradeMode` `Tradeable`) and creates the escrow trees and the token
-///    market contract that listings and offers will use; the transitions that place and fill
-///    orders come in follow-ups. Protocol v15 and earlier hold none of it (v15 note 17).
-///    - A token configuration, or a configuration update, that makes a token tradeable is
-///      admitted; before this version it is refused unpaid as not active.
-///    - `create_initial_state_structure` 5 (`DRIVE_VERSION_V11`) creates the two escrow trees at
-///      genesis, and the upgrade to this version (`transition_to_version_16`) inserts them
-///      through the same helper, `Drive::insert_token_order_escrow_trees`.
-///    - `calculate_total_tokens_balance` 2 counts the escrowed tokens in the token
-///      conservation check, and the escrow methods (`order_escrow`) are active
-///      (`DRIVE_TOKEN_METHOD_VERSIONS_V3`).
-///    - The escrow keys sit deeper in their layers than the keys beside them, so the cost
-///      estimators of the balances, the token balances, the prefunded specialized balances and
-///      the contract fee pots keep a deeper description of those layers (`DRIVE_VERSION_V11`).
-///    - The token market contract v1 (`token_market: 1`, `SYSTEM_DATA_CONTRACT_VERSIONS_V5`) is
-///      registered at genesis and stored without storage flags by the upgrade. Its `ask` and
-///      `bid` types hold the open orders.
+/// 1. **Token marketplace state**: not part of this version. The token marketplace starts with
+///    protocol version 17 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), the version that brings
+///    the transitions placing and filling its orders. This version holds none of it, as
+///    protocol v15 holds none (v15 note 17):
+///    - A token configuration, or a configuration update, that makes a token tradeable
+///      (`marketplaceRules.tradeMode` `Tradeable`) is refused unpaid as not active.
+///    - Genesis creates no escrow trees and registers no token market contract, and the upgrade
+///      to this version (`transition_to_version_16`) inserts neither.
+///    - The tables keep the token methods, the cost estimators and the system contract versions
+///      of protocol v15 (`DRIVE_TOKEN_METHOD_VERSIONS_V2`, `token_market: 0`), and
+///      `create_initial_state_structure` 5 creates no escrow tree: generation 6 adds them. The marketplace's
+///      code is selected by no protocol version and is tested under the mock version
+///      `TEST_PLATFORM_V6`.
 ///
 /// 2. **Emergency switches**: off switches for single features, defined in code and flipped by
 ///    the evonodes (`EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION`). A share of the evonodes
@@ -669,7 +662,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       data) are charged to nobody, as before.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
@@ -684,7 +677,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

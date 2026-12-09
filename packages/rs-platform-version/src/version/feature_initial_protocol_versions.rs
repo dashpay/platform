@@ -30,16 +30,16 @@ pub const TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
 /// version 14 and registered at genesis from that version on; below it the contract does not
 /// exist and lookups must report it absent.
 pub const MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
-/// The token marketplace starts with protocol version 16, the version that brings the
+/// The token marketplace starts with protocol version 17, the version that brings the
 /// transitions placing and filling its orders. From that version on its escrow trees and the
 /// token market system contract are created at genesis; below it the contract does not exist and
 /// lookups must report it absent. A tradeable token (`marketplaceRules.tradeMode` `Tradeable`,
 /// whose holders sell it to each other through escrowed listings and offers) is admitted from
 /// the same version: below it a token configuration or a configuration update that makes a token
-/// tradeable is refused without a fee. That covers protocol version 15, whose software decodes
-/// the mode: the stored form of the mode is not final until the order transitions ship, so no
-/// contract may store it before then.
-pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// tradeable is refused without a fee. That covers protocol versions 15 and 16, whose software
+/// decodes the mode: the stored form of the mode is not final until the order transitions ship,
+/// so no contract may store it before then.
+pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 17;
 /// The protocol version emergency switches exist from: the first at which an evonode's vote
 /// flipping one decodes, and at which a paused or switched-off feature is refused.
 pub const EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
