@@ -787,9 +787,12 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions
             // and a compiled document type is in form 1, which holds its permissions (one byte
             // more for each of the contract's four types, none declaring permissions)
-            26003039230
+            26003226550
         );
 
         let check_result = platform
@@ -1480,9 +1483,12 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions
             // and a compiled document type is in form 1, which holds its permissions (one byte
             // more for each of the contract's four types, none declaring permissions)
-            26006078460
+            26006453100
         );
 
         let check_result = platform
@@ -1979,9 +1985,12 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions
             // and a compiled document type is in form 1, which holds its permissions (one byte
             // more for each of the contract's four types, none declaring permissions)
-            26003039230
+            26003226550
         );
 
         platform
@@ -2090,9 +2099,12 @@ mod tests {
             // no schema and no compiled document type: far fewer byte-billed bytes
             // and its size is checked, and charged per byte, on its stored bytes plus the
             // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy holds adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions, read and stored
             // and a compiled document type is in form 1, which holds its permissions (one byte
             // more for each of the updated contract's five types, none declaring permissions)
-            31003021740
+            31003234920
         );
 
         let check_result = platform
@@ -2982,11 +2994,14 @@ mod tests {
             .expect("expected to set the document id");
 
         document.set("avatarUrl", "http://test.com/bob.jpg".into());
-        // The generator fills the payment addresses with random bytes, and from DashPay v3
-        // (protocol version 15) a rule holds each to its type byte, 0x00 or 0x01
+        // The generator fills the payment addresses with random bytes, and a rule holds each
+        // to its type byte: 0x00 or 0x01 for the Core address and, from DashPay v4 (protocol
+        // version 16), 0x02 or 0x03 for the post-quantum Platform address, 33 bytes. The
+        // 21-byte Platform address of DashPay v3 is one no create may carry from v4.
         if profile.properties().contains_key("corePaymentAddress") {
             document.set("corePaymentAddress", vec![0u8; 21].into());
-            document.set("platformPaymentAddress", vec![1u8; 21].into());
+            document.remove("platformPaymentAddress");
+            document.set("postQuantumPlatformPaymentAddress", vec![2u8; 33].into());
         }
 
         let mut altered_document = document.clone();

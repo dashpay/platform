@@ -6,10 +6,12 @@ use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VE
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
+use crate::version::drive_abci_versions::drive_abci_query_versions::v4::DRIVE_ABCI_QUERY_VERSIONS_V4;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
+use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
 use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
@@ -85,7 +87,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
 ///    `try_from_definition` 1, which builds a document type from a `DocumentTypeDefinition`, the
 ///    typed form of its schema, to the document type its schema builds (through parser
-///    generation 5, note 21), and
+///    generation 5, note 23), and
 ///    `create_document_types_from_definitions` 0, which builds every document type of a
 ///    contract from its definitions, as serialization format version 3 holds them.
 ///    - A contract create or update transition carries its contract in format version 3
@@ -662,7 +664,54 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
 ///       data) are charged to nobody, as before.
 ///
-/// 21. **Document permissions are registered**: a document type may declare `permissions`,
+/// 21. **An identity request says which keys it wants**: an identity holds any number of keys,
+///     and a key of this version is up to 2,001 bytes, so an answer holding every key can be
+///     larger than a client accepts. From this version `getIdentity` and
+///     `getIdentityByPublicKeyHash` accept request V1 and `getIdentityByNonUniquePublicKeyHash`
+///     request V2 (`DRIVE_ABCI_QUERY_VERSIONS_V4`), answered with the identity's balance and
+///     revision and the keys the request selects. This changes no state and no block: it is a
+///     query, proof and client change.
+///     - A request selects named key ids, the last key of a purpose and security level (the
+///       last entry of that kind in the identity's key index, a disabled key included), and
+///       the current key bound to a contract or to one of its document types, at most
+///       `max_returned_elements` (100) in all; or the first page of all keys, the first
+///       `max_returned_elements` in storage order. Storage order is key id order for ids
+///       below 128 only.
+///     - `getIdentityKeys` accepts request V1, which names the key a page of all keys starts
+///       after and is answered with a proof of that page and of the identity's revision.
+///     - `fetch_identity_with_keys` `Some(0)` and `prove_identity_with_keys` `Some(0)`
+///       (`DRIVE_VERSION_V11`) read and prove it, the proof as one GroveDB proof, and
+///       `verify_identity_with_keys` `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) verifies
+///       it. A page that is full names the key to continue after; a shorter one proves that
+///       no key follows.
+///     - The earlier request versions are still accepted and still answered with the whole
+///       identity, as a client that has not yet verified an answer of this version sends them.
+///
+/// 22. **A DashPay profile publishes a post-quantum Platform address**:
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract v4, loaded at genesis from
+///     this version and written over v3 by the upgrade to it (`transition_to_version_16`), as
+///     the upgrade to 15 wrote v3: without the contract update checks and without storage
+///     flags. Only `profile` changes. Since note 13 the Platform address a v3 profile
+///     publishes, a `P2pkh` or a `P2sh` one, can no longer be paid.
+///     - `postQuantumPlatformPaymentAddress` is a new property of 33 bytes, last in position:
+///       the storage form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address
+///       (note 12). The `postQuantumPlatformPaymentAddressType` rule holds the type byte to 2
+///       or 3 when the profile carries the property; any other is
+///       `DocumentPropertyConstraintViolatedError` (10422), paid, and a value that is not 33
+///       bytes is refused by the property's schema.
+///     - `platformPaymentAddress` keeps its name, its position and its 21 bytes, so a profile
+///       stored before this version reads back as it was written and nothing stored is
+///       rewritten. The `platformPaymentAddressKept` rule takes the place of v3's
+///       `platformPaymentAddressType`: a replace carries the address the stored profile
+///       holds, byte for byte, or none. A create that carries one, and a replace that adds
+///       or changes one, is refused (10422). An address already published stays until its
+///       owner removes it.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
+///       them. The contract has no data trigger, as from protocol version 15.
+///     - No fee number changes. The rule reads the stored profile a replace has fetched
+///       already, so it adds no state read.
+///
+/// 23. **Document permissions are registered**: a document type may declare `permissions`,
 ///     named rules granting the actions on its documents to subjects, and a contract may
 ///     declare shared roles in its config (`config.roles`) for the rules to name. This version
 ///     parses, checks, freezes and stores them; no generation it selects evaluates them on a
@@ -705,18 +754,20 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles (note 21)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles (note 23)
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions (note 21)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions (note 23)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
-        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 21)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 23)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

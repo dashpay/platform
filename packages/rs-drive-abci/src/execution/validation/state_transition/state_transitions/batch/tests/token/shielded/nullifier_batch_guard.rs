@@ -748,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "d54b8d0f8785704cd1824caf1b9fc11dc103036f5be703f663ba6c63af29fbc6"
+        "140117bedce0d96e6fe8e84ffabf416fb27876a7f2c183c5ea902e6ef5b09180"
     );
     assert_eq!(
         pool.platform
@@ -2271,6 +2271,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // The token marketplace's escrow trees and the token market contract, which a chain
         // born at protocol version 16 held until the marketplace moved to 17, left every root
         // again, and so every settled hash, and no validation hash.
+        // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
+        // moved every root again, and so every settled hash, and no validation hash.
         // From protocol version 16 a document type stored compiled is in form 1, which holds its
         // permissions. The payment cases' contract, held as schemas, is stored one byte longer
         // for its one document type: that moved the roots of the payment cases, and the
@@ -2279,39 +2281,39 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "247ac52377847e8b2e878d0ce8ba7448a8df53cf592ddf81d6296e6e9be33ff1",
+                "e4aba93b4e20097dc7d1646b873a27c449e9efe121f01879be4bb2ebcd3e6c42",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "66f923570f8fcd372372adbb525958aca24fa22501935bc1299b9cdd9d188742",
+                "7760f4f948cc8b519572eafaff0353483061be0a10b22635f71c66b904552d96",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "adc5381a3c5bd7db08203a6a9abfcd8957cfa5b79d6351e0ace785cc174edfb2",
+                "c48517f53f28bb30f3ac2a75552bfebdded2bc06c9d94f373bf4f19a0af362f8",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "7da05ab5eb1af937d0ebeb521098fbbdd7ab1a54d144aa6070856e2567b4d0d6",
+                "4f88700177ac5dc1e11ad3d6f74f048347b8008a1b57409234163995360f7d3a",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "37f2a03314ca079a4f77fee45067f225e4c1e843e21192ac4b7d3a2b0cad548c",
+                "ed4094c42a72677ca2bb20b36402aa34e3550f2f2b5685f07d75c93938a9e1a3",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "8732395672cefa756c024b538ee030e8dc774de6a96828596126cc8db10dd3da",
+                "6c0f1d42f646648ccea74cb3f50b7c03a597ce851b53c470cfeb26523ac4632a",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "8631a181687f3aa7dd2b916fe561b6e2d02c6e3839888731a99707c95aa34b54",
+                "97075eef53d7972189702e9116025ccb607e5dca3e2449f946825e4f17b454be",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "ab2e078431a9638967f2136fff5a25df664558ec8160c0abe2f7d172000cae2e",
+                "5f0c71d3c54ddba4ada64327b0da01f3be6a1d8705dd4c1b88dfa11f2fb15d8c",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "b2feaa96af088c81a8cdc1854830ad3cc9cf94f3918115007653da3745fbd660",
+                "28dd31f5c04ce70bbd366cbe92b69dea383c6c25a637bcfa2b30b769051c75a5",
             ),
             _ => unreachable!("enumerated characterization case"),
         };
