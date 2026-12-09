@@ -257,6 +257,17 @@ pub(super) enum NoteSyncOutcome {
     /// pool holds notes this pass did not read, so the pass is not a completed one and the next
     /// must not be skipped as caught up. See the gap note on [`sync_notes_across`].
     StoppedAtGap,
+    /// The scan completed, but its proofs show the local tree holds more
+    /// leaves than the chain. The pass committed as a completed one does,
+    /// except that the tree is not checkpointed and no watermark advances,
+    /// so `result` carries no synced indices. Note positions come from the
+    /// chain, not the local tree, so its notes and spends are still right.
+    /// `error` is the [`PlatformWalletError::ShieldedTreeInconsistent`] to
+    /// report.
+    TreeInconsistent {
+        result: MultiSyncNotesResult,
+        error: PlatformWalletError,
+    },
 }
 
 impl NoteSyncOutcome {
@@ -629,14 +640,20 @@ where
         return Ok(superseded(leaves_committed));
     }
 
-    check_tree_size(
+    // An inconsistent tree withholds only the checkpoint and the watermarks:
+    // the notes and spends below sit at chain positions, and no spend can
+    // witness against this tree anyway until a rebuild rescans it.
+    let inconsistent = check_tree_size(
         leaves_committed,
         tree_height,
         chain_leaf_count,
         response_height,
-    )?;
+    )
+    .err();
 
-    checkpoint_tree_at(&mut *store, leaves_committed)?;
+    if inconsistent.is_none() {
+        checkpoint_tree_at(&mut *store, leaves_committed)?;
+    }
 
     if let (Some(height), false) = (highest_batch_height, scanned_actions.is_empty()) {
         store
@@ -743,7 +760,7 @@ where
     );
 
     let new_index = scanned_to;
-    for (id, views) in subwallets {
+    for (id, views) in subwallets.iter().filter(|_| inconsistent.is_none()) {
         let previous = watermarks.get(id).copied().unwrap_or(0);
         let advanced = previous.max(new_index);
         store
@@ -765,13 +782,17 @@ where
     );
 
     let scanned_volume = (aligned_start + total_notes_scanned).saturating_sub(already_have);
-    Ok(NoteSyncOutcome::Completed(MultiSyncNotesResult {
+    let result = MultiSyncNotesResult {
         per_subwallet_new_notes,
         per_subwallet_newly_spent: newly_spent_per_subwallet,
         total_scanned: scanned_volume,
         changeset,
         covered_height,
-    }))
+    };
+    Ok(match inconsistent {
+        None => NoteSyncOutcome::Completed(result),
+        Some(error) => NoteSyncOutcome::TreeInconsistent { result, error },
+    })
 }
 
 /// Compare the local count with the stream's highest proved count only
