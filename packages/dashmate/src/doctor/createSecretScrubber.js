@@ -26,6 +26,16 @@ const HEX = /^[0-9A-Fa-f]+$/;
 
 /**
  * @param {string} text
+ * @return {string} the text with ASCII capital letters in lower case and
+ *   nothing else changed, so each position in it is the same position in the
+ *   text. A full lower-casing can change the length of other letters.
+ */
+function asciiLowerCase(text) {
+  return text.replace(/[A-Z]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 32));
+}
+
+/**
+ * @param {string} text
  * @param {string[]} needles
  * @return {[number, number][]} what each needle covers in the text, every
  *   occurrence included. Occurrences of one needle that overlap are merged as
@@ -107,11 +117,6 @@ export default function createSecretScrubber(config, extraValues = []) {
   const needles = [...new Set(
     [...getConfigSecretValues(config), ...extraValues]
       .filter((value) => value.length >= MIN_SCRUBBED_SECRET_LENGTH)
-      // A key in hex is the same key in either letter case, and Core and
-      // other tools print hex in either
-      .flatMap((value) => (HEX.test(value)
-        ? [value, value.toLowerCase(), value.toUpperCase()]
-        : [value]))
       // Samples have the operator's name masked out as they are collected, so
       // a secret that contains the name is found there in that form
       .flatMap((value) => [value, maskOperatorIdentity(value, identity)])
@@ -133,5 +138,15 @@ export default function createSecretScrubber(config, extraValues = []) {
       ]),
   )];
 
-  return (text) => maskRanges(text, findRanges(text, needles));
+  // A key in hex is the same key in any letter case, and Core, other tools and
+  // an operator's paste can print it in any, so a hex secret is searched for
+  // with letters folded to lower case. Any other secret is searched for as
+  // written: in another case it is another value.
+  const hexNeedles = [...new Set(needles.filter((needle) => HEX.test(needle)).map(asciiLowerCase))];
+  const otherNeedles = needles.filter((needle) => !HEX.test(needle));
+
+  return (text) => maskRanges(text, [
+    ...findRanges(text, otherNeedles),
+    ...findRanges(asciiLowerCase(text), hexNeedles),
+  ]);
 }

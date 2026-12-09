@@ -152,6 +152,49 @@ describe('archiveSamples', () => {
       expect(archived).to.contain('operator key ');
     });
 
+    it('should scrub a hex secret that a log prints in a mixed letter case', async () => {
+      const mixedCase = '5A5a'.repeat(16);
+      samples.setServiceInfo('core', 'stdOut', `operator key ${mixedCase} rejected\n`);
+
+      const archived = await archiveAndRead();
+
+      expect(archived).to.not.contain(mixedCase);
+      expect(archived).to.contain(`operator key ${'*'.repeat(64)} rejected`);
+    });
+
+    it('should scrub a hex secret stored in a mixed letter case that a log prints in another', async () => {
+      const storedKey = 'C3d4E5f6'.repeat(8);
+      const loggedKey = 'c3D4e5F6'.repeat(8);
+      config.set('core.masternode.operator.privateKey', storedKey);
+
+      samples.setServiceInfo('core', 'stdOut', `operator key ${loggedKey} rejected\n`);
+
+      const archived = await archiveAndRead();
+
+      expect(archived).to.not.contain(loggedKey);
+      expect(archived).to.contain(`operator key ${'*'.repeat(64)} rejected`);
+    });
+
+    // Letters outside ASCII can change length when their case changes, which
+    // would move what is masked away from the secret
+    it('should mask exactly the hex secret after letters whose case changes their length', async () => {
+      const mixedCase = '5A5a'.repeat(16);
+      samples.setServiceInfo('core', 'stdOut', `İİİ ẞ key ${mixedCase} end\n`);
+
+      const archived = await archiveAndRead();
+
+      expect(archived).to.contain(`İİİ ẞ key ${'*'.repeat(64)} end`);
+    });
+
+    // Only a hex string is the same secret in another letter case
+    it('should match a secret that is not hex in its own letter case only', async () => {
+      samples.setServiceInfo('drive_abci', 'stdOut', `user ${rpcPassword.toUpperCase()} logged in\n`);
+
+      const archived = await archiveAndRead();
+
+      expect(archived).to.contain(`user ${rpcPassword.toUpperCase()} logged in`);
+    });
+
     // The operator's post-quantum keys are kept as seeds, the BLS24-509 one
     // also as its secret key; Core logs their public identifiers at start.
     it('should scrub the operator\'s seeds and secret keys in either case and keep their identifiers', async function it() {
