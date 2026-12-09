@@ -53,6 +53,10 @@ fn extract_ask28(ask_bytes: &[u8; 32]) -> u32 {
 /// the low 28 bits are the account index masked by a PRF of the contact xpub so
 /// observers can't correlate accounts across requests. Keyed by the sender's
 /// 32-byte ECDH private key (the same key that encrypts the xpub).
+///
+/// A hybrid contact request has no ECDH key of the sender. Its account reference
+/// is keyed by the wallet's sender recovery secret, passed as `sender_secret_key`:
+/// like the ECDH private key it is 32 bytes only the sender holds.
 pub fn calculate_account_reference(
     sender_secret_key: &[u8; 32],
     compact_xpub: &[u8],

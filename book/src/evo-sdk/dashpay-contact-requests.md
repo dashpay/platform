@@ -128,6 +128,113 @@ key's purpose, never its type.
 A hybrid request stores 1197 bytes more than a classical one, the two
 properties, and pays for them at the storage rates.
 
+### The key of a hybrid request
+
+`H` is SHA-256 and `||` is concatenation. The sender runs the key encapsulation
+`id-MLKEM768-ECDH-P384-SHA3-256` of the IETF Composite ML-KEM specification on
+the recipient's key, which gives `kemCiphertext` and a 32-byte secret `ss`, and
+derives the request key:
+
+```text
+key = H("DashPay/contact-request/v2/key" || ss || kemCiphertext || $ownerId || toUserId)
+```
+
+`key` is used wherever DIP-15 uses the shared key of its key exchange: it
+encrypts `encryptedPublicKey`, `encryptedAccountLabel` and
+`encryptedShieldedAddress` exactly as before. The recipient decapsulates
+`kemCiphertext` with its private key, gets `ss`, and derives the same `key`.
+
+The secret of an encapsulation is bound to the recipient's key and the
+ciphertext and to nothing else, and the same key can be registered by more than
+one identity. The two identity ids in the hash are what tie the key to this
+sender and this recipient.
+
+A key encapsulation leaves the sender nothing to compute `ss` from again, so the
+request carries it for the sender:
+
+```text
+rk             = H("DashPay/contact-request/v2/recovery" || recovery secret || $ownerId || toUserId)
+senderRecovery = nonce (12 bytes) || ChaCha20-Poly1305(rk, nonce, aad kemCiphertext, ss)
+```
+
+The recovery secret is 32 bytes a wallet derives from its seed by hardened
+derivation, never from a key whose public half is published. It opens every
+hybrid request the wallet sent, so it is as sensitive as the seed. The nonce is
+12 fresh random bytes for every request built, a retry included: `rk` is one key
+for every request of a pair, and a nonce used twice under it exposes both
+secrets.
+
+The key encapsulation is a standard one. The request key and the
+`senderRecovery` field around it are new compositions of standard parts, and
+they have not been reviewed by a cryptographer.
+
+### In the Rust SDK
+
+`dash_sdk::platform::dashpay` builds and reads both kinds. A request is built as
+a hybrid one when it is given the key encapsulation provider, and the two keys
+it names must then be `ML_KEM_768_ECDH_P384` decryption keys:
+
+```rust
+use dash_sdk::platform::dashpay::{EcdhProvider, SenderRecovery};
+
+let prepared = sdk.prepare_hybrid_contact_request(None).await?;
+let signed = sdk
+    .sign_prepared_contact_request(
+        prepared,
+        input, // sender_key_index and recipient_key_index name the two hybrid keys
+        EcdhProvider::key_encapsulation(SenderRecovery::Secret(recovery_secret)),
+        get_extended_public_key,
+    )
+    .await?;
+```
+
+`SenderRecovery::Key` takes the recovery key `rk` of the pair in place of the
+secret, for a wallet that keeps the secret away from the SDK. A classical
+request is built as before, with `EcdhProvider::ClientSide` or `SdkSide`. A
+provider that does not match the type of the recipient key is refused before
+anything is built.
+
+To read a request, ask which kind it is, derive its key, and decrypt the fields
+with `platform_encryption` as for a classical request:
+
+```rust
+use dash_sdk::platform::dashpay::{
+    hybrid_contact_request_key_for_recipient, hybrid_contact_request_key_for_sender,
+    ContactRequestKind,
+};
+
+let key = match ContactRequestKind::of(&document) {
+    // The DIP-15 shared key, as before
+    ContactRequestKind::Classical => derive_shared_key_ecdh(&my_private_key, &their_public_key),
+    // The recipient, from the private key of the key `recipientKeyIndex` names
+    ContactRequestKind::Hybrid if i_am_the_recipient => {
+        *hybrid_contact_request_key_for_recipient(&document, &my_hybrid_private_key)?
+    }
+    // The sender, from the recovery secret
+    ContactRequestKind::Hybrid => {
+        *hybrid_contact_request_key_for_sender(&document, &SenderRecovery::Secret(recovery_secret))?
+    }
+};
+let xpub = decrypt_extended_public_key(&key, &encrypted_public_key)?;
+```
+
+`hybrid_contact_request_key_from_shared_secret` is for a recipient whose private
+key stays in a signer that decapsulates the ciphertext itself.
+
+A private key that is not the recipient's gives a key and no error, because a
+ciphertext made for another key still decapsulates, to a secret that is
+nobody's. It shows when `encryptedPublicKey` does not decrypt to a 69-byte key,
+which a reader checks for both kinds. `senderRecovery` is authenticated: a wrong
+recovery secret is refused and never gives a wrong key.
+
+The generic `encryptedFor` helpers (`dash_sdk::platform::encrypted_for`, and
+`sdk.encryptedFor` in the JavaScript SDK, which calls them) go by the
+declaration, which names the secp256k1 key exchange. They refuse a hybrid
+request with an error that says so, before they use a key.
+
+The JavaScript SDK does not build or read hybrid requests yet, and neither do
+the wallet library and the mobile SDKs.
+
 ## Derive the contact payment xpub
 
 ```typescript

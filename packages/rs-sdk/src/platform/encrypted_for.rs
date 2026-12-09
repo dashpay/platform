@@ -25,7 +25,16 @@
 //! The scheme carries no authentication tag. A wrong key is caught only by the padding check,
 //! which a wrong key passes about once in 256 attempts and then returns garbage; a caller that
 //! must tell the two apart has to recognise its plaintext.
+//!
+//! One document is not under the scheme its type declares. From protocol version 16 a dashpay
+//! contact request that carries `kemCiphertext` is a hybrid request: its encrypted properties
+//! keep the declaration and the shape, but their key comes from an ML-KEM-768 and ECDH P-384
+//! key encapsulation, and no secp256k1 key takes part. The helpers here would run the
+//! secp256k1 key exchange on it and fail, or return garbage. They refuse it instead
+//! ([`EncryptedForError::HybridContactRequest`]); [`crate::platform::dashpay`] reads and writes
+//! one.
 
+use crate::platform::dashpay::is_hybrid_dashpay_contact_request;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{RngCore, SeedableRng};
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -149,6 +158,35 @@ pub enum EncryptedForError {
         /// The recipient named.
         recipient_id: Identifier,
     },
+    /// The document is a hybrid dashpay contact request, which is not under the scheme its
+    /// encrypted properties declare: its key comes from a key encapsulation to the recipient's
+    /// `ML_KEM_768_ECDH_P384` key, and no secp256k1 key takes part.
+    #[error(
+        "property {path} of this dashpay contact request is not under the scheme it declares: \
+         the request carries kemCiphertext, so it is a hybrid request, keyed by an ML-KEM-768 \
+         and ECDH P-384 key encapsulation to the recipient's key and by no secp256k1 key; \
+         dash_sdk::platform::dashpay derives its key (hybrid_contact_request_key_for_recipient, \
+         hybrid_contact_request_key_for_sender)"
+    )]
+    HybridContactRequest {
+        /// The property path.
+        path: String,
+    },
+}
+
+/// Refuses the properties of a hybrid dashpay contact request, which the declaration of
+/// `property_path` does not describe (see the module docs).
+fn refuse_hybrid_contact_request(
+    document_type: DocumentTypeRef<'_>,
+    property_path: &str,
+    properties: &BTreeMap<String, Value>,
+) -> Result<(), EncryptedForError> {
+    if is_hybrid_dashpay_contact_request(document_type, properties) {
+        return Err(EncryptedForError::HybridContactRequest {
+            path: property_path.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Which side of an encrypted property a key belongs to.
@@ -216,6 +254,10 @@ pub fn encrypted_for_declaration(
 ///
 /// The IV is fresh randomness on every call. The plaintext's length is not checked here: the
 /// property's own byte bounds are, when the document is validated.
+///
+/// `properties` that are already a hybrid dashpay contact request's are refused
+/// ([`EncryptedForError::HybridContactRequest`]): this would put a property under the secp256k1
+/// key exchange on a request whose reader uses the request key.
 pub fn encrypt_property(
     document_type: DocumentTypeRef<'_>,
     property_path: &str,
@@ -224,6 +266,7 @@ pub fn encrypt_property(
     properties: &mut BTreeMap<String, Value>,
 ) -> Result<(), EncryptedForError> {
     let declaration = encrypted_for_declaration(document_type, property_path)?;
+    refuse_hybrid_contact_request(document_type, property_path, properties)?;
     encrypt_declared(
         &declaration,
         property_path,
@@ -291,7 +334,8 @@ fn encrypt_declared(
 /// private key and the recipient's public key instead.
 ///
 /// A ciphertext of the wrong shape is refused before any decryption. See the module docs for
-/// what a wrong key does.
+/// what a wrong key does. A hybrid dashpay contact request is refused before any key is used
+/// ([`EncryptedForError::HybridContactRequest`]).
 pub fn decrypt_property(
     document_type: DocumentTypeRef<'_>,
     property_path: &str,
@@ -300,6 +344,7 @@ pub fn decrypt_property(
     sender_public_key: &PublicKey,
 ) -> Result<Vec<u8>, EncryptedForError> {
     let declaration = encrypted_for_declaration(document_type, property_path)?;
+    refuse_hybrid_contact_request(document_type, property_path, properties)?;
     let bytes = required_at_path(properties, property_path)?
         .to_binary_bytes()
         .map_err(|e| EncryptedForError::InvalidProperty {
@@ -357,6 +402,10 @@ impl EncryptedPropertyEnvelope {
     /// and one of a transferable or purchasable type that records none, where a transfer
     /// cannot be ruled out. Its sender key id may name a previous owner's key, and the document
     /// does not say who that owner was.
+    ///
+    /// A hybrid dashpay contact request is refused too
+    /// ([`EncryptedForError::HybridContactRequest`]): the sender key it names takes no part in
+    /// its key, and neither key is a secp256k1 key.
     pub fn read(
         document_type: DocumentTypeRef<'_>,
         property_path: &str,
@@ -364,6 +413,7 @@ impl EncryptedPropertyEnvelope {
     ) -> Result<Self, EncryptedForError> {
         let declaration = encrypted_for_declaration(document_type, property_path)?;
         let properties = document.properties();
+        refuse_hybrid_contact_request(document_type, property_path, properties)?;
         let recipient_id = match &declaration.recipient {
             EncryptedForRecipient::Owner => document.owner_id(),
             EncryptedForRecipient::Property(path) => identifier_at_path(properties, path)?,
@@ -536,6 +586,7 @@ pub fn encrypt_property_for<'a>(
     properties: &mut BTreeMap<String, Value>,
 ) -> Result<EncryptionKeys<'a>, EncryptedForError> {
     let declaration = encrypted_for_declaration(document_type, property_path)?;
+    refuse_hybrid_contact_request(document_type, property_path, properties)?;
     let keys = select_declared_keys(
         document_type,
         &declaration,
