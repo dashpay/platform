@@ -1400,9 +1400,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Preserves notes, nullifiers, spent status, and wallet registrations while
     /// clearing the tree and rewinding scan cursors. The full rescan from zero
     /// costs bandwidth and trial decryption proportional to the entire pool.
-    /// Background shielded sync is paused for the reset and, if it was
-    /// running, restarted afterwards on every outcome unless a stop or Clear
-    /// was requested meanwhile; its first pass begins the rescan at once.
+    /// Background shielded sync is paused for the reset and, on every outcome,
+    /// then left as the host last asked: a start or stop (or Clear) requested
+    /// meanwhile wins, and otherwise a loop that was running restarts; its
+    /// first pass begins the rescan at once.
     /// Restarting after a failure is safe: a reset that rolled back leaves a
     /// non-empty tree and its cursors untouched, so the next pass reports the
     /// same inconsistency; a reset whose durability checkpoint failed or was
@@ -1417,9 +1418,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// leaves an explicit [`start`](ShieldedSyncManager::start) available to the host.
     ///
     /// The restart runs on the blocking pool, so awaiting this call does not
-    /// occupy an async worker. If it dies there, a reset that succeeded
-    /// returns [`PlatformWalletError::ShieldedSyncRestartFailed`]; a failed
-    /// reset keeps its own error. Never invoked automatically.
+    /// occupy an async worker. If it dies there or the loop's thread cannot be
+    /// spawned, a reset that succeeded returns
+    /// [`PlatformWalletError::ShieldedSyncRestartFailed`]; a failed reset keeps
+    /// its own error. Never invoked automatically.
     #[cfg(feature = "shielded")]
     pub async fn rebuild_shielded_tree(&self) -> Result<(), PlatformWalletError> {
         self.rebuild_shielded_tree_within(COORDINATOR_DRAIN_BUDGET)
@@ -1433,24 +1435,20 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         budget: Duration,
     ) -> Result<(), PlatformWalletError> {
         let _serialized = self.shielded_rebuild_lock.lock().await;
-        // Read before `is_running`, so a stop racing this entry still wins.
-        let stop_intents = self.shielded_sync_manager.stop_intents();
-        let was_running = self.shielded_sync_manager.is_running();
+        let paused = self.shielded_sync_manager.pause_point();
         let result = self.rebuild_shielded_tree_quiesced(budget).await;
         // The clearing latch and quiesce guard dropped with the call above;
-        // while either is held, `start` is a no-op.
-        if was_running {
-            let restart = self
-                .shielded_sync_manager
-                .restart_off_worker_unless_stopped_since(stop_intents)
-                .await;
-            if let Err(restart) = restart {
-                if result.is_ok() {
-                    return Err(restart);
-                }
-                // The reset's own error tells the host whether to retry.
-                tracing::error!(error = %restart, "shielded sync did not restart after a failed rebuild");
+        // while either is held, the registry refuses `start`.
+        let resumed = self
+            .shielded_sync_manager
+            .resume_off_worker_after_pause(paused)
+            .await;
+        if let Err(resumed) = resumed {
+            if result.is_ok() {
+                return Err(resumed);
             }
+            // The reset's own error tells the host whether to retry.
+            tracing::error!(error = %resumed, "shielded sync did not restart after a failed rebuild");
         }
         result
     }
@@ -1941,7 +1939,11 @@ mod tests {
     };
     use crate::events::{EventHandler, PlatformEventHandler};
     #[cfg(feature = "shielded")]
+    use crate::manager::shielded_sync::PausePoint;
+    #[cfg(feature = "shielded")]
     use crate::wallet::shielded::store::ShieldedStore;
+    #[cfg(feature = "shielded")]
+    use crate::wallet::shielded::FileBackedShieldedStore;
 
     struct NoopPersister;
     impl PlatformWalletPersistence for NoopPersister {
@@ -2901,6 +2903,173 @@ mod tests {
         assert!(mgr.shutdown().await.all_clean());
     }
 
+    /// Polls `condition` until it holds, failing with `what` after 5 s.
+    #[cfg(feature = "shielded")]
+    async fn wait_until(condition: impl Fn() -> bool, what: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+    }
+
+    /// Starts a rebuild parked on the store lock, after it took the clearing
+    /// latch; it finishes once the returned guard drops.
+    #[cfg(feature = "shielded")]
+    async fn park_rebuild(
+        mgr: &Arc<PlatformWalletManager<NoopPersister>>,
+    ) -> (
+        tokio::sync::OwnedRwLockWriteGuard<FileBackedShieldedStore>,
+        JoinHandle<Result<(), PlatformWalletError>>,
+    ) {
+        let coordinator = mgr.shielded_coordinator().await.expect("coordinator");
+        let store_guard = Arc::clone(coordinator.store()).write_owned().await;
+        let rebuild = tokio::spawn({
+            let mgr = Arc::clone(mgr);
+            async move { mgr.rebuild_shielded_tree().await }
+        });
+        wait_until(
+            || mgr.registry.is_clearing(WalletWorker::ShieldedSync),
+            "the rebuild holds the clearing latch",
+        )
+        .await;
+        (store_guard, rebuild)
+    }
+
+    /// A host start that lands while the rebuild holds the clearing latch is
+    /// refused by the registry at that moment, but must not be lost.
+    #[cfg(feature = "shielded")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn should_start_background_shielded_sync_requested_during_rebuild() {
+        let mgr = make_manager();
+        let dir = tempfile::tempdir().expect("temp dir");
+        mgr.configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .expect("configure shielded");
+        let (store_guard, rebuild) = park_rebuild(&mgr).await;
+
+        Arc::clone(&mgr.shielded_sync_manager).start();
+        drop(store_guard);
+        rebuild.await.expect("rebuild task").expect("rebuild");
+
+        assert!(
+            mgr.shielded_sync_manager.is_running(),
+            "a start requested during the rebuild must leave background sync running"
+        );
+        assert!(mgr.shutdown().await.all_clean());
+    }
+
+    /// The host's last request during the rebuild decides the end state, in
+    /// either order.
+    #[cfg(feature = "shielded")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn should_apply_the_last_host_request_made_during_rebuild() {
+        let mgr = make_manager();
+        let sync = &mgr.shielded_sync_manager;
+        Arc::clone(sync).start();
+        let dir = tempfile::tempdir().expect("temp dir");
+        mgr.configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .expect("configure shielded");
+        let (store_guard, rebuild) = park_rebuild(&mgr).await;
+
+        assert!(sync.quiesce().await, "host stop");
+        Arc::clone(sync).start();
+        drop(store_guard);
+        rebuild.await.expect("rebuild task").expect("rebuild");
+
+        assert!(sync.is_running(), "stop then start: the start wins");
+
+        let (store_guard, rebuild) = park_rebuild(&mgr).await;
+        Arc::clone(sync).start();
+        assert!(sync.quiesce().await, "host stop");
+        drop(store_guard);
+        rebuild.await.expect("rebuild task").expect("rebuild");
+
+        assert!(!sync.is_running(), "start then stop: the stop wins");
+        assert!(mgr.shutdown().await.all_clean());
+    }
+
+    /// Holds the shielded pass-cancel lock on its own thread until the
+    /// returned sender fires, so a `stop` that takes it blocks halfway.
+    #[cfg(feature = "shielded")]
+    fn hold_pass_cancel(sync: &Arc<ShieldedSyncManager>) -> std::sync::mpsc::Sender<()> {
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let sync = Arc::clone(sync);
+        std::thread::spawn(move || {
+            let _held = sync.lock_pass_cancel();
+            locked_tx.send(()).expect("test waits for the lock");
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().expect("lock holder thread");
+        release_tx
+    }
+
+    /// A stop still on its way when the rebuild begins must win: the rebuild
+    /// must not read the loop as running and restart it afterwards.
+    #[cfg(feature = "shielded")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn should_not_restart_background_shielded_sync_stopped_as_rebuild_begins() {
+        let mgr = make_manager();
+        let sync = Arc::clone(&mgr.shielded_sync_manager);
+        let dir = tempfile::tempdir().expect("temp dir");
+        mgr.configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .expect("configure shielded");
+        Arc::clone(&sync).start();
+        let release = hold_pass_cancel(&sync);
+        let stopper = std::thread::spawn({
+            let sync = Arc::clone(&sync);
+            move || sync.stop()
+        });
+        wait_until(|| sync.host_request_in_flight(), "the stop is under way").await;
+
+        let rebuild = tokio::spawn({
+            let mgr = Arc::clone(&mgr);
+            async move { mgr.rebuild_shielded_tree().await }
+        });
+        release.send(()).expect("lock holder");
+        stopper.join().expect("stop");
+        rebuild.await.expect("rebuild task").expect("rebuild");
+
+        assert!(
+            !sync.is_running(),
+            "a stop issued as the rebuild began must keep background sync stopped"
+        );
+        assert!(mgr.shutdown().await.all_clean());
+    }
+
+    /// The reset took effect but the loop's thread could not be spawned: the
+    /// host must learn that sync did not restart instead of getting `Ok`.
+    #[cfg(feature = "shielded")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn should_report_a_restart_whose_thread_could_not_be_spawned() {
+        let mgr = make_manager();
+        let dir = tempfile::tempdir().expect("temp dir");
+        mgr.configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .expect("configure shielded");
+        let sync = &mgr.shielded_sync_manager;
+        Arc::clone(sync).start();
+        sync.fail_next_spawn
+            .store(true, std::sync::atomic::Ordering::Release);
+
+        let result = mgr.rebuild_shielded_tree().await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::ShieldedSyncRestartFailed(_))
+            ),
+            "the restart spawned no thread: {result:?}"
+        );
+        assert!(!sync.is_running());
+        assert!(mgr.shutdown().await.all_clean());
+    }
+
     /// Fails if the gate keeps barring passes. The loop's own first pass may
     /// hold the slot, making `sync_now` skip, so this waits for either to stamp.
     #[cfg(feature = "shielded")]
@@ -3012,10 +3181,15 @@ mod tests {
         let sync = &mgr.shielded_sync_manager;
         let wedged = sync.hold_sync_slot();
         assert!(!sync.quiesce_within(Duration::ZERO).await);
-        let stop_intents = sync.stop_intents();
+        let paused = PausePoint {
+            was_running: true,
+            ..sync.pause_point()
+        };
         drop(wedged);
 
-        Arc::clone(sync).restart_unless_stopped_since(stop_intents);
+        Arc::clone(sync)
+            .resume_after_pause(paused)
+            .expect("restart");
 
         assert!(sync.is_running());
         assert_a_shielded_pass_completes(sync).await;
@@ -3066,9 +3240,14 @@ mod tests {
         let sync = &mgr.shielded_sync_manager;
         assert!(sync.quiesce_sealed_within(Duration::from_secs(1)).await);
         // Sampled after the sealing stop, so only the seal can refuse the restart.
-        let stop_intents = sync.stop_intents();
+        let paused = PausePoint {
+            was_running: true,
+            ..sync.pause_point()
+        };
 
-        Arc::clone(sync).restart_unless_stopped_since(stop_intents);
+        Arc::clone(sync)
+            .resume_after_pause(paused)
+            .expect("no restart is no failure");
 
         assert!(!sync.is_running());
         assert!(mgr.shutdown().await.all_clean());

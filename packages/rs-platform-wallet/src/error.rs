@@ -1606,8 +1606,9 @@ pub enum PlatformWalletError {
     #[error("Background sync did not quiesce: {0}")]
     ShutdownIncomplete(String),
 
-    /// The shielded tree reset took effect, but the task restarting background
-    /// shielded sync panicked or was cancelled. The loop may be stopped; check
+    /// The shielded tree reset took effect, but background shielded sync did
+    /// not restart: the restart task panicked or was cancelled, or the loop's
+    /// thread could not be spawned. The loop may be stopped; check
     /// `is_running()` and start it if needed. Do not rebuild again for this.
     #[error("Background shielded sync did not restart after the tree reset: {0}")]
     ShieldedSyncRestartFailed(String),
