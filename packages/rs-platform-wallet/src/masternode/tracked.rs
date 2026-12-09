@@ -226,12 +226,18 @@ impl TrackedMasternode {
         };
 
         // Payout: the owner identity's CURRENT transfer key once it has been
-        // read (none when it has no enabled one), else the registered script.
+        // read, else the registered script. Without an enabled transfer key,
+        // a registered P2PKH script is a replaced key; any other registered
+        // script (a sole P2SH payout) never had one and stays.
+        let registered_script = reg
+            .map(|r| r.payout_script.clone())
+            .filter(|script| !script.is_empty());
         let payout_script = match self.owner_identity() {
-            Some(owner) => owner.payout_key_hash.map(|hash| p2pkh_script(&hash)),
-            None => reg
-                .map(|r| r.payout_script.clone())
-                .filter(|script| !script.is_empty()),
+            Some(owner) => owner
+                .payout_key_hash
+                .map(|hash| p2pkh_script(&hash))
+                .or_else(|| registered_script.filter(|script| p2pkh_script_hash(script).is_none())),
+            None => registered_script,
         };
 
         MasternodeRecord {
@@ -1024,7 +1030,8 @@ impl TrackedMasternodes {
             }
         }
 
-        if first_error.is_none() {
+        // A pass without a current list is partial, however the rest went.
+        if first_error.is_none() && list_now.is_some() {
             snapshot.refreshed_at = Some(now_unix());
         }
 
@@ -1251,6 +1258,8 @@ mod tests {
     use super::super::list::test_support::{evonode, masternode};
     use super::*;
     use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
+    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::wallet::persister::NoPlatformPersistence;
     use crate::wallet::platform_wallet::WalletId;
     use dpp::identity::KeyType;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1877,5 +1886,88 @@ mod tests {
         platform.learn_operator_identity(&identity);
 
         assert_eq!(platform.operator_payout_key_hash, None);
+    }
+
+    /// Drive gives the owner identity of a node paid to a sole P2SH output
+    /// no TRANSFER key: the registered script stays its payout script,
+    /// though no payout key backs it.
+    #[test]
+    fn should_keep_a_registered_p2sh_payout_script_the_owner_identity_has_no_key_for() {
+        let mut p2sh = vec![0xa9, 0x14];
+        p2sh.extend_from_slice(&[4u8; 20]);
+        p2sh.push(0x87);
+        let identity = identity_with(
+            Identifier::from([9u8; 32]),
+            vec![key(
+                1,
+                Purpose::OWNER,
+                KeyType::ECDSA_HASH160,
+                [1u8; 20],
+                false,
+            )],
+        );
+        let mut node = tracked();
+        node.snapshot.list = None;
+        node.snapshot
+            .registration
+            .as_mut()
+            .expect("fixture has a registration")
+            .payout_script = p2sh.clone();
+        let mut platform = PlatformKeySnapshot::default();
+        platform.learn_owner_identity(&identity);
+        node.snapshot.platform = Some(platform);
+
+        assert_eq!(node.record(None).payout_script, Some(p2sh));
+        assert_eq!(node.key_reference().payout_key_hash, None);
+    }
+
+    struct NoopEventHandler;
+    impl EventHandler for NoopEventHandler {}
+    impl PlatformEventHandler for NoopEventHandler {}
+
+    /// A refresh that could not read a list following the chain is no full
+    /// refresh: `refreshed_at` keeps its last value although every other
+    /// step succeeded. A manager whose SPV never started has no such list.
+    #[tokio::test]
+    async fn should_not_advance_refreshed_at_while_the_list_is_unavailable() {
+        let pro_tx_hash = [7u8; 32];
+        let snapshot = TrackedMasternodeSnapshot {
+            list: None,
+            ..snapshot_full()
+        };
+        let operator_key = snapshot
+            .registration
+            .as_ref()
+            .expect("fixture has a registration")
+            .operator_public_key;
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        sdk.mock()
+            .expect_fetch::<Identity, Identifier>(Identifier::from(pro_tx_hash), None)
+            .await
+            .expect("owner identity expectation");
+        for id in operator_identity_ids(&pro_tx_hash, &operator_key) {
+            sdk.mock()
+                .expect_fetch::<Identity, Identifier>(id, None)
+                .await
+                .expect("operator identity expectation");
+        }
+        let manager = PlatformWalletManager::new(
+            Arc::new(sdk),
+            Arc::new(NoPlatformPersistence),
+            Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+        );
+
+        let (learned, outcome) = manager
+            .tracked_masternodes_service()
+            .learn(&pro_tx_hash, snapshot)
+            .await;
+
+        assert!(outcome.list_now.is_none(), "the list must be unavailable");
+        assert!(
+            outcome.first_error.is_none(),
+            "every other step must succeed: {:?}",
+            outcome.first_error
+        );
+        assert_eq!(learned.refreshed_at, Some(1_700_000_000));
     }
 }
