@@ -370,22 +370,24 @@ pub struct RecursiveSchemaValidatorVersions {
 mod tests {
     use crate::version::protocol_version::PLATFORM_VERSIONS;
 
-    /// The native schema check (`check_document_type_schema` 1) admits `private` as a key of a
-    /// document schema, and only parser generation 3 under `parse_private_document` reads it:
-    /// a table selecting the check without both would register a public type whose schema
-    /// says it is private.
+    /// The native schema checks (`check_document_type_schema` 1, and 3, its rules with
+    /// `permissions`) admit `private` as a key of a document schema, and only parser
+    /// generation 3 or later under `parse_private_document` reads it: a table selecting either
+    /// check without both would register a public type whose schema says it is private.
     #[test]
     fn should_parse_private_wherever_the_native_schema_check_admits_it() {
         let admitting: Vec<_> = PLATFORM_VERSIONS
             .iter()
             .filter(|platform_version| {
-                platform_version
-                    .dpp
-                    .contract_versions
-                    .document_type_versions
-                    .schema
-                    .check_document_type_schema
-                    == 1
+                matches!(
+                    platform_version
+                        .dpp
+                        .contract_versions
+                        .document_type_versions
+                        .schema
+                        .check_document_type_schema,
+                    1 | 3
+                )
             })
             .collect();
         assert!(
