@@ -217,6 +217,24 @@ async fn should_read_an_identity_whole_until_the_network_is_proven_at_protocol_1
     }
 }
 
+/// Tests across the workspace register a whole identity for an identity fetch. They must
+/// read it back on a mock SDK of any network version, the ones that page included.
+#[tokio::test]
+async fn should_read_back_a_whole_identity_a_test_registered_on_a_network_that_pages() {
+    let identity = identity_of(250);
+    let mut sdk = sdk_on(Some(16));
+    sdk.mock()
+        .expect_fetch(identity.id(), Some(identity.clone()))
+        .await
+        .expect("expected to register the identity");
+    assert_eq!(
+        Identity::fetch(&sdk, identity.id())
+            .await
+            .expect("expected the fetch to succeed"),
+        Some(identity)
+    );
+}
+
 #[test]
 fn should_ask_for_the_first_page_of_all_keys_once_the_network_is_proven_at_protocol_16() {
     let sdk = sdk_on(Some(16));

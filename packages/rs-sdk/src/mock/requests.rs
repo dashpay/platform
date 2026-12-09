@@ -69,6 +69,7 @@ use drive_proof_verifier::types::{
     ShieldedNullifierStatus, ShieldedNullifierStatuses, ShieldedPoolState,
     TokenPreProgrammedDistributions, TotalCreditsInPlatform, VotePollsGroupedByTimestamp, Voters,
 };
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyID;
 use std::{collections::BTreeMap, hash::Hash};
@@ -1232,6 +1233,10 @@ impl_mock_response!(Identity);
 /// the balance, the revision, the serialized keys and the key the next page starts after.
 type MockedIdentityKeys = (Vec<u8>, Option<u64>, u64, Vec<Vec<u8>>, Option<u32>);
 
+/// What the mocked form of an identity with keys starts with. No encoded [`Identity`] starts
+/// with it, so the two are told apart.
+const MOCKED_IDENTITY_KEYS_MARKER: &[u8] = b"identity-with-keys:";
+
 fn mock_serialize_identity_keys(
     sdk: &MockDashPlatformSdk,
     id: &Identifier,
@@ -1250,7 +1255,9 @@ fn mock_serialize_identity_keys(
             .collect(),
         next_start_after,
     );
-    bincode::encode_to_vec(fields, BINCODE_CONFIG).expect("encode identity keys")
+    let mut encoded = MOCKED_IDENTITY_KEYS_MARKER.to_vec();
+    encoded.extend(bincode::encode_to_vec(fields, BINCODE_CONFIG).expect("encode identity keys"));
+    encoded
 }
 
 fn mock_deserialize_identity_keys(
@@ -1263,6 +1270,9 @@ fn mock_deserialize_identity_keys(
     BTreeMap<KeyID, IdentityPublicKey>,
     Option<KeyID>,
 ) {
+    let buf = buf
+        .strip_prefix(MOCKED_IDENTITY_KEYS_MARKER)
+        .expect("decode identity keys");
     let ((id, balance, revision, keys, next_start_after), _): (MockedIdentityKeys, _) =
         bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode identity keys");
     let public_keys = keys
@@ -1293,10 +1303,24 @@ impl MockResponse for IdentityWithKeys {
         )
     }
 
+    /// A whole identity is fetched as its first page of keys and the pages after it once
+    /// the network is known to serve them. A test that registered the whole [`Identity`] for
+    /// the request is answered as a node holding all its keys in one page that is not full
+    /// would answer, so such a test reads its identity back whichever way the SDK asks.
     fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
     where
         Self: Sized,
     {
+        if !buf.starts_with(MOCKED_IDENTITY_KEYS_MARKER) {
+            let identity = Identity::mock_deserialize(sdk, buf);
+            return Self {
+                id: identity.id(),
+                balance: Some(identity.balance()),
+                revision: identity.revision(),
+                public_keys: identity.public_keys().clone(),
+                next_start_after: None,
+            };
+        }
         let (id, balance, revision, public_keys, next_start_after) =
             mock_deserialize_identity_keys(sdk, buf);
         Self {
