@@ -79,6 +79,7 @@ pub mod new_identity_keys;
 pub mod outpoint_locks;
 pub mod parse_state_transition;
 pub mod persistence;
+pub mod platform_address_p2pqkh_types;
 pub mod platform_address_sync;
 pub mod platform_address_types;
 pub mod platform_addresses;

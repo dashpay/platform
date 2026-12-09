@@ -10,12 +10,12 @@ use crate::event_handler::{
 use crate::handle::*;
 use crate::persistence::{
     FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
-    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, LoadAssetLockOperationIdFn,
-    LoadAssetLockShieldedRecipientFn, LoadIdentityBalanceBlockTimeFn,
+    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, FreeWalletP2pqkhAddressesFn,
+    LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn, LoadIdentityBalanceBlockTimeFn,
     LoadPrivateContactScanStateFn, LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn,
-    LoadWalletLockedOutpointsFn, PersistAssetLockOperationIdFn,
+    LoadWalletLockedOutpointsFn, LoadWalletP2pqkhAddressesFn, PersistAssetLockOperationIdFn,
     PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
-    PersistIdentityBalanceBlockTimeFn, PersistPrivateContactScanStateFn,
+    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
     PersistTrackedMasternodesFn, PersistWalletChangesetChainLockHeightFn,
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
     PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
@@ -421,6 +421,15 @@ unsafe fn persistence_extension_callbacks(
         load_wallet_locked_outpoints_free: slot!(
             on_load_wallet_locked_outpoints_free_fn,
             FreeWalletLockedOutpointsFn
+        ),
+        persist_p2pqkh_addresses: slot!(on_persist_p2pqkh_addresses_fn, PersistP2pqkhAddressesFn),
+        load_wallet_p2pqkh_addresses: slot!(
+            on_load_wallet_p2pqkh_addresses_fn,
+            LoadWalletP2pqkhAddressesFn
+        ),
+        load_wallet_p2pqkh_addresses_free: slot!(
+            on_load_wallet_p2pqkh_addresses_free_fn,
+            FreeWalletP2pqkhAddressesFn
         ),
     }
 }
@@ -1050,6 +1059,7 @@ mod tests {
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     };
+    use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
     use dash_context_provider::{
         ContextProvider, ContextProviderError, ContractSource, SpvContextProvider,
     };
@@ -2001,6 +2011,59 @@ mod tests {
         };
         let read = unsafe { persistence_extension_callbacks(&with) };
         assert!(read.wallet_changeset_utxo_verdicts.is_some());
+    }
+
+    /// A host built before the `P2pqkh` platform address trio existed stops
+    /// its `struct_size` at the first of the three slots: none is read, so
+    /// the capability cannot be attested and the wallet holds no such
+    /// address. A host declaring the full size yields all three.
+    #[test]
+    fn should_size_gate_the_p2pqkh_address_slots() {
+        unsafe extern "C" fn persist(
+            _context: *mut c_void,
+            _wallet_id: *const u8,
+            _entries: *const P2pqkhAddressEntryFFI,
+            _entries_count: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _context: *mut c_void,
+            _wallet_id: *const u8,
+            _out_entries: *mut *const P2pqkhAddressEntryFFI,
+            _out_count: *mut usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn free(
+            _context: *mut c_void,
+            _entries: *const P2pqkhAddressEntryFFI,
+            _count: usize,
+        ) {
+        }
+        let wired = PersistenceCallbacksExtension {
+            on_persist_p2pqkh_addresses_fn: Some(persist),
+            on_load_wallet_p2pqkh_addresses_fn: Some(load),
+            on_load_wallet_p2pqkh_addresses_free_fn: Some(free),
+            ..Default::default()
+        };
+
+        let before = PersistenceCallbacksExtension {
+            struct_size: std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_p2pqkh_addresses_fn
+            ),
+            ..wired
+        };
+        let read = unsafe { persistence_extension_callbacks(&before) };
+        assert!(read.persist_p2pqkh_addresses.is_none());
+        assert!(read.load_wallet_p2pqkh_addresses.is_none());
+        assert!(read.load_wallet_p2pqkh_addresses_free.is_none());
+
+        let read = unsafe { persistence_extension_callbacks(&wired) };
+        assert!(read.persist_p2pqkh_addresses.is_some());
+        assert!(read.load_wallet_p2pqkh_addresses.is_some());
+        assert!(read.load_wallet_p2pqkh_addresses_free.is_some());
     }
 
     /// A caller whose `struct_size` covers only the dpns field (an

@@ -72,6 +72,7 @@ use crate::identity_persistence::{
     IdentityKeyRemovalFFI,
 };
 use crate::invitation_persistence::{build_invitation_entries, InvitationEntryFFI};
+use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use crate::platform_address_types::AddressBalanceEntryFFI;
 use crate::token_persistence::{TokenBalanceRemovalFFI, TokenBalanceUpsertFFI};
 use crate::wallet_registration_persistence::AccountAddressPoolFFI;
@@ -89,7 +90,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use platform_wallet::{
     normalize_persisted_profile, validated_shielded_address, ContactProfileEntry, DashPayProfile,
-    DpnsNameInfo, IdentityManagerStartState, IdentityStatus, ManagedIdentity,
+    DpnsNameInfo, IdentityManagerStartState, IdentityStatus, ManagedIdentity, P2pqkhAddressBook,
 };
 use std::ffi::CStr;
 
@@ -210,6 +211,21 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_ST
 /// (`on_load_wallet_list_fn` + `on_load_wallet_list_free_fn`) that brings
 /// the stored locks back, and the host declaring the bit.
 pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_OUTPOINT_LOCKS: u64 = 1 << 16;
+
+/// The wallet's own `P2pqkh` platform addresses are persisted AND restored
+/// (`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`). Requires the
+/// extension trio `on_persist_p2pqkh_addresses_fn` +
+/// `on_load_wallet_p2pqkh_addresses_fn` +
+/// `on_load_wallet_p2pqkh_addresses_free_fn`, the wallet list load pair
+/// (`on_load_wallet_list_fn` + `on_load_wallet_list_free_fn`) that brings
+/// the stored addresses back, and the host declaring the bit.
+///
+/// Declaring it is what makes a wallet hold such addresses at all: it then
+/// derives them when a wallet is registered, looks for what they hold in
+/// every platform address sync, and counts it in the wallet's credits. A
+/// host that does not declare it keeps the wallet as it was before these
+/// addresses existed.
+pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: u64 = 1 << 17;
 
 /// Version of [`PersistenceCallbacksExtension`]. The extension is deliberately
 /// separate from [`PersistenceCallbacks`]: existing hosts pass the latter by
@@ -498,6 +514,43 @@ pub type LoadWalletLockedOutpointsFn = unsafe extern "C" fn(
 pub type FreeWalletLockedOutpointsFn =
     unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize);
 
+/// Carries a round's `P2pqkh` platform addresses (see
+/// [`P2pqkhAddressEntryFFI`]): newly derived addresses, new proven states,
+/// or both. The host keeps one row per `(wallet_id, account_index,
+/// key_class, key_type, address_index)` and applies each entry to it:
+///
+/// - the hash is written with a new row, and an entry whose hash differs
+///   from the one stored at its slot fails the call (a non-zero return);
+/// - `balance`, `nonce` and `as_of_height` replace what is stored only when
+///   `has_funds` is set, otherwise the stored state stays;
+/// - `used` only ever sets the stored marker.
+///
+/// Fired inside the round's begin/end bracket, after the `P2pkh` address
+/// balances, only on rounds that carry such an address. A non-zero return
+/// fails the round like any other per-kind callback.
+pub type PersistP2pqkhAddressesFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    entries: *const P2pqkhAddressEntryFFI,
+    entries_count: usize,
+) -> i32;
+
+/// Return every `P2pqkh` address row the host stores for `wallet_id`, each
+/// as it was stored. The host allocates the array and keeps it valid until
+/// Rust hands it back through the matching free callback; a null array with
+/// a zero count is an empty one. An unreadable store must return an error,
+/// not an empty array. Called once per restored wallet during load.
+pub type LoadWalletP2pqkhAddressesFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_entries: *mut *const P2pqkhAddressEntryFFI,
+    out_count: *mut usize,
+) -> i32;
+
+/// Release an array previously returned by a [`LoadWalletP2pqkhAddressesFn`].
+pub type FreeWalletP2pqkhAddressesFn =
+    unsafe extern "C" fn(context: *mut c_void, entries: *const P2pqkhAddressEntryFFI, count: usize);
+
 /// Size- and version-tagged additive persistence callbacks.
 ///
 /// `context` is the context in the accompanying [`PersistenceCallbacks`]
@@ -778,6 +831,37 @@ pub struct PersistenceCallbacksExtension {
     pub on_load_wallet_locked_outpoints_free_fn: Option<
         unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize),
     >,
+    /// The round's `P2pqkh` platform addresses (see
+    /// [`PersistP2pqkhAddressesFn`]). Wired together with the load + free
+    /// pair below: the `PLATFORM_P2PQKH_ADDRESSES` capability is attested
+    /// only when all three are present (and declared). Appended under the
+    /// same version as every slot above; a wallet whose host's
+    /// `struct_size` stops before it holds no such address.
+    pub on_persist_p2pqkh_addresses_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            entries: *const P2pqkhAddressEntryFFI,
+            entries_count: usize,
+        ) -> i32,
+    >,
+    /// See [`LoadWalletP2pqkhAddressesFn`].
+    pub on_load_wallet_p2pqkh_addresses_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            out_entries: *mut *const P2pqkhAddressEntryFFI,
+            out_count: *mut usize,
+        ) -> i32,
+    >,
+    /// See [`FreeWalletP2pqkhAddressesFn`].
+    pub on_load_wallet_p2pqkh_addresses_free_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            entries: *const P2pqkhAddressEntryFFI,
+            count: usize,
+        ),
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -808,6 +892,9 @@ impl Default for PersistenceCallbacksExtension {
             on_persist_wallet_changeset_outpoint_locks_fn: None,
             on_load_wallet_locked_outpoints_fn: None,
             on_load_wallet_locked_outpoints_free_fn: None,
+            on_persist_p2pqkh_addresses_fn: None,
+            on_load_wallet_p2pqkh_addresses_fn: None,
+            on_load_wallet_p2pqkh_addresses_free_fn: None,
         }
     }
 }
@@ -839,6 +926,9 @@ pub struct PersistenceExtensionCallbacks {
     pub wallet_changeset_outpoint_locks: Option<PersistWalletChangesetOutpointLocksFn>,
     pub load_wallet_locked_outpoints: Option<LoadWalletLockedOutpointsFn>,
     pub load_wallet_locked_outpoints_free: Option<FreeWalletLockedOutpointsFn>,
+    pub persist_p2pqkh_addresses: Option<PersistP2pqkhAddressesFn>,
+    pub load_wallet_p2pqkh_addresses: Option<LoadWalletP2pqkhAddressesFn>,
+    pub load_wallet_p2pqkh_addresses_free: Option<FreeWalletP2pqkhAddressesFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
@@ -1795,6 +1885,11 @@ pub struct FFIPersister {
     wallet_changeset_outpoint_locks_callback: Option<PersistWalletChangesetOutpointLocksFn>,
     load_wallet_locked_outpoints_callback: Option<LoadWalletLockedOutpointsFn>,
     load_wallet_locked_outpoints_free_callback: Option<FreeWalletLockedOutpointsFn>,
+    /// Extension-negotiated `P2pqkh` platform address trio (persist / load /
+    /// free). A wallet whose host lacks it holds no such address.
+    persist_p2pqkh_addresses_callback: Option<PersistP2pqkhAddressesFn>,
+    load_wallet_p2pqkh_addresses_callback: Option<LoadWalletP2pqkhAddressesFn>,
+    load_wallet_p2pqkh_addresses_free_callback: Option<FreeWalletP2pqkhAddressesFn>,
     /// Semantic capability declaration supplied separately from the callback
     /// vtable by the additive manager-create API. Keeping this out of
     /// `PersistenceCallbacks` preserves that established C struct's size.
@@ -1924,6 +2019,10 @@ impl FFIPersister {
             load_wallet_locked_outpoints_callback: extensions.load_wallet_locked_outpoints,
             load_wallet_locked_outpoints_free_callback: extensions
                 .load_wallet_locked_outpoints_free,
+            persist_p2pqkh_addresses_callback: extensions.persist_p2pqkh_addresses,
+            load_wallet_p2pqkh_addresses_callback: extensions.load_wallet_p2pqkh_addresses,
+            load_wallet_p2pqkh_addresses_free_callback: extensions
+                .load_wallet_p2pqkh_addresses_free,
             declared_capabilities,
             round_lock: Mutex::new(RoundGuardState::default()),
         }
@@ -2001,6 +2100,81 @@ impl FFIPersister {
             wallet_info.lock_outpoint(outpoint);
         }
         Ok(())
+    }
+
+    /// Read every `P2pqkh` platform address the host stored for `wallet_id`
+    /// into an address book.
+    ///
+    /// The book is empty, and the host is not asked, unless the persister
+    /// attests `PLATFORM_P2PQKH_ADDRESSES`: a wallet takes no such address
+    /// from a backend that does not, so rows read without it would only be
+    /// refused further on.
+    fn load_p2pqkh_addresses(
+        &self,
+        wallet_id: &[u8; 32],
+    ) -> Result<P2pqkhAddressBook, PersistenceError> {
+        let Some(load) = self.load_wallet_p2pqkh_addresses_callback else {
+            return Ok(P2pqkhAddressBook::default());
+        };
+        if !self
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
+        {
+            return Ok(P2pqkhAddressBook::default());
+        }
+        // Fail closed on a half-wired pair, like the outpoint-lock load:
+        // without the free callback every load would leak the host's array.
+        let Some(free) = self.load_wallet_p2pqkh_addresses_free_callback else {
+            return Err(PersistenceError::backend(
+                "on_load_wallet_p2pqkh_addresses_fn requires \
+                 on_load_wallet_p2pqkh_addresses_free_fn; wire both or neither",
+            ));
+        };
+        let mut entries_ptr: *const P2pqkhAddressEntryFFI = std::ptr::null();
+        let mut count: usize = 0;
+        let rc = unsafe {
+            load(
+                self.callbacks.context,
+                wallet_id.as_ptr(),
+                &mut entries_ptr,
+                &mut count,
+            )
+        };
+        if rc != 0 {
+            return Err(persist_callback_error(
+                rc,
+                format!("on_load_wallet_p2pqkh_addresses_fn returned error code {rc}"),
+            ));
+        }
+        // A count with no buffer is not an empty set: read as one, it would
+        // leave out addresses the wallet is paid at.
+        if entries_ptr.is_null() && count != 0 {
+            return Err(PersistenceError::backend(
+                "on_load_wallet_p2pqkh_addresses_fn returned a count with no buffer",
+            ));
+        }
+        let entries: Vec<P2pqkhAddressEntryFFI> = if count == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: the host guarantees `count` contiguous entries that stay
+            // valid until the free callback below.
+            unsafe { slice::from_raw_parts(entries_ptr, count) }.to_vec()
+        };
+        unsafe { free(self.callbacks.context, entries_ptr, count) };
+
+        // A row that does not read, or that disagrees with another, fails
+        // the load: these rows carry a balance, and a skipped one would
+        // quietly lower what the wallet reports.
+        let mut book = P2pqkhAddressBook::default();
+        for entry in entries {
+            let (slot, hash, funds, used) = entry.to_row().map_err(PersistenceError::backend)?;
+            if !book.restore(slot, hash, funds, used) {
+                return Err(PersistenceError::backend(
+                    "on_load_wallet_p2pqkh_addresses_fn returned rows that disagree on an address",
+                ));
+            }
+        }
+        Ok(book)
     }
 
     /// Compute the callback contracts that are structurally complete in this
@@ -2085,6 +2259,15 @@ impl FFIPersister {
             && self.load_wallet_locked_outpoints_free_callback.is_some()
         {
             capabilities = capabilities.union(PersistenceCapabilities::OUTPOINT_LOCKS);
+        }
+        // The stored addresses come back while the wallet list is loaded, so
+        // without that pair there is no restart to attest.
+        if wallet_restore
+            && self.persist_p2pqkh_addresses_callback.is_some()
+            && self.load_wallet_p2pqkh_addresses_callback.is_some()
+            && self.load_wallet_p2pqkh_addresses_free_callback.is_some()
+        {
+            capabilities = capabilities.union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
         }
         if self.callbacks.on_persist_wallet_changeset_fn.is_some()
             && wallet_restore
@@ -2622,6 +2805,35 @@ impl PlatformWalletPersistence for FFIPersister {
                     if result != 0 {
                         eprintln!(
                             "Address balance persistence callback returned error code {}",
+                            result
+                        );
+                        outcome.record(result);
+                    }
+                }
+            }
+
+            // The `P2pqkh` addresses ride their own size-negotiated extension
+            // slot: the entry above holds a 20-byte hash and no key type. A
+            // wallet whose host lacks the slot holds no such address, so it
+            // has none to send.
+            if !addr_cs.p2pqkh_addresses.is_empty() {
+                if let Some(cb) = self.persist_p2pqkh_addresses_callback {
+                    let entries: Vec<P2pqkhAddressEntryFFI> = addr_cs
+                        .p2pqkh_addresses
+                        .iter()
+                        .map(P2pqkhAddressEntryFFI::from)
+                        .collect();
+                    let result = unsafe {
+                        cb(
+                            self.callbacks.context,
+                            wallet_id.as_ptr(),
+                            entries.as_ptr(),
+                            entries.len(),
+                        )
+                    };
+                    if result != 0 {
+                        eprintln!(
+                            "P2PQKH address persistence callback returned error code {}",
                             result
                         );
                         outcome.record(result);
@@ -4102,6 +4314,19 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
             }
             self.restore_locked_outpoints(&entry.wallet_id, &mut wallet_state.wallet_info)?;
+            let p2pqkh = self.load_p2pqkh_addresses(&entry.wallet_id)?;
+            // A wallet that holds such addresses has platform address state
+            // to restore even before its first sync wrote a watermark.
+            let platform_address_state = match platform_address_state {
+                Some(state) => {
+                    Some(platform_wallet::PlatformAddressSyncStartState { p2pqkh, ..state })
+                }
+                None if p2pqkh.is_empty() => None,
+                None => Some(platform_wallet::PlatformAddressSyncStartState {
+                    p2pqkh,
+                    ..Default::default()
+                }),
+            };
             if let Some(cb) = self.load_identity_balance_block_time_callback {
                 for identities in wallet_state.identity_manager.wallet_identities.values_mut() {
                     for managed in identities.values_mut() {
@@ -6592,8 +6817,8 @@ fn build_wallet_start_state(
     } else {
         Some(platform_wallet::PlatformAddressSyncStartState {
             per_account,
-            // The host stores no `P2pqkh` address yet: the wallet derives
-            // them again when it is handed its seed.
+            // Read apart from this entry, through the extension's own load
+            // slot (`FFIPersister::load_p2pqkh_addresses`).
             p2pqkh: Default::default(),
             sync_height: entry.platform_sync_height,
             sync_timestamp: entry.platform_sync_timestamp,
@@ -12197,6 +12422,36 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_load_wallet_locked_outpoints_free_fn
             ) + std::mem::size_of::<Option<FreeWalletLockedOutpointsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_p2pqkh_addresses_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_p2pqkh_addresses_fn
+            ) + std::mem::size_of::<Option<PersistP2pqkhAddressesFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_p2pqkh_addresses_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_p2pqkh_addresses_fn
+            ) + std::mem::size_of::<Option<LoadWalletP2pqkhAddressesFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_p2pqkh_addresses_free_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_wallet_p2pqkh_addresses_free_fn
+            ) + std::mem::size_of::<Option<FreeWalletP2pqkhAddressesFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
         );
         assert_eq!(
@@ -12270,6 +12525,10 @@ mod tests {
         assert_eq!(
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_OUTPOINT_LOCKS,
             PersistenceCapabilities::OUTPOINT_LOCKS.bits()
+        );
+        assert_eq!(
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES,
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.bits()
         );
         assert_eq!(
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ACCOUNT_ADDRESS_POOLS,
@@ -15305,6 +15564,313 @@ mod outpoint_lock_tests {
         assert!(
             !attests(PersistenceCallbacks::default(), declared, trio()),
             "without the wallet list load no lock is ever restored"
+        );
+    }
+}
+
+#[cfg(test)]
+mod p2pqkh_address_tests {
+    //! The `P2pqkh` platform address trio: a round's addresses reach the host
+    //! through their own extension slot, the host's stored rows come back as
+    //! the wallet's address book on load, and `PLATFORM_P2PQKH_ADDRESSES` is
+    //! attested only with the whole trio declared.
+
+    use super::*;
+    use dash_sdk::platform::address_sync::AddressFunds;
+    use platform_wallet::changeset::PlatformAddressChangeSet;
+    use platform_wallet::{P2pqkhAddressBranch, P2pqkhAddressEntry};
+
+    const WALLET: [u8; 32] = [1u8; 32];
+
+    #[derive(Default)]
+    struct Sink {
+        persisted: std::sync::Mutex<Vec<P2pqkhAddressEntryFFI>>,
+        stored: Vec<P2pqkhAddressEntryFFI>,
+        loads: std::sync::Mutex<usize>,
+        freed: std::sync::Mutex<usize>,
+    }
+
+    unsafe extern "C" fn record_addresses(
+        ctx: *mut c_void,
+        _wallet_id: *const u8,
+        entries: *const P2pqkhAddressEntryFFI,
+        entries_count: usize,
+    ) -> i32 {
+        let sink = &*(ctx as *const Sink);
+        sink.persisted
+            .lock()
+            .unwrap()
+            .extend_from_slice(slice::from_raw_parts(entries, entries_count));
+        0
+    }
+
+    unsafe extern "C" fn load_addresses(
+        ctx: *mut c_void,
+        _wallet_id: *const u8,
+        out_entries: *mut *const P2pqkhAddressEntryFFI,
+        out_count: *mut usize,
+    ) -> i32 {
+        let sink = &*(ctx as *const Sink);
+        *sink.loads.lock().unwrap() += 1;
+        *out_entries = sink.stored.as_ptr();
+        *out_count = sink.stored.len();
+        0
+    }
+
+    unsafe extern "C" fn free_addresses(
+        ctx: *mut c_void,
+        _entries: *const P2pqkhAddressEntryFFI,
+        _count: usize,
+    ) {
+        let sink = &*(ctx as *const Sink);
+        *sink.freed.lock().unwrap() += 1;
+    }
+
+    unsafe extern "C" fn no_wallets(
+        _context: *mut c_void,
+        entries: *mut *const WalletRestoreEntryFFI,
+        count: *mut usize,
+    ) -> i32 {
+        *entries = std::ptr::null();
+        *count = 0;
+        0
+    }
+
+    unsafe extern "C" fn free_no_wallets(
+        _context: *mut c_void,
+        _entries: *const WalletRestoreEntryFFI,
+        _count: usize,
+    ) {
+    }
+
+    fn trio() -> PersistenceExtensionCallbacks {
+        PersistenceExtensionCallbacks {
+            persist_p2pqkh_addresses: Some(record_addresses),
+            load_wallet_p2pqkh_addresses: Some(load_addresses),
+            load_wallet_p2pqkh_addresses_free: Some(free_addresses),
+            ..Default::default()
+        }
+    }
+
+    /// The wallet list load is where the stored addresses come back.
+    fn with_wallet_list(sink: &Sink) -> PersistenceCallbacks {
+        PersistenceCallbacks {
+            context: sink as *const Sink as *mut c_void,
+            on_load_wallet_list_fn: Some(no_wallets),
+            on_load_wallet_list_free_fn: Some(free_no_wallets),
+            ..PersistenceCallbacks::default()
+        }
+    }
+
+    fn attesting_persister(sink: &Sink) -> FFIPersister {
+        FFIPersister::new_with_persistence_capabilities_and_extensions(
+            with_wallet_list(sink),
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+            trio(),
+        )
+    }
+
+    fn entry(index: u32, funds: Option<AddressFunds>, used: bool) -> P2pqkhAddressEntry {
+        P2pqkhAddressEntry {
+            wallet_id: WALLET,
+            slot: P2pqkhAddressBranch::new(0, KeyType::ML_DSA_65).slot(index),
+            hash: [index as u8 + 1; 32],
+            funds,
+            used,
+        }
+    }
+
+    fn address_round(entries: Vec<P2pqkhAddressEntry>) -> PlatformWalletChangeSet {
+        PlatformWalletChangeSet {
+            platform_addresses: Some(PlatformAddressChangeSet {
+                p2pqkh_addresses: entries,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn should_hand_a_rounds_addresses_to_the_host() {
+        let sink = Sink::default();
+        let persister = attesting_persister(&sink);
+        persister
+            .store(WALLET, address_round(Vec::new()))
+            .expect("a round without such an address succeeds");
+        assert!(
+            sink.persisted.lock().unwrap().is_empty(),
+            "a round without such an address never fires the slot"
+        );
+
+        let funds = AddressFunds {
+            nonce: 2,
+            balance: 700,
+            as_of_height: 40,
+        };
+        let entries = vec![entry(0, None, false), entry(1, Some(funds), true)];
+        persister
+            .store(WALLET, address_round(entries.clone()))
+            .expect("an address round succeeds");
+        assert_eq!(
+            sink.persisted.lock().unwrap().clone(),
+            entries
+                .iter()
+                .map(P2pqkhAddressEntryFFI::from)
+                .collect::<Vec<_>>()
+        );
+        drop(persister);
+    }
+
+    #[test]
+    fn should_read_the_hosts_rows_into_the_wallets_address_book_on_load() {
+        let funds = AddressFunds {
+            nonce: 2,
+            balance: 700,
+            as_of_height: 40,
+        };
+        let unproven = entry(0, None, false);
+        let proven = entry(1, Some(funds), true);
+        let sink = Sink {
+            stored: vec![
+                P2pqkhAddressEntryFFI::from(&unproven),
+                P2pqkhAddressEntryFFI::from(&proven),
+            ],
+            ..Sink::default()
+        };
+        let persister = attesting_persister(&sink);
+
+        let book = persister.load_p2pqkh_addresses(&WALLET).expect("load");
+        assert_eq!(book.len(), 2);
+        assert_eq!(book.hash_at(unproven.slot), Some(unproven.hash));
+        assert_eq!(book.funds_of(&unproven.hash), None);
+        assert_eq!(book.funds_of(&proven.hash), Some(funds));
+        assert!(book.has_unproven());
+        assert_eq!(
+            *sink.freed.lock().unwrap(),
+            1,
+            "the host's array is freed once"
+        );
+        drop(persister);
+    }
+
+    #[test]
+    fn should_not_ask_the_host_for_rows_it_did_not_declare() {
+        let sink = Sink {
+            stored: vec![P2pqkhAddressEntryFFI::from(&entry(0, None, false))],
+            ..Sink::default()
+        };
+        let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            with_wallet_list(&sink),
+            PersistenceCapabilities::NONE,
+            trio(),
+        );
+
+        let book = persister.load_p2pqkh_addresses(&WALLET).expect("load");
+        assert!(book.is_empty());
+        assert_eq!(*sink.loads.lock().unwrap(), 0);
+        drop(persister);
+    }
+
+    #[test]
+    fn should_fail_the_load_on_a_row_that_does_not_read() {
+        let mut unreadable = P2pqkhAddressEntryFFI::from(&entry(0, None, false));
+        unreadable.key_type = u8::MAX;
+        let sink = Sink {
+            stored: vec![unreadable],
+            ..Sink::default()
+        };
+        let persister = attesting_persister(&sink);
+
+        assert!(persister.load_p2pqkh_addresses(&WALLET).is_err());
+        assert_eq!(*sink.freed.lock().unwrap(), 1);
+        drop(persister);
+    }
+
+    #[test]
+    fn should_fail_the_load_on_rows_that_disagree_on_an_address() {
+        let first = P2pqkhAddressEntryFFI::from(&entry(0, None, false));
+        let mut second = P2pqkhAddressEntryFFI::from(&entry(1, None, false));
+        second.hash = first.hash;
+        let sink = Sink {
+            stored: vec![first, second],
+            ..Sink::default()
+        };
+        let persister = attesting_persister(&sink);
+
+        assert!(persister.load_p2pqkh_addresses(&WALLET).is_err());
+        drop(persister);
+    }
+
+    unsafe extern "C" fn load_a_count_with_no_buffer(
+        _ctx: *mut c_void,
+        _wallet_id: *const u8,
+        out_entries: *mut *const P2pqkhAddressEntryFFI,
+        out_count: *mut usize,
+    ) -> i32 {
+        *out_entries = std::ptr::null();
+        *out_count = 1;
+        0
+    }
+
+    #[test]
+    fn should_fail_the_load_when_the_host_reports_rows_without_a_buffer() {
+        let sink = Sink::default();
+        let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            with_wallet_list(&sink),
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+            PersistenceExtensionCallbacks {
+                load_wallet_p2pqkh_addresses: Some(load_a_count_with_no_buffer),
+                ..trio()
+            },
+        );
+
+        assert!(persister.load_p2pqkh_addresses(&WALLET).is_err());
+        drop(persister);
+    }
+
+    #[test]
+    fn should_attest_p2pqkh_addresses_only_with_the_trio_and_the_wallet_list_declared() {
+        let sink = Sink::default();
+        let attests = |callbacks, declared, extensions| {
+            FFIPersister::new_with_persistence_capabilities_and_extensions(
+                callbacks, declared, extensions,
+            )
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
+        };
+        let declared = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES;
+
+        assert!(attests(with_wallet_list(&sink), declared, trio()));
+        assert!(
+            !attests(
+                with_wallet_list(&sink),
+                PersistenceCapabilities::NONE,
+                trio()
+            ),
+            "the host must declare the bit"
+        );
+        for partial in [
+            PersistenceExtensionCallbacks {
+                persist_p2pqkh_addresses: None,
+                ..trio()
+            },
+            PersistenceExtensionCallbacks {
+                load_wallet_p2pqkh_addresses: None,
+                ..trio()
+            },
+            PersistenceExtensionCallbacks {
+                load_wallet_p2pqkh_addresses_free: None,
+                ..trio()
+            },
+        ] {
+            assert!(
+                !attests(with_wallet_list(&sink), declared, partial),
+                "the whole trio is required"
+            );
+        }
+        assert!(
+            !attests(PersistenceCallbacks::default(), declared, trio()),
+            "without the wallet list load no address is ever restored"
         );
     }
 }
