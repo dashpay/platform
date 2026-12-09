@@ -1454,6 +1454,7 @@ pub(crate) async fn platform_wallet_in(
         Arc::new(AtomicBool::new(false)),
         DurableCursors::default(),
         tokio_util::sync::CancellationToken::new(),
+        Default::default(),
     )
 }
 
