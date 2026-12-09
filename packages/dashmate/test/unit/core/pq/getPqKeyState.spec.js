@@ -60,7 +60,9 @@ function stateOf({
   operator = NOTHING_STORED,
   operatorBls24 = NOTHING_STORED,
   chain = chainNaming(),
-  node = coreHolding(null),
+  // By default Core holds no lattice key and reports the registration the
+  // chain names
+  node = coreHolding(null, chain?.operatorKeyId ?? null),
   operatorBls24Held = null,
 }) {
   return getPqKeyState({
@@ -359,6 +361,63 @@ describe('getPqKeyState', () => {
 
       expect(keyState.operator.state).to.equal(PQ_KEY_STATE.DONE);
       expect(keyState.restartRequired).to.be.true();
+    });
+  });
+
+  // Core reads the masternode's entry and the key it reports as registered
+  // apart, and the registration can change in between. Neither read then says
+  // what the chain names, so nothing is advised until a read agrees with
+  // itself.
+  describe('when the two reads of the registration disagree', () => {
+    it('should know neither key when the entry names no lattice key and the node reports one', () => {
+      const keyState = stateOf({
+        operator: storedKey(OTHER_KEY_ID),
+        chain: chainNaming(),
+        node: coreHolding(KEY_ID, KEY_ID),
+      });
+
+      expect(keyState.operator.state).to.equal(PQ_KEY_STATE.UNKNOWN);
+      expect(keyState.operatorBls24.state).to.equal(PQ_KEY_STATE.UNKNOWN);
+      expect(keyState.restartRequired).to.be.false();
+      expect(keyState.handoverAllowed).to.be.false();
+      expect(keyState.operatorCanRegister).to.be.false();
+    });
+
+    it('should know neither key when the entry names a lattice key and the node reports none', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: chainNaming({ operator: KEY_ID, operatorBls24: PUBLIC_KEY }),
+        node: coreHolding(null),
+        operatorBls24Held: true,
+      });
+
+      expect(keyState.operator.state).to.equal(PQ_KEY_STATE.UNKNOWN);
+      expect(keyState.restartRequired).to.be.false();
+      expect(keyState.handoverAllowed).to.be.false();
+    });
+
+    it('should know neither key when the entry and the node report different lattice keys', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: storedKey(PUBLIC_KEY),
+        chain: chainNaming({ operator: KEY_ID }),
+        node: coreHolding(KEY_ID, OTHER_KEY_ID),
+        operatorBls24Held: true,
+      });
+
+      expect(keyState.operator.state).to.equal(PQ_KEY_STATE.UNKNOWN);
+      expect(keyState.handoverAllowed).to.be.false();
+    });
+
+    it('should read the registration when both report the same lattice key in either letter case', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        chain: chainNaming({ operator: KEY_ID }),
+        node: coreHolding(KEY_ID, KEY_ID.toUpperCase()),
+      });
+
+      expect(keyState.operator.state).to.equal(PQ_KEY_STATE.DONE);
     });
   });
 

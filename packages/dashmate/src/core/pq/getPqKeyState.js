@@ -157,7 +157,9 @@ function getRole(stored, {
  * @param {Object} input
  * @param {{ operator: StoredPqKey, operatorBls24: StoredPqKey }} input.stored
  * @param {PqChainState|null} input.chain - the keys the chain names for this
- *   masternode, from {@link readPqChainState}; null when not known
+ *   masternode, from {@link readPqChainState}; null when not known. When the
+ *   node reports another registered lattice key, the chain counts as not
+ *   known.
  * @param {PqNodeState|null} input.node - the lattice key the running Core
  *   holds, from {@link readPqNodeState}; null when not known
  * @param {boolean|null} input.operatorBls24Held - whether Core holds the
@@ -170,8 +172,17 @@ function getRole(stored, {
  * @return {PqKeyState}
  */
 export default function getPqKeyState({
-  stored, chain, node, operatorBls24Held,
+  stored, chain: chainRead, node, operatorBls24Held,
 }) {
+  // Core reads the masternode's entry and the lattice key it reports as
+  // registered apart, and a registration can land in between. When the two
+  // disagree neither says what the chain names now, so the chain counts as
+  // not known until a read agrees with itself.
+  const isReadConsistent = chainRead === null || node === null
+    || (chainRead.operatorKeyId === null && node.registeredKeyId === null)
+    || isSameIdentifier(chainRead.operatorKeyId, node.registeredKeyId);
+
+  const chain = isReadConsistent ? chainRead : null;
   const isChainKnown = chain !== null;
 
   const operatorStored = stored[PQ_OPERATOR_ROLES.OPERATOR];
