@@ -17,12 +17,12 @@
 "order": {
   "type": "object",
   "properties": {
-    "price": { "type": "integer", "minimum": 0, "maximum": 1000000000, "position": 0 },
-    "fee": { "type": "integer", "minimum": 0, "maximum": 1000000, "position": 1 },
-    "quantity": { "type": "integer", "minimum": 1, "maximum": 10000, "position": 2 },
-    "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+    "price": { "type": "u32", "minimum": 0, "maximum": 1000000000, "position": 0 },
+    "fee": { "type": "u32", "minimum": 0, "maximum": 1000000, "position": 1 },
+    "quantity": { "type": "u16", "minimum": 1, "maximum": 10000, "position": 2 },
+    "deposit": { "type": "u64", "minimum": 0, "position": 3 },
     "status": { "type": "string", "enum": ["open", "pending", "closed"], "position": 4 },
-    "closedAt": { "type": "integer", "minimum": 0, "position": 5 }
+    "closedAt": { "type": "u64", "minimum": 0, "position": 5 }
   },
   "required": ["price", "quantity", "deposit", "status"],
   "propertyConstraints": {
@@ -65,7 +65,7 @@ Why a rule fails, as the error reports it:
 | overflow | A value it reads, or a result it computes on the way, does not fit a 128-bit signed integer |
 | division by zero | A `divide` or `modulo` whose divisor evaluates to 0 |
 | negative exponent | A `power` whose exponent evaluates to a negative number |
-| not an integer | A value it reads for an integer property is a float with no fractional part, such as `5.0`, which the schema's `integer` type admits but an integer property cannot store |
+| not an integer | A value it reads for an integer property is a float with no fractional part, such as `5.0`, which an integer property cannot store. The `integer` type of a contract kept as it was registered before protocol version 16 admits it; a property that names its integer type refuses it as a value of the wrong `type` first |
 
 ## Conditions
 
@@ -571,7 +571,7 @@ Four nodes: the `in`, the `byteAt` and two values. An address starting with `0x0
       "refersTo": { "type": "deletableDocument", "documentType": "poll" },
       "position": 0
     },
-    "choice": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 }
+    "choice": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 }
   },
   "required": ["pollId", "choice", "$createdAt"],
   "propertyConstraints": {

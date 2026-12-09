@@ -861,7 +861,7 @@ struct PropertyRowView: View {
         switch propertyType.lowercased() {
         case "string":
             return .blue
-        case "integer", "number":
+        case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
             return .green
         case "boolean":
             return .orange

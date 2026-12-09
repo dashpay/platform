@@ -51,6 +51,7 @@ use platform_wallet_ffi::identity_discovery::DiscoveredIdentityIdsFFI;
 use platform_wallet_ffi::identity_key_preview::IdentityKeyPreviewsFFI;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
+use platform_wallet_ffi::new_identity_keys::{NewIdentityKeyFFI, NewIdentityKeysFFI};
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -314,6 +315,197 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
         out.extend_from_slice(&row.private_key_bytes);
     }
     out
+}
+
+/// The keys the identity at `identityIndex` of the wallet registers, with their private keys:
+/// thin marshaler over `platform_wallet_new_identity_keys`. Rust decides the keys at the
+/// protocol version the network proves now (the SDK's `ML_DSA_65` keys where the network admits
+/// them, the classical secp256k1 set before), resolving the wallet's seed through
+/// `resolverHandle` and checking it is the wallet's, and estimates the credits an asset lock
+/// funding them must hold. Kotlin stores and registers each row as it comes, and stamps nothing.
+///
+/// Returns a flat `byte[]` BLOB (all integers big-endian), decoded by Kotlin:
+///
+/// ```text
+/// u64  funding_minimum_credits   (for exactly these keys; see `newIdentityFundingMinimum`
+///                                 for the figure with the DashPay pair)
+/// u32  row_count
+/// repeat row_count times, in key id order:
+///   u32  key_id
+///   u8   key_type          (DPP KeyType discriminant: 0 ECDSA_SECP256K1, 5 ML_DSA_65)
+///   u8   purpose           (DPP Purpose discriminant)
+///   u8   security_level    (DPP SecurityLevel discriminant)
+///   u16  public_key_len
+///   u8[public_key_len]   public key data (33 bytes secp256k1, 1,952 bytes ML_DSA_65)
+///   u16  path_len
+///   u8[path_len]         derivation path (UTF-8)
+///   u16  private_key_len
+///   u8[private_key_len]  private key (32 bytes for both key sets)
+/// ```
+///
+/// The blob carries the private keys: the caller zeroes the array once it has stored them.
+/// The Rust rows are freed (and their private keys wiped) through
+/// `platform_wallet_new_identity_keys_free`, and the blob's Rust copy is wiped, before this
+/// returns. Throws `DashSDKException` with the platform-wallet code offset by 1000 on a
+/// failure, and code 1 for a negative `identityIndex`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    resolver_handle: jlong,
+    identity_index: jint,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if identity_index < 0 {
+            throw_sdk_exception(env, 1, "identityIndex must be non-negative");
+            return ptr::null_mut();
+        }
+        let mut keys = NewIdentityKeysFFI {
+            items: ptr::null_mut(),
+            count: 0,
+            funding_minimum_credits: 0,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_new_identity_keys(
+                wallet_handle as Handle,
+                identity_index as u32,
+                resolver_handle as *mut MnemonicResolverHandle,
+                &mut keys,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let blob = unsafe { encode_new_identity_keys(&keys) };
+        unsafe { platform_wallet_ffi::platform_wallet_new_identity_keys_free(&mut keys) };
+        let blob = match blob {
+            Ok(blob) => blob,
+            Err(message) => {
+                throw_sdk_exception(env, 99, &message);
+                return ptr::null_mut();
+            }
+        };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// The `len` bytes at `data`, or none for a null pointer.
+///
+/// # Safety
+/// A non-null `data` must be valid for `len` bytes for `'a`.
+unsafe fn bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if data.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(data, len)
+    }
+}
+
+/// Appends `bytes` with its `u16` length, refusing a field that does not fit rather than
+/// cutting it.
+fn push_u16_prefixed(out: &mut Vec<u8>, bytes: &[u8], field: &str) -> Result<(), String> {
+    let len = u16::try_from(bytes.len())
+        .map_err(|_| format!("{field} is {} bytes, more than a u16 length", bytes.len()))?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Serializes `keys` into the BLOB layout documented on
+/// [`Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityKeys`], copying every
+/// field out so the rows can be freed right after. The blob holds the private keys and is
+/// wiped on drop.
+///
+/// # Safety
+/// `keys` must be empty or hold `count` valid rows of `platform_wallet_new_identity_keys`.
+unsafe fn encode_new_identity_keys(
+    keys: &NewIdentityKeysFFI,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let mut out = zeroize::Zeroizing::new(Vec::new());
+    let rows: &[NewIdentityKeyFFI] = if keys.items.is_null() || keys.count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(keys.items, keys.count)
+    };
+    let count = u32::try_from(rows.len()).map_err(|_| "too many keys".to_string())?;
+    // Reserve the whole blob up front, so the private keys are never left behind in a
+    // buffer a reallocation freed.
+    let capacity = rows.iter().fold(12usize, |total, row| {
+        total
+            .saturating_add(13)
+            .saturating_add(row.public_key_len)
+            .saturating_add(row.private_key_len)
+            .saturating_add(if row.derivation_path.is_null() {
+                0
+            } else {
+                CStr::from_ptr(row.derivation_path).to_bytes().len()
+            })
+    });
+    out.reserve_exact(capacity);
+    out.extend_from_slice(&keys.funding_minimum_credits.to_be_bytes());
+    out.extend_from_slice(&count.to_be_bytes());
+    for row in rows {
+        out.extend_from_slice(&row.key_id.to_be_bytes());
+        out.push(row.key_type);
+        out.push(row.purpose);
+        out.push(row.security_level);
+        push_u16_prefixed(
+            &mut out,
+            bytes(row.public_key, row.public_key_len),
+            "a public key",
+        )?;
+        let path: &[u8] = if row.derivation_path.is_null() {
+            &[]
+        } else {
+            CStr::from_ptr(row.derivation_path).to_bytes()
+        };
+        push_u16_prefixed(&mut out, path, "a derivation path")?;
+        push_u16_prefixed(
+            &mut out,
+            bytes(row.private_key, row.private_key_len),
+            "a private key",
+        )?;
+    }
+    Ok(out)
+}
+
+/// The credits an asset lock funding a new identity of the wallet must hold, for a screen to
+/// show before any key is derived: thin marshaler over
+/// `platform_wallet_new_identity_funding_minimum`. Rust estimates it at the protocol version the
+/// network proves now for the keys a new identity registers there, and with
+/// `includeDashpayKeys` for the DashPay pair the app registers after them too. Needs no seed.
+/// Returns the credits (divide by 1,000, rounding up, for duffs). Throws `DashSDKException`
+/// with the platform-wallet code offset by 1000 on a failure.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityFundingMinimum(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    include_dashpay_keys: jboolean,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut credits: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_new_identity_funding_minimum(
+                wallet_handle as Handle,
+                include_dashpay_keys != 0,
+                &mut credits,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        match jlong::try_from(credits) {
+            Ok(credits) => credits,
+            Err(_) => {
+                throw_sdk_exception(env, 99, "the funding minimum does not fit a Long");
+                0
+            }
+        }
+    })
 }
 
 /// Resolver-keyed derive of the identity key of `keyType` at
@@ -1023,6 +1215,77 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
     })
 }
 
+/// Register a new identity funded by Platform-address balances the wallet picks: thin
+/// marshaler over `platform_wallet_register_identity_with_signer_auto`. Rust chooses the inputs
+/// among the platform addresses of `accountIndex` so the new identity is created holding
+/// `amountCredits`, the first input (the one that pays the fee) keeping at least the fee it
+/// estimates for the identity's keys; it reads the balances from Platform. No change output.
+///
+/// `pubkeysBlob` and `signerHandle` are as for `registerIdentityFromAddresses` (the one signer
+/// serves both roles). Returns the 32-byte identity id; the standalone `ManagedIdentity` handle
+/// the FFI produces is destroyed here. Throws `DashSDKException` with code 1 for a negative
+/// `identityIndex`, `accountIndex` or `amountCredits`, and the platform-wallet code offset by
+/// 1000 on a failure.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_registerIdentityFromAddressesAuto(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_index: jint,
+    pubkeys_blob: JByteArray,
+    signer_handle: jlong,
+    account_index: jint,
+    amount_credits: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if identity_index < 0 {
+            throw_sdk_exception(env, 1, "identityIndex must be non-negative");
+            return ptr::null_mut();
+        }
+        if account_index < 0 {
+            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+            return ptr::null_mut();
+        }
+        if amount_credits <= 0 {
+            throw_sdk_exception(env, 1, "amountCredits must be positive");
+            return ptr::null_mut();
+        }
+        let Some(decoded) = decode_registration_pubkeys_blob(env, &pubkeys_blob) else {
+            return ptr::null_mut();
+        };
+        let ffi_rows: Vec<IdentityPubkeyFFI> = decoded.iter().map(|row| row.to_ffi()).collect();
+
+        let mut out_id = [0u8; 32];
+        let mut out_managed: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_register_identity_with_signer_auto(
+                wallet_handle as Handle,
+                identity_index as u32,
+                ffi_rows.as_ptr(),
+                ffi_rows.len(),
+                signer_handle as *mut SignerHandle,
+                signer_handle as *mut SignerHandle,
+                account_index as u32,
+                amount_credits as u64,
+                &mut out_id as *mut [u8; 32],
+                &mut out_managed as *mut Handle,
+            )
+        };
+        // `decoded` / `ffi_rows` own the buffers the pointers reference; they stay in scope
+        // through the FFI call above.
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+
+        if out_managed != 0 {
+            let mut destroy = unsafe { platform_wallet_ffi::managed_identity_destroy(out_managed) };
+            unsafe { platform_wallet_ffi_result_free(&mut destroy) };
+        }
+
+        paid_byte_array(env, &out_id)
+    })
+}
+
 // ── Discovery ─────────────────────────────────────────────────────────
 
 /// Scan the wallet's identity-authentication tree for registered
@@ -1386,10 +1649,165 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
 
 #[cfg(test)]
 mod tests {
+    use super::{encode_new_identity_keys, NewIdentityKeyFFI, NewIdentityKeysFFI};
     use platform_wallet_ffi::derive_connect_key::{
         CONNECT_KEY_PURPOSE_DECRYPTION, CONNECT_KEY_PURPOSE_ENCRYPTION,
         CONNECT_KEY_SUB_FEATURE_APP_ENCRYPTION, CONNECT_KEY_SUB_FEATURE_SESSION_AUTHENTICATION,
     };
+    use std::ffi::CString;
+
+    /// One decoded row of the new-identity-keys blob.
+    #[derive(Debug, PartialEq)]
+    struct DecodedKey {
+        key_id: u32,
+        key_type: u8,
+        purpose: u8,
+        security_level: u8,
+        public_key: Vec<u8>,
+        path: String,
+        private_key: Vec<u8>,
+    }
+
+    /// The decoder Kotlin mirrors: strict, refusing trailing bytes. Returns the funding minimum
+    /// and the rows.
+    fn decode(blob: &[u8]) -> (u64, Vec<DecodedKey>) {
+        fn take<'a>(blob: &mut &'a [u8], n: usize) -> &'a [u8] {
+            let (head, tail) = blob.split_at(n);
+            *blob = tail;
+            head
+        }
+        fn u16_prefixed(blob: &mut &[u8]) -> Vec<u8> {
+            let len = u16::from_be_bytes(take(blob, 2).try_into().unwrap()) as usize;
+            take(blob, len).to_vec()
+        }
+        let mut blob = blob;
+        let funding_minimum = u64::from_be_bytes(take(&mut blob, 8).try_into().unwrap());
+        let count = u32::from_be_bytes(take(&mut blob, 4).try_into().unwrap());
+        let rows = (0..count)
+            .map(|_| {
+                let key_id = u32::from_be_bytes(take(&mut blob, 4).try_into().unwrap());
+                let roles = take(&mut blob, 3);
+                DecodedKey {
+                    key_id,
+                    key_type: roles[0],
+                    purpose: roles[1],
+                    security_level: roles[2],
+                    public_key: u16_prefixed(&mut blob),
+                    path: String::from_utf8(u16_prefixed(&mut blob)).unwrap(),
+                    private_key: u16_prefixed(&mut blob),
+                }
+            })
+            .collect();
+        assert!(blob.is_empty(), "no trailing bytes");
+        (funding_minimum, rows)
+    }
+
+    /// A row borrowing `public_key`, `path` and `private_key`.
+    fn row(
+        key_id: u32,
+        key_type: u8,
+        public_key: &mut [u8],
+        path: &CString,
+        private_key: &mut [u8],
+    ) -> NewIdentityKeyFFI {
+        NewIdentityKeyFFI {
+            key_id,
+            key_type,
+            purpose: 0,
+            security_level: 2,
+            public_key: public_key.as_mut_ptr(),
+            public_key_len: public_key.len(),
+            public_key_hash: [0; 20],
+            derivation_path: path.as_ptr() as *mut _,
+            private_key: private_key.as_mut_ptr(),
+            private_key_len: private_key.len(),
+        }
+    }
+
+    /// Variable-length keys round-trip through the blob: a 1,952 byte `ML_DSA_65` key and a
+    /// 33 byte secp256k1 key, each with its path and 32 byte private key, in row order, after
+    /// the funding minimum.
+    #[test]
+    fn should_encode_new_identity_keys_with_variable_length_keys() {
+        let mut ml_dsa = vec![0xA5; 1952];
+        let mut ml_dsa_private = vec![0x11; 32];
+        let ml_dsa_path = CString::new("m/9'/1'/5'/0'/5'/2'/0'").unwrap();
+        let mut secp256k1 = vec![0x02; 33];
+        let mut secp256k1_private = vec![0x22; 32];
+        let secp256k1_path = CString::new("m/9'/1'/5'/0'/0'/2'/1'").unwrap();
+        let mut rows = [
+            row(0, 5, &mut ml_dsa, &ml_dsa_path, &mut ml_dsa_private),
+            row(
+                1,
+                0,
+                &mut secp256k1,
+                &secp256k1_path,
+                &mut secp256k1_private,
+            ),
+        ];
+        let keys = NewIdentityKeysFFI {
+            items: rows.as_mut_ptr(),
+            count: rows.len(),
+            funding_minimum_credits: 366_788_400,
+        };
+
+        let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
+
+        assert_eq!(
+            decode(&blob),
+            (
+                366_788_400,
+                vec![
+                    DecodedKey {
+                        key_id: 0,
+                        key_type: 5,
+                        purpose: 0,
+                        security_level: 2,
+                        public_key: ml_dsa.clone(),
+                        path: "m/9'/1'/5'/0'/5'/2'/0'".to_string(),
+                        private_key: ml_dsa_private.clone(),
+                    },
+                    DecodedKey {
+                        key_id: 1,
+                        key_type: 0,
+                        purpose: 0,
+                        security_level: 2,
+                        public_key: secp256k1.clone(),
+                        path: "m/9'/1'/5'/0'/0'/2'/1'".to_string(),
+                        private_key: secp256k1_private.clone(),
+                    },
+                ]
+            )
+        );
+    }
+
+    /// No rows encode as a zero minimum and a zero count.
+    #[test]
+    fn should_encode_no_keys_as_a_zero_count() {
+        let keys = NewIdentityKeysFFI {
+            items: std::ptr::null_mut(),
+            count: 0,
+            funding_minimum_credits: 0,
+        };
+        let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
+        assert_eq!(blob.as_slice(), &[0u8; 12]);
+    }
+
+    /// A field longer than a `u16` length is refused, never cut.
+    #[test]
+    fn should_refuse_a_field_longer_than_a_u16_length() {
+        let mut public_key = vec![0; usize::from(u16::MAX) + 1];
+        let mut private_key = vec![0; 32];
+        let path = CString::new("m/0'").unwrap();
+        let mut rows = [row(0, 5, &mut public_key, &path, &mut private_key)];
+        let keys = NewIdentityKeysFFI {
+            items: rows.as_mut_ptr(),
+            count: rows.len(),
+            funding_minimum_credits: 366_788_400,
+        };
+        let refused = unsafe { encode_new_identity_keys(&keys) }.expect_err("too long");
+        assert!(refused.contains("public key"), "{refused}");
+    }
 
     const PLATFORM_WALLET_MANAGER_KT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

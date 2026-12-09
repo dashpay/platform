@@ -5,11 +5,14 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::class_methods::apply_required_since::{
     apply_declared_required_since, apply_required_since,
 };
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
+use crate::data_contract::document_type::class_methods::validate_permissions::validate_declared_roles;
 use crate::data_contract::document_type::definition::v0::property::{
     names_no_definition, referred_definition_name, EncryptedFor as DefinedEncryptedFor,
-    Literal as DefinedLiteral, Property as DefinedProperty, ValueTypes as DefinedValueTypes,
+    Literal as DefinedLiteral, Property as DefinedProperty, ValueType as DefinedValueType,
+    ValueTypes as DefinedValueTypes,
 };
 use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
@@ -135,6 +138,47 @@ impl DocumentType {
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        // A type built on its own holds the roles its contract declares to the limits judged
+        // before any role is compiled, as the build of a contract does once for all its types.
+        // Versioned on `validate_permissions`, `None` wherever no parser reads permissions
+        if full_validation {
+            validate_declared_roles(data_contact_config, platform_version)?;
+        }
+        Self::try_from_schema_in_contract(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            name,
+            schema,
+            schema_defs,
+            token_configurations,
+            data_contact_config,
+            &mut RoleCompilations::default(),
+            full_validation,
+            validation_operations,
+            platform_version,
+        )
+    }
+
+    /// [`Self::try_from_schema`] for a document type built with the others of its contract:
+    /// `roles` holds the shared roles the build has compiled, which a generation reading
+    /// permissions (5) takes a role from, compiling it only where no type before named it. The
+    /// generations before it read no role.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn try_from_schema_in_contract(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        schema: Value,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        roles: &mut RoleCompilations,
+        full_validation: bool,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -217,6 +261,7 @@ impl DocumentType {
                 schema_defs,
                 token_configurations,
                 data_contact_config,
+                roles,
                 full_validation,
                 validation_operations,
                 platform_version,
@@ -272,7 +317,7 @@ fn insert_values(
             platform_version,
         )?;
 
-        let options: DocumentPropertyTypeParsingOptions = config.into();
+        let options = DocumentPropertyTypeParsingOptions::of_contract(config, platform_version)?;
         let property_type = match parse_typed_array(&inner_properties, &options, platform_version)?
         {
             Some(typed_array) => typed_array,
@@ -402,7 +447,7 @@ fn insert_values_nested(
         platform_version,
     )?;
 
-    let options: DocumentPropertyTypeParsingOptions = config.into();
+    let options = DocumentPropertyTypeParsingOptions::of_contract(config, platform_version)?;
     let property_type = match parse_typed_array(&inner_properties, &options, platform_version)? {
         Some(typed_array) => typed_array,
         None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
@@ -534,7 +579,6 @@ fn insert_defined_values(
     known_transient: &BTreeSet<String>,
     property_key: String,
     typed: TypedProperty<'_>,
-    config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let mut to_visit: Vec<DefinedPropertyToVisit<'_>> =
@@ -558,10 +602,9 @@ fn insert_defined_values(
             platform_version,
         )?;
 
-        let options: DocumentPropertyTypeParsingOptions = config.into();
-        let property_type = match typed.typed_array(&options, platform_version)? {
+        let property_type = match typed.typed_array(platform_version)? {
             Some(typed_array) => typed_array,
-            None => typed.property_type(&options)?,
+            None => typed.property_type()?,
         };
 
         match property_type {
@@ -610,7 +653,6 @@ fn insert_defined_values_nested<'d>(
     property_key: String,
     typed: TypedProperty<'d>,
     referred_on_the_way: &mut Vec<&'d str>,
-    config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let referred_on_the_way_len = referred_on_the_way.len();
@@ -625,10 +667,9 @@ fn insert_defined_values_nested<'d>(
         platform_version,
     )?;
 
-    let options: DocumentPropertyTypeParsingOptions = config.into();
-    let property_type = match typed.typed_array(&options, platform_version)? {
+    let property_type = match typed.typed_array(platform_version)? {
         Some(typed_array) => typed_array,
-        None => typed.property_type(&options)?,
+        None => typed.property_type()?,
     };
 
     let property_type = match property_type {
@@ -648,7 +689,6 @@ fn insert_defined_values_nested<'d>(
                         member_name.to_string(),
                         member,
                         referred_on_the_way,
-                        config,
                         platform_version,
                     )?;
                 }
@@ -6827,7 +6867,13 @@ fn is_key_id_property(source: TypedSource<'_>, path: &str) -> Result<bool, DataC
 
 /// Whether the keywords of a property schema, `current`, make it a property holding a key id.
 fn holds_a_key_id(current: &BTreeMap<String, &Value>) -> Result<bool, DataContractError> {
-    let is_integer = current.get_optional_str(property_names::TYPE)? == Some("integer");
+    // A whole number: `integer`, or the name of the integer type the property is stored as.
+    // Before protocol version 16 no schema that parses names one
+    let is_integer = current
+        .get_optional_str(property_names::TYPE)?
+        .is_some_and(|value_type| {
+            value_type == "integer" || DefinedValueType::integer_type_named(value_type).is_some()
+        });
     let minimum = current.get_optional_integer::<i64>(property_names::MINIMUM)?;
     let maximum = current.get_optional_integer::<i64>(property_names::MAXIMUM)?;
     Ok(is_integer

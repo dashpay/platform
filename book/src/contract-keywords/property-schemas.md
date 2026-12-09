@@ -39,7 +39,7 @@ The schema also decides how each value is stored, since a stored document holds 
 
 | Property | Stored as |
 |---|---|
-| `integer` | 1, 2, 4 or 8 bytes, chosen by its bounds (see [Numbers](#numbers)) |
+| an integer type (`u8` to `i64`) | 1, 2, 4 or 8 bytes, as the type it names (see [Integer types](#integer-types)) |
 | `number` | 8 bytes, a 64-bit floating point number |
 | `boolean` | 1 byte |
 | `string` | a length prefix, then the UTF-8 bytes |
@@ -56,12 +56,58 @@ An optional property adds one byte in front that says whether it is present. See
 | | |
 |---|---|
 | **Where** | Every property; also the elements of a typed array |
-| **Value** | One of `"string"`, `"integer"`, `"number"`, `"boolean"`, `"object"`, `"array"`; from protocol version 14 also the [shorthands](#shorthands-identifier-and-bytes) `"identifier"` and `"bytes"` |
+| **Value** | One of `"string"`, `"number"`, `"boolean"`, `"object"`, `"array"`, or an [integer type](#integer-types): `"u8"`, `"u16"`, `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"`, `"i64"` (from protocol version 16; before it, `"integer"`); from protocol version 14 also the [shorthands](#shorthands-identifier-and-bytes) `"identifier"` and `"bytes"` |
 | **Since** | protocol version 1 |
 | **On update** | Fixed (`IncompatibleDocumentTypeSchemaError`, 10246), except that a shorthand and its long form are the same type |
 | **Errors** | `JsonSchemaError` (10101): a document value of another type |
 
 `type` is a single name. A list of types, and `"null"`, are refused at registration: every stored value needs one known encoding.
+
+### Integer types
+
+From protocol version 16 a property that holds a whole number names the type it is stored as:
+
+| `type` | Stored as | Values |
+|---|---|---|
+| `u8` | 1 byte, unsigned | 0 to 255 |
+| `u16` | 2 bytes, unsigned | 0 to 65535 |
+| `u32` | 4 bytes, unsigned | 0 to 4294967295 |
+| `u64` | 8 bytes, unsigned | 0 to 18446744073709551615 |
+| `i8` | 1 byte, signed | -128 to 127 |
+| `i16` | 2 bytes, signed | -32768 to 32767 |
+| `i32` | 4 bytes, signed | -2147483648 to 2147483647 |
+| `i64` | 8 bytes, signed | -9223372036854775808 to 9223372036854775807 |
+
+```json
+"rating": { "type": "u8", "minimum": 1, "maximum": 5, "position": 2 }
+```
+
+- The type is the one named. Nothing is read off `minimum`, `maximum` or `enum`, and the contract's `sizedIntegerTypes` does not change it.
+- `minimum`, `maximum`, `const` and each member of an `enum` must be whole numbers inside the type, or the contract is refused at registration.
+- A document may send the value as any integer that fits the type. A value outside its range, and a number written with a fraction (`5.0`), is refused as a value of the wrong `type` (`JsonSchemaError`, 10101).
+- The elements of a typed array name their type the same way.
+- Inside a [`contains`](#arrays) schema, which stores nothing, `"integer"` is still written, and means any whole number.
+
+**Before protocol version 16** a property declared `"type": "integer"`, and the type was read off its bounds, when the contract's config had `sizedIntegerTypes` on (the default from protocol version 9; see [Contract-Level Keys and config](contract-config.md)):
+
+| `minimum` | `maximum` | Stored as |
+|---|---|---|
+| 0 or more | up to 255 | `u8` |
+| 0 or more | up to 65535 | `u16` |
+| 0 or more | up to 4294967295 | `u32` |
+| 0 or more | higher | `u64` |
+| below 0 | both bounds within -128 to 127 | `i8` |
+| below 0 | both bounds within -32768 to 32767 | `i16` |
+| below 0 | both bounds within -2147483648 to 2147483647 | `i32` |
+| below 0 | otherwise | `i64` |
+
+With only a `minimum`, the integer was a `u64` when the minimum was 0 or more, and an `i64` otherwise. With only a `maximum`, it took the unsigned type the maximum gives. With neither, an `enum` of integers picked the type from its smallest and largest members; without one, the integer was an `i64`. `exclusiveMinimum` and `exclusiveMaximum` did not affect the type. With `sizedIntegerTypes` off, every integer was an `i64`.
+
+A contract written that way is not edited by hand:
+
+- The contracts already registered are rewritten by the first block of protocol version 16: each integer property names the type it was stored as, and is stored as that type still.
+- A contract source is rewritten with `DataContract::naming_integer_types` (Rust), or `DocumentType::schema_naming_integer_types` for one document schema. Registering a contract whose schema still says `"type": "integer"` for a stored value is refused, and the refusal says the type the bounds gave.
+- An update of a registered contract names the type each existing integer property has. Naming another one is a change of `type`, which is refused.
 
 An `array` is one of two things:
 
@@ -134,34 +180,21 @@ A `username` is 3 to 63 letters, digits or underscores.
 | | |
 |---|---|
 | **Keywords** | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
-| **Where** | Properties of type `integer` or `number`, and such elements of a typed array |
-| **Value** | A number. On an integer element of a typed array, `minimum` and `maximum` are integers. |
+| **Where** | Properties of an integer type or of type `number`, and such elements of a typed array |
+| **Value** | A number. On an integer property, and an integer element of a typed array, `minimum` and `maximum` are whole numbers inside its type. |
 | **Since** | protocol version 1 |
-| **On update** | `maximum` and `exclusiveMaximum` may be raised or removed, and `minimum` and `exclusiveMinimum` lowered or removed, unless that changes how an integer is stored (`DocumentTypeUpdateError`, 40212). None may be added, and `multipleOf` is fixed (10246). |
+| **On update** | `maximum` and `exclusiveMaximum` may be raised or removed, and `minimum` and `exclusiveMinimum` lowered or removed, within the property's integer type. None may be added, and `multipleOf` is fixed (10246). |
 | **Errors** | `JsonSchemaError` (10101) |
 
 ```json
-"rating": { "type": "integer", "minimum": 1, "maximum": 5, "position": 2 }
+"rating": { "type": "u8", "minimum": 1, "maximum": 5, "position": 2 }
 ```
 
-A `rating` is a whole number from 1 to 5, and is stored in one byte.
+A `rating` is a whole number from 1 to 5, stored in the one byte of its type.
 
-A `number` is always stored in 8 bytes. An `integer` is stored in the smallest width its `minimum` and `maximum` allow, when the contract's config has `sizedIntegerTypes` on (the default; see [Contract-Level Keys and config](contract-config.md)):
+A `number` is always stored in 8 bytes. An integer is stored as the type it names (see [Integer types](#integer-types)); its bounds narrow the values a document may send and never change how they are stored.
 
-| `minimum` | `maximum` | Stored as |
-|---|---|---|
-| 0 or more | up to 255 | 1 byte, unsigned |
-| 0 or more | up to 65535 | 2 bytes, unsigned |
-| 0 or more | up to 4294967295 | 4 bytes, unsigned |
-| 0 or more | higher | 8 bytes, unsigned |
-| below 0 | both bounds within -128 to 127 | 1 byte, signed |
-| below 0 | both bounds within -32768 to 32767 | 2 bytes, signed |
-| below 0 | both bounds within -2147483648 to 2147483647 | 4 bytes, signed |
-| below 0 | otherwise | 8 bytes, signed |
-
-With only a `minimum`, the integer takes 8 bytes, unsigned when the minimum is 0 or more. With only a `maximum`, it takes the unsigned width the maximum gives, so an integer that may be negative needs a `minimum` too. With neither, an `enum` of integers picks the width from its smallest and largest members; without one, the integer takes 8 bytes, signed. `exclusiveMinimum` and `exclusiveMaximum` do not affect the width. With `sizedIntegerTypes` off, every integer takes 8 bytes, signed.
-
-Stored documents and index entries hold each integer at its width, so a contract update may not change the width or the sign. Raising `maximum` past the width, lowering `minimum` below 0, removing a bound, or adding an `enum` value outside the width is refused with `DocumentTypeUpdateError` (40212); so is turning `sizedIntegerTypes` on when it would change an existing integer's width. A change that keeps the width is accepted.
+Stored documents and index entries hold each integer as its type, so a contract update may not change the type. A bound may move within the type: raising `maximum` or adding an `enum` value past it is refused at registration, as in a new contract.
 
 In an index, an integer property is keyed so that the keys sort as the numbers do: an unsigned integer by its big-endian bytes, and a signed one by its big-endian bytes with the sign bit flipped, which puts the negative values first. Before protocol version 14 an unsigned integer was keyed with its top bit flipped as well, so the values from the middle of its range up (128 and above, for one byte) sorted below the others in range queries, ordering, counts and sums. The first block of protocol version 14 moves the keys stored that way to their new keys. Three kinds of keys keep the earlier encoding: the values of a contested index in the paths of its vote poll, which the masternodes' votes point at, so the contested values of an unsigned property are listed in that order; the system timestamps and heights, whose values never reach the flipped bit; and the values of an unsigned property that ends a `rangeSummable` index, in every index of the document type. That index keeps a sum in every node of the tree holding those values, and values of both signs whose sums fit in the earlier order can leave the signed 64-bit range in every balanced tree of the new order (an update before protocol version 14 can make a summed property unsigned while it holds negative values, so its type does not rule them out), so the property is keyed the earlier way at every protocol version, and its order stays as it was.
 

@@ -2,6 +2,7 @@
 
 use super::document::{check_document_signing_key, document_signing_key};
 use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
+use super::signing_key::SigningAttempts;
 
 use dpp::fee::Credits;
 
@@ -228,18 +229,19 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = {
+        // The identity is read again for each signing key below; this refuses one the wallet
+        // does not hold before anything is read from Platform.
+        {
             let wm = self.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
                 crate::error::PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
             })?;
-            info.identity_manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
+            if info.identity_manager.identity(identity_id).is_none() {
+                return Err(PlatformWalletError::IdentityNotFound(*identity_id));
+            }
+        }
 
         // One DPNS contract snapshot, the one the network stores now, decides both the key
         // and the documents it signs. Preparing also registers that contract with the SDK's
@@ -252,39 +254,73 @@ impl IdentityWallet {
             // Only reads: nothing is signed or sent before the key is chosen.
             .map_err(|e| dpns_registration_failure(e, name, false).before_dispatch())?;
         let requirement = registration.signing_security_level_requirement();
-        let auth_key = dpns_registration_signing_key(
-            &identity,
-            signer,
-            requirement,
-            registration.dpns_contract_id(),
-        )?
-        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-            identity_id: *identity_id,
-            purposes: vec![Purpose::AUTHENTICATION],
-            security_levels: requirement.document_signing_levels(),
-            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: "a DPNS name registration".to_string(),
-        })?
-        .clone();
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // registration is submitted again with the next eligible key (`SigningAttempts`). A
+        // key is passed over only when it produced no signature in the operation, so a key that
+        // signed the preorder (or deleted an expiring one) is never replaced for the domain;
+        // the SDK signs each document before it broadcasts it, so nothing was sent with a key
+        // passed over. A preorder revealed from an earlier registration takes no signature,
+        // and any eligible key of the identity reveals it.
+        let attempts = SigningAttempts::new(signer);
+        let select_signing_key = || async {
+            // The identity as the wallet holds it when the key is chosen, so a key disabled
+            // while the host refused the previous one is not chosen. Only this handle's wallet
+            // generation supplies it: a wallet removed and imported again while the host
+            // signed supplies no key. The lock is released before the signer is asked.
+            let identity = {
+                let wm = self.wallet_manager.read().await;
+                self.current_wallet_info(&wm)?
+                    .identity_manager
+                    .identity(identity_id)
+                    .map(|managed| managed.identity.clone())
+                    .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
+            };
+            dpns_registration_signing_key(
+                &identity,
+                &attempts,
+                requirement,
+                registration.dpns_contract_id(),
+            )?
+            .cloned()
+            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+                identity_id: *identity_id,
+                purposes: vec![Purpose::AUTHENTICATION],
+                security_levels: requirement.document_signing_levels(),
+                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                transition: "a DPNS name registration".to_string(),
+            })
+        };
+        let auth_key = select_signing_key().await?;
         let preorder_placed = Arc::new(AtomicBool::new(false));
-        let preorder_placed_by_callback = Arc::clone(&preorder_placed);
 
-        let (result, owner_balance, metadata) = self
-            .sdk
-            .submit_dpns_name_registration(
-                registration,
-                auth_key,
-                signer,
-                // The SDK calls this for a newly confirmed or reused preorder.
-                Some(Box::new(move |_| {
-                    preorder_placed_by_callback.store(true, Ordering::Relaxed);
-                })),
-                contest_fund,
-            )
-            .await
-            .map_err(|e| {
-                dpns_registration_failure(e, name, preorder_placed.load(Ordering::Relaxed))
-            })?;
+        let (registration, attempts_ref, preorder_placed_ref) =
+            (&registration, &attempts, &preorder_placed);
+        let (result, owner_balance, metadata) = attempts
+            .sign_with_a_usable_key_after(auth_key, select_signing_key, |auth_key| {
+                let preorder_placed_by_callback = Arc::clone(preorder_placed_ref);
+                async move {
+                    self.sdk
+                        .submit_dpns_name_registration(
+                            registration.clone(),
+                            auth_key,
+                            attempts_ref,
+                            // The SDK calls this for a newly confirmed or reused preorder.
+                            Some(Box::new(move |_| {
+                                preorder_placed_by_callback.store(true, Ordering::Relaxed);
+                            })),
+                            contest_fund,
+                        )
+                        .await
+                        .map_err(|e| {
+                            dpns_registration_failure(
+                                e,
+                                name,
+                                preorder_placed_ref.load(Ordering::Relaxed),
+                            )
+                        })
+                }
+            })
+            .await?;
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
 
@@ -900,16 +936,12 @@ mod tests {
         }
     }
 
-    /// The wallet's registration watches the SDK's preorder callback: here
-    /// the SDK finds the identity's pending preorder of the name (on Platform,
-    /// paid for earlier) and reveals it, then the signer refuses the domain.
-    /// That refusal ends a registration already under way, so it is not
-    /// `NotSent`; a registration that stopped watching the callback would
-    /// report the bare signer refusal as `NotSent`.
-    #[tokio::test]
-    async fn should_class_a_domain_refusal_after_a_revealed_preorder_as_dispatched() {
-        use super::super::signing_key::tests::wallet_with_signing_keys_on;
-        use crate::wallet::persister::NoPlatformPersistence;
+    /// A mock SDK for registering `abc2025` (not contested: it holds a digit other than 0 and
+    /// 1) as the identity `wallet_with_signing_keys_on` registers (`Identifier::default()`).
+    /// It answers the DPNS contract, the query for that identity's pending preorder of the
+    /// name (holding one, paid for earlier, when `pending_preorder`), and the identity
+    /// contract nonce the next transition is built at. It answers no broadcast.
+    async fn registration_sdk(pending_preorder: bool) -> dash_sdk::Sdk {
         use dash_sdk::drive::query::{SelectProjection, WhereClause, WhereOperator};
         use dash_sdk::platform::documents::document_query::DocumentQuery;
         use dash_sdk::query_types::IdentityContractNonceFetcher;
@@ -935,16 +967,18 @@ mod tests {
             .await
             .expect("the DPNS fetch is expected");
 
-        // The identity `wallet_with_signing_keys_on` registers, and a label
-        // that is not contested (it holds a digit other than 0 and 1).
         let owner = Identifier::default();
         let name_hash = Value::Bytes32(sha256d::Hash::hash(b"abc2025.dash").to_byte_array());
-        let pending = dpp::document::Document::V0(DocumentV0 {
-            id: Identifier::new([7u8; 32]),
-            owner_id: owner,
-            properties: BTreeMap::from([("nameHash".to_string(), name_hash.clone())]),
-            ..Default::default()
-        });
+        let mut documents = dash_sdk::query_types::Documents::new();
+        if pending_preorder {
+            let pending = dpp::document::Document::V0(DocumentV0 {
+                id: Identifier::new([7u8; 32]),
+                owner_id: owner,
+                properties: BTreeMap::from([("nameHash".to_string(), name_hash.clone())]),
+                ..Default::default()
+            });
+            documents.insert(pending.id(), Some(pending));
+        }
         let dpns_id = contract.id();
         let query = DocumentQuery {
             select: SelectProjection::documents(),
@@ -972,8 +1006,6 @@ mod tests {
             offset: None,
             start: None,
         };
-        let mut documents = dash_sdk::query_types::Documents::new();
-        documents.insert(pending.id(), Some(pending));
         sdk.mock()
             .expect_fetch_many::<Identifier, dpp::document::Document, _, dash_sdk::query_types::Documents>(
                 query,
@@ -981,13 +1013,31 @@ mod tests {
             )
             .await
             .expect("the pending-preorder query is expected");
-        // The domain's create transition is built at the next identity
-        // contract nonce, then signed.
+        // A transition is built at the next identity contract nonce, then signed.
         sdk.mock()
             .expect_fetch((owner, dpns_id), Some(IdentityContractNonceFetcher(1)))
             .await
             .expect("the nonce read is expected");
-        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        sdk
+    }
+
+    /// The wallet's registration watches the SDK's preorder callback: here
+    /// the SDK finds the identity's pending preorder of the name (on Platform,
+    /// paid for earlier) and reveals it, then the signer refuses the domain.
+    /// That refusal ends a registration already under way, so it is not
+    /// `NotSent`; a registration that stopped watching the callback would
+    /// report the bare signer refusal as `NotSent`.
+    #[tokio::test]
+    async fn should_class_a_domain_refusal_after_a_revealed_preorder_as_dispatched() {
+        use super::super::signing_key::tests::wallet_with_signing_keys_on;
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        let owner = Identifier::default();
+        let wallet = wallet_with_signing_keys_on(
+            registration_sdk(true).await,
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
 
         let error = wallet
             .identity()
@@ -1005,5 +1055,97 @@ mod tests {
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
         assert!(!error.is_retryable());
+    }
+
+    /// A registration whose first signing key the host reports unavailable when asked to sign
+    /// its preorder is submitted with the next eligible key (#6588): one preorder is signed,
+    /// with the second key, so one is sent (see `assert_sent_once_with_the_next_key`), and the
+    /// mock's refusal of that broadcast ends the registration before its domain.
+    #[tokio::test]
+    async fn should_register_with_the_next_key_the_signer_holds() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
+        };
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        // No preorder of the name is pending, so the registration preorders it.
+        let owner = Identifier::default();
+        let wallet = wallet_with_signing_keys_on(
+            registration_sdk(false).await,
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+
+        let error = wallet
+            .identity()
+            .register_name_with_external_signer(&owner, "abc2025", None, &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+    }
+
+    /// The next key is chosen from the identity as the wallet holds it then: key 2, disabled
+    /// while the host refused key 1 for the preorder, is not asked, and key 3 signs the one
+    /// preorder sent.
+    #[tokio::test]
+    async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
+        use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+
+        let owner = Identifier::default();
+        let (wallet, signer) =
+            wallet_and_signer_disabling_key_2(registration_sdk(false).await).await;
+
+        let error = wallet
+            .identity()
+            .register_name_with_external_signer(&owner, "abc2025", None, &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "expected the mock's refusal of the one broadcast, got {error:?}"
+        );
+    }
+
+    /// A preorder revealed from an earlier registration takes no signature, so a domain whose
+    /// first key the host reports unavailable is signed with the next key (#6588): the one
+    /// transition sent creates the domain, signed with key 2, and it ends a registration
+    /// already under way (not `NotSent`).
+    #[tokio::test]
+    async fn should_reveal_a_pending_preorder_with_the_next_key_the_signer_holds() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
+        };
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        let wallet = wallet_with_signing_keys_on(
+            registration_sdk(true).await,
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+
+        let error = wallet
+            .identity()
+            .register_name_with_external_signer(&Identifier::default(), "abc2025", None, &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+        // The one transition the mock was sent names the domain document type, not the
+        // preorder one: no preorder was signed.
+        let listed = |word: &[u8]| {
+            word.iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let sent = format!("{error:?}");
+        assert!(sent.contains(&listed(b"domain")), "{sent}");
+        assert!(!sent.contains(&listed(b"preorder")), "{sent}");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }
 }
