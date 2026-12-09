@@ -52,7 +52,9 @@ impl DocumentReplaceTransitionActionValidation for DocumentReplaceTransitionActi
             .batch_state_transition
             .document_replace_transition_structure_validation
         {
-            0 => self.validate_structure_v0(owner_id, platform_version),
+            // The owner signs at every protocol version selecting generations 0 to 2: the
+            // transformer refuses a replace by anyone else there
+            0 => self.validate_structure_v0(owner_id, owner_id, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentReplaceTransitionAction::validate_structure".to_string(),
                 known_versions: vec![0],
@@ -77,8 +79,11 @@ impl DocumentReplaceTransitionActionValidation for DocumentReplaceTransitionActi
             .batch_state_transition
             .document_replace_transition_state_validation
         {
+            // The owner signs at every protocol version selecting generations 0 to 2: the
+            // transformer refuses a replace by anyone else there
             0 => self.validate_state_v0(
                 platform,
+                owner_id,
                 owner_id,
                 block_info,
                 execution_context,
@@ -90,6 +95,7 @@ impl DocumentReplaceTransitionActionValidation for DocumentReplaceTransitionActi
             1 => self.validate_state_v1(
                 platform,
                 owner_id,
+                owner_id,
                 block_info,
                 execution_context,
                 transaction,
@@ -98,6 +104,7 @@ impl DocumentReplaceTransitionActionValidation for DocumentReplaceTransitionActi
             // V2 holds a replace that raises the summed property to the total its type keeps
             2 => self.validate_state_v2(
                 platform,
+                owner_id,
                 owner_id,
                 block_info,
                 execution_context,
