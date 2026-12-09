@@ -1130,6 +1130,122 @@ impl NetworkStrategy {
                         }
                     }
                     OperationType::Document(DocumentOp {
+                        action: DocumentAction::DocumentActionReplaceRandomByAnotherIdentity,
+                        document_type,
+                        contract,
+                    }) => {
+                        let any_item_query =
+                            DriveDocumentQuery::any_item_query(contract, document_type.as_ref());
+                        let mut items = platform
+                            .drive
+                            .query_documents(
+                                any_item_query,
+                                Some(&block_info.epoch),
+                                false,
+                                None,
+                                Some(platform_version.protocol_version),
+                            )
+                            .expect("expect to execute query")
+                            .documents_owned();
+
+                        items.retain(|item| !deleted.contains(&item.id()));
+
+                        items.retain(|item| !replaced.contains(&item.id()));
+
+                        items.retain(|item| !transferred.contains(&item.id()));
+
+                        let others: Vec<Identifier> = match items.first() {
+                            Some(document) => current_identities
+                                .iter()
+                                .map(|identity| identity.id())
+                                .filter(|id| *id != document.owner_id())
+                                .collect(),
+                            None => vec![],
+                        };
+                        if !others.is_empty() {
+                            let document = items.remove(0);
+
+                            replaced.push(document.id());
+
+                            let signer_id = others[rng.gen_range(0..others.len())];
+
+                            //todo: fix this into a search key request for the following
+                            //let search_key_request = BTreeMap::from([(Purpose::AUTHENTICATION as u8, BTreeMap::from([(SecurityLevel::HIGH as u8, AllKeysOfKindRequest)]))]);
+
+                            let random_new_document = document_type
+                                .random_document_with_rng(rng, platform_version)
+                                .unwrap();
+                            let request = IdentityKeysRequest {
+                                identity_id: signer_id.to_buffer(),
+                                request_type: KeyRequestType::SpecificKeys(vec![1]),
+                                limit: Some(1),
+                                offset: None,
+                            };
+                            // An identity this block adds is not in state yet
+                            let Some(identity) = platform
+                                .drive
+                                .fetch_identity_balance_with_keys(request, None, platform_version)
+                                .expect("expected to be able to get identity")
+                            else {
+                                replaced.retain(|id| *id != document.id());
+                                continue;
+                            };
+                            // The signer may never have written to the contract
+                            let identity_contract_nonce = contract_nonce_counter
+                                .entry((identity.id, contract.id()))
+                                .or_default();
+                            *identity_contract_nonce += 1;
+
+                            let document_replace_transition: DocumentReplaceTransition =
+                                DocumentReplaceTransitionV0 {
+                                    base: DocumentBaseTransitionV0 {
+                                        id: document.id(),
+                                        identity_contract_nonce: *identity_contract_nonce,
+                                        document_type_name: document_type.name().clone(),
+                                        data_contract_id: contract.id(),
+                                    }
+                                    .into(),
+                                    revision: document
+                                        .revision()
+                                        .expect("expected to unwrap revision")
+                                        + 1,
+                                    data: random_new_document.properties_consumed(),
+                                }
+                                .into();
+
+                            let document_batch_transition: BatchTransition = BatchTransitionV0 {
+                                owner_id: identity.id,
+                                transitions: vec![document_replace_transition.into()],
+                                user_fee_increase: 0,
+                                signature_public_key_id: 0,
+                                signature: BinaryData::default(),
+                            }
+                            .into();
+
+                            let mut document_batch_transition: StateTransition =
+                                document_batch_transition.into();
+
+                            let identity_public_key = identity
+                                .loaded_public_keys
+                                .values()
+                                .next()
+                                .expect("expected a key");
+
+                            document_batch_transition
+                                .sign_external(
+                                    identity_public_key,
+                                    signer,
+                                    Some(|_data_contract_id, _document_type_name| {
+                                        Ok(SecurityLevel::HIGH)
+                                    }),
+                                )
+                                .await
+                                .expect("expected to sign");
+
+                            operations.push(document_batch_transition);
+                        }
+                    }
+                    OperationType::Document(DocumentOp {
                         action: DocumentAction::DocumentActionTransferRandom,
                         document_type,
                         contract,

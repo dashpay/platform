@@ -7,16 +7,24 @@ mod tests {
     use dash_platform_macros::stack_size;
     use dpp::dash_to_duffs;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::data_contract::created_data_contract::CreatedDataContract;
     use dpp::data_contract::document_type::random_document::{
         DocumentFieldFillSize, DocumentFieldFillType,
     };
     use dpp::data_contract::document_type::v0::random_document_type::{
         FieldMinMaxBounds, FieldTypeWeights, RandomDocumentTypeParameters,
     };
+    use dpp::data_contract::DataContract;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, KeyType};
+    use dpp::platform_value::to_value;
+    use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+    use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+    use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
     use dpp::state_transition::StateTransition;
+    use dpp::tests::fixtures::document_permissions::contract_json;
     use dpp::tests::json_document::json_document_to_created_contract;
     use drive_abci::config::{
         ChainLockConfig, ExecutionConfig, InstantLockConfig, PlatformConfig, PlatformTestConfig,
@@ -30,6 +38,7 @@ mod tests {
     use platform_version::version::PlatformVersion;
     use rand::prelude::StdRng;
     use rand::SeedableRng;
+    use serde_json::json;
     use simple_signer::signer::SimpleSigner;
     use std::collections::BTreeMap;
     use strategy_tests::frequency::Frequency;
@@ -1881,6 +1890,191 @@ mod tests {
             &mut None,
         )
         .await;
+
+        let issues = outcome
+            .abci_app
+            .platform
+            .drive
+            .grove
+            .visualize_verify_grovedb(None, true, false, &platform_version.drive.grove_version)
+            .expect("expected to have no issues");
+
+        assert_eq!(
+            issues.len(),
+            0,
+            "issues are {}",
+            issues
+                .iter()
+                .map(|(hash, (a, b, c))| format!("{}: {} {} {}", hash, a, b, c))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
+    }
+
+    /// Identities replace one another's notes, which `anyoneEdits` lets any of them do, over
+    /// many blocks: each replace is written in the note's owner's name, under the owner's
+    /// `$ownerId` index paths, and its proof verifies.
+    #[stack_size(4 * 1024 * 1024)]
+    #[test]
+    async fn run_chain_replaces_by_other_identities_on_a_type_with_permissions() {
+        let platform_version = PlatformVersion::latest();
+        let contract_value = contract_json(
+            json!({}),
+            serde_json::Value::Null,
+            json!({
+                "note": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "indices": [
+                        { "name": "byOwnerAndTag", "properties": [{ "$ownerId": "asc" }, { "tag": "asc" }] }
+                    ],
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 32, "position": 0 },
+                        "tag": { "type": "u8", "position": 1 }
+                    },
+                    "required": ["text", "tag"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "anyoneEdits": { "roles": "$authenticated", "actions": ["replace"], "fields": ["*"] },
+                        "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+                    }
+                }
+            }),
+        );
+        let contract = DataContract::from_value(
+            to_value(contract_value).expect("the contract converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the notes contract to register");
+        let created_contract =
+            CreatedDataContract::from_contract_and_identity_nonce(contract, 1, platform_version)
+                .expect("expected a created contract");
+
+        let contract = created_contract.data_contract();
+
+        let document_insertion_op = DocumentOp {
+            contract: contract.clone(),
+            action: DocumentAction::DocumentActionInsertRandom(
+                DocumentFieldFillType::FillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+            ),
+            document_type: contract
+                .document_type_for_name("note")
+                .expect("expected the note type")
+                .to_owned_document_type(),
+        };
+
+        let document_replace_op = DocumentOp {
+            contract: contract.clone(),
+            action: DocumentAction::DocumentActionReplaceRandomByAnotherIdentity,
+            document_type: contract
+                .document_type_for_name("note")
+                .expect("expected the note type")
+                .to_owned_document_type(),
+        };
+
+        let strategy = NetworkStrategy {
+            strategy: Strategy {
+                start_contracts: vec![(created_contract, None)],
+                operations: vec![
+                    Operation {
+                        op_type: OperationType::Document(document_insertion_op),
+                        frequency: Frequency {
+                            times_per_block_range: 1..40,
+                            chance_per_block: None,
+                        },
+                    },
+                    Operation {
+                        op_type: OperationType::Document(document_replace_op),
+                        frequency: Frequency {
+                            times_per_block_range: 1..5,
+                            chance_per_block: None,
+                        },
+                    },
+                ],
+                start_identities: StartIdentities::default(),
+                start_addresses: StartAddresses::default(),
+                identity_inserts: IdentityInsertInfo {
+                    frequency: Frequency {
+                        times_per_block_range: 1..6,
+                        chance_per_block: None,
+                    },
+                    start_keys: 5,
+                    extra_keys: Default::default(),
+                    start_balance_range: dash_to_duffs!(1)..=dash_to_duffs!(1),
+                },
+
+                identity_contract_nonce_gaps: None,
+                signer: None,
+            },
+            total_hpmns: 100,
+            extra_normal_mns: 0,
+            validator_quorum_count: 24,
+            chain_lock_quorum_count: 24,
+            upgrading_info: None,
+
+            proposer_strategy: Default::default(),
+            rotate_quorums: false,
+            failure_testing: None,
+            query_testing: None,
+            verify_state_transition_results: true,
+            ..Default::default()
+        };
+
+        let day_in_ms = 1000 * 60 * 60 * 24;
+
+        let config = PlatformConfig {
+            validator_set: ValidatorSetConfig::default_100_67(),
+            chain_lock: ChainLockConfig::default_100_67(),
+            instant_lock: InstantLockConfig::default_100_67(),
+            execution: ExecutionConfig {
+                verify_sum_trees: true,
+
+                epoch_time_length_s: 1576800,
+                ..Default::default()
+            },
+            block_spacing_ms: day_in_ms,
+            testing_configs: PlatformTestConfig::default_minimal_verifications(),
+            ..Default::default()
+        };
+        let block_count = 21;
+        let mut platform = TestPlatformBuilder::new()
+            .with_config(config.clone())
+            .build_with_mock_rpc();
+
+        let outcome = run_chain_for_strategy(
+            &mut platform,
+            block_count,
+            strategy,
+            config,
+            15,
+            &mut None,
+            &mut None,
+        )
+        .await;
+
+        // Every transition executed, and the identities replaced notes they do not own
+        let mut replaces = 0;
+        for results in outcome.state_transition_results_per_block.values() {
+            for (state_transition, result) in results {
+                assert_eq!(
+                    result.code, 0,
+                    "state transition got code {} : {:?}",
+                    result.code, state_transition
+                );
+                if let StateTransition::Batch(batch) = state_transition {
+                    if let Some(BatchedTransitionRef::Document(DocumentTransition::Replace(_))) =
+                        batch.first_transition()
+                    {
+                        replaces += 1;
+                    }
+                }
+            }
+        }
+        assert!(replaces > 0, "expected replaces by other identities");
 
         let issues = outcome
             .abci_app
