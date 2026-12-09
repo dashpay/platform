@@ -1,7 +1,10 @@
 //! Proofs of writes to a document type with permissions (protocol version 16): its documents
-//! may be replaced or repriced by an identity other than their owner, in the owner's name, and
-//! a replace may keep the document's listing. The verifier takes the owner and the price from
-//! the proved document there, and reports such a proof as the affected state.
+//! may be replaced, repriced, transferred or deleted by an identity other than their owner, a
+//! replace or a price update in the owner's name, the revision recording that identity as
+//! `$editorId`, and a replace may keep the document's listing. The verifier takes the owner and
+//! the price from the proved document there and checks the document each write leaves at the
+//! revision it gave it. What the proved document records does not identify the write that left
+//! it, so such a proof proves the affected state.
 
 use super::*;
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
@@ -44,14 +47,20 @@ struct Fixture {
 }
 
 /// A note anyone edits and whose owner reprices and transfers it, stored owned by `owner`, at
-/// revision 2, with `text` and listed at [`LISTED_PRICE`]: the state a grantee's replace leaves
-/// behind once it kept the listing.
+/// revision 2, with `text` and listed at [`LISTED_PRICE`], written by its owner: the state the
+/// owner's replace leaves behind once it kept the listing.
 fn fixture() -> Fixture {
-    fixture_listed(true)
+    fixture_written(false, true)
 }
 
-/// [`fixture`], listed at [`LISTED_PRICE`] or unlisted.
-fn fixture_listed(listed: bool) -> Fixture {
+/// [`fixture`] written by the grantee when `by_grantee`, which it records as `$editorId`: the
+/// state a grantee's replace leaves once it kept the listing.
+fn fixture_written_by_grantee(by_grantee: bool) -> Fixture {
+    fixture_written(by_grantee, true)
+}
+
+/// The note, written by the grantee when `by_grantee` and listed when `listed`.
+fn fixture_written(by_grantee: bool, listed: bool) -> Fixture {
     let platform_version = PlatformVersion::latest();
     let drive = setup_drive_with_initial_state_structure(None);
     let contract = json!({
@@ -120,6 +129,7 @@ fn fixture_listed(listed: bool) -> Fixture {
                 .chain(listed.then(|| (PRICE.to_string(), Value::U64(LISTED_PRICE)))),
         ),
         revision: Some(2),
+        editor_id: by_grantee.then(|| grantee.id()),
         ..Default::default()
     });
     drive
@@ -269,11 +279,12 @@ impl Fixture {
 }
 
 /// A grantee's replace of a document it does not own, which kept the listing, verifies: the
-/// owner and the price are the proved document's. The proof cannot tell this signer's replace
-/// from another's leaving the same document, so it proves the affected state only.
+/// owner and the price are the proved document's, and the revision names the grantee as its
+/// editor. An owner's transfer to an identity leaves what that identity's replace would, so the
+/// proof proves the affected state.
 #[test]
 fn should_verify_a_grantees_replace_by_the_proved_owner_and_price() {
-    let fixture = fixture();
+    let fixture = fixture_written_by_grantee(true);
     let replace = fixture.replace_by(fixture.grantee.id());
     let (_, outcome) = fixture
         .verify(&replace, PlatformVersion::latest())
@@ -295,25 +306,46 @@ fn should_verify_a_grantees_replace_by_the_proved_owner_and_price() {
         }
         other => panic!("expected the documents, got {other:?}"),
     }
-    // The owner's replace verifies the same way
-    assert!(fixture
-        .verify(
+    // The owner's replace would have left no editor: this proof is not of it
+    assert!(matches!(
+        fixture.verify(
             &fixture.replace_by(fixture.owner.id()),
             PlatformVersion::latest()
+        ),
+        Err(Error::Proof(ProofError::IncorrectProof(_)))
+    ));
+
+    // A document its owner last wrote names no editor: the owner's replace verifies, and a
+    // grantee's is not what the proof shows
+    let unedited = self::fixture();
+    let (_, outcome) = unedited
+        .verify(
+            &unedited.replace_by(unedited.owner.id()),
+            PlatformVersion::latest(),
         )
-        .is_ok());
+        .expect("the owner's replace verifies");
+    assert!(!outcome.is_execution_proved());
+    assert!(matches!(
+        unedited.verify(
+            &unedited.replace_by(unedited.grantee.id()),
+            PlatformVersion::latest()
+        ),
+        Err(Error::Proof(ProofError::IncorrectProof(_)))
+    ));
 }
 
 /// The owner and the price are all a replace on a type with permissions takes from the proof:
-/// a replace whose data the proved document does not hold is refused.
+/// a grantee's replace whose data the proved document, which names that grantee as its editor,
+/// does not hold is refused for its data.
 #[test]
 fn should_refuse_a_grantees_replace_whose_data_the_proof_does_not_hold() {
-    let fixture = fixture();
+    let fixture = fixture_written_by_grantee(true);
     let rewritten = fixture.replace_with_text_by(fixture.grantee.id(), "rewritten");
     let verified = fixture.verify(&rewritten, PlatformVersion::latest());
     assert!(
-        matches!(verified, Err(Error::Proof(_))),
-        "expected the proof to be refused, got {verified:?}"
+        matches!(&verified, Err(Error::Proof(ProofError::IncorrectProof(message)))
+            if message.contains("did not contain expected document")),
+        "expected the proof to be refused for its data, got {verified:?}"
     );
 }
 
@@ -366,7 +398,7 @@ fn should_keep_checking_transfers_price_updates_and_purchases() {
             "{name}: a proof of what it did not do is refused"
         );
     }
-    // The price update the proof does hold verifies, as the affected state
+    // The owner's price update the proof does hold verifies, as the affected state
     let reprice = fixture.batch(
         fixture.owner.id(),
         DocumentTransition::UpdatePrice(DocumentUpdatePriceTransition::V0(
@@ -390,14 +422,16 @@ fn should_keep_checking_transfers_price_updates_and_purchases() {
 /// owner's name, the signer is still expected to own what it replaces.
 #[test]
 fn should_verify_a_proof_by_the_write_rules_of_the_version_that_made_it() {
-    let fixture = fixture();
+    let edited = fixture_written_by_grantee(true);
+    let unedited = fixture();
     let caller = PlatformVersion::get(15).expect("expected protocol version 15");
-    let replace = fixture.replace_by(fixture.grantee.id());
-    for (name, transition) in [
-        ("replace", replace.clone()),
+    let replace = edited.replace_by(edited.grantee.id());
+    for (name, fixture, transition) in [
+        ("replace", &edited, replace.clone()),
         (
             "price update",
-            fixture.reprice_by(fixture.owner.id(), LISTED_PRICE, 2),
+            &unedited,
+            unedited.reprice_by(unedited.owner.id(), LISTED_PRICE, 2),
         ),
     ] {
         let (_, outcome) = fixture
@@ -408,7 +442,7 @@ fn should_verify_a_proof_by_the_write_rules_of_the_version_that_made_it() {
             "{name}: a proof made at protocol version 16 proves the affected state: {outcome:?}"
         );
     }
-    assert!(fixture.verify_made_at(&replace, caller, caller).is_err());
+    assert!(edited.verify_made_at(&replace, caller, caller).is_err());
 }
 
 /// On a type with permissions another identity may transfer or delete a document, and its
@@ -418,7 +452,7 @@ fn should_verify_a_proof_by_the_write_rules_of_the_version_that_made_it() {
 #[test]
 fn should_prove_a_transfer_a_delete_and_a_purchase_on_a_type_with_permissions_as_the_affected_state(
 ) {
-    let fixture = fixture_listed(false);
+    let fixture = fixture_written(false, false);
     let delete = fixture.batch(
         fixture.grantee.id(),
         DocumentTransition::Delete(DocumentDeleteTransition::V0(DocumentDeleteTransitionV0 {
@@ -487,7 +521,7 @@ fn should_refuse_a_document_older_than_the_write_or_listed_at_its_revision() {
             "{name}: expected the proof to verify"
         );
     }
-    let unlisted = fixture_listed(false);
+    let unlisted = fixture_written(false, false);
     for (name, transition) in [
         (
             "transfer",
@@ -502,4 +536,85 @@ fn should_refuse_a_document_older_than_the_write_or_listed_at_its_revision() {
             "{name}: expected the proof of an unlisted document at its revision to verify"
         );
     }
+}
+
+/// The document each write on a type with permissions leaves, at the revision it gave it, is
+/// checked: the editor a price update leaves, and the unlisted document and the editor a
+/// transfer or a purchase leaves. A proof showing another write there is refused; one showing
+/// this write proves the affected state.
+#[test]
+fn should_check_the_document_each_write_leaves_at_its_revision() {
+    let edited = fixture_written_by_grantee(true);
+    let (owner, grantee) = (edited.owner.id(), edited.grantee.id());
+    let (_, outcome) = edited
+        .verify(
+            &edited.reprice_by(grantee, LISTED_PRICE, 2),
+            PlatformVersion::latest(),
+        )
+        .expect("the grantee's price update verifies");
+    assert!(!outcome.is_execution_proved());
+    for (name, transition) in [
+        (
+            "the owner's price update",
+            edited.reprice_by(owner, LISTED_PRICE, 2),
+        ),
+        (
+            "a purchase of a listed document",
+            edited.purchase_by(owner, 2),
+        ),
+        ("the owner's transfer", edited.transfer_by(owner, owner, 2)),
+        (
+            "a transfer of a listed document",
+            edited.transfer_by(grantee, owner, 2),
+        ),
+    ] {
+        assert!(
+            matches!(
+                edited.verify(&transition, PlatformVersion::latest()),
+                Err(Error::Proof(ProofError::IncorrectProof(_)))
+            ),
+            "{name}: the proof shows another write"
+        );
+    }
+
+    // Unlisted, the document a grantee wrote shows neither the owner's transfer, which names no
+    // editor, nor a purchase, whose buyer wrote it: the editor alone refuses them at their
+    // revision, and a later revision is a later write's
+    let transferred = fixture_written(true, false);
+    for (name, at_its_revision, later) in [
+        (
+            "the owner's transfer",
+            transferred.transfer_by(owner, owner, 2),
+            transferred.transfer_by(owner, owner, 1),
+        ),
+        (
+            "a purchase",
+            transferred.purchase_by(owner, 2),
+            transferred.purchase_by(owner, 1),
+        ),
+    ] {
+        assert!(
+            matches!(
+                transferred.verify(&at_its_revision, PlatformVersion::latest()),
+                Err(Error::Proof(ProofError::IncorrectProof(_)))
+            ),
+            "{name}: the proof names another editor"
+        );
+        assert!(
+            transferred
+                .verify(&later, PlatformVersion::latest())
+                .is_ok(),
+            "{name}: a later revision is a later write's"
+        );
+    }
+    let (_, outcome) = transferred
+        .verify(
+            &transferred.transfer_by(transferred.grantee.id(), transferred.owner.id(), 2),
+            PlatformVersion::latest(),
+        )
+        .expect("the grantee's transfer verifies");
+    assert!(
+        !outcome.is_execution_proved(),
+        "a transfer on a type with permissions proves the affected state: {outcome:?}"
+    );
 }
