@@ -328,13 +328,10 @@ pub fn decode_private_data_exact(
     }
     let (data, end) = decode_v0_fields(bytes).map_err(|_| UnreadableContactInfo::Malformed)?;
     let trailing = &bytes[end..];
-    // Padding: none; this codec's zeros up to MIN_PLAINTEXT_LEN; or older Dash Evo Tool
-    // versions' zero byte then any bytes, to exactly 16 bytes in all.
-    let padding = match trailing.first() {
-        None => true,
-        Some(0) if bytes.len() == 16 => true,
-        Some(_) => bytes.len() <= MIN_PLAINTEXT_LEN && trailing.iter().all(|b| *b == 0),
-    };
+    // Padding: zeros of any length (DIP-15 v0 defines nothing after its fields), or older Dash
+    // Evo Tool versions' zero byte then any bytes, to exactly 16 bytes in all.
+    let padding =
+        trailing.iter().all(|b| *b == 0) || (trailing.first() == Some(&0) && bytes.len() == 16);
     if !padding {
         return Err(UnreadableContactInfo::UnknownTrailingData {
             len: trailing.len(),

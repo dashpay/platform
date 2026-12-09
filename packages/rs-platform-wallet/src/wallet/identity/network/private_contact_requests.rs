@@ -16157,6 +16157,32 @@ mod tests {
         assert_contact_info_save_refused(stored, UnreadableContactInfo::Malformed).await;
     }
 
+    /// A stored v0 contactInfo zero-padded past this codec's own padding is read in full and
+    /// replaced: DIP-15 v0 defines nothing after its fields, so zeros hide no data.
+    #[tokio::test]
+    async fn should_replace_a_contact_info_with_long_zero_padding() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0; 40]);
+
+        let saved = contact_info_saved_for_bob(Some(stored)).await;
+
+        assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+    }
+
+    /// A stored v0 contactInfo whose zero padding ends in a non-zero byte is not replaced.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_contact_info_with_a_non_zero_byte_after_zeros() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0; 40]);
+        stored.push(1);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnknownTrailingData { len: 41 },
+        )
+        .await;
+    }
+
     /// A stored contactInfo padded the way older Dash Evo Tool versions padded (a zero byte,
     /// then any bytes, to 16 in all) is read in full and replaced.
     #[tokio::test]
