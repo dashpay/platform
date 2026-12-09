@@ -84,7 +84,11 @@ data class DashpayContactProfileEntity(
      * and commit with the rest of the profile.
      */
     val corePaymentAddress: ByteArray? = null,
-    /** Published `platformPaymentAddress`, same 21-byte form; null when none. */
+    /**
+     * The published Platform address in storage form: a type byte and its
+     * hash, 21 bytes for a P2PKH or P2SH address and 33 for a post-quantum
+     * one (the one kept when the profile publishes both). Null when none.
+     */
     val platformPaymentAddress: ByteArray? = null,
     /** Published `shieldedAddress`, the raw 43-byte Orchard address; null when none. */
     val shieldedAddress: ByteArray? = null,
