@@ -6,7 +6,8 @@ use crate::version::drive_versions::drive_identity_method_versions::{
 };
 use crate::version::drive_versions::drive_token_method_versions::v3::DRIVE_TOKEN_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::{
-    DriveMethodVersions, DrivePrefundedSpecializedMethodVersions, DriveVersion,
+    DriveInitializationMethodVersions, DriveMethodVersions,
+    DrivePrefundedSpecializedMethodVersions, DriveVersion,
 };
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::PlatformVersion;
@@ -20,6 +21,7 @@ pub const TEST_PROTOCOL_VERSION_6: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// the marketplace where no protocol version selects it. Its number is above the marketplace's
 /// initial version, so genesis creates the escrow trees and registers the token market contract,
 /// and a tradeable token is admitted. The slots:
+/// - `create_initial_state_structure` 6: generation 5 plus the escrow trees;
 /// - `DRIVE_TOKEN_METHOD_VERSIONS_V3`: `calculate_total_tokens_balance` 2 counts the escrowed
 ///   tokens, and the escrow methods (`order_escrow`) are active;
 /// - `for_balances` 1, `for_token_balances` 1,
@@ -31,6 +33,9 @@ pub const TEST_PLATFORM_V6: PlatformVersion = PlatformVersion {
     protocol_version: TEST_PROTOCOL_VERSION_6,
     drive: DriveVersion {
         methods: DriveMethodVersions {
+            initialization: DriveInitializationMethodVersions {
+                create_initial_state_structure: 6,
+            },
             token: DRIVE_TOKEN_METHOD_VERSIONS_V3,
             contract: DriveContractMethodVersions {
                 fee_pots: DriveContractFeePotMethodVersions {
@@ -81,6 +86,11 @@ mod tests {
 
         let mut expected = v16.clone();
         expected.protocol_version = mock.protocol_version;
+        expected
+            .drive
+            .methods
+            .initialization
+            .create_initial_state_structure = 6;
         expected.drive.methods.token = DRIVE_TOKEN_METHOD_VERSIONS_V3;
         expected
             .drive

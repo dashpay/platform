@@ -33,7 +33,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - Genesis creates no escrow trees and registers no token market contract, and the upgrade
 ///      to this version (`transition_to_version_16`) inserts neither.
 ///    - The tables keep the token methods, the cost estimators and the system contract versions
-///      of protocol v15 (`DRIVE_TOKEN_METHOD_VERSIONS_V2`, `token_market: 0`). The marketplace's
+///      of protocol v15 (`DRIVE_TOKEN_METHOD_VERSIONS_V2`, `token_market: 0`), and
+///      `create_initial_state_structure` 5 creates no escrow tree: generation 6 adds them. The marketplace's
 ///      code is selected by no protocol version and is tested under the mock version
 ///      `TEST_PLATFORM_V6`.
 ///

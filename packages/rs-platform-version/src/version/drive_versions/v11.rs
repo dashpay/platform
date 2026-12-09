@@ -20,8 +20,8 @@ use crate::version::drive_versions::{
 ///   v16 inserts it through the same helper (`Drive::insert_emergency_switch_trees`).
 ///   `DRIVE_VOTE_METHOD_VERSIONS_V5` stores the flips and the statuses, and
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5` verifies their proofs. The token marketplace's escrow
-///   trees, which generation 5 also creates on a chain born at protocol version 17 or later
-///   (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), are not part of protocol v16.
+///   trees are not part of protocol v16: generation 6, which no protocol version of this
+///   release selects, adds them to what generation 5 creates.
 /// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
 ///   definitions is stored in format version 3, its typed definitions alone, with no compiled
 ///   document type, and one held as JSON schemas in format version 2, as before.
