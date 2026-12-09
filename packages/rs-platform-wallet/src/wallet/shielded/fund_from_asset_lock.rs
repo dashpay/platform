@@ -340,7 +340,8 @@ impl PlatformWallet {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn shielded_fund_from_asset_lock_inner<AS, P>(
+    /// Fund while the caller holds `shield_guard`; seed runs acquire it cancellably.
+    pub(super) async fn shielded_fund_from_asset_lock_inner<AS, P>(
         &self,
         coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         funding: AssetLockFunding,
@@ -410,10 +411,16 @@ impl PlatformWallet {
                 // Status and recipient from one snapshot: a consumed row is
                 // refused as consumed, and a mismatch names the lock as held
                 // only while the status says a resume can take it on.
+                let metadata = self.asset_locks.tracked_resume_metadata(out_point);
                 let status = self
                     .asset_locks
-                    .tracked_resume_metadata(out_point)
+                    .finality_cancel
+                    .run_until_cancelled(metadata)
                     .await
+                    .ok_or_else(|| {
+                        // This outpoint has not yet been checked for consumption or ownership.
+                        PlatformWalletError::FinalityCancelled(Some(*out_point)).without_held_lock()
+                    })?
                     .map(|(_, _, status, recipient)| (status, recipient));
                 match status {
                     Some((status, recorded)) => {

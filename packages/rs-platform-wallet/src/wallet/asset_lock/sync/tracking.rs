@@ -23,12 +23,10 @@ use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
 /// cleanup from releasing the funding reservation and the in-broadcast
 /// fence under a send that is still coming.
 ///
-/// A claim releases on drop until the resume observes local finality or
-/// enters a broadcast that may have side effects. From that point it becomes
-/// sticky: cancellation cannot prove that releasing the inputs is safe, so
-/// the exclusion survives until a status transition makes the `Built`
-/// cleanup inapplicable. Exits proven to be pre-dispatch restore ordinary
-/// RAII release.
+/// A claim becomes sticky when the resume observes local finality, enters a
+/// broadcast that may have side effects, or returns `FinalityCancelled` with
+/// a resumable outpoint. Exclusion then survives until a status transition
+/// makes `Built` cleanup inapplicable. Earlier errors release the claim on drop.
 pub(crate) struct ResumeDispatchClaim<'a> {
     claims: &'a std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     out_point: OutPoint,
@@ -40,12 +38,6 @@ impl ResumeDispatchClaim<'_> {
     /// record the transaction's send or proof.
     pub(crate) fn preserve_on_drop(&mut self) {
         self.release_on_drop = false;
-    }
-
-    /// Restore ordinary RAII release after the current attempt is proven not
-    /// to have left the device and no local finality was observed.
-    pub(crate) fn release_on_drop(&mut self) {
-        self.release_on_drop = true;
     }
 }
 
@@ -618,7 +610,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// record, or otherwise loses the proof, which sends the next resume
     /// through its proof-less arm (the record, then the mined-height lookup).
     ///
-    /// Best-effort by design: a row at any other status is left alone, and no
+    /// Cancellation leaves the row untouched. Otherwise this is best-effort: no
     /// failure here is propagated — the caller still returns Platform's
     /// rejection.
     ///
@@ -631,9 +623,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         submitted: &dpp::prelude::AssetLockProof,
         error: &dash_sdk::Error,
-    ) {
+    ) -> Result<(), PlatformWalletError> {
         if !Self::rejected_chain_proof_needs_invalidation(submitted, error) {
-            return;
+            return Ok(());
         }
 
         let current = {
@@ -645,7 +637,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let from_record = self
             .wait_for_proof(out_point, Some(std::time::Duration::ZERO))
             .await
-            .ok();
+            .map(Some)
+            .or_else(|e| match e {
+                PlatformWalletError::FinalityCancelled(_) => Err(e.without_held_lock()),
+                _ => Ok(None),
+            })?;
         let (expected, status, replacement) = match (current, &from_record) {
             (
                 Some(AssetLockStatus::ChainLocked),
@@ -680,7 +676,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     "Platform rejected the ChainLock proof's height, but the row is neither \
                      ChainLocked nor RecoveredFromChain; leaving it alone"
                 );
-                return;
+                return Ok(());
             }
         };
 
@@ -730,5 +726,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
             }
         }
+        Ok(())
     }
 }

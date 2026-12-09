@@ -16,6 +16,7 @@ use key_wallet::wallet::Wallet;
 use key_wallet::PlatformP2PKHAddress;
 use key_wallet_manager::WalletManager;
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio_util::sync::CancellationToken;
 
 use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
@@ -1142,6 +1143,7 @@ impl PlatformWallet {
         broadcaster: Arc<SpvBroadcaster>,
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
+        finality_cancel: CancellationToken,
     ) -> Self {
         // Build the per-wallet persister handle once and share it with
         // the sub-wallets that need to queue their own changesets
@@ -1178,6 +1180,7 @@ impl PlatformWallet {
                 broadcaster,
                 wallet_persister.clone(),
             )
+            .with_finality_cancel(finality_cancel)
             .with_mined_height_locator(mined_height_locator),
         );
 
