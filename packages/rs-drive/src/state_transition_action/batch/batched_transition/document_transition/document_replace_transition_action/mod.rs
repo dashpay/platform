@@ -1,3 +1,6 @@
+use dpp::consensus::ConsensusError;
+use dpp::document::property_names::PRICE;
+use dpp::fee::Credits;
 mod v0;
 mod v1;
 
@@ -209,6 +212,38 @@ impl DocumentReplaceTransitionActionAccessorsV0 for DocumentReplaceTransitionAct
     fn storage_holder_id(&self) -> Option<Identifier> {
         match self {
             DocumentReplaceTransitionAction::V0(v0) => v0.storage_holder_id,
+        }
+    }
+
+    fn bar(&self) -> Option<&ConsensusError> {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.bar.as_ref(),
+        }
+    }
+
+    fn set_bar(&mut self, bar: ConsensusError) {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.bar = Some(bar),
+        }
+    }
+
+    fn judged(&self) -> Option<&JudgedReplace> {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.judged.as_deref(),
+        }
+    }
+
+    fn set_judged(&mut self, judged: JudgedReplace) {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.judged = Some(Box::new(judged)),
+        }
+    }
+
+    fn keep_price(&mut self, price: Credits) {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => {
+                v0.data.insert(PRICE.to_string(), Value::U64(price));
+            }
         }
     }
 

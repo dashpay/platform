@@ -248,6 +248,8 @@ impl DocumentReplaceTransitionActionV0 {
                     // owner for it
                     stored_owner_id: None,
                     storage_holder_id: None,
+                    bar: None,
+                    judged: None,
                 }
                 .into(),
             ))
