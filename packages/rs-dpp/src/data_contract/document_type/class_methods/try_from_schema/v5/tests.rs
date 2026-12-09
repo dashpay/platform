@@ -650,10 +650,10 @@ fn should_accept_the_dpns_commitment_beside_permissions() {
     assert!(domain.permissions().is_some());
 }
 
-/// No generation evaluating a computed key is handed the actor yet, only the writer. A create
-/// of the domain, whose commitment's `validWhen` reads `$actorId`, carries every value its
-/// preimages read: it is not refused for its data, as a create missing one is, but stopped as
-/// the internal error of a key no generation can evaluate.
+/// A create of the domain, whose commitment's `validWhen` reads `$actorId`, carries every value
+/// its preimages read: handed the identity signing it, its keys assemble; a caller handing no
+/// actor does not refuse it for its data, as a create missing one is, but stops as the internal
+/// error of a key it cannot evaluate.
 #[test]
 fn should_not_blame_a_creates_data_for_a_key_reading_the_actor_it_is_not_handed() {
     let contract = accepted(&dpns_like());
@@ -668,11 +668,16 @@ fn should_not_blame_a_creates_data_for_a_key_reading_the_actor_it_is_not_handed(
     .into_iter()
     .map(|(property, value)| (property.to_string(), value))
     .collect();
-    let result = first_unrevealable_lookup_key(domain, &data, Identifier::new([0xA1; 32]));
+    let writer = Identifier::new([0xA1; 32]);
+    let result = first_unrevealable_lookup_key(domain, &data, writer, None);
     assert!(
         matches!(result, Err(ProtocolError::CorruptedCodeExecution(_))),
         "expected an internal error, not a refusal of the create's values: {result:?}"
     );
+    assert!(matches!(
+        first_unrevealable_lookup_key(domain, &data, writer, Some(writer)),
+        Ok(None)
+    ));
 }
 
 /// The `refersTo` finding the profile whose `identityId` is the referring value: a role leaf's
@@ -1945,19 +1950,12 @@ fn should_freeze_roles_and_rules_wherever_a_config_carries_roles() {
 /// A protocol version whose reference parse reads `$actorId` (`apply_property_reference` 2)
 /// must select a document reference validation that is handed the actor, or every write through
 /// such a reference is an internal error of its transition, which a proposer leaves out of the
-/// block. No generation handed the actor exists yet. Protocol version 16 registers document
-/// permissions ahead of their write enforcement, and selects the parse before such a
-/// generation: it is the one known exception. The generation handed the actor comes with write
-/// enforcement, which protocol version 16 selects too, and the exception goes; any other
-/// version parsing the actor, a later one taking protocol version 16's tables included, fails
-/// here until it is handed the actor.
+/// block. Generation 2 is handed it; any version parsing the actor, a later one taking protocol
+/// version 16's tables included, fails here unless it selects a generation handed the actor.
 #[test]
 fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
-    // The document reference validation generations handed the actor: none yet. The one that
-    // is joins this list, which no other generation does
-    const HANDED_THE_ACTOR: &[u16] = &[];
-    // The protocol versions registering permissions ahead of their write enforcement
-    const REGISTERING_AHEAD_OF_ENFORCEMENT: &[u32] = &[16];
+    // The document reference validation generations handed the actor
+    const HANDED_THE_ACTOR: &[u16] = &[2];
     let reads_the_actor = |platform_version: &PlatformVersion| {
         platform_version
             .dpp
@@ -1976,22 +1974,17 @@ fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
             .document_reference_validation;
         HANDED_THE_ACTOR.contains(&generation)
     };
+    let mut reading = 0;
     for platform_version in PLATFORM_VERSIONS.iter() {
         let protocol_version = platform_version.protocol_version;
-        if REGISTERING_AHEAD_OF_ENFORCEMENT.contains(&protocol_version) {
-            assert!(
-                reads_the_actor(platform_version) && !evaluates_the_actor(platform_version),
-                "protocol version {protocol_version} is the known exception: once it selects a \
-                 generation handed the actor, it leaves this list"
-            );
-            continue;
-        }
+        reading += usize::from(reads_the_actor(platform_version));
         assert!(
             !reads_the_actor(platform_version) || evaluates_the_actor(platform_version),
             "protocol version {protocol_version}: the reference parse reads the actor, but the \
              document reference validation is not handed it"
         );
     }
+    assert!(reading >= 1, "no version reads the actor in a reference");
 }
 
 /// The club with its `admin` role an `anyOf` of `operands` leaves, the event type naming it.

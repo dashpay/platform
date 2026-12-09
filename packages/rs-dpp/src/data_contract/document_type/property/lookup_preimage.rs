@@ -248,15 +248,16 @@ impl LookupHashKey {
             .count()
     }
 
-    /// Refuses, as an internal error, a key no generation evaluating keys can evaluate: one
-    /// reading `$actorId`, since none is handed the actor. Only `apply_property_reference` 2
-    /// parses the actor, so no version a shipped table selects holds such a key. A create is
-    /// not refused for its values on a key that nothing could evaluate, whatever it carries.
-    pub fn ensure_evaluable(&self) -> Result<(), ProtocolError> {
-        if self.params.contains(&LookupKeyParam::Actor) {
+    /// Refuses, as an internal error, a key the caller cannot evaluate: one reading
+    /// `$actorId` when `actor_id`, the identity signing the transition, is not handed. Only
+    /// `apply_property_reference` 2 parses the actor, and only the generations evaluating keys
+    /// that protocol versions reading it select hand it. A create is not refused for its
+    /// values on a key that the caller could not evaluate, whatever it carries.
+    pub fn ensure_evaluable(&self, actor_id: Option<Identifier>) -> Result<(), ProtocolError> {
+        if actor_id.is_none() && self.params.contains(&LookupKeyParam::Actor) {
             return Err(ProtocolError::CorruptedCodeExecution(format!(
-                "a computed key reading \"{ACTOR_ID}\" is evaluated, but no generation \
-                 evaluating a key is handed the actor"
+                "a computed key reading \"{ACTOR_ID}\" is evaluated, but the generation \
+                 evaluating it is not handed the actor"
             )));
         }
         Ok(())
@@ -346,16 +347,18 @@ impl LookupHashKey {
     /// order, borrowed from the document where they can be: `"."` reads
     /// `reference_id`, the identifier carrying the reference where it has no
     /// path (an element's, the writer's or the creator's id; a property carrying
-    /// the reference is named by its path, so it passes `None`), and `"$ownerId"`
-    /// reads `writer_id`, the identity creating the document. An error names
-    /// the first param whose value is absent, of a kind a param cannot take,
-    /// behind a repeated key, or a variable-length value holding the separator
-    /// that follows it.
+    /// the reference is named by its path, so it passes `None`), `"$ownerId"`
+    /// reads `writer_id`, the identity creating the document, and `"$actorId"`
+    /// reads `actor_id`, the identity signing the transition, when handed. An
+    /// error names the first param whose value is absent, of a kind a param
+    /// cannot take, behind a repeated key, or a variable-length value holding
+    /// the separator that follows it.
     fn parts<'a>(
         &'a self,
         declaring: DocumentTypeRef,
         reference_id: Option<Identifier>,
         writer_id: Identifier,
+        actor_id: Option<Identifier>,
         document_data: &'a BTreeMap<String, Value>,
     ) -> Result<Vec<Cow<'a, [u8]>>, LookupPreimageError> {
         let mut parts = Vec::with_capacity(self.params.len());
@@ -373,16 +376,19 @@ impl LookupHashKey {
                     Cow::Owned(reference_id.to_buffer().to_vec())
                 }
                 LookupKeyParam::Writer => Cow::Owned(writer_id.to_buffer().to_vec()),
-                // Only `apply_property_reference` 2 parses the actor, and no generation
-                // evaluating a key is handed it yet, only the writer: it is never read as the
-                // writer
-                LookupKeyParam::Actor => {
-                    return Err(LookupPreimageError {
-                        param: ACTOR_ID.to_string(),
-                        reason: "is not read: no generation evaluating a key is handed the actor"
-                            .to_string(),
-                    })
-                }
+                // Only `apply_property_reference` 2 parses the actor, and a caller not handed
+                // it never reads the writer in its place
+                LookupKeyParam::Actor => match actor_id {
+                    Some(actor_id) => Cow::Owned(actor_id.to_buffer().to_vec()),
+                    None => {
+                        return Err(LookupPreimageError {
+                            param: ACTOR_ID.to_string(),
+                            reason: "is not read: the generation evaluating the key is not \
+                                     handed the actor"
+                                .to_string(),
+                        })
+                    }
+                },
                 LookupKeyParam::Property(path) => {
                     value_bytes(path, read_param(document_data, path)?)?
                 }
@@ -420,9 +426,10 @@ impl LookupHashKey {
         declaring: DocumentTypeRef,
         reference_id: Option<Identifier>,
         writer_id: Identifier,
+        actor_id: Option<Identifier>,
         document_data: &BTreeMap<String, Value>,
     ) -> Result<(), LookupPreimageError> {
-        self.parts(declaring, reference_id, writer_id, document_data)
+        self.parts(declaring, reference_id, writer_id, actor_id, document_data)
             .map(|_| ())
     }
 
@@ -433,10 +440,11 @@ impl LookupHashKey {
         declaring: DocumentTypeRef,
         reference_id: Option<Identifier>,
         writer_id: Identifier,
+        actor_id: Option<Identifier>,
         document_data: &BTreeMap<String, Value>,
     ) -> Result<Vec<u8>, LookupPreimageError> {
         Ok(self
-            .parts(declaring, reference_id, writer_id, document_data)?
+            .parts(declaring, reference_id, writer_id, actor_id, document_data)?
             .concat())
     }
 
@@ -449,9 +457,11 @@ impl LookupHashKey {
         declaring: DocumentTypeRef,
         reference_id: Option<Identifier>,
         writer_id: Identifier,
+        actor_id: Option<Identifier>,
         document_data: &BTreeMap<String, Value>,
     ) -> Result<([u8; 32], u16), LookupPreimageError> {
-        let preimage = self.preimage(declaring, reference_id, writer_id, document_data)?;
+        let preimage =
+            self.preimage(declaring, reference_id, writer_id, actor_id, document_data)?;
         Ok((
             self.function.digest(&preimage),
             self.function.block_count(preimage.len()),
@@ -459,18 +469,20 @@ impl LookupHashKey {
     }
 
     /// The preimage of this key for a create of a document of `declaring` by `writer_id`, as
-    /// [`Self::preimage`] joins it, kept with the offset of each `"$ownerId"` param in it. A
-    /// commitment by another identity to the same values holds the hash of the same bytes with
-    /// those 32-byte slots holding that identity, so [`WriterPreimage::key_value_for`] computes
-    /// it without reading the document again.
+    /// [`Self::preimage`] joins it, kept with the offset of each `"$ownerId"` param, and of each
+    /// `"$actorId"` one, in it. A create's actor is its writer, so a commitment by another
+    /// identity to the same values holds the hash of the same bytes with those 32-byte slots
+    /// holding that identity, and [`WriterPreimage::key_value_for`] computes it without reading
+    /// the document again.
     pub fn writer_preimage(
         &self,
         declaring: DocumentTypeRef,
         reference_id: Option<Identifier>,
         writer_id: Identifier,
+        actor_id: Option<Identifier>,
         document_data: &BTreeMap<String, Value>,
     ) -> Result<WriterPreimage, LookupPreimageError> {
-        let parts = self.parts(declaring, reference_id, writer_id, document_data)?;
+        let parts = self.parts(declaring, reference_id, writer_id, actor_id, document_data)?;
         let mut writer_offsets = Vec::new();
         let mut offset = 0;
         // `parts` holds one entry per param, in order
@@ -488,7 +500,7 @@ impl LookupHashKey {
     }
 }
 
-/// A computed key's preimage with the offsets of its `"$ownerId"` params, see
+/// A computed key's preimage with the offsets of its `"$ownerId"` and `"$actorId"` params, see
 /// [`LookupHashKey::writer_preimage`].
 #[derive(Debug, Clone)]
 pub struct WriterPreimage {
@@ -498,6 +510,17 @@ pub struct WriterPreimage {
 }
 
 impl WriterPreimage {
+    /// The key of the preimage as [`LookupHashKey::writer_preimage`] assembled it, for the
+    /// writer and the actor it was handed, with how many SHA-256 blocks computing it took: what
+    /// [`LookupHashKey::key_value`] gives for them. Read it before
+    /// [`Self::key_value_for`], which rewrites the writer's slots.
+    pub fn assembled_key_value(&self) -> ([u8; 32], u16) {
+        (
+            self.function.digest(&self.bytes),
+            self.function.block_count(self.bytes.len()),
+        )
+    }
+
     /// The key a commitment by `writer` to the values of the preimage holds, with how many
     /// SHA-256 blocks computing it took ([`HashFunction::block_count`]), what the write is
     /// billed for: the same as [`LookupHashKey::key_value`] with `writer` as the writer.
@@ -681,12 +704,14 @@ fn value_bytes<'a>(param: &str, value: &'a Value) -> Result<Cow<'a, [u8]>, Looku
 /// document: that value or that operand fails, and an expression's other
 /// operands still decide.
 ///
-/// A key no generation can evaluate, one reading `$actorId`, is an internal error
+/// `actor_id` is the identity signing the create, which a key reading `$actorId` hashes; a
+/// key reading it without one handed is an internal error
 /// ([`LookupHashKey::ensure_evaluable`]), never a refusal of the create's values.
 pub fn first_unrevealable_lookup_key(
     document_type: DocumentTypeRef,
     document_data: &BTreeMap<String, Value>,
     owner_id: Identifier,
+    actor_id: Option<Identifier>,
 ) -> Result<Option<(String, LookupPreimageError)>, ProtocolError> {
     for (holder, reference) in document_type.reference_declarations() {
         let Some(target) = reference.target() else {
@@ -734,23 +759,30 @@ pub fn first_unrevealable_lookup_key(
             // A property carrying the reference is named by its path
             (ReferenceHolder::Property(_), _) => None,
         };
-        key.ensure_evaluable()?;
+        key.ensure_evaluable(actor_id)?;
         if let Some(choose_first) = &lookup.choose_first {
-            choose_first.valid_when.ensure_evaluable()?;
+            choose_first.valid_when.ensure_evaluable(actor_id)?;
         }
-        if let Err(error) = key.check_preimage(document_type, reference_id, owner_id, document_data)
-        {
+        if let Err(error) = key.check_preimage(
+            document_type,
+            reference_id,
+            owner_id,
+            actor_id,
+            document_data,
+        ) {
             return Ok(Some((holder.path().to_string(), error)));
         }
         // The `chooseFirst` `validWhen` function reads the writer and no `"."` (registration
         // refuses it) and the properties the `findBy` function reads, which are there by now,
         // but its separators may differ, so a value may hold one of them only
         if let Some(choose_first) = &lookup.choose_first {
-            if let Err(error) =
-                choose_first
-                    .valid_when
-                    .check_preimage(document_type, None, owner_id, document_data)
-            {
+            if let Err(error) = choose_first.valid_when.check_preimage(
+                document_type,
+                None,
+                owner_id,
+                actor_id,
+                document_data,
+            ) {
                 return Ok(Some((
                     holder.path().to_string(),
                     LookupPreimageError {
@@ -863,8 +895,14 @@ mod tests {
                     ("preorderSalt", salt_value.clone()),
                 ]);
                 assert_eq!(
-                    key.key_value(domain.as_ref(), None, Identifier::default(), &document)
-                        .map(|(digest, _)| Value::Bytes32(digest)),
+                    key.key_value(
+                        domain.as_ref(),
+                        None,
+                        Identifier::default(),
+                        None,
+                        &document
+                    )
+                    .map(|(digest, _)| Value::Bytes32(digest)),
                     Ok(trigger_hash(salt, normalized_label, parent)),
                     "{normalized_label} {parent}"
                 );
@@ -893,25 +931,27 @@ mod tests {
         expected.extend([0x42; 32]);
         expected.extend(b"al1ce.dash");
         assert_eq!(
-            key.preimage(domain.as_ref(), None, alice, &document),
+            key.preimage(domain.as_ref(), None, alice, None, &document),
             Ok(expected)
         );
         assert_ne!(
-            key.key_value(domain.as_ref(), None, alice, &document),
+            key.key_value(domain.as_ref(), None, alice, None, &document),
             key.key_value(
                 domain.as_ref(),
                 None,
                 Identifier::new([0xB0; 32]),
+                None,
                 &document
             )
         );
     }
 
-    /// No generation evaluating a computed key is handed the actor yet, only the writer: a
-    /// param reading `$actorId` is refused rather than read as the writer, in the preimage and
-    /// in the one kept to give other writers' keys.
+    /// A param reading `$actorId` reads the actor the caller hands, the identity signing the
+    /// transition, and is refused, never read as the writer, by a caller handing none, in the
+    /// preimage and in the one kept to give other writers' keys. A create's actor is its
+    /// writer, so another writer's key fills the actor's slots too.
     #[test]
-    fn should_refuse_to_assemble_a_preimage_reading_the_actor() {
+    fn should_evaluate_a_key_reading_the_actor_only_when_handed_one() {
         let domain = domain();
         let mut key = LookupHashKey::from_value(&platform_value!({
             "function": "sys.hash.sha256d",
@@ -921,17 +961,40 @@ mod tests {
         key.params[0] = LookupKeyParam::Actor;
         let document = data(&[("normalizedLabel", "al1ce".into())]);
         let alice = Identifier::new([0xA1; 32]);
+        let bob = Identifier::new([0xB0; 32]);
         let refused = |result: Result<(), LookupPreimageError>| {
             let error = result.expect_err("expected the actor's param to be refused");
             assert_eq!(error.param, ACTOR_ID);
         };
         refused(
-            key.preimage(domain.as_ref(), None, alice, &document)
+            key.preimage(domain.as_ref(), None, alice, None, &document)
                 .map(drop),
         );
         refused(
-            key.writer_preimage(domain.as_ref(), None, alice, &document)
+            key.writer_preimage(domain.as_ref(), None, alice, None, &document)
                 .map(drop),
+        );
+        assert!(key.ensure_evaluable(None).is_err());
+        assert!(key.ensure_evaluable(Some(alice)).is_ok());
+
+        let mut expected = bob.to_buffer().to_vec();
+        expected.extend(b"al1ce");
+        assert_eq!(
+            key.preimage(domain.as_ref(), None, alice, Some(bob), &document),
+            Ok(expected),
+            "the actor's bytes, not the writer's"
+        );
+        let mut preimage = key
+            .writer_preimage(domain.as_ref(), None, alice, Some(bob), &document)
+            .expect("the preimage assembles");
+        assert_eq!(
+            Ok(preimage.assembled_key_value()),
+            key.key_value(domain.as_ref(), None, alice, Some(bob), &document),
+            "the preimage as assembled keeps the actor it was handed"
+        );
+        assert_eq!(
+            Ok(preimage.key_value_for(bob)),
+            key.key_value(domain.as_ref(), None, bob, Some(bob), &document)
         );
     }
 
@@ -952,12 +1015,12 @@ mod tests {
         let alice = Identifier::new([0xA1; 32]);
         let bob = Identifier::new([0xB0; 32]);
         let mut preimage = key
-            .writer_preimage(domain.as_ref(), None, alice, &document)
+            .writer_preimage(domain.as_ref(), None, alice, None, &document)
             .expect("the preimage assembles");
         for writer in [bob, alice] {
             assert_eq!(
                 Ok(preimage.key_value_for(writer)),
-                key.key_value(domain.as_ref(), None, writer, &document)
+                key.key_value(domain.as_ref(), None, writer, None, &document)
             );
         }
     }
@@ -974,7 +1037,13 @@ mod tests {
         // 32 + 5 + 1 + 4 bytes pad to one block, plus the second pass
         assert_eq!(
             dpns_key()
-                .key_value(domain.as_ref(), None, Identifier::default(), &document)
+                .key_value(
+                    domain.as_ref(),
+                    None,
+                    Identifier::default(),
+                    None,
+                    &document
+                )
                 .map(|(digest, blocks)| (Value::Bytes32(digest), blocks)),
             Ok((hash.clone(), 2))
         );
@@ -991,6 +1060,7 @@ mod tests {
                     &Value::Identifier(owner.to_buffer()),
                     &document,
                     owner,
+                    None,
                     Some(&hash)
                 )
                 .expect("expected no actor in the key"),
@@ -1002,6 +1072,7 @@ mod tests {
                     &Value::Identifier(owner.to_buffer()),
                     &document,
                     owner,
+                    None,
                     None
                 )
                 .expect("expected no actor in the key"),
@@ -1093,13 +1164,14 @@ mod tests {
             first_unrevealable_lookup_key(
                 deep_claim.as_ref(),
                 &salted(vec![Value::Map(vec![]), salt.clone()]),
-                owner
+                owner,
+                None
             ),
             Ok(Some((path, LookupPreimageError { reason, .. })))
                 if path == "a.b.salt" && reason == REPEATED_KEY_REASON
         ));
         assert!(matches!(
-            first_unrevealable_lookup_key(deep_claim.as_ref(), &salted(vec![salt]), owner),
+            first_unrevealable_lookup_key(deep_claim.as_ref(), &salted(vec![salt]), owner, None),
             Ok(None)
         ));
     }
@@ -1115,7 +1187,7 @@ mod tests {
             ("preorderSalt", salt.clone()),
         ]);
         assert!(matches!(
-            key.preimage(domain.as_ref(), None, Identifier::default(), &missing_parent),
+            key.preimage(domain.as_ref(), None, Identifier::default(), None, &missing_parent),
             Err(LookupPreimageError { param, .. }) if param == "parentDomainName"
         ));
 
@@ -1126,7 +1198,7 @@ mod tests {
             ("preorderSalt", salt.clone()),
         ]);
         assert!(matches!(
-            key.preimage(domain.as_ref(), None, Identifier::default(), &dotted_label),
+            key.preimage(domain.as_ref(), None, Identifier::default(), None, &dotted_label),
             Err(LookupPreimageError { param, .. }) if param == "normalizedLabel"
         ));
 
@@ -1137,7 +1209,13 @@ mod tests {
             ("preorderSalt", salt.clone()),
         ]);
         assert!(key
-            .preimage(domain.as_ref(), None, Identifier::default(), &dotted_parent)
+            .preimage(
+                domain.as_ref(),
+                None,
+                Identifier::default(),
+                None,
+                &dotted_parent
+            )
             .is_ok());
     }
 

@@ -154,6 +154,10 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
         let reference_result = self.base().validate_document_references(
             self.data(),
             owner_id,
+            // The actor, the identity signing the replace, its owner: read by document reference
+            // validation 2 (protocol version 16) alone, generations 0 and 1, which every
+            // earlier protocol version selecting this module runs, not being handed it
+            owner_id,
             self.creator_id(),
             &system,
             Some(self.changed_data_fields()),
