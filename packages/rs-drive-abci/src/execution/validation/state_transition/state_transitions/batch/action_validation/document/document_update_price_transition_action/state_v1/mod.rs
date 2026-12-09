@@ -9,6 +9,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters,
 };
+use dpp::document::DocumentV0Getters;
 use dpp::identifier::Identifier;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -77,9 +78,11 @@ impl DocumentUpdatePriceTransitionActionStateValidationV1 for DocumentUpdatePric
                 return Ok(decision);
             }
         }
+        // The document keeps its owner, whose unique index entries it holds
         self.validate_state_v0(
             platform,
             owner_id,
+            self.document().owner_id(),
             block_info,
             execution_context,
             transaction,

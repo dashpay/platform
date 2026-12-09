@@ -71,12 +71,15 @@ impl DocumentUpdatePriceTransitionActionValidation for DocumentUpdatePriceTransi
             .validation_and_processing
             .state_transitions
             .batch_state_transition
-            // Its own slot: every protocol version before 16 sets both it and the transfer's,
-            // which this read before, to 0
+            // Every protocol version before 16 sets this slot and the transfer's both to 0, so
+            // below 16 a price update validates with generation 0 whichever of them selects it
             .document_update_price_transition_state_validation
         {
+            // The signer is the owner: the transformer of every protocol version that selects
+            // generation 0 holds a price update to the owner
             0 => self.validate_state_v0(
                 platform,
+                owner_id,
                 owner_id,
                 block_info,
                 execution_context,

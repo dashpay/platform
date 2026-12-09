@@ -2,8 +2,8 @@
 //! whose `page` the author edits and deletes, editors (a shared role, read from the `editor`
 //! membership the contract owner keeps) fix the text of, and the contract owner deletes; a
 //! `notice` only the contract owner posts; a listed `item` an editor annotates and only its
-//! owner reprices; a `badge` its owner and the editors transfer and reprice and only editors
-//! buy; and a `plain` type without permissions, owner-only as before.
+//! owner reprices; a `badge`, unique by owner and name, its owner and the editors transfer and
+//! reprice and only editors buy; and a `plain` type without permissions, owner-only as before.
 //!
 //! A grantee's write is written in the owner's name; a write no rule could permit is refused
 //! before any read, one a role or a condition refuses is refused once the reads are made and
@@ -212,8 +212,11 @@ mod document_permissions_tests {
                     "canBeDeleted": true,
                     "transferable": 1,
                     "tradeMode": 1,
+                    "indices": [
+                        { "name": "byOwnerAndName", "properties": [{ "$ownerId": "asc" }, { "name": "asc" }], "unique": true }
+                    ],
                     "properties": {
-                        "name": { "type": "string", "maxLength": 64, "position": 0 }
+                        "name": { "type": "string", "maxLength": 63, "position": 0 }
                     },
                     "required": ["name"],
                     "additionalProperties": false,
@@ -1434,6 +1437,31 @@ mod document_permissions_tests {
             fees.expect("expected an estimated fee").1,
             allowance,
             "the lookup of @editors' one leaf is reserved"
+        );
+    }
+
+    /// The editor, holding a badge named as the author's, reprices the author's: the badge stays
+    /// the author's, so the unique index over `$ownerId` and `name` is checked with the author,
+    /// and the editor's own badge does not collide with it.
+    #[tokio::test]
+    async fn should_check_a_grantees_price_update_against_the_owners_unique_entries() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let (_, result) = setup
+            .create(Who::Editor, "badge", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "the editor mints a Gold badge of its own");
+
+        let result = setup
+            .update_price_of(Who::Editor, "badge", &badge, 700)
+            .await;
+        assert_successful(&result, "editorsBroker reprices the author's Gold badge");
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .get("$price"),
+            Some(&Value::U64(700))
         );
     }
 }
