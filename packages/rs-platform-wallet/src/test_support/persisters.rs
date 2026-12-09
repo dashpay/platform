@@ -57,7 +57,8 @@ type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 /// A persister that records every changeset and keeps the contract of a
 /// buffering backend: a store is buffered, a flush commits the wallet's
 /// buffer in order, a write that fails transiently keeps the buffer and one
-/// that fails for good drops it and counts the drop.
+/// that fails for good drops it and counts the drop. Told to take a store
+/// again after a transient failure, it keeps nothing of that store instead.
 ///
 /// It attests no capability unless told to, and its `load` hands back an
 /// empty start state unless given one: it records changesets, it does not
@@ -66,6 +67,7 @@ pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     commits_inline: bool,
     offers_one_step: bool,
+    reissuable: bool,
     capabilities: PersistenceCapabilities,
     start_state: Option<StartStateFactory>,
     buffer: Mutex<BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>>,
@@ -95,6 +97,7 @@ impl RecordingPersister {
             store,
             commits_inline: false,
             offers_one_step: false,
+            reissuable: false,
             capabilities: PersistenceCapabilities::NONE,
             start_state: None,
             buffer: Mutex::default(),
@@ -117,6 +120,15 @@ impl RecordingPersister {
     /// Offer `store_and_commit`.
     pub fn offering_store_and_commit(mut self) -> Self {
         self.offers_one_step = true;
+        self
+    }
+
+    /// Commit every store before it returns and keep nothing of one that
+    /// failed transiently, so that the caller may issue the same changeset
+    /// again. Attests that, and the atomic changesets it depends on.
+    pub fn reissuing_a_store_after_a_transient_failure(mut self) -> Self {
+        self.commits_inline = true;
+        self.reissuable = true;
         self
     }
 
@@ -200,6 +212,13 @@ impl RecordingPersister {
     fn commit(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
         let mut buffer = locked(&self.buffer);
         match locked(&self.next_write_failure).take() {
+            Some(PersistenceErrorKind::Transient) if self.reissuable => {
+                buffer.remove(&wallet_id);
+                Err(refused(
+                    PersistenceErrorKind::Transient,
+                    "the write failed, and nothing of it is kept",
+                ))
+            }
             Some(PersistenceErrorKind::Transient) => Err(refused(
                 PersistenceErrorKind::Transient,
                 "the write failed, and the buffer is kept",
@@ -229,7 +248,16 @@ impl PlatformWalletPersistence for RecordingPersister {
     }
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        if self.reissuable {
+            return self
+                .capabilities
+                .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
+        }
         self.capabilities
+    }
+
+    fn store_transient_is_reissuable(&self) -> bool {
+        self.reissuable
     }
 
     fn store(

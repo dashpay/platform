@@ -18,6 +18,7 @@
 //! not listed in [`Kind`].
 
 use std::collections::BTreeSet;
+use std::fmt::{Debug, Display};
 use std::sync::Arc;
 
 use dashcore::Network;
@@ -138,7 +139,7 @@ impl FixtureWallet {
             .collect();
         let accounts = manifest
             .iter()
-            .map(|entry| format!("{:?}", entry.account_type))
+            .map(|entry| account_key(&entry.account_type, &entry.account_xpub))
             .collect();
         let registration = PlatformWalletChangeSet {
             wallet_metadata: Some(WalletMetadataEntry {
@@ -183,11 +184,20 @@ impl FixtureWallet {
             .accounts
             .all_accounts()
             .into_iter()
-            .map(|account| format!("{:?}", account.account_type))
+            .map(|account| account_key(&account.account_type, &account.account_xpub))
             .collect();
-        assert_eq!(accounts, self.accounts, "the wallet's accounts");
+        assert_eq!(
+            accounts, self.accounts,
+            "the wallet's accounts and their extended public keys"
+        );
         true
     }
+}
+
+/// An account as the kit compares it: its type and the extended public key
+/// its addresses derive from.
+fn account_key(account_type: &impl Debug, account_xpub: &impl Display) -> String {
+    format!("{account_type:?} {account_xpub}")
 }
 
 fn tracked_masternode(byte: u8, label: &str) -> TrackedMasternode {
@@ -272,9 +282,13 @@ fn write<P: PlatformWalletPersistence>(
 
 /// Whether the backend restores `kind` after a restart, checked against what
 /// it attests and what it is known to do otherwise.
-fn check_round_trip<B: ConformanceBackend>(backend: &B, kind: Kind, restored: bool) {
-    let attested = backend
-        .open()
+fn check_round_trip<B: ConformanceBackend>(
+    backend: &B,
+    persister: &B::Persister,
+    kind: Kind,
+    restored: bool,
+) {
+    let attested = persister
         .persistence_capabilities()
         .contains(kind.required());
     let expectations = backend.expectations();
@@ -386,9 +400,8 @@ pub fn should_restore_the_wallet_when_it_attests_it<B: ConformanceBackend>(backe
 
     let persister = restart(backend, persister);
     let restored = wallet.restored_in(&loaded(&persister));
-    drop(persister);
 
-    check_round_trip(backend, Kind::Wallet, restored);
+    check_round_trip(backend, &persister, Kind::Wallet, restored);
 }
 
 /// A wallet's platform address cursor comes back after a restart, as it was
@@ -402,12 +415,16 @@ pub fn should_restore_the_platform_address_cursor_when_it_attests_it<B: Conforma
 
     let persister = restart(backend, persister);
     let found = cursor_in(&loaded(&persister), &wallet.id);
-    drop(persister);
 
     if let Some(found) = found {
         assert_eq!(found, CURSOR, "a restored cursor is the one stored");
     }
-    check_round_trip(backend, Kind::PlatformAddressCursor, found.is_some());
+    check_round_trip(
+        backend,
+        &persister,
+        Kind::PlatformAddressCursor,
+        found.is_some(),
+    );
 }
 
 /// The tracked masternode set comes back after a restart exactly when the
@@ -435,12 +452,16 @@ pub fn should_restore_the_tracked_masternodes_when_it_attests_them<B: Conformanc
     let found = persister
         .load_tracked_masternodes(network)
         .expect("the tracked masternodes load");
-    drop(persister);
 
     if !found.is_empty() {
         assert_eq!(found, vec![kept], "the second set replaced the first");
     }
-    check_round_trip(backend, Kind::TrackedMasternodes, !found.is_empty());
+    check_round_trip(
+        backend,
+        &persister,
+        Kind::TrackedMasternodes,
+        !found.is_empty(),
+    );
 }
 
 /// A successful store is durable before any flush when the backend says its
@@ -481,8 +502,8 @@ pub fn should_make_a_store_durable_when_it_says_it_does<B: ConformanceBackend>(b
     );
 }
 
-/// A flush with nothing buffered succeeds, and a flush of one wallet writes
-/// nothing another wallet has buffered.
+/// A flush with nothing buffered succeeds, and a flush of one wallet neither
+/// writes nor drops what another wallet has buffered.
 pub fn should_flush_one_wallet_without_another<B: ConformanceBackend>(backend: &B) {
     let flushed = FixtureWallet::new(0x12);
     let left = FixtureWallet::new(0x13);
@@ -504,13 +525,23 @@ pub fn should_flush_one_wallet_without_another<B: ConformanceBackend>(backend: &
             .expect("the changeset is stored");
     }
     persister.flush(flushed.id).expect("one wallet is flushed");
+    assert_eq!(
+        backend.durable_cursor(&persister, &left.id),
+        None,
+        "the flush of one wallet wrote what another had buffered"
+    );
+    persister.flush(left.id).expect("the other is flushed");
 
     let persister = restart(backend, persister);
     assert_eq!(
         backend.durable_cursor(&persister, &flushed.id),
         Some(CURSOR)
     );
-    assert_eq!(backend.durable_cursor(&persister, &left.id), None);
+    assert_eq!(
+        backend.durable_cursor(&persister, &left.id),
+        Some(CURSOR),
+        "the flush of one wallet dropped what another had buffered"
+    );
 }
 
 /// `store_and_commit` leaves the changeset durable when the backend offers
@@ -556,6 +587,19 @@ pub fn should_report_a_store_durable_only_when_it_survives_a_restart<B: Conforma
 
     let persister = backend.open();
     assert_eq!(backend.durable_cursor(&persister, &wallet.id), Some(CURSOR));
+    let restores_wallets = persister
+        .persistence_capabilities()
+        .contains(Kind::Wallet.required())
+        && !backend
+            .expectations()
+            .attested_without_restore
+            .contains(&Kind::Wallet);
+    if restores_wallets {
+        assert!(
+            wallet.restored_in(&loaded(&persister)),
+            "the wallet stored with the cursor is durable too"
+        );
+    }
 }
 
 /// A write that failed for good leaves none of its changeset behind, neither
@@ -800,6 +844,13 @@ mod tests {
         crate::persistence_conformance_tests!(Recording::shaped(|persister| persister
             .committing_inline()
             .offering_store_and_commit()));
+    }
+
+    mod reissuing_a_store_after_a_transient_failure {
+        use super::*;
+        crate::persistence_conformance_tests!(Recording::shaped(
+            RecordingPersister::reissuing_a_store_after_a_transient_failure
+        ));
     }
 
     mod gated {
