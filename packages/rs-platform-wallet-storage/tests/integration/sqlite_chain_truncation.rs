@@ -22,6 +22,7 @@ use dashcore::{
     TxMerkleNode, TxOut, Txid,
 };
 use key_wallet::{
+    bip32::ChildIndex,
     wallet::{
         initialization::WalletAccountCreationOptions,
         managed_wallet_info::wallet_info_interface::WalletInfoInterface, ManagedWalletInfo,
@@ -294,7 +295,7 @@ impl Chain {
             .create_wallet_from_mnemonic(MNEMONIC, 0, WalletAccountCreationOptions::Default)
             .unwrap();
         let wallet = manager.get_wallet(&wallet_id).unwrap();
-        let xpub = wallet.accounts.standard_bip44_accounts[&0].account_xpub;
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
         let registrations = wallet
             .accounts
             .all_accounts()
@@ -310,7 +311,7 @@ impl Chain {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .unwrap()
             .next_receive_address(Some(&xpub))
             .unwrap();

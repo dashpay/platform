@@ -2606,7 +2606,7 @@ mod tests {
         use key_wallet::transaction_checking::TransactionContext;
 
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let SendWithChange {

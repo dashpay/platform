@@ -4531,6 +4531,7 @@ mod chain_truncation_merge_tests {
 
     use super::*;
     use dashcore::{Address, BlockHash, TxOut};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::transaction_checking::BlockInfo;
 
     /// Height of the last block every fork in these tests keeps.
@@ -4562,7 +4563,7 @@ mod chain_truncation_merge_tests {
         let mut record = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
             },
             context,
