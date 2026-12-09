@@ -170,12 +170,18 @@ async fn should_not_put_together_pages_of_different_blocks() {
     );
 
     // One answer cannot hold this identity either: nothing is registered for that request.
+    // The failure of that read comes back as it is, so that a caller can still tell a
+    // failure worth another try from one that is not.
     let error = Identity::fetch(&sdk, identity.id())
         .await
         .expect_err("pages of different blocks are not one identity");
     assert!(
-        matches!(&error, Error::Generic(message) if message.contains("not all of one block")
-            && message.contains("could not be read in one answer either")),
+        matches!(
+            &error,
+            Error::DapiClientError(rs_dapi_client::DapiClientError::Mock(
+                rs_dapi_client::mock::MockError::MockExpectationNotFound(_)
+            ))
+        ),
         "{error:?}"
     );
 }

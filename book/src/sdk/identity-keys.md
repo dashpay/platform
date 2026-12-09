@@ -858,14 +858,18 @@ Three limits apply to an identity read whole in pages:
   identity is read in one answer, with the earlier request, as on a network that
   serves no pages: an identity of many pages on a chain whose blocks come faster
   than its pages are read stays readable as long as one answer holds it. Only an
-  identity that fits neither way is refused, and its pages are then read by hand.
-- **A budget of keys.** `Identity::fetch` reads up to `WHOLE_IDENTITY_MAX_KEYS`
-  (15,000, as many as a node ever answered a whole identity with) and refuses an
-  identity that holds more, instead of cutting it. Reading the identity of someone
-  else therefore costs at most that much; code that needs one of its keys should
-  ask for that key. `fetch_whole_identity_within` takes another budget. The budget
-  holds however the identity is read; in one answer the answer is received and
-  verified before its keys can be counted.
+  identity that fits neither way is refused, with the error of the read in one
+  answer, and its pages are then read by hand.
+- **A budget of keys.** `Identity::fetch` returns an identity of up to
+  `WHOLE_IDENTITY_MAX_KEYS` keys (15,000, as many as a node reads for a whole
+  identity it answers without a proof) and refuses one that holds more, instead of
+  cutting it. Code that needs one key of someone else's identity should ask for
+  that key. This is a limit of the SDK on what it returns, new with this release
+  and on every network: a node's proved answer to the earlier request holds every
+  key, and before the limit the SDK returned an identity of more keys when the
+  answer fit the receive limit. In pages the read stops when the budget is passed;
+  in one answer the answer is received and verified before its keys can be
+  counted. `fetch_whole_identity_within` takes a higher budget.
 - **One proof needs one answer.** One proof holds a whole identity only when one
   answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
   request, answered with every key, on every network, as it did before pages

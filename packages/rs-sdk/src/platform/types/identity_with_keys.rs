@@ -56,11 +56,17 @@ const DASHPAY_CONTACT_REQUEST: &str = "contactRequest";
 /// when its pages were not all of one block.
 const WHOLE_IDENTITY_ATTEMPTS: usize = 3;
 
-/// The most keys [`Identity::fetch`](crate::platform::Fetch::fetch) puts a whole identity
-/// together from: as many as a node ever answered a whole identity with. An identity that
-/// holds more is refused, not cut: read the keys that are needed with an
+/// The most keys [`Identity::fetch`](crate::platform::Fetch::fetch) returns a whole identity
+/// with: as many as a node reads for a whole identity it answers without a proof. An identity
+/// that holds more is refused, not cut: read the keys that are needed with an
 /// [`IdentityWithKeysQuery`], read it page by page, or raise the budget with
 /// [`fetch_whole_identity_within`].
+///
+/// This is a limit of the SDK on what it returns, on every network and however the identity
+/// is read. It is not a limit of the node, whose proved answer to the earlier request holds
+/// every key, nor of the work of verifying that answer, which is done before its keys are
+/// counted. Before this limit, a proved read returned an identity of more keys when the
+/// answer fit the transport's receive limit.
 pub const WHOLE_IDENTITY_MAX_KEYS: usize = IDENTITY_MAX_KEYS as usize;
 
 /// A request for an identity's balance and revision with some of its keys.
@@ -438,7 +444,7 @@ async fn fetch_whole_identity_in_one_answer(
 /// whose blocks come faster than its pages are read, the identity is read in one answer
 /// instead, as on a network that serves no pages: every identity that one answer holds stays
 /// readable, whatever the chain does meanwhile. Only an identity that fits neither is
-/// refused, with both failures named.
+/// refused, with the failure of the read in one answer, as on a network that serves no pages.
 pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
@@ -457,22 +463,23 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
     {
         return Ok(read);
     }
-    // The failure of the read itself is reported with the failure of the pages before it. A
-    // refusal for the key budget is the caller's to act on, and is returned as it is.
+    // The failure of this read is returned as it is, so that a caller still tells a failure
+    // worth another try (a quorum source that is unavailable, a stale node) from one that is
+    // not. That the pages came first is logged.
     let (identity, metadata, _) = fetch_proved::<Identity, _>(
         sdk,
         first_page.for_whole_identity_in_one_answer(),
         request_settings,
     )
     .await
-    .map_err(|error| {
-        Error::Generic(format!(
-            "the pages of the identity's keys were not all of one block in \
-             {WHOLE_IDENTITY_ATTEMPTS} attempts, so they are not known to be one set of keys, \
-             and the identity could not be read in one answer either ({error}): try again, \
-             read the keys that are needed (IdentityWithKeys), or read it page by page \
-             (IdentityKeysPage)"
-        ))
+    .inspect_err(|error| {
+        tracing::warn!(
+            %error,
+            attempts = WHOLE_IDENTITY_ATTEMPTS,
+            "the pages of an identity's keys were not all of one block, and the identity \
+             could not be read in one answer either: read the keys that are needed \
+             (IdentityWithKeys), or read it page by page (IdentityKeysPage)"
+        );
     })?;
     let identity = identity
         .map(|identity| within_budget(identity, max_keys))
