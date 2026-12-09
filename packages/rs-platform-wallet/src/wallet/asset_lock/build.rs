@@ -5680,6 +5680,66 @@ mod tests {
         );
     }
 
+    /// The builder decides whether an abandoned unbound top-up may be
+    /// retried: a row store refused transiently is abandoned as retryable, a
+    /// permanent refusal is not, and either way nothing is broadcast.
+    #[tokio::test]
+    async fn should_abandon_a_top_up_as_retryable_only_after_a_transient_store_failure() {
+        use crate::changeset::AssetLockRecipient;
+
+        for transient in [true, false] {
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let persistence = Arc::new(CapturingPersistence {
+                records_identity_recipients: true,
+                commits_inline: true,
+                ..Default::default()
+            });
+            persistence
+                .fail_lock_store
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            persistence
+                .lock_store_failure_is_transient
+                .store(transient, std::sync::atomic::Ordering::SeqCst);
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::clone(&broadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+
+            let result = fund_unbound_top_up(
+                &manager,
+                &signer,
+                Some(AssetLockRecipient::Identity(
+                    dpp::prelude::Identifier::from([0x59; 32]),
+                )),
+            )
+            .await;
+
+            let Err(error) = result else {
+                panic!("transient={transient}: the build must be abandoned");
+            };
+            assert!(
+                matches!(
+                    &error,
+                    PlatformWalletError::AssetLockAbandonedBeforeSend { retryable, .. }
+                        if *retryable == transient
+                ),
+                "transient={transient}: {error:?}"
+            );
+            assert_eq!(error.is_retryable(), transient, "transient={transient}");
+            assert_eq!(
+                error.payment_delivery(),
+                crate::error::PaymentDelivery::NotSent,
+                "transient={transient}"
+            );
+            assert_eq!(
+                broadcaster.calls(),
+                0,
+                "transient={transient}: nothing sent"
+            );
+        }
+    }
+
     /// An assignment the backend did not commit is not published, and leaves
     /// nothing behind: a failed one (here transiently, on an inline backend
     /// and on a buffered one) does not pin the identity it tried, so the user
