@@ -1,10 +1,7 @@
 use crate::drive::Drive;
-use crate::error::drive::DriveError;
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation::FunctionOperation;
-use crate::fees::op::{FunctionOp, HashFunction, LowLevelDriveOperation};
+use crate::fees::op::LowLevelDriveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::IdentityPublicKey;
 use dpp::version::drive_versions::DriveVersion;
 use grovedb::TransactionArg;
@@ -42,19 +39,7 @@ impl Drive {
             drive_version,
         )?;
 
-        if identity_key.key_type().public_key_hash_is_computed() {
-            // v0 took the key's hash above, which refuses data that is not the size of its
-            // key type, so the length is that of a key and fits.
-            let hashed_bytes = u16::try_from(identity_key.data().len()).map_err(|_| {
-                Error::Drive(DriveError::CorruptedCodeExecution(
-                    "key data hashed for its reference is longer than a key",
-                ))
-            })?;
-            drive_operations.push(FunctionOperation(FunctionOp::new_with_byte_count(
-                HashFunction::Sha256RipeMD160,
-                hashed_bytes,
-            )));
-        }
+        drive_operations.extend(Self::key_hash_fee_operation(identity_key)?);
 
         Ok(drive_operations)
     }
@@ -63,10 +48,13 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fees::op::LowLevelDriveOperation::FunctionOperation;
+    use crate::fees::op::{FunctionOp, HashFunction};
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
     use dpp::fee::fee_result::FeeResult;
     use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{Identity, KeyType, Purpose, SecurityLevel};
     use dpp::version::PlatformVersion;
