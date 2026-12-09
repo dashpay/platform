@@ -4,11 +4,19 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPMethodVersions {
     pub epoch_core_reward_credits_for_distribution: FeatureVersion,
     pub daily_withdrawal_limit: FeatureVersion,
+    /// The most a withdrawal may reserve for Core at a Core fee rate, which the identity,
+    /// address and shielded withdrawal validations hold a withdrawal to
+    /// (`dpp::withdrawal::max_withdrawal_amount_with_core_fee`). `None` on the versions that
+    /// apply `SystemLimits::max_withdrawal_amount` to the amount a withdrawal reserves: it is
+    /// that limit itself. `Some(0)`: the limit applies to the withdrawal's output, after the
+    /// Core fee carved out of the reserved amount, so it is the limit plus that fee.
+    pub max_withdrawal_amount_with_core_fee: OptionalFeatureVersion,
     pub deduct_fee_from_outputs_or_remaining_balance_of_inputs: FeatureVersion,
     pub compute_minimum_shielded_fee: FeatureVersion,
     pub shielded_extra_sighash_data: FeatureVersion,
