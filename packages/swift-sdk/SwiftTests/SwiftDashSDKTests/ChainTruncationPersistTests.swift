@@ -415,6 +415,37 @@ final class ChainTruncationPersistTests: XCTestCase {
         XCTAssertEqual(try syncedHeight(container), 101)
     }
 
+    /// A sweep's hold on a coin never seen funded goes with its winner's
+    /// dropped block, or a funding found later lands spent. A hold whose
+    /// winner the fork keeps, and an unstamped one (an InstantSend-locked
+    /// winner), stay.
+    func testShouldDropASweepHoldWhoseWinnersBlockTheForkDropped() throws {
+        let (handler, container) = try makeHandler()
+        try seedSpendMinedAboveTheFork(in: container)
+        let context = ModelContext(container)
+        let holds: [(UInt8, UInt32?)] = [(0x61, 101), (0x62, 100), (0x63, nil)]
+        for (byte, stamp) in holds {
+            let tombstone = PersistentPendingInput(
+                outpoint: PersistentTxo.makeOutpoint(txid: Data(repeating: byte, count: 32), vout: 0),
+                inputIndex: 0,
+                spendingTxid: Data(repeating: 0x70, count: 32),
+                spendingTransaction: nil,
+                walletId: walletId
+            )
+            tombstone.isSweptTombstone = true
+            tombstone.winnerMinedHeight = stamp
+            context.insert(tombstone)
+        }
+        try context.save()
+
+        XCTAssertTrue(truncationRound(handler, Truncation(height: 100)))
+
+        let kept = try ModelContext(container)
+            .fetch(FetchDescriptor<PersistentPendingInput>())
+            .map(\.winnerMinedHeight)
+        XCTAssertEqual(Set(kept), [100, nil])
+    }
+
     func testShouldTreatATruncationForAMissingWalletAsASuccessfulNoOp() throws {
         let (handler, _) = try makeHandler()
 

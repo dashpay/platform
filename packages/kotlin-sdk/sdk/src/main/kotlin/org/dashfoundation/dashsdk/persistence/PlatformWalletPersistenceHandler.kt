@@ -2950,6 +2950,9 @@ class PlatformWalletPersistenceHandler(
         chunked(truncation.restoredOutpoints) {
             db.documentDao().deleteWalletSweptTombstonesByOutpoints(walletId, it)
         }
+        // A hold on a coin never seen funded goes with its winner's dropped
+        // block, or a funding found later lands spent.
+        db.documentDao().deleteWalletSweptTombstonesAbove(walletId, truncation.height)
         db.walletDao().lowerSyncedHeight(walletId, truncation.height, System.currentTimeMillis())
     }
 

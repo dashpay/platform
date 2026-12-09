@@ -872,6 +872,37 @@ async fn should_follow_the_wallet_when_a_fork_drops_a_sweep_winner_and_its_fundi
     }
 }
 
+/// The wallet's own payment is relayed before the coin it spends is seen,
+/// and loses to a double spend; the fork drops the winner's block, and the
+/// funding transaction is found only afterwards. The sweep's hold on the
+/// coin goes with the winner, so the store holds the coin as the wallet
+/// does once its funding arrives.
+#[tokio::test]
+async fn should_hand_back_a_coin_funded_after_a_fork_dropped_the_winner_of_its_sweep() {
+    for rounds in [Rounds::PerStep, Rounds::Merged] {
+        let mut session = Session::open(rounds).await;
+        let funding = session.chain.receive(250_000);
+        let coin = OutPoint::new(funding.txid(), 0);
+        let payment = session.chain.spend(coin, 250_000);
+        session.chain.relay(&payment, None).await;
+        session.step().await;
+        let winner = transaction(
+            &[coin],
+            &[(&session.chain.ours, 100_000), (&foreign(), 100_000)],
+        );
+        session.chain.mine(vec![winner]).await;
+        session.chain.sync().await;
+        session.step().await;
+        session.chain.fork_at(BASE).await;
+        session.step().await;
+        session.chain.mine(vec![funding.clone()]).await;
+        session.chain.sync().await;
+
+        let restored = session.assert_restart_matches_memory().await;
+        assert!(restored.coins.contains_key(&coin), "{rounds:?}");
+    }
+}
+
 /// A truncation is several writes: rows deleted, records rewritten, coins
 /// released, heights lowered. One that fails part-way must leave none behind.
 #[tokio::test]

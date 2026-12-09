@@ -433,8 +433,9 @@ pub fn apply(
 /// Removed transactions lose their row, every output they created and their
 /// InstantSend lock. Kept ones become unconfirmed: the confirmation columns
 /// are cleared and the stored record's context is rewritten to match, so a
-/// reload replays it as the wallet holds it. Restored coins are unspent, and
-/// both stored heights come down to the fork.
+/// reload replays it as the wallet holds it. Restored coins are unspent, a
+/// never-funded sweep hold whose winner's block was dropped goes, and both
+/// stored heights come down to the fork.
 ///
 /// Idempotent, and a transaction or coin this store never recorded is a
 /// no-op. Unlike a sweep's release, `restored_outpoints` needs no veto from
@@ -505,6 +506,15 @@ fn apply_truncation(
             )?;
         }
     }
+    // A sweep's hold on a coin it never saw funded is stamped with its
+    // winner's block. The fork dropped that block, and the wallet forgets
+    // the spend with it, so a funding found later must not land spent.
+    // Unstamped holds (an InstantSend-locked winner) are never dropped.
+    tx.execute(
+        "DELETE FROM core_utxos \
+         WHERE wallet_id = ?1 AND is_sweep_placeholder = 1 AND winner_mined_height > ?2",
+        params![wallet_id.as_slice(), i64::from(truncation.height)],
+    )?;
     // `MIN` leaves a height that was never stored as it is: NULL.
     tx.execute(
         "UPDATE core_sync_state \

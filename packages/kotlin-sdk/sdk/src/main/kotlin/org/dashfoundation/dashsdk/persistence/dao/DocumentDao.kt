@@ -306,6 +306,18 @@ interface DocumentDao {
     )
     suspend fun collectFinalizedSweptTombstones(walletId: ByteArray, boundary: Int)
 
+    /**
+     * Delete [walletId]'s swept tombstones whose winner was mined above
+     * [height]: a fork that dropped the winner's block takes the hold with
+     * it. Unstamped holds (an InstantSend-locked winner) stay.
+     */
+    @Query(
+        "DELETE FROM pending_inputs " +
+            "WHERE walletId = :walletId AND isSweptTombstone = 1 " +
+            "AND winnerMinedHeight IS NOT NULL AND winnerMinedHeight > :height",
+    )
+    suspend fun deleteWalletSweptTombstonesAbove(walletId: ByteArray, height: Int)
+
     @Upsert
     suspend fun upsertPendingInput(pendingInput: PendingInputEntity)
 

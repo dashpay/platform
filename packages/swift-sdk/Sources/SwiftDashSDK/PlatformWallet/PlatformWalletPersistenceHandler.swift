@@ -1729,6 +1729,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                             )
                         }
                     }
+                    // A hold on a coin never seen funded goes with its
+                    // winner's dropped block, or a funding found later lands
+                    // spent. Unstamped holds (InstantSend-locked winner) stay.
+                    for tombstone in try fetchSweptTombstones(walletId: walletId) {
+                        if let stamp = tombstone.winnerMinedHeight, stamp > truncation.height {
+                            backgroundContext.delete(tombstone)
+                        }
+                    }
                 } catch {
                     SDKLogger.event(
                         "persistence_chain_truncation_failed",

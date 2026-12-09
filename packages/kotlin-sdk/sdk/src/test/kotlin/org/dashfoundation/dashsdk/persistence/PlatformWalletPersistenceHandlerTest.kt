@@ -9014,6 +9014,37 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
+    fun shouldDropASweepHoldWhoseWinnersBlockTheForkDropped() = runTest {
+        // A hold on a coin never seen funded goes with its winner's dropped
+        // block, or a funding found later lands spent. A hold whose winner
+        // the fork keeps, and an unstamped one, stay.
+        seedFundedCoin(ByteArray(32) { 0x56 })
+        db.documentDao().insertPendingInputs(
+            listOf<Pair<Int?, Byte>>(101 to 0x61, 100 to 0x62, null to 0x63).map { (stamp, byte) ->
+                PendingInputEntity(
+                    outpoint = makeOutpoint(ByteArray(32) { byte }, 0),
+                    inputIndex = 0,
+                    spendingTxid = ByteArray(32) { 0x70 },
+                    walletId = walletId,
+                    isSweptTombstone = true,
+                    winnerMinedHeight = stamp,
+                )
+            },
+        )
+
+        handler.onChangesetBegin(walletId)
+        assertEquals(0, truncate(handler, height = 100))
+        assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+
+        assertEquals(
+            setOf(100, null),
+            db.documentDao().observePendingInputsByWallet(walletId).first()
+                .map { it.winnerMinedHeight }
+                .toSet(),
+        )
+    }
+
+    @Test
     fun shouldRollATruncationBackWithItsRound() = runTest {
         val spend = ByteArray(32) { 0x55 }
         val (coin, change) = seedSpendMinedAboveTheFork(spend)
