@@ -5919,7 +5919,7 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
-          "id": "should_settle_a_spend_whose_anchor_the_pool_no_longer_records",
+          "id": "should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that_height",
           "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
           "covers_restart": false
         },
