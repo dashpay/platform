@@ -14034,7 +14034,10 @@ mod tests {
             assert_eq!(restore(buffer, bytes.len() as u8, false), None);
             assert_eq!(restore(buffer, bytes.len() as u8 - 1, true), None);
             assert_eq!(restore(buffer, 0, true), None);
-            assert_eq!(restore(buffer, u8::MAX, true).is_some(), bytes.len() == 33);
+            // Past the buffer: not cut down to the 33 bytes that would fit, which
+            // for a post-quantum address are the address itself.
+            assert_eq!(restore(buffer, 34, true), None, "{address:?}");
+            assert_eq!(restore(buffer, u8::MAX, true), None, "{address:?}");
         }
     }
 

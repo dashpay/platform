@@ -690,14 +690,18 @@ pub fn platform_address_bytes(buffer: &[u8; 33], len: u8) -> &[u8] {
 }
 
 /// The Platform address a host handed back in the buffer of an FFI struct:
-/// [`platform_address_bytes`] when `present`. Whether those bytes are an
-/// address is the wallet's to decide (`normalize_persisted_profile`).
+/// its first `len` bytes when `present`. A length past the buffer is a row
+/// the host did not build from an address, so it carries none: cut to the
+/// buffer, its bytes could read as another address. Whether the bytes of a
+/// length that fits are an address is the wallet's to decide
+/// (`normalize_persisted_profile`).
 pub(crate) fn platform_address_from_buffer(
     buffer: &[u8; 33],
     len: u8,
     present: bool,
 ) -> Option<Vec<u8>> {
-    present.then(|| platform_address_bytes(buffer, len).to_vec())
+    (present && usize::from(len) <= buffer.len())
+        .then(|| platform_address_bytes(buffer, len).to_vec())
 }
 
 /// Allocate the two parallel DPNS arrays carried on
