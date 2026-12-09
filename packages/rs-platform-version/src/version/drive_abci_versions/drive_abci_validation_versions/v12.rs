@@ -10,6 +10,11 @@ use super::{
 /// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
 ///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
 ///   in a block.
+/// - `validate_large_withdrawal_total_credits`, `Some(0)` rather than `None`: an identity, an
+///   address or a shielded withdrawal that reserves more than the floor of the Core-anchored
+///   limit (`core_credit_pool_unlock_limit_floor`) is refused without a fee, in check tx and in
+///   a block, while Platform holds fewer total credits than
+///   `large_withdrawal_min_total_credits`.
 /// - the masternode vote `transform_into_action`, 2 rather than 1: an evonode's flip of an
 ///   emergency switch is transformed, and held to the rules of a flip (the voter is an evonode
 ///   that is not banned, the switch exists and is not off, the flip changes, the change limit
@@ -52,6 +57,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),
+        validate_large_withdrawal_total_credits: Some(0),
         validate_address_witnesses: 1,
         event_constants: DriveAbciValidationConstants {
             shielded_unshield_address_storage_bytes: 246,

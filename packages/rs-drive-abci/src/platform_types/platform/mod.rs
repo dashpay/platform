@@ -11,6 +11,7 @@ use std::fmt::{Debug, Formatter};
 
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
+use crate::platform_types::quorum_key_share_cache::QuorumKeyShareCache;
 use crate::platform_types::state_transition_execution_proofs::StateTransitionExecutionProofs;
 use arc_swap::ArcSwap;
 use dpp::prelude::BlockHeight;
@@ -58,6 +59,9 @@ pub struct Platform<C> {
     /// The state transitions this node was asked to prove the state before and after, and
     /// the proofs it has made of them
     pub(crate) state_transition_execution_proofs: StateTransitionExecutionProofs,
+    /// Validator quorum member key shares Core has given, sent to Tenderdash for sets Drive
+    /// first saw without them
+    pub(crate) quorum_key_shares: QuorumKeyShareCache,
 }
 
 // @append_only
@@ -294,6 +298,7 @@ impl<C> Platform<C> {
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
             state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
+            quorum_key_shares: QuorumKeyShareCache::default(),
         };
 
         Ok(platform)
@@ -333,6 +338,7 @@ impl<C> Platform<C> {
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
             state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
+            quorum_key_shares: QuorumKeyShareCache::default(),
         })
     }
 }
