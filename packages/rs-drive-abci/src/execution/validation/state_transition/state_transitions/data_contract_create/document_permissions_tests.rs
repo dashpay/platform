@@ -1567,6 +1567,82 @@ async fn should_register_a_role_without_type_finding_a_deletable_type_in_another
     );
 }
 
+/// An indexOnly or a private type of another contract is no type a role finds its members in:
+/// the create naming either is refused, paid. An indexOnly index is never declared unique, so
+/// no `findBy` finds one document through it; a private type is no reference target at all.
+#[tokio::test]
+async fn should_refuse_a_role_finding_an_index_only_or_private_type_in_another_contract() {
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
+    let mut registry = membership_registry();
+    registry["documentSchemas"]["like"] = json!({
+        "type": "object",
+        "indexOnly": true,
+        "documentsMutable": false,
+        "properties": {
+            "postId": { "type": "identifier", "refersTo": { "type": "identity" }, "position": 0 }
+        },
+        "required": ["postId"],
+        "indices": [{ "name": "byPost", "properties": [{ "postId": "asc" }], "countable": true }],
+        "additionalProperties": false
+    });
+    registry["documentSchemas"]["contactRequest"] = json!({
+        "type": "object",
+        "private": { "entrySize": 704 },
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "recipientId": { "type": "identifier", "position": 0 },
+            "encryptedPublicKey": { "type": "array", "byteArray": true, "minItems": 96, "maxItems": 96, "position": 1 }
+        },
+        "required": ["recipientId", "encryptedPublicKey"],
+        "additionalProperties": false
+    });
+    let (state_transition, registry_id) =
+        create_transition_with_nonce(&owner, parsed(&registry), 1).await;
+    assert_executed(
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
+        "the registry with an indexOnly and a private type",
+    );
+    for (nonce, (document_type, find_by, refusal)) in [
+        (
+            "like",
+            json!({ "postId": "$actorId" }),
+            "findBy must find at most one document",
+        ),
+        (
+            "contactRequest",
+            json!({ "recipientId": "$actorId" }),
+            "a private document type can not be the target of a document reference",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let club = club_naming(
+            registry_id,
+            json!({ "documentType": document_type, "findBy": find_by }),
+        );
+        let (state_transition, _) =
+            create_transition_with_nonce(&owner, parsed(&club), nonce as u64 + 2).await;
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError { error, .. } => assert!(
+                error.to_string().contains(refusal),
+                "{document_type}: {error}"
+            ),
+            result => panic!("{document_type}: expected a paid refusal, got {result:?}"),
+        }
+    }
+}
+
 /// A type of another contract whose documents leave state only through a moderator's recorded
 /// removal is no type a role finds its members in: the create is refused, paid.
 #[tokio::test]
