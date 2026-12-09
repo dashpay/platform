@@ -5,6 +5,7 @@ use dpp::data_contract::document_type::property_constraints::{
 };
 use crate::state_transition_action::batch::batched_transition::document_transition::property_constraint_reads::PropertyConstraintReads;
 use dpp::document::Document;
+use dpp::identifier::Identifier;
 use std::collections::BTreeMap;
 
 use crate::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
@@ -21,6 +22,9 @@ pub struct DocumentUpdatePriceTransitionActionV0 {
     /// `sumOf` totals, each as it will be once this write is done, and the system values of
     /// the stored version it replaces, which a rule reads through `$old.`.
     pub property_constraint_reads: Option<Box<PropertyConstraintReads>>,
+    /// Whoever holds the stored document's storage, as its storage flags name, when read;
+    /// `None` for its owner.
+    pub storage_holder_id: Option<Identifier>,
 }
 
 /// document transfer transition action accessors v0
@@ -47,4 +51,10 @@ pub trait DocumentUpdatePriceTransitionActionAccessorsV0 {
 
     /// Sets the system values of the stored version this write replaces, once it is read
     fn set_stored_system_values(&mut self, values: StoredSystemValues);
+
+    /// Whoever holds the stored document's storage, `None` for its owner
+    fn storage_holder_id(&self) -> Option<Identifier>;
+
+    /// Records whoever holds the stored document's storage, read with it
+    fn set_storage_holder_id(&mut self, storage_holder_id: Option<Identifier>);
 }

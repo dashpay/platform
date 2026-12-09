@@ -490,6 +490,8 @@ mod tests {
                         moderated_at: None,
                         moderated_by: None,
                         property_constraint_reads: None,
+                        stored_owner_id: None,
+                        storage_holder_id: None,
                     }
                     .into(),
                 ),
@@ -506,6 +508,7 @@ mod tests {
                         base: base.clone(),
                         document: document.clone(),
                         property_constraint_reads: None,
+                        storage_holder_id: None,
                     }
                     .into(),
                 ),

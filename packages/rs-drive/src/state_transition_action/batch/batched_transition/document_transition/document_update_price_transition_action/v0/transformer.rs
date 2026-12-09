@@ -88,6 +88,8 @@ impl DocumentUpdatePriceTransitionActionV0 {
                     base,
                     document: modified_document,
                     property_constraint_reads: Default::default(),
+                    // Its owner holds its storage until a reader of its storage flags names another
+                    storage_holder_id: None,
                 }
                 .into(),
             ))
