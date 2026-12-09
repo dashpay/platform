@@ -848,13 +848,17 @@ protocol version 16 and is refused below it
 `Identity::fetch` picks its request version as the non-unique lookup does: the new
 request goes out only once a verified answer shows the network at protocol
 version 16, and the identity is read whole before that. An SDK that has not seen
-the network's version yet asks for it first, with one proved query that is not
-repeated until the epoch ends. An SDK that has verified an earlier version does
-not ask first: the answer to the read shows the network's version, so the next
-read is in pages once the network serves them. An answer larger than the SDK
-receives shows it nothing, so the SDK asks the network then, and reads the
-identity in pages when the network serves them. That keeps an identity readable
-for an SDK that was running when the network moved to protocol version 16.
+the network's version yet asks for it first, with one proved query. Once an
+answer to that query has verified the epoch, it is not sent again until the
+epoch ends; a query that failed is sent again by the next read that has reason
+to ask. An SDK that has verified an earlier version does not ask first: the
+answer to the read shows the network's version, so the next read is in pages
+once the network serves them. An answer refused for its size, by the SDK's
+receive limit or by an endpoint on the way, shows the SDK nothing, so the SDK
+asks the network then, and reads the identity in pages when the network serves
+them. That keeps an identity readable for an SDK that was running when the
+network moved to protocol version 16. An SDK that had seen no version, and whose
+first query failed, so asks twice in one such read.
 
 Three limits apply to an identity read whole in pages:
 

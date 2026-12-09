@@ -178,16 +178,19 @@ pub fn older_query_version_refusal(
 /// The text comes from tonic 0.14's `codec::decode`; re-check it on tonic upgrades.
 const DECOMPRESS_LIMIT_ERROR: &str = "Error decompressing: size limit";
 
-/// Start of the status tonic returns when an uncompressed response is longer than the
-/// client's `max_decoding_message_size`. The text comes from tonic 0.14's `codec::decode`;
-/// re-check it on tonic upgrades.
+/// Start of the status tonic returns when an uncompressed message is longer than the
+/// `max_decoding_message_size` of whoever decodes it. The text comes from tonic 0.14's
+/// `codec::decode`; re-check it on tonic upgrades.
 const DECODE_LIMIT_ERROR: &str = "Error, decoded message length too large";
 
-/// Whether `status` says that a response was larger than this client receives
-/// (`max_decoding_message_size`), compressed or not. The limit is the client's own: every
-/// node fails the same request the same way, and only a request with a smaller answer, or a
-/// client with a larger limit, gets one.
-pub fn exceeds_receive_limit(status: &dapi_grpc::tonic::Status) -> bool {
+/// Whether `status` is tonic's refusal of a message over a size limit, met while decoding or
+/// decompressing it.
+///
+/// The status does not say who decoded: this client reading the response, or an endpoint on
+/// the way reading the request or a response from further up, whose status is passed on as
+/// it is. So a larger limit on this client does not always get an answer. A request with a
+/// smaller answer does, wherever the response was too large.
+pub fn exceeds_message_size_limit(status: &dapi_grpc::tonic::Status) -> bool {
     use dapi_grpc::tonic::Code::{OutOfRange, ResourceExhausted};
     match status.code() {
         OutOfRange => status.message().starts_with(DECODE_LIMIT_ERROR),

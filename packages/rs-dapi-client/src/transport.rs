@@ -13,7 +13,7 @@ pub use crate::request_settings::AppliedRequestSettings;
 use crate::{CanRetry, RequestSettings, Uri};
 use dapi_grpc::mock::Mockable;
 pub use futures::future::BoxFuture;
-pub use grpc::{exceeds_receive_limit, older_query_version_refusal, OlderQueryVersionRefusal};
+pub use grpc::{exceeds_message_size_limit, older_query_version_refusal, OlderQueryVersionRefusal};
 use std::any;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn should_tell_an_answer_over_the_receive_limit_from_other_statuses() {
+    fn should_tell_a_message_over_a_size_limit_from_other_statuses() {
         use dapi_grpc::tonic::Status;
         let over = [
             Status::out_of_range(
@@ -337,7 +337,7 @@ mod tests {
             ),
         ];
         for status in over {
-            assert!(exceeds_receive_limit(&status), "{status:?}");
+            assert!(exceeds_message_size_limit(&status), "{status:?}");
             assert!(!status.can_retry(), "{status:?}");
         }
         let other = [
@@ -346,7 +346,7 @@ mod tests {
             Status::internal("Error, decoded message length too large"),
         ];
         for status in other {
-            assert!(!exceeds_receive_limit(&status), "{status:?}");
+            assert!(!exceeds_message_size_limit(&status), "{status:?}");
         }
     }
 

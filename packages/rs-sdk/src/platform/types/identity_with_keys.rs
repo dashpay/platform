@@ -47,7 +47,7 @@ use drive_proof_verifier::types::{
     ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityKeysPage, IdentityLookup,
     IdentityWithKeys, SelectedIdentityKeys,
 };
-use rs_dapi_client::transport::{exceeds_receive_limit, TransportError};
+use rs_dapi_client::transport::{exceeds_message_size_limit, TransportError};
 use rs_dapi_client::{DapiClientError, RequestSettings};
 
 /// The document type of the DashPay contract whose bound keys the default selection reads.
@@ -389,12 +389,13 @@ fn proven_to_serve(sdk: &Sdk, requirement: ProtocolRequirement) -> bool {
     sdk.query_settings().network_protocol_basis() >= requirement.protocol_version
 }
 
-/// Whether a read failed because its answer was larger than this client receives.
-fn answer_exceeds_receive_limit(error: &Error) -> bool {
+/// Whether a read failed on a message size limit: its answer was larger than this client
+/// receives, or than an endpoint on the way does. Either way a smaller answer can pass.
+fn answer_exceeds_size_limit(error: &Error) -> bool {
     matches!(
         error,
         Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status)))
-            if exceeds_receive_limit(status)
+            if exceeds_message_size_limit(status)
     )
 }
 
@@ -406,10 +407,12 @@ fn answer_exceeds_receive_limit(error: &Error) -> bool {
 /// verified answer has shown the network's version yet, the network is asked for it first,
 /// with one proved query that is not repeated before the epoch ends. A network below the
 /// version, or an SDK pinned below it, reads the identity in one answer, as before.
+/// What keeps the query from being repeated is an answer to it that verified the epoch: a
+/// query that failed is sent again by the next call that has reason to ask.
 ///
 /// An SDK that has verified an earlier version does not ask first: the answer to the read
 /// itself shows the network's version, so the next read is in pages once the network serves
-/// them. When that answer is larger than this client receives it shows nothing, so the
+/// them. When that answer is refused for its size it shows nothing, so the
 /// caller asks then ([`fetch_whole_identity_within`]).
 async fn whole_identity_read<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
@@ -489,11 +492,13 @@ async fn fetch_whole_identity_in_one_answer(
 /// refused, with the failure of the read in one answer, as on a network that serves no pages.
 ///
 /// An SDK that has verified a version below the one that serves pages reads the identity in
-/// one answer without asking the network first. When that answer is larger than this client
-/// receives, the SDK learns nothing from it, though the network may serve pages by now (an
-/// SDK kept running across the upgrade). So it asks the network for its version then, and
+/// one answer without asking the network first. When that answer is refused for its size,
+/// by this client's receive limit or by an endpoint on the way, the SDK learns nothing from
+/// it, though the network may serve pages by now (an SDK kept running across the upgrade).
+/// So it asks the network for its version then, and
 /// reads the identity in pages when the network serves them. When it does not, the failure
-/// of the read in one answer is returned as it is.
+/// of the read in one answer is returned as it is. An SDK that had seen no version and whose
+/// first ask failed asks a second time here, in the same read.
 pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
@@ -507,7 +512,7 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
                 match fetch_whole_identity_in_one_answer(sdk, request, max_keys, request_settings)
                     .await
                 {
-                    Err(error) if answer_exceeds_receive_limit(&error) => error,
+                    Err(error) if answer_exceeds_size_limit(&error) => error,
                     read => return read,
                 };
             match in_pages {
@@ -531,7 +536,7 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
             error = %too_large,
             attempts = WHOLE_IDENTITY_ATTEMPTS,
             "the pages of an identity's keys were not all of one block, and the identity is \
-             larger than one answer this client receives: read the keys that are needed \
+             larger than one answer that can be received: read the keys that are needed \
              (IdentityWithKeys), or read it page by page (IdentityKeysPage)"
         );
         return Err(too_large);
