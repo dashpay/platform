@@ -74,6 +74,13 @@ pub struct DocumentReplaceTransitionActionV0 {
     /// `sumOf` totals, each as it will be once this write is done, and the system values of
     /// the stored version it replaces, which a rule reads through `$old.`.
     pub property_constraint_reads: Option<Box<PropertyConstraintReads>>,
+    /// The owner of the stored document, when the replace is written in its name by another
+    /// identity, which document permissions grant from protocol version 16; `None` when the
+    /// signer owns it.
+    pub stored_owner_id: Option<Identifier>,
+    /// Whoever holds the stored document's storage, as its storage flags name, when read;
+    /// `None` for the owner.
+    pub storage_holder_id: Option<Identifier>,
 }
 
 /// document replace transition action accessors v0
@@ -147,6 +154,21 @@ pub trait DocumentReplaceTransitionActionAccessorsV0 {
 
     /// Sets the system values of the stored version this write replaces, once it is read
     fn set_stored_system_values(&mut self, values: StoredSystemValues);
+
+    /// The owner of the stored document the replace is written in the name of, `None` when the
+    /// signer owns it
+    fn stored_owner_id(&self) -> Option<Identifier>;
+
+    /// Whoever holds the stored document's storage, `None` for its owner
+    fn storage_holder_id(&self) -> Option<Identifier>;
+
+    /// Writes the replace in the name of `stored_owner_id`, the stored document's owner, its
+    /// storage held by `storage_holder_id`
+    fn set_written_in_the_name_of(
+        &mut self,
+        stored_owner_id: Identifier,
+        storage_holder_id: Option<Identifier>,
+    );
 }
 
 /// document from replace transition v0
