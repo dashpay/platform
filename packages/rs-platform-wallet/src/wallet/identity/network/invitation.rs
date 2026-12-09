@@ -510,6 +510,9 @@ impl IdentityWallet {
     /// [`PlatformWalletError::InvitationAlreadyClaimed`], whoever made the
     /// claim: no key the identity holds shows it is this wallet's.
     ///
+    /// The keys are held to `policy` ([`CreationKeyPolicy::default`] refuses an identity with
+    /// only a MASTER key).
+    ///
     /// The contact-bootstrap is a separate step: on success the UI asks the
     /// invitee whether to establish contact with the sender and, if so, calls
     /// the existing contact-request path.
@@ -518,13 +521,16 @@ impl IdentityWallet {
         invitation: ParsedInvitation,
         identity_index: u32,
         keys_map: BTreeMap<u32, IdentityPublicKey>,
+        policy: CreationKeyPolicy,
         identity_signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Identity, PlatformWalletError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        refuse_keys_outside_policy(&keys_map, &CreationKeyPolicy::default())?;
+        // The keys and `policy` before the voucher is read; the claim checks the keys again at
+        // the network's version its own lookups prove.
+        refuse_new_identity_keys(&self.sdk, &keys_map, &policy).await?;
         let identity = match self
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)

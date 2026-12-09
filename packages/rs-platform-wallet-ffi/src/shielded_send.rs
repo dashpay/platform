@@ -64,7 +64,9 @@ use platform_wallet::wallet::shielded::{
     CachedOrchardProver, ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome,
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
-use platform_wallet::{panicked_payment_class, PaymentDelivery, PlatformWalletError};
+use platform_wallet::{
+    panicked_payment_class, CreationKeyPolicy, PaymentDelivery, PlatformWalletError,
+};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
@@ -1564,6 +1566,7 @@ unsafe fn identity_create_from_pool(
                     account,
                     identity_index,
                     public_keys,
+                    CreationKeyPolicy::default(),
                     denomination,
                     send_to_address_on_creation_failure,
                     identity_signer,

@@ -360,6 +360,11 @@ pub struct Sdk {
     /// between clones.
     verified_protocol_version: Arc<atomic::AtomicU32>,
 
+    /// Latest block time, in milliseconds since the Unix epoch, of a response whose proof,
+    /// signature and freshness were verified (the quorum signs it with the block), or 0 before
+    /// the first one. Shared between clones.
+    verified_block_time_ms: Arc<atomic::AtomicU64>,
+
     /// Notified each time auto-detect ratchets the protocol version upward, so a
     /// host can persist the learned version and seed the next SDK with it.
     protocol_version_observer: Option<ProtocolVersionObserver>,
@@ -414,6 +419,7 @@ impl Clone for Sdk {
             protocol_version: Arc::clone(&self.protocol_version),
             version_pinned: self.version_pinned,
             verified_protocol_version: Arc::clone(&self.verified_protocol_version),
+            verified_block_time_ms: Arc::clone(&self.verified_block_time_ms),
             protocol_version_observer: self.protocol_version_observer.clone(),
             probe_hold: Arc::clone(&self.probe_hold),
             inside_version_probe: self.inside_version_probe,
@@ -625,7 +631,20 @@ impl Sdk {
                 tracing::warn!(%err, method = method_name, "received response with stale metadata; try another server");
             })?;
         self.learn_verified_protocol_version(metadata.protocol_version);
+        self.verified_block_time_ms
+            .fetch_max(metadata.time_ms, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The time of the latest block a response whose proof, signature and freshness were
+    /// verified showed, in milliseconds since the Unix epoch, or `None` before the first one.
+    /// The quorum signs it with the block, so it is the clock Platform judges a key's expiry
+    /// by, give or take the blocks made since.
+    pub fn last_verified_block_time_ms(&self) -> Option<u64> {
+        match self.verified_block_time_ms.load(Ordering::Relaxed) {
+            0 => None,
+            time_ms => Some(time_ms),
+        }
     }
 
     /// Turn a proof verifier error into an SDK error.
@@ -1985,6 +2004,7 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::new(atomic::AtomicU64::new(0)),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
@@ -2034,6 +2054,7 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::new(atomic::AtomicU64::new(0)),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),

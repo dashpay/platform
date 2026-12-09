@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::wallet::shielded::store::InMemoryShieldedStore;
+use crate::CreationKeyPolicy;
 use crate::PaymentDelivery;
 use dash_sdk::platform::types::epoch::EpochQuery;
 use dash_sdk::platform::LimitQuery;
@@ -159,6 +160,7 @@ async fn create_with_pairs(
         &keys,
         0,
         public_keys,
+        CreationKeyPolicy::default(),
         denomination(),
         PlatformAddress::P2pkh([0x11; 20]),
         &SimpleSigner::default(),

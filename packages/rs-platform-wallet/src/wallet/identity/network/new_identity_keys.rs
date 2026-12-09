@@ -9,10 +9,11 @@
 //! admission rule (`check_identity_create_keys`) makes the choice, here alone: a host asks for
 //! the keys of a new identity and registers what it gets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::identity_keys::{
-    check_identity_create_keys, derive_new_identity_keys, IdentityCreateKeysError,
+    check_identity_create_keys, derive_new_identity_keys, IdentityCreateKeysCheck,
+    IdentityCreateKeysError,
 };
 use dash_sdk::Sdk;
 use dpp::data_contracts::SystemDataContract;
@@ -35,9 +36,16 @@ use super::identity_handle::{
     derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed_for_key,
     identity_key_derivation_path, master_key_from_seed, IdentityWallet,
 };
-use super::key_admission::{
-    identity_create_keys_refusal, refuse_keys_the_network_refuses, refuse_keys_the_sdk_cannot_build,
-};
+use super::key_admission::{identity_create_keys_refusal, refuse_keys_the_network_refuses};
+
+/// The keys by their ids, as an identity holds them.
+fn keys_by_id<'a>(
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+) -> BTreeMap<KeyID, IdentityPublicKey> {
+    keys.into_iter()
+        .map(|key| (key.id(), key.clone()))
+        .collect()
+}
 
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
 pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
@@ -251,8 +259,16 @@ pub fn new_identity_keys(
 ) -> Result<NewIdentityKeys, PlatformWalletError> {
     let sdk_keys =
         sdk_new_identity_keys(seed, network, identity_index).map_err(|e| e.before_dispatch())?;
+    // Chosen for the network's version; whether the SDK's version can build them is checked
+    // where a registration is built (`new_identity_keys_now`, `refuse_new_identity_keys`).
+    let check = IdentityCreateKeysCheck {
+        network_version,
+        sdk_version: network_version,
+        now_ms: 0,
+        require_master_at_zero: true,
+    };
     let keys =
-        match check_identity_create_keys(network_version, sdk_keys.iter().map(|key| &key.key)) {
+        match check_identity_create_keys(&keys_by_id(sdk_keys.iter().map(|key| &key.key)), check) {
             Ok(()) => sdk_keys,
             Err(IdentityCreateKeysError::NotActive { .. }) => {
                 drop(sdk_keys);
@@ -264,8 +280,9 @@ pub fn new_identity_keys(
                 )
                 .map_err(|e| e.before_dispatch())?;
                 refuse_keys_the_network_refuses(
+                    &keys_by_id(classical.iter().map(|key| &key.key)),
                     network_version,
-                    classical.iter().map(|key| &key.key),
+                    network_version,
                 )?;
                 classical
             }
@@ -331,10 +348,10 @@ pub async fn new_identity_keys_now(
 ) -> Result<NewIdentityKeys, PlatformWalletError> {
     let network_version = network_protocol_version_now(sdk).await?;
     let keys = new_identity_keys(seed, network, identity_index, network_version)?;
-    refuse_keys_the_sdk_cannot_build(
-        sdk.version().protocol_version,
+    refuse_keys_the_network_refuses(
+        &keys_by_id(keys.keys.iter().map(|key| &key.key)),
         network_version,
-        keys.keys.iter().map(|key| &key.key),
+        sdk.version().protocol_version,
     )?;
     Ok(keys)
 }
@@ -720,8 +737,12 @@ mod tests {
             .path;
             assert_eq!(key.derivation_path.to_string(), sdk_path);
         }
-        check_identity_create_keys(latest(), keys.iter().map(|key| &key.key))
-            .expect("the network takes them");
+        refuse_keys_the_network_refuses(
+            &keys_by_id(keys.iter().map(|key| &key.key)),
+            latest(),
+            latest(),
+        )
+        .expect("the network takes them");
     }
 
     /// Before the network admits `ML_DSA_65` keys, a new identity registers the classical set:
@@ -772,8 +793,12 @@ mod tests {
             assert!(!key.key.read_only());
             assert!(key.key.contract_bounds().is_none());
         }
-        check_identity_create_keys(before, keys.iter().map(|key| &key.key))
-            .expect("the network takes them");
+        refuse_keys_the_network_refuses(
+            &keys_by_id(keys.iter().map(|key| &key.key)),
+            before,
+            before,
+        )
+        .expect("the network takes them");
     }
 
     /// The classical set's table goes on past the keys a new identity registers: a further

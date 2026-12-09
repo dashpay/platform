@@ -131,7 +131,7 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Platform charges a refused key set to the asset lock, so refuse it unsent.
-        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys().values()).await?;
+        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys(), false).await?;
 
         // Put identity to platform and wait
         identity

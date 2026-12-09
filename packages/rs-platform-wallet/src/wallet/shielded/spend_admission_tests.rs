@@ -20,6 +20,7 @@ use super::{NetworkShieldedCoordinator, OrchardKeySet};
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::wallet::platform_wallet::PlatformWallet;
+use crate::CreationKeyPolicy;
 use crate::PlatformWalletManager;
 
 const SEED: [u8; 64] = [0x42; 64];
@@ -174,6 +175,7 @@ async fn spend_from_credit_pool(
                 0,
                 0,
                 Vec::new(),
+                CreationKeyPolicy::default(),
                 1_000,
                 platform_address,
                 &signer,

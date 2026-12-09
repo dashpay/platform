@@ -22,7 +22,7 @@
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::{AssetLockFunding, PlatformWalletError};
+use platform_wallet::{AssetLockFunding, CreationKeyPolicy, PlatformWalletError};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use zeroize::Zeroizing;
 
@@ -199,6 +199,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
                     },
                     identity_index,
                     keys_map,
+                    CreationKeyPolicy::default(),
                     identity_signer,
                     &asset_lock_signer,
                     Some(&key_seed),
@@ -376,6 +377,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
                     identity_index,
                     keys_map,
+                    CreationKeyPolicy::default(),
                     identity_signer,
                     &asset_lock_signer,
                     Some(&key_seed),

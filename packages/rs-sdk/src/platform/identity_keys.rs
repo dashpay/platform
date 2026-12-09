@@ -19,7 +19,11 @@
 //! or give it to a signer: the keys this module signs with are those of the seed's hardened
 //! and P-384 trees.
 
+use std::collections::BTreeMap;
+
 use dpp::consensus::ConsensusError;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
@@ -82,6 +86,54 @@ pub enum IdentityCreateKeysError {
         /// The network's protocol version.
         network: u32,
     },
+    /// The network admits the keys, but the protocol version this SDK builds the identity
+    /// create at does not: an SDK pinned below the version that brought a key type.
+    #[error(
+        "this SDK builds with protocol version {sdk}, but an identity create carrying these \
+         keys is active from protocol version {active_from} (the network runs {network}); \
+         build with the network's version"
+    )]
+    NotActiveForSdk {
+        /// The first protocol version an identity create carrying the keys is active at.
+        active_from: u32,
+        /// The protocol version the SDK builds with.
+        sdk: u32,
+        /// The network's protocol version.
+        network: u32,
+    },
+    /// A key is filed under another id than its own. The transition carries each key's own id,
+    /// so the map's keys would no longer promise that the ids are unique.
+    #[error("the keys map holds key {key_id} under id {map_key}; file each key under its own id")]
+    KeyIdMismatch {
+        /// The id the key is filed under.
+        map_key: KeyID,
+        /// The key's own id.
+        key_id: KeyID,
+    },
+    /// Key id 0 is not the identity's MASTER AUTHENTICATION key, which a wallet finds the
+    /// identity again by.
+    #[error(
+        "key 0 must be the identity's MASTER AUTHENTICATION key, which the identity is found by"
+    )]
+    MasterKeyNotAtZero,
+    /// A key is disabled. A key in creation carries no disabled state, so it would be
+    /// registered as enabled.
+    #[error("key {key_id} is disabled; a new identity cannot register a disabled key")]
+    DisabledKey {
+        /// The disabled key's id.
+        key_id: KeyID,
+    },
+    /// A key has expired by the time the keys are checked at, so Platform would refuse the
+    /// create and charge for it.
+    #[error("key {key_id} expired at {expires_at} ms, before {now_ms} ms")]
+    AlreadyExpired {
+        /// The expired key's id.
+        key_id: KeyID,
+        /// When the key expires, in milliseconds since the Unix epoch.
+        expires_at: u64,
+        /// The time the keys were checked at, in milliseconds since the Unix epoch.
+        now_ms: u64,
+    },
     /// Platform's key structure check at the network's protocol version refuses the keys.
     #[error("Platform at protocol version {network} would refuse these identity keys: {error}")]
     Refused {
@@ -98,41 +150,99 @@ pub enum IdentityCreateKeysError {
     NetworkVersion(#[source] Box<crate::Error>),
 }
 
-/// Refuses keys that an identity create at `network_version` cannot register: keys an identity
-/// create is not active with there yet (dpp's
-/// `IdentityPublicKeyInCreation::identity_create_active_version_range`, the range the
-/// transition's activation check uses: a key type added later, a key bound to a contract group,
-/// a key in the version 1 format), or a key set Platform's key structure check of that version
-/// refuses. A version this build has no tables for is refused, as the keys cannot be checked.
+/// What the keys of an identity create are checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityCreateKeysCheck {
+    /// The protocol version the network runs, whose rules Platform applies to the create.
+    pub network_version: u32,
+    /// The protocol version the SDK builds the create at.
+    pub sdk_version: u32,
+    /// The time no key may have expired by, in milliseconds since the Unix epoch: the time of
+    /// the latest block a verified answer showed, or the device clock when none is known
+    /// ([`identity_create_keys_time_ms`]).
+    pub now_ms: u64,
+    /// Whether key id 0 must be the MASTER AUTHENTICATION key. Platform asks only for one
+    /// MASTER key, at any id; a wallet asks for it at id 0 ([`MASTER_KEY_ID`]), as it finds
+    /// its identities again by their key 0.
+    pub require_master_at_zero: bool,
+}
+
+/// The rules of an identity create's keys that need no protocol version: each key filed under
+/// its own id, the MASTER key at id 0 when `require_master_at_zero`, and no disabled key.
+/// [`check_identity_create_keys`] applies them too; a caller that learns the network's version
+/// only later can refuse a bad map with them first.
+pub fn check_identity_create_keys_map(
+    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    require_master_at_zero: bool,
+) -> Result<(), IdentityCreateKeysError> {
+    if let Some((map_key, key)) = keys.iter().find(|(map_key, key)| key.id() != **map_key) {
+        return Err(IdentityCreateKeysError::KeyIdMismatch {
+            map_key: *map_key,
+            key_id: key.id(),
+        });
+    }
+    if require_master_at_zero
+        && !keys.get(&MASTER_KEY_ID).is_some_and(|key| {
+            key.security_level() == SecurityLevel::MASTER
+                && key.purpose() == Purpose::AUTHENTICATION
+        })
+    {
+        return Err(IdentityCreateKeysError::MasterKeyNotAtZero);
+    }
+    if let Some(key) = keys.values().find(|key| key.disabled_at().is_some()) {
+        return Err(IdentityCreateKeysError::DisabledKey { key_id: key.id() });
+    }
+    Ok(())
+}
+
+/// Refuses keys that an identity create cannot register: the rules of
+/// [`check_identity_create_keys_map`]; a key already expired at `check.now_ms`, which Platform
+/// refuses as well and charges for; keys an identity create is not active with at the
+/// network's version, or at the version the SDK builds with (dpp's
+/// `IdentityPublicKeyInCreation::identity_create_active_version_range`: a key type added
+/// later, a key bound to a contract group, a key in the version 1 format); and a key set
+/// Platform's key structure check of the network's version refuses. A network version this
+/// build has no tables for is refused, as the keys cannot be checked.
 ///
 /// The check reads the keys alone. It does not tell whether a unique key is registered
 /// already (to another identity, or because the identity index was used before), which only
 /// the network's state shows: Platform refuses such a registration too, and charges for it.
 ///
-/// From protocol version 16 Platform refuses the classical keys a new identity can no longer
-/// register, and before it the key types that start at 16, and a registration whose keys
-/// Platform refuses costs the payer: an asset-lock-funded one is charged to the lock, an
-/// address-funded one to its input addresses. So a client checks the keys before it funds or
-/// sends a registration.
-pub fn check_identity_create_keys<'a>(
-    network_version: u32,
-    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+/// A registration whose keys Platform refuses costs the payer: an asset-lock-funded one is
+/// charged to the lock, an address-funded one to its input addresses. So a client checks the
+/// keys before it funds or sends a registration.
+pub fn check_identity_create_keys(
+    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    check: IdentityCreateKeysCheck,
 ) -> Result<(), IdentityCreateKeysError> {
-    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
+    check_identity_create_keys_map(keys, check.require_master_at_zero)?;
+    if let Some((key_id, expires_at)) = keys
+        .values()
+        .filter(|key| key.is_expired_at(check.now_ms))
+        .find_map(|key| key.expires_at().map(|expires_at| (key.id(), expires_at)))
+    {
+        return Err(IdentityCreateKeysError::AlreadyExpired {
+            key_id,
+            expires_at,
+            now_ms: check.now_ms,
+        });
+    }
+    let network = check.network_version;
+    let platform_version = PlatformVersion::get(network).map_err(|_| {
         IdentityCreateKeysError::UnknownProtocolVersion {
-            network: network_version,
+            network,
             latest_supported: PlatformVersion::latest().protocol_version,
         }
     })?;
     let keys: Vec<IdentityPublicKeyInCreation> = keys
-        .into_iter()
+        .values()
         .map(IdentityPublicKeyInCreation::from)
         .collect();
     let active = IdentityPublicKeyInCreation::identity_create_active_version_range(&keys);
-    if !active.contains(&network_version) {
+    if !active.contains(&network) {
         return Err(IdentityCreateKeysError::NotActive {
             active_from: *active.start(),
-            network: network_version,
+            network,
         });
     }
     let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
@@ -141,28 +251,53 @@ pub fn check_identity_create_keys<'a>(
         platform_version,
     )
     .map_err(|e| IdentityCreateKeysError::Check(Box::new(e)))?;
-    match result.errors.first() {
-        None => Ok(()),
-        Some(error) => Err(IdentityCreateKeysError::Refused {
-            network: network_version,
+    if let Some(error) = result.errors.first() {
+        return Err(IdentityCreateKeysError::Refused {
+            network,
             error: Box::new(error.clone()),
-        }),
+        });
     }
+    if !active.contains(&check.sdk_version) {
+        return Err(IdentityCreateKeysError::NotActiveForSdk {
+            active_from: *active.start(),
+            sdk: check.sdk_version,
+            network,
+        });
+    }
+    Ok(())
+}
+
+/// The time an identity create's keys are checked for expiry at, in milliseconds since the
+/// Unix epoch: the time of the latest block a verified answer to `sdk` showed
+/// ([`Sdk::last_verified_block_time_ms`]), the clock Platform judges expiry by; the device
+/// clock only when no block time is known yet.
+pub fn identity_create_keys_time_ms(sdk: &Sdk) -> u64 {
+    sdk.last_verified_block_time_ms()
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis().max(0) as u64)
 }
 
 /// [`check_identity_create_keys`] at the protocol version the network runs as of this call
-/// ([`Sdk::network_protocol_version_now`], one proved query). Refused when that version cannot
-/// be proved: the version the network applies is then not known, and neither is whether it
-/// takes the keys.
-pub async fn check_identity_create_keys_now<'a>(
+/// ([`Sdk::network_protocol_version_now`], one proved query), the version the SDK builds with,
+/// and the time of [`identity_create_keys_time_ms`] after that query. Returns what the keys
+/// were checked against. Refused when the network's version cannot be proved: the version the
+/// network applies is then not known, and neither is whether it takes the keys.
+pub async fn check_identity_create_keys_now(
     sdk: &Sdk,
-    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
-) -> Result<(), IdentityCreateKeysError> {
+    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    require_master_at_zero: bool,
+) -> Result<IdentityCreateKeysCheck, IdentityCreateKeysError> {
     let network_version = sdk
         .network_protocol_version_now()
         .await
         .map_err(|e| IdentityCreateKeysError::NetworkVersion(Box::new(e)))?;
-    check_identity_create_keys(network_version, keys)
+    let check = IdentityCreateKeysCheck {
+        network_version,
+        sdk_version: sdk.version().protocol_version,
+        now_ms: identity_create_keys_time_ms(sdk),
+        require_master_at_zero,
+    };
+    check_identity_create_keys(keys, check)?;
+    Ok(check)
 }
 
 #[cfg(feature = "core_key_wallet")]
@@ -718,6 +853,23 @@ mod derivation {
 mod tests {
     use super::*;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+
+    /// The keys by their ids.
+    fn keys(keys: &[&IdentityPublicKey]) -> BTreeMap<KeyID, IdentityPublicKey> {
+        keys.iter().map(|key| (key.id(), (*key).clone())).collect()
+    }
+
+    /// The network and the SDK at `network_version`, before any key expires, with the
+    /// MASTER key asked for at id 0.
+    fn at(network_version: u32) -> IdentityCreateKeysCheck {
+        IdentityCreateKeysCheck {
+            network_version,
+            sdk_version: network_version,
+            now_ms: 0,
+            require_master_at_zero: true,
+        }
+    }
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dpp::util::ml_dsa_65;
 
@@ -750,8 +902,8 @@ mod tests {
             SecurityLevel::MASTER,
             vec![2; 33],
         );
-        assert!(check_identity_create_keys(15, [&secp256k1]).is_ok());
-        let refused = check_identity_create_keys(16, [&secp256k1]);
+        assert!(check_identity_create_keys(&keys(&[&secp256k1]), at(15)).is_ok());
+        let refused = check_identity_create_keys(&keys(&[&secp256k1]), at(16));
         assert!(
             matches!(
                 refused,
@@ -766,7 +918,7 @@ mod tests {
             SecurityLevel::MASTER,
             ml_dsa_65::public_key_from_seed(&[3; 32]),
         );
-        assert!(check_identity_create_keys(16, [&ml_dsa_65]).is_ok());
+        assert!(check_identity_create_keys(&keys(&[&ml_dsa_65]), at(16)).is_ok());
     }
 
     /// A key of a type that starts at protocol version 16 is refused at 15.
@@ -778,7 +930,7 @@ mod tests {
             SecurityLevel::MASTER,
             ml_dsa_65::public_key_from_seed(&[3; 32]),
         );
-        let refused = check_identity_create_keys(15, [&ml_dsa_65]);
+        let refused = check_identity_create_keys(&keys(&[&ml_dsa_65]), at(15));
         assert!(
             matches!(
                 refused,
@@ -816,7 +968,7 @@ mod tests {
             expires_at: None,
         }
         .into();
-        let refused = check_identity_create_keys(13, [&master, &budgeted]);
+        let refused = check_identity_create_keys(&keys(&[&master, &budgeted]), at(13));
         assert!(
             matches!(
                 refused,
@@ -827,7 +979,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        check_identity_create_keys(14, [&master, &budgeted]).expect("active from 14");
+        check_identity_create_keys(&keys(&[&master, &budgeted]), at(14)).expect("active from 14");
     }
 
     /// Platform's refusal reaches the caller as the consensus error it would give, with its
@@ -842,7 +994,7 @@ mod tests {
             vec![2; 33],
         );
         let Err(IdentityCreateKeysError::Refused { network: 16, error }) =
-            check_identity_create_keys(16, [&secp256k1])
+            check_identity_create_keys(&keys(&[&secp256k1]), at(16))
         else {
             panic!("expected a refusal at 16");
         };
@@ -858,12 +1010,128 @@ mod tests {
             vec![2; 33],
         );
         assert!(matches!(
-            check_identity_create_keys(u32::MAX, [&secp256k1]),
+            check_identity_create_keys(&keys(&[&secp256k1]), at(u32::MAX)),
             Err(IdentityCreateKeysError::UnknownProtocolVersion {
                 network: u32::MAX,
                 ..
             })
         ));
+    }
+
+    fn ml_dsa_65_key(id: KeyID, security_level: SecurityLevel, seed: u8) -> IdentityPublicKey {
+        key(
+            id,
+            KeyType::ML_DSA_65,
+            security_level,
+            ml_dsa_65::public_key_from_seed(&[seed; 32]),
+        )
+    }
+
+    /// The keys of a new identity at protocol version 16: a MASTER key at id 0 and a HIGH key
+    /// at id 1.
+    fn master_and_high() -> BTreeMap<KeyID, IdentityPublicKey> {
+        keys(&[
+            &ml_dsa_65_key(0, SecurityLevel::MASTER, 3),
+            &ml_dsa_65_key(1, SecurityLevel::HIGH, 4),
+        ])
+    }
+
+    #[test]
+    fn should_refuse_a_key_filed_under_another_id() {
+        let mut keys = master_and_high();
+        let high = keys.remove(&1).expect("key 1");
+        keys.insert(2, high);
+        assert!(matches!(
+            check_identity_create_keys(&keys, at(16)),
+            Err(IdentityCreateKeysError::KeyIdMismatch {
+                map_key: 2,
+                key_id: 1
+            })
+        ));
+        assert!(check_identity_create_keys(&master_and_high(), at(16)).is_ok());
+    }
+
+    /// Platform takes a MASTER key at any id; the MASTER key is asked for at id 0 only when the
+    /// check is told to.
+    #[test]
+    fn should_ask_for_the_master_key_at_id_0_only_when_told() {
+        let keys = keys(&[
+            &ml_dsa_65_key(0, SecurityLevel::HIGH, 4),
+            &ml_dsa_65_key(1, SecurityLevel::MASTER, 3),
+        ]);
+        assert!(matches!(
+            check_identity_create_keys(&keys, at(16)),
+            Err(IdentityCreateKeysError::MasterKeyNotAtZero)
+        ));
+        let anywhere = IdentityCreateKeysCheck {
+            require_master_at_zero: false,
+            ..at(16)
+        };
+        assert!(check_identity_create_keys(&keys, anywhere).is_ok());
+    }
+
+    #[test]
+    fn should_refuse_a_disabled_key() {
+        let mut keys = master_and_high();
+        keys.get_mut(&1).expect("key 1").set_disabled_at(1);
+        assert!(matches!(
+            check_identity_create_keys(&keys, at(16)),
+            Err(IdentityCreateKeysError::DisabledKey { key_id: 1 })
+        ));
+    }
+
+    /// A key is refused from the instant it expires on, as Platform refuses it.
+    #[test]
+    fn should_refuse_a_key_expired_at_the_time_checked() {
+        use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
+        let IdentityPublicKey::V0(high) = ml_dsa_65_key(1, SecurityLevel::HIGH, 4) else {
+            panic!("a version 0 key");
+        };
+        let expiring: IdentityPublicKey =
+            IdentityPublicKeyV1::from_v0_with_limits(high, None, Some(1_000)).into();
+        let keys = keys(&[&ml_dsa_65_key(0, SecurityLevel::MASTER, 3), &expiring]);
+        let checked_at = |now_ms| IdentityCreateKeysCheck { now_ms, ..at(16) };
+        assert!(matches!(
+            check_identity_create_keys(&keys, checked_at(1_000)),
+            Err(IdentityCreateKeysError::AlreadyExpired {
+                key_id: 1,
+                expires_at: 1_000,
+                now_ms: 1_000
+            })
+        ));
+        assert!(check_identity_create_keys(&keys, checked_at(999)).is_ok());
+    }
+
+    /// Keys the network takes are refused when the SDK builds the create at a version that
+    /// cannot carry them.
+    #[test]
+    fn should_refuse_keys_the_sdks_version_cannot_build() {
+        let pinned = IdentityCreateKeysCheck {
+            sdk_version: 15,
+            ..at(16)
+        };
+        assert!(matches!(
+            check_identity_create_keys(&master_and_high(), pinned),
+            Err(IdentityCreateKeysError::NotActiveForSdk {
+                active_from: 16,
+                sdk: 15,
+                network: 16
+            })
+        ));
+    }
+
+    /// Expiry is judged by the latest verified block time once one is known, and by the device
+    /// clock before.
+    #[cfg(feature = "mocks")]
+    #[test]
+    fn should_judge_expiry_by_the_latest_verified_block_time() {
+        let sdk = crate::SdkBuilder::new_mock().build().expect("a mock SDK");
+        let before = chrono::Utc::now().timestamp_millis() as u64;
+        let device = identity_create_keys_time_ms(&sdk);
+        assert!(device >= before, "the device clock: {device}");
+        sdk.mock_verified_block_time_ms(5).expect("a mock SDK");
+        assert_eq!(sdk.last_verified_block_time_ms(), Some(5));
+        assert_eq!(identity_create_keys_time_ms(&sdk), 5);
     }
 
     #[cfg(feature = "core_key_wallet")]
@@ -994,8 +1262,11 @@ mod tests {
                 assert_eq!(key.public_key.data().as_slice(), derived.public_key_data);
             }
             check_identity_create_keys(
-                PlatformVersion::latest().protocol_version,
-                keys.iter().map(|key| &key.public_key),
+                &keys
+                    .iter()
+                    .map(|key| (key.public_key.id(), key.public_key.clone()))
+                    .collect(),
+                super::at(PlatformVersion::latest().protocol_version),
             )
             .expect("Platform takes the keys");
         }
@@ -1141,8 +1412,11 @@ mod tests {
                     hash,
                     "{key_type}"
                 );
-                check_identity_create_keys(PlatformVersion::latest().protocol_version, [&master])
-                    .unwrap_or_else(|error| panic!("{key_type}: {error}"));
+                check_identity_create_keys(
+                    &super::keys(&[&master]),
+                    super::at(PlatformVersion::latest().protocol_version),
+                )
+                .unwrap_or_else(|error| panic!("{key_type}: {error}"));
             }
         }
 
@@ -1179,7 +1453,8 @@ mod tests {
                     master.public_key_hash().expect("a hash"),
                     "{network}"
                 );
-                check_identity_create_keys(15, [&master]).expect("taken before version 16");
+                check_identity_create_keys(&super::keys(&[&master]), super::at(15))
+                    .expect("taken before version 16");
             }
             assert!(matches!(
                 master_key_hash_of_type(

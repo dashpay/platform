@@ -1,10 +1,10 @@
-//! The wallet's own rules for the keys of a new identity, on top of Platform's admission rules
-//! (`key_admission`): checked before a registration funds or sends anything.
+//! The wallet's own rules for the keys of a new identity, checked after the SDK's identity
+//! create key check (`key_admission`) and before a registration funds or sends anything.
 //!
-//! Platform accepts an identity whose only authentication key is its MASTER key, registers a
-//! disabled key as enabled (a key in creation carries no disabled state), and refuses an
-//! expired key only at block time, after the registration has been paid for. The wallet
-//! refuses each of these up front.
+//! Platform takes an identity whose only authentication key is its MASTER key. The wallet asks
+//! for a signing AUTHENTICATION key at CRITICAL and HIGH too, unless the caller leaves them out
+//! on purpose, and for every expiring key to stay valid for a margin past the time the keys are
+//! checked at, as a registration waits for its funding to be final before it is submitted.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -15,7 +15,6 @@ use dpp::identity::{IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use crate::error::PlatformWalletError;
-use crate::util::now_ms;
 
 /// The authentication levels a new identity needs a signing key at: MASTER to update the
 /// identity, CRITICAL for tokens and HIGH for documents. No MEDIUM key: no system contract
@@ -31,13 +30,15 @@ const REQUIRED_AUTHENTICATION_LEVELS: [SecurityLevel; 3] = [
 const WAIVABLE_AUTHENTICATION_LEVELS: [SecurityLevel; 2] =
     [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
 
-/// How strictly the wallet checks the keys of a new identity.
+/// How strictly the wallet checks the keys of a new identity. The default asks for every
+/// required level, so it refuses an identity with only a MASTER key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreationKeyPolicy {
     /// Authentication levels the caller leaves out on purpose. Only CRITICAL and HIGH can be.
     pub allow_missing_levels: Vec<SecurityLevel>,
-    /// A key with an expiry must stay valid for longer than this when the check runs. Zero
-    /// still refuses a key that has already expired.
+    /// A key with an expiry must stay valid for longer than this past the time the keys are
+    /// checked at: the latest verified block time, or the device clock when none is known.
+    /// Zero still refuses a key that has already expired.
     pub expiry_margin: Duration,
 }
 
@@ -55,21 +56,13 @@ impl Default for CreationKeyPolicy {
     }
 }
 
-/// Why the wallet refuses the keys of a new identity.
+/// Why the wallet refuses the keys of a new identity. The policy gives the first three; the SDK's
+/// identity create key check the rest.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IdentityCreationKeysError {
     /// The policy waives a level that cannot be waived (only CRITICAL and HIGH can).
     #[error("the {0:?} authentication key cannot be left out of a new identity")]
     CannotWaiveAuthenticationLevel(SecurityLevel),
-    /// A key is stored under another key's ID.
-    #[error("key {key_id} is stored under key ID {map_key}")]
-    KeyIdMismatch { map_key: KeyID, key_id: KeyID },
-    /// A key is disabled; a new identity would register it as enabled.
-    #[error("key {key_id} is disabled; a new identity cannot register a disabled key")]
-    DisabledKey { key_id: KeyID },
-    /// A key has already expired.
-    #[error("key {key_id} has already expired")]
-    ExpiredKey { key_id: KeyID },
     /// A key expires within the policy's expiry margin.
     #[error("key {key_id} expires too soon to register safely")]
     ExpiresWithinMargin { key_id: KeyID },
@@ -77,10 +70,23 @@ pub enum IdentityCreationKeysError {
     /// waive it.
     #[error("a new identity needs an AUTHENTICATION key at {security_level:?} that can sign")]
     MissingAuthenticationKey { security_level: SecurityLevel },
+    /// A key is stored under another key's ID.
+    #[error("key {key_id} is stored under key ID {map_key}")]
+    KeyIdMismatch { map_key: KeyID, key_id: KeyID },
+    /// Key ID 0 is not the MASTER AUTHENTICATION key, by which the wallet finds the identity.
+    #[error("key 0 must be the identity's MASTER AUTHENTICATION key")]
+    MasterKeyNotAtZero,
+    /// A key is disabled; a key in creation cannot carry that, so it would be registered as
+    /// enabled.
+    #[error("key {key_id} is disabled; a new identity cannot register a disabled key")]
+    DisabledKey { key_id: KeyID },
+    /// A key has already expired.
+    #[error("key {key_id} has already expired")]
+    ExpiredKey { key_id: KeyID },
 }
 
-/// Checks `keys` against `policy` at the wall-clock time `now_ms`. A required level counts only
-/// an AUTHENTICATION key of a type Platform verifies signatures by.
+/// Checks `keys` against `policy` at `now_ms`. A required level counts only an AUTHENTICATION
+/// key of a type Platform verifies signatures by.
 fn check_creation_keys(
     keys: &BTreeMap<KeyID, IdentityPublicKey>,
     policy: &CreationKeyPolicy,
@@ -97,20 +103,8 @@ fn check_creation_keys(
     }
     let cutoff =
         now_ms.saturating_add(u64::try_from(policy.expiry_margin.as_millis()).unwrap_or(u64::MAX));
-    for (&map_key, key) in keys {
-        let key_id = key.id();
-        if map_key != key_id {
-            return Err(IdentityCreationKeysError::KeyIdMismatch { map_key, key_id });
-        }
-        if key.disabled_at().is_some() {
-            return Err(IdentityCreationKeysError::DisabledKey { key_id });
-        }
-        if key.is_expired_at(now_ms) {
-            return Err(IdentityCreationKeysError::ExpiredKey { key_id });
-        }
-        if key.is_expired_at(cutoff) {
-            return Err(IdentityCreationKeysError::ExpiresWithinMargin { key_id });
-        }
+    if let Some(key) = keys.values().find(|key| key.is_expired_at(cutoff)) {
+        return Err(IdentityCreationKeysError::ExpiresWithinMargin { key_id: key.id() });
     }
     for security_level in REQUIRED_AUTHENTICATION_LEVELS {
         let present = keys.values().any(|key| {
@@ -125,13 +119,14 @@ fn check_creation_keys(
     Ok(())
 }
 
-/// Refuses `keys` that break `policy`, as [`PlatformWalletError::IdentityCreationKeys`] marked as
-/// made before anything was dispatched.
+/// Refuses `keys` that break `policy` at `now_ms`, as [`PlatformWalletError::IdentityCreationKeys`]
+/// marked as made before anything was dispatched.
 pub(crate) fn refuse_keys_outside_policy(
     keys: &BTreeMap<KeyID, IdentityPublicKey>,
     policy: &CreationKeyPolicy,
+    now_ms: u64,
 ) -> Result<(), PlatformWalletError> {
-    check_creation_keys(keys, policy, now_ms())
+    check_creation_keys(keys, policy, now_ms)
         .map_err(|error| PlatformWalletError::from(error).before_dispatch())
 }
 
@@ -142,7 +137,6 @@ mod tests {
         classical_new_identity_keys, new_identity_keys, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
     };
     use dashcore::Network;
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
     use dpp::identity::KeyType;
@@ -318,30 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_a_disabled_key() {
-        let mut keys = full_set();
-        keys.get_mut(&3).expect("key 3").set_disabled_at(NOW - 1);
-        assert_eq!(
-            check(&keys),
-            Err(IdentityCreationKeysError::DisabledKey { key_id: 3 })
-        );
-    }
-
-    #[test]
-    fn should_refuse_a_key_stored_under_another_id() {
-        let mut keys = full_set();
-        let key = keys.remove(&3).expect("key 3");
-        keys.insert(4, key);
-        assert_eq!(
-            check(&keys),
-            Err(IdentityCreationKeysError::KeyIdMismatch {
-                map_key: 4,
-                key_id: 3
-            })
-        );
-    }
-
-    #[test]
     fn should_refuse_keys_expiring_within_the_margin_and_accept_later_ones() {
         let with_expiry = |expires_at| {
             let mut keys = full_set();
@@ -355,7 +325,7 @@ mod tests {
         );
         assert_eq!(
             check(&with_expiry(NOW)),
-            Err(IdentityCreationKeysError::ExpiredKey { key_id: 2 })
+            Err(IdentityCreationKeysError::ExpiresWithinMargin { key_id: 2 })
         );
 
         let no_margin = CreationKeyPolicy {
@@ -368,7 +338,7 @@ mod tests {
         );
         assert_eq!(
             check_creation_keys(&with_expiry(NOW), &no_margin, NOW),
-            Err(IdentityCreationKeysError::ExpiredKey { key_id: 2 })
+            Err(IdentityCreationKeysError::ExpiresWithinMargin { key_id: 2 })
         );
 
         let unbounded = CreationKeyPolicy {
@@ -383,8 +353,9 @@ mod tests {
 
     #[test]
     fn should_mark_a_refusal_as_made_before_dispatch() {
-        let error = refuse_keys_outside_policy(&BTreeMap::new(), &CreationKeyPolicy::default())
-            .expect_err("an empty set has no MASTER key");
+        let error =
+            refuse_keys_outside_policy(&BTreeMap::new(), &CreationKeyPolicy::default(), NOW)
+                .expect_err("an empty set has no MASTER key");
         assert!(matches!(
             error,
             PlatformWalletError::IdentityCreationKeys(

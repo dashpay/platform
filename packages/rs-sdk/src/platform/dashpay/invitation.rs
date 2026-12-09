@@ -85,14 +85,15 @@ use dpp::identity::signer::Signer;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::{AssetLockProof, Identifier};
-use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
-use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::state_transition::StateTransition;
-use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
+use dpp::version::PLATFORM_VERSIONS;
 
 use crate::core::FetchedCoreTransaction;
+use crate::platform::identity_keys::{
+    check_identity_create_keys, check_identity_create_keys_map, identity_create_keys_time_ms,
+    IdentityCreateKeysCheck,
+};
 use crate::platform::transition::asset_lock_submission::{
     as_asset_lock_transaction_too_many_inputs, is_asset_lock_already_consumed,
     is_instant_lock_proof_invalid, needs_chain_lock_proof, submit_with_cl_height_retry,
@@ -751,44 +752,20 @@ pub struct InvitationClaimStatus {
     pub already_claimed: bool,
 }
 
-/// Pre-flight the caller-supplied identity keys map: id=0 must be a MASTER-level
-/// AUTHENTICATION key (it signs the IdentityCreate transition).
+/// Pre-flight the caller-supplied identity keys map before any lookup: not empty, the rules
+/// of [`check_identity_create_keys_map`] (each key under its own id, the MASTER
+/// AUTHENTICATION key at id 0, by which the invitee's wallet finds the identity again, no
+/// disabled key), and no more keys than any known protocol version lets an identity create
+/// carry. Two keys sharing an id would be refused by Platform with 10501, the code a key
+/// registered elsewhere also got before protocol v11, which the claim reads as
+/// `KeysAlreadyRegistered`.
 fn preflight_keys_map(keys_map: &BTreeMap<u32, IdentityPublicKey>) -> Result<(), InvitationError> {
     if keys_map.is_empty() {
         return Err(InvitationError::Invalid(
             "keys_map must contain at least one identity public key".to_string(),
         ));
     }
-    match keys_map.get(&0) {
-        Some(k)
-            if k.security_level() == SecurityLevel::MASTER
-                && k.purpose() == Purpose::AUTHENTICATION => {}
-        Some(_) => {
-            return Err(InvitationError::Invalid(
-                "keys_map[0] must be a MASTER-level AUTHENTICATION key \
-                 (required to sign the IdentityCreate transition)"
-                    .to_string(),
-            ))
-        }
-        None => {
-            return Err(InvitationError::Invalid(
-                "keys_map must include key id=0 with MASTER security level".to_string(),
-            ))
-        }
-    }
-    // The transition carries each key's own id, not its map position, so a
-    // key filed under another slot is refused: the map's keys are then no
-    // longer a promise that the ids are unique. Two keys sharing an id would
-    // be refused by Platform with 10501, the code a key registered elsewhere
-    // also got before protocol v11, which the claim reads as
-    // `KeysAlreadyRegistered`.
-    if let Some((slot, key)) = keys_map.iter().find(|(slot, key)| key.id() != **slot) {
-        return Err(InvitationError::Invalid(format!(
-            "keys_map entry {slot} holds key id {id}; file each key under its own id \
-             (key {id} goes in entry {id})",
-            id = key.id()
-        )));
-    }
+    check_identity_create_keys_map(keys_map, true).map_err(|e| invalid(e.to_string()))?;
     // More keys than any protocol version this build knows lets an identity
     // create carry are refused here, before a lookup is started for each:
     // the network's version is known only after those lookups, and a version
@@ -815,95 +792,34 @@ fn preflight_keys_map(keys_map: &BTreeMap<u32, IdentityPublicKey>) -> Result<(),
     Ok(())
 }
 
-/// The protocol version whose rules judge a claim's keys: the one the network
-/// signed in a verified answer, whose rules Platform applies to the claim. The
-/// version this SDK builds operations with does not judge them: it may be
-/// older or newer than the network's, and from protocol version 16 the rules
-/// are not stricter at each version (16 refuses a lasting secp256k1 key 15
-/// takes, 15 cannot decode a post-quantum key 16 takes). That the SDK can build
-/// the keys' format is checked apart, by [`validate_claim_keys_active`].
-/// Refused when no verified answer showed the network's version, or when this
-/// build lacks its rules: the keys cannot be checked, and Platform refuses bad
-/// ones only after charging part of the voucher.
-fn claim_keys_platform_version(
+/// Refuse a claim's keys that the identity create would not register
+/// ([`check_identity_create_keys`]), judged by the protocol version the network
+/// signed in a verified answer, whose rules Platform applies to the claim, and
+/// by the version this SDK builds the claim at, which must carry the keys too.
+/// The SDK's version does not judge the keys by itself: it may be older or
+/// newer than the network's, and from protocol version 16 the rules are not
+/// stricter at each version. Refused when no verified answer showed the
+/// network's version, or when this build lacks its rules: the keys cannot be
+/// checked, and Platform refuses bad ones only after charging part of the
+/// voucher.
+fn check_claim_keys(
+    keys_map: &BTreeMap<KeyID, IdentityPublicKey>,
     info: &ProtocolVersionInfo,
-) -> Result<&'static PlatformVersion, InvitationError> {
-    let network = info.verified_version.ok_or_else(|| {
+    now_ms: u64,
+) -> Result<(), InvitationError> {
+    let network_version = info.verified_version.ok_or_else(|| {
         invalid("the network's protocol version was not verified, so the identity keys cannot be checked")
     })?;
-    PlatformVersion::get(network).map_err(|_| {
-        invalid(format!(
-            "the network runs protocol version {network}, newer than this SDK knows \
-             (up to {}), so the identity keys cannot be checked",
-            info.maximum_supported_version
-        ))
-    })
-}
-
-/// Refuse a key set that Platform's structural validation of an identity
-/// create would refuse (duplicate key data, too many keys, master key count,
-/// security levels), using that validation itself. Platform refuses those
-/// only after it has charged part of the voucher.
-fn validate_claim_keys_structure(
-    keys_map: &BTreeMap<KeyID, IdentityPublicKey>,
-    platform_version: &PlatformVersion,
-) -> Result<(), InvitationError> {
-    let keys: Vec<IdentityPublicKeyInCreation> = keys_map.values().map(Into::into).collect();
-    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
-        &keys,
-        true,
-        platform_version,
+    check_identity_create_keys(
+        keys_map,
+        IdentityCreateKeysCheck {
+            network_version,
+            sdk_version: info.effective_version,
+            now_ms,
+            require_master_at_zero: true,
+        },
     )
-    .map_err(|e| invalid(format!("could not validate the identity keys: {e}")))?;
-    match result.errors.first() {
-        Some(error) => Err(invalid(format!(
-            "Platform would refuse these identity keys: {error}"
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// Refuse a key set whose format the network's protocol version does not
-/// accept yet (a version 1 key or a group-bound key before the version that
-/// introduced them), by DPP's own activation rule for an identity create.
-/// The node would drop such a claim undecoded, so it is refused before the
-/// signer is asked for anything. The version this SDK builds operations with
-/// (a pin, or what it detected) must accept the format as well. Without a
-/// verified network version [`claim_keys_platform_version`] has already
-/// refused the claim.
-fn validate_claim_keys_active(
-    keys_map: &BTreeMap<KeyID, IdentityPublicKey>,
-    info: &ProtocolVersionInfo,
-) -> Result<(), InvitationError> {
-    let Some(network) = info.verified_version else {
-        return Ok(());
-    };
-    let transition = StateTransition::IdentityCreate(
-        IdentityCreateTransitionV0 {
-            public_keys: keys_map.values().map(Into::into).collect(),
-            ..Default::default()
-        }
-        .into(),
-    );
-    let active = transition.active_version_range();
-    if !active.contains(&network) {
-        return Err(invalid(format!(
-            "the network runs protocol version {network}, but these identity keys \
-             need protocol version {} or later; claim with version 0 keys that are \
-             not bound to a contract group",
-            active.start()
-        )));
-    }
-    if !active.contains(&info.effective_version) {
-        return Err(invalid(format!(
-            "this SDK builds with protocol version {}, but these identity keys \
-             need protocol version {} or later; claim with version 0 keys that are \
-             not bound to a contract group, or build with the network's version",
-            info.effective_version,
-            active.start()
-        )));
-    }
-    Ok(())
+    .map_err(|e| invalid(e.to_string()))
 }
 
 /// Byte-reverse a txid hex string. Old iOS invitation links carry the funding
@@ -1112,10 +1028,11 @@ impl Sdk {
             // network's signed protocol version is known, and the keys are
             // judged by the rules Platform will apply rather than by the
             // version an SDK starts with or is pinned to.
-            let version_info = self.protocol_version_info();
-            let rules = claim_keys_platform_version(&version_info)?;
-            validate_claim_keys_structure(&keys_map, rules)?;
-            validate_claim_keys_active(&keys_map, &version_info)?;
+            check_claim_keys(
+                &keys_map,
+                &self.protocol_version_info(),
+                identity_create_keys_time_ms(self),
+            )?;
 
             // The voucher key signs the asset lock's outer ST signature (ECDSA
             // over the credit-output pubkey hash), scrubbed on every exit path
@@ -1802,7 +1719,8 @@ mod tests {
     use super::*;
     use dpp::dashcore::consensus::Encodable;
     use dpp::dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
-    use dpp::identity::KeyType;
+    use dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use dpp::version::PlatformVersion;
 
     fn voucher() -> SecretKey {
         SecretKey::from_bytes(&[0x11u8; 32]).expect("valid scalar")
@@ -2471,15 +2389,24 @@ mod tests {
         [(0, hash_key(0, 1)), (1, high(hash_key(1, 2)))].into()
     }
 
+    /// The network verified, and the SDK building, at `version`.
+    fn verified_at(version: u32) -> ProtocolVersionInfo {
+        ProtocolVersionInfo {
+            verified_version: Some(version),
+            effective_version: version,
+            maximum_supported_version: PlatformVersion::latest().protocol_version,
+            newer_protocol_available: false,
+        }
+    }
+
     /// The hash-key fixtures are key sets an identity create can carry, so
     /// the tests that use them describe claims that could have landed.
     #[test]
     fn should_build_hash_key_fixtures_platform_accepts() {
         // Protocol version 15, the last that lets a new identity register
         // these classical keys.
-        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
-        assert!(validate_claim_keys_structure(&hash_master_keys(), platform_version).is_ok());
-        assert!(validate_claim_keys_structure(&all_hash_keys(), platform_version).is_ok());
+        assert!(check_claim_keys(&hash_master_keys(), &verified_at(15), 0).is_ok());
+        assert!(check_claim_keys(&all_hash_keys(), &verified_at(15), 0).is_ok());
     }
 
     /// A claim that already landed is recognized as ours only by its keys:
@@ -2730,15 +2657,14 @@ mod tests {
         };
         // Protocol version 15, the last that lets a new identity register
         // secp256k1 keys without an expiry.
-        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
         let valid: BTreeMap<KeyID, IdentityPublicKey> =
             [(0, test_key(0, 1)), (1, high(1, 2))].into();
-        assert!(validate_claim_keys_structure(&valid, platform_version).is_ok());
+        assert!(check_claim_keys(&valid, &verified_at(15), 0).is_ok());
 
         let duplicate_data: BTreeMap<KeyID, IdentityPublicKey> =
             [(0, test_key(0, 1)), (1, high(1, 1))].into();
         assert!(matches!(
-            validate_claim_keys_structure(&duplicate_data, platform_version),
+            check_claim_keys(&duplicate_data, &verified_at(15), 0),
             Err(InvitationError::Invalid(_))
         ));
     }
@@ -2775,27 +2701,23 @@ mod tests {
         let keys: BTreeMap<KeyID, IdentityPublicKey> =
             [(0, test_key(0, 1)), (1, short_hash_key)].into();
 
-        let v13 = PlatformVersion::get(13).expect("v13");
-        assert!(validate_claim_keys_structure(&keys, v13).is_ok());
+        assert!(check_claim_keys(&keys, &info(Some(13), 13), 0).is_ok());
 
         // Started or pinned at 13, network verified at the latest.
-        let rules = claim_keys_platform_version(&info(Some(latest), 13)).expect("known");
-        assert_eq!(rules.protocol_version, latest);
         assert!(matches!(
-            validate_claim_keys_structure(&keys, rules),
+            check_claim_keys(&keys, &info(Some(latest), 13), 0),
             Err(InvitationError::Invalid(_))
         ));
 
         // Pinned ahead of the network: the network's rules all the same.
-        let rules = claim_keys_platform_version(&info(Some(13), latest)).expect("known");
-        assert_eq!(rules.protocol_version, 13);
+        assert!(check_claim_keys(&keys, &info(Some(13), latest), 0).is_ok());
 
         assert!(matches!(
-            claim_keys_platform_version(&info(None, latest)),
+            check_claim_keys(&keys, &info(None, latest), 0),
             Err(InvitationError::Invalid(_))
         ));
         assert!(matches!(
-            claim_keys_platform_version(&info(Some(latest + 1), 13)),
+            check_claim_keys(&keys, &info(Some(latest + 1), 13), 0),
             Err(InvitationError::Invalid(_))
         ));
     }
@@ -4274,7 +4196,7 @@ mod tests {
             let (result, _) = claim_with_keys(keys, |_| None, |_, _| None).await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
-                    if message.starts_with("Platform would refuse these identity keys")),
+                    if message.starts_with("Platform at protocol version")),
                 "got {result:?}"
             );
         }
@@ -4307,14 +4229,14 @@ mod tests {
                 claim_on(Some(v13), Some(latest), keys.clone(), |_| None, |_, _| None).await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
-                    if message.starts_with("Platform would refuse these identity keys")),
+                    if message.starts_with("Platform at protocol version")),
                 "got {result:?}"
             );
 
             let (result, _) = claim_on(Some(v13), Some(13), keys, |_| None, |_, _| None).await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
-                    if message.starts_with("the network runs protocol version 13, but these identity keys need protocol version 14")),
+                    if message.starts_with("an identity create carrying these keys is active from protocol version 14; the network runs protocol version 13")),
                 "got {result:?}"
             );
         }
@@ -4352,7 +4274,7 @@ mod tests {
                 claim_on(Some(v13), Some(13), keys.clone(), |_| None, |_, _| None).await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
-                    if message.starts_with("the network runs protocol version 13, but these identity keys need protocol version 14")),
+                    if message.starts_with("an identity create carrying these keys is active from protocol version 14; the network runs protocol version 13")),
                 "got {result:?}"
             );
 
@@ -4412,7 +4334,7 @@ mod tests {
             let (result, _) = claim_on(Some(v13), Some(newer), keys, |_| None, |_, _| None).await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
-                    if message.starts_with("this SDK builds with protocol version 13, but these identity keys need protocol version 14")),
+                    if message.starts_with("this SDK builds with protocol version 13, but an identity create carrying these keys is active from protocol version 14")),
                 "got {result:?}"
             );
         }
@@ -4471,7 +4393,7 @@ mod tests {
             .await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
-                    if message.starts_with("Platform would refuse these identity keys")),
+                    if message.starts_with("Platform at protocol version")),
                 "got {result:?}"
             );
         }

@@ -17,6 +17,8 @@ use dashcore::Network;
 use grovedb_commitment_tree::Scope;
 use key_wallet::account::StandardAccountType;
 
+use crate::CreationKeyPolicy;
+
 use crate::changeset::PersistenceError;
 use crate::changeset::PlatformWalletPersistence;
 use crate::changeset::{ClientStartState, PlatformWalletChangeSet, ShieldedSubwalletStartState};
@@ -361,6 +363,7 @@ mod zero_amount_tests {
                                 identity_key.clone(),
                                 IdentityPublicKeyInCreation::from(&identity_key),
                             )],
+                            CreationKeyPolicy::default(),
                             0,
                             PlatformAddress::P2pkh([0x11; 20]),
                             &identity_signer,

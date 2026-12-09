@@ -377,8 +377,19 @@ impl From<IdentityCreateKeysError> for WasmSdkError {
             unknown @ IdentityCreateKeysError::UnknownProtocolVersion { .. } => {
                 Self::new(WasmSdkErrorKind::Config, unknown.to_string(), None, false)
             }
-            not_active @ IdentityCreateKeysError::NotActive { .. } => {
-                Self::invalid_argument(not_active.to_string())
+            // Not the keys: this SDK is pinned below the version the keys need.
+            not_active @ IdentityCreateKeysError::NotActiveForSdk { .. } => Self::new(
+                WasmSdkErrorKind::Config,
+                not_active.to_string(),
+                None,
+                false,
+            ),
+            refused @ (IdentityCreateKeysError::NotActive { .. }
+            | IdentityCreateKeysError::KeyIdMismatch { .. }
+            | IdentityCreateKeysError::MasterKeyNotAtZero
+            | IdentityCreateKeysError::DisabledKey { .. }
+            | IdentityCreateKeysError::AlreadyExpired { .. }) => {
+                Self::invalid_argument(refused.to_string())
             }
         }
     }

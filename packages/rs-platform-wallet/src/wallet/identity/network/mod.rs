@@ -48,7 +48,6 @@ pub use contract_user_moderation::{
     ContractModerationOffer, ContractModeratorRole, ContractUserModerationKind,
     DocumentTypeModerationOffer, IdentityModerationOffer,
 };
-pub(crate) use creation_key_policy::refuse_keys_outside_policy;
 pub use creation_key_policy::{CreationKeyPolicy, IdentityCreationKeysError};
 mod decision_proposal;
 mod discovery;
@@ -62,7 +61,7 @@ mod dpns;
 mod dpns_marketplace;
 mod identity_handle;
 mod key_admission;
-pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
+pub(crate) use key_admission::refuse_new_identity_keys;
 mod key_limits;
 mod key_selection;
 mod loading;

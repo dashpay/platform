@@ -11,12 +11,14 @@
 use crate::error::WasmSdkError;
 use crate::sdk::WasmSdk;
 use crate::wallet::seed_source::{network_from_options, seed_from_options, u32_from_options};
-use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType};
+use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dash_sdk::dpp::identity::{IdentityPublicKey, KeyID, KeyType};
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys_now, derive_identity_key, derive_identity_signing_keys,
     derive_new_identity_keys, find_identities_from_seed,
 };
 use js_sys::{Array, Uint8Array};
+use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::enums::keys::key_type::KeyTypeWasm;
 use wasm_dpp2::utils::{
@@ -296,6 +298,9 @@ impl WasmSdk {
     /// `identityCreate` and `identityCreateFromAddresses` run this check before they broadcast;
     /// call it before funding an asset lock, which `identityCreate` cannot undo.
     ///
+    /// A key filed under another id, a disabled key, or a key already expired at the latest
+    /// verified block time (the device clock before one is known) is refused too.
+    ///
     /// It reads the keys alone: it does not tell whether a key is registered already, which
     /// Platform refuses too, so use an identity index the wallet has not registered before. A
     /// refusal carries the code of the consensus error Platform would give; an SDK older than
@@ -306,7 +311,16 @@ impl WasmSdk {
         #[wasm_bindgen(js_name = "publicKeys")] public_keys: IdentityPublicKeyArrayJs,
     ) -> Result<(), WasmSdkError> {
         let public_keys = public_keys_from_js(&public_keys.into(), "publicKeys")?;
-        Ok(check_identity_create_keys_now(self.inner_sdk(), &public_keys).await?)
+        let count = public_keys.len();
+        let public_keys: BTreeMap<KeyID, IdentityPublicKey> =
+            public_keys.into_iter().map(|key| (key.id(), key)).collect();
+        if public_keys.len() != count {
+            return Err(WasmSdkError::invalid_argument(
+                "two of the public keys share a key id; give each key its own id",
+            ));
+        }
+        check_identity_create_keys_now(self.inner_sdk(), &public_keys, false).await?;
+        Ok(())
     }
 
     /// Finds the identities a wallet's seed registered, on the SDK's network: for each identity
