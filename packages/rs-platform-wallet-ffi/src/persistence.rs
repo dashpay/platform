@@ -237,7 +237,7 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_REC
 /// writes into: the largest record the wallet ever hands to
 /// `on_persist_asset_lock_platform_address_recipients_fn`. A literal so
 /// cbindgen emits it; pinned to the wallet's bound below.
-pub const PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN: usize = 4096;
+pub const PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN: usize = 8192;
 const _: () = assert!(
     PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN
         == platform_wallet::changeset::PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE

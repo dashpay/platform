@@ -70,9 +70,13 @@ pub struct TrackedAssetLockFFI {
 /// One recipient of an external Platform-address funding.
 #[repr(C)]
 pub struct AssetLockPlatformAddressRecipientFFI {
-    /// The Platform address in its 21-byte storage form (type byte, 0 = P2PKH
-    /// or 1 = P2SH, then the 20-byte hash).
-    pub address: [u8; 21],
+    /// The Platform address in its storage form, in the first `address_len`
+    /// bytes: the type byte (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH),
+    /// then the hash, 20 bytes for P2PKH and P2SH and 32 for P2PQKH and
+    /// P2PQSH. The bytes after `address_len` are zero.
+    pub address: [u8; 33],
+    /// The length of the address in `address`: 21 or 33.
+    pub address_len: u8,
     /// False for the single remainder recipient (the sender's own change),
     /// which receives what is left after the explicit amounts and the fee.
     pub has_amount: bool,
@@ -241,10 +245,14 @@ unsafe fn read_recipients(
         let recipients: Vec<AssetLockPlatformAddressRecipientFFI> = recorded
             .as_map()
             .iter()
-            .map(|(address, amount)| AssetLockPlatformAddressRecipientFFI {
-                address: address.to_bytes().try_into().unwrap_or([0; 21]),
-                has_amount: amount.is_some(),
-                amount_credits: amount.unwrap_or(0),
+            .map(|(address, amount)| {
+                let (address, address_len) = recipient_address(address);
+                AssetLockPlatformAddressRecipientFFI {
+                    address,
+                    address_len,
+                    has_amount: amount.is_some(),
+                    amount_credits: amount.unwrap_or(0),
+                }
             })
             .collect();
         *out_count = recipients.len();
@@ -253,6 +261,15 @@ unsafe fn read_recipients(
         }
     }
     PlatformWalletFFIResult::ok()
+}
+
+/// `address` in the C struct's form: its storage bytes, zero-padded to 33,
+/// and their length. Every Platform address is 21 or 33 bytes.
+fn recipient_address(address: &dash_sdk::dpp::address_funds::PlatformAddress) -> ([u8; 33], u8) {
+    let bytes = address.to_bytes();
+    let mut padded = [0u8; 33];
+    padded[..bytes.len()].copy_from_slice(&bytes);
+    (padded, bytes.len() as u8)
 }
 
 /// Free a recipient array returned by
@@ -304,5 +321,30 @@ mod tests {
             call(&txid, &mut found, &mut recipients, &mut count).code,
             PlatformWalletFFIResultCode::NotFound
         );
+    }
+
+    /// Every address width reaches C whole: the storage bytes, zero-padded,
+    /// and their length, so a post-quantum payee is never read as another
+    /// address.
+    #[test]
+    fn should_hand_c_every_recipient_address_at_its_own_width() {
+        use dash_sdk::dpp::address_funds::PlatformAddress;
+
+        for address in [
+            PlatformAddress::P2pkh([0x11; 20]),
+            PlatformAddress::P2sh([0x12; 20]),
+            PlatformAddress::P2pqkh([0x13; 32]),
+            PlatformAddress::P2pqsh([0x14; 32]),
+        ] {
+            let (bytes, len) = recipient_address(&address);
+            let len = usize::from(len);
+            assert_eq!(len, address.byte_len());
+            assert_eq!(&bytes[..len], address.to_bytes().as_slice());
+            assert!(bytes[len..].iter().all(|byte| *byte == 0));
+            assert_eq!(
+                PlatformAddress::from_bytes_exact(&bytes[..len]).unwrap(),
+                address
+            );
+        }
     }
 }

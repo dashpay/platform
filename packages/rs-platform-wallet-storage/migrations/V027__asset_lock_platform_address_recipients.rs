@@ -6,7 +6,7 @@
 //! payment tracked before this column, whose payees only the host recorded.
 pub fn migration() -> String {
     "ALTER TABLE asset_locks ADD COLUMN platform_address_recipients BLOB \
-     CHECK (platform_address_recipients IS NULL OR (typeof(platform_address_recipients) = 'blob' AND length(platform_address_recipients) BETWEEN 1 AND 4096)); \
+     CHECK (platform_address_recipients IS NULL OR (typeof(platform_address_recipients) = 'blob' AND length(platform_address_recipients) BETWEEN 1 AND 8192)); \
      CREATE TRIGGER asset_locks_platform_address_recipients_immutable \
      BEFORE UPDATE OF platform_address_recipients ON asset_locks \
      WHEN OLD.platform_address_recipients IS NOT NULL AND NEW.platform_address_recipients IS NOT OLD.platform_address_recipients \

@@ -1041,7 +1041,7 @@ fn should_preserve_platform_address_recipients_and_reject_a_change() {
     assert_eq!(locks[&0][&legacy].platform_address_recipients, None);
     // The column refuses an empty or over-long value and never changes once
     // set.
-    for refused in [vec![], vec![1_u8; 4097]] {
+    for refused in [vec![], vec![1_u8; 8193]] {
         assert!(conn
             .execute(
                 "UPDATE asset_locks SET platform_address_recipients = ?1 \
@@ -1057,6 +1057,77 @@ fn should_preserve_platform_address_recipients_and_reject_a_change() {
             [platform_address_recipients(0x23).to_bytes()]
         )
         .is_err());
+}
+
+/// Recipients at every address width survive a commit and a reopen under
+/// the strict load: a post-quantum (33-byte) payee beside 21-byte ones, and
+/// the widest map consensus admits (127 post-quantum payees and a
+/// post-quantum remainder).
+#[test]
+fn should_restore_platform_address_recipients_of_every_address_width() {
+    use dpp::address_funds::PlatformAddress;
+    use platform_wallet::changeset::PlatformAddressRecipients;
+
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xB1);
+    ensure_wallet_meta(&persister, &w);
+    let mixed = PlatformAddressRecipients::new(
+        [
+            (PlatformAddress::P2pkh([0x21; 20]), Some(1_000_000)),
+            (PlatformAddress::P2pqkh([0x22; 32]), Some(2_000_000)),
+            (PlatformAddress::P2pkh([0x01; 20]), None),
+        ]
+        .into(),
+    )
+    .expect("one remainder");
+    let widest = PlatformAddressRecipients::new(
+        (0..127u16)
+            .map(|i| {
+                let mut hash = [0u8; 32];
+                hash[..2].copy_from_slice(&i.to_be_bytes());
+                (PlatformAddress::P2pqkh(hash), Some(1))
+            })
+            .chain([(PlatformAddress::P2pqsh([0xff; 32]), None)])
+            .collect(),
+    )
+    .expect("fits");
+    let rows = [(op(0x4D), mixed.clone()), (op(0x4E), widest.clone())];
+    for (outpoint, recipients) in &rows {
+        persister
+            .store(
+                w,
+                platform_wallet::changeset::PlatformWalletChangeSet {
+                    asset_locks: Some(AssetLockChangeSet {
+                        asset_locks: [(
+                            *outpoint,
+                            AssetLockEntry {
+                                funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                                platform_address_recipients: Some(recipients.clone()),
+                                ..entry(*outpoint, AssetLockStatus::Broadcast)
+                            },
+                        )]
+                        .into_iter()
+                        .collect(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    drop(persister);
+
+    let persister = reopen(&path);
+    let conn = persister.lock_conn_for_test();
+    let locks =
+        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+            .unwrap();
+    for (outpoint, recipients) in &rows {
+        assert_eq!(
+            locks[&0][outpoint].platform_address_recipients.as_ref(),
+            Some(recipients)
+        );
+    }
 }
 
 /// A stored record that cannot be read fails the load rather than yielding a
