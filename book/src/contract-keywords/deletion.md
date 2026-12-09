@@ -1,6 +1,6 @@
 # Deletion
 
-A document can leave the state three ways: its owner deletes it, the contract's moderators delete it, or the platform deletes it when its time to live runs out. `canBeDeleted` rules the first, and `deleteConstraints` can narrow it to the documents that meet its rules; `moderatorAbilities.delete`, `moderatorAbilities.deleteWithin` and `moderatorAbilities.deleteSettled` the second, and `ttl` the third (see [Time To Live](ttl.md)). Each is independent of the others: a type may let moderators remove what its authors cannot retract, or expire documents that nobody may delete by hand.
+A document can leave the state three ways: its owner deletes it, the contract's moderators delete it, or the platform deletes it when its time to live runs out. On a type with [`permissions`](permissions.md) the first is a delete by whoever the type's rules let delete it, the owner or another identity. `canBeDeleted` rules the first, and `deleteConstraints` can narrow it to the documents that meet its rules; `moderatorAbilities.delete`, `moderatorAbilities.deleteWithin` and `moderatorAbilities.deleteSettled` the second, and `ttl` the third (see [Time To Live](ttl.md)). Each is independent of the others: a type may let moderators remove what its authors cannot retract, or expire documents that nobody may delete by hand.
 
 ## `canBeDeleted`
 
@@ -34,7 +34,7 @@ A commenter may take a comment down at any time. Since `true` is the usual defau
 
 ### How it works
 
-- The owner deletes a document with a delete transition that names its id. Anyone else is refused (`DocumentOwnerIdMismatchError`, 40102), and a document that does not exist is `DocumentNotFoundError` (40101).
+- The owner deletes a document with a delete transition that names its id. Anyone else is refused (`DocumentOwnerIdMismatchError`, 40102), and a document that does not exist is `DocumentNotFoundError` (40101). On a type with [`permissions`](permissions.md) the rules decide who deletes instead, and an identity they do not permit is refused with `DocumentActionNotPermittedError` (40156).
 - The owner is refunded the part of the document's storage fee that has not yet been paid out to past epochs. Storage the contract owner paid for as the document's [gas sponsor](token-cost.md#who-pays-the-gas-gasfeespaidby) is refunded to them instead. A document of a type with a `ttl` refunds nothing. See [Refunds](../fees/overview.md#refunds).
 - A delete may carry a token cost or an action fee, like any document action. See [Token Costs](token-cost.md) and [Action Fees](action-fees.md).
 - An identity that is banned or suspended on a moderated contract may still delete its own documents. See [Contract Moderation](../data-model/contract-moderation.md#the-model). On a type set to `false` it can retract them instead, when the type declares [`retractedWhen`](#retractedwhen).
@@ -204,7 +204,7 @@ All refusals below are `InvalidContractStructure` (10231), checked on every pars
 
 ## `deleteConstraints`
 
-Rules the stored document must meet for its owner to delete it. `canBeDeleted: true` lets an owner delete any of its documents at any time; `deleteConstraints` holds the delete to conditions, written in the grammar of [`propertyConstraints`](property-constraints.md): a poll may be deleted only before its first vote, an order only while it is still open, an address only when its owner keeps another.
+Rules the stored document must meet for a delete transition to delete it: its owner's, and on a type with [`permissions`](permissions.md) that of anyone the rules let delete it. `canBeDeleted: true` lets an owner delete any of its documents at any time; `deleteConstraints` holds the delete to conditions, written in the grammar of [`propertyConstraints`](property-constraints.md): a poll may be deleted only before its first vote, an order only while it is still open, an address only when its owner keeps another.
 
 | | |
 |---|---|
@@ -256,10 +256,11 @@ Without the keyword, the poll had to be undeletable for its votes to be sure it 
 
 ### How it works
 
-- **The owner's delete.** When the owner deletes a document, consensus fetches it, checks the owner, then checks every rule in name order against the stored document, and refuses the delete at the first rule it breaks with `DocumentDeleteConstraintViolatedError` (40147). The error names the document, the rule, and why it failed, with the reasons of [`propertyConstraints`](property-constraints.md#how-it-works). It is a state error, so the delete is paid for and the nonce is spent, and the document stays.
-- **What a rule reads.** The stored document's properties, its `$ownerId` (the owner deleting it), the times and heights the type lists in `required`, and its `$revision` on a type that keeps one, as stored, by their plain paths: the rule is judged on the stored document itself, so `$old.` is refused. A `countOf` or `sumOf` reads a total from state as it will be once the document is gone: a total over the type's own documents no longer counts it, so `{ "greaterThanOrEqual": [{ "countOf": ["address", { "$ownerId": "$ownerId" }] }, 1] }` keeps the last address of each owner. Each total is a billed read.
+- **The owner's delete.** When the owner deletes a document, consensus fetches it, checks the owner, then checks every rule in name order against the stored document, and refuses the delete at the first rule it breaks with `DocumentDeleteConstraintViolatedError` (40147).
+- **Every delete transition on a type with permissions.** There the type's rules decide who may delete a document, and the delete constraints then bind every delete transition the rules permit, whoever deletes: the owner or another identity. They are integrity rules about the document, not about who acts. `$ownerId` reads the stored owner and `$actorId` the identity deleting. The error names the document, the rule, and why it failed, with the reasons of [`propertyConstraints`](property-constraints.md#how-it-works). It is a state error, so the delete is paid for and the nonce is spent, and the document stays.
+- **What a rule reads.** The stored document's properties, its `$ownerId` (the stored owner, who deletes it unless the type's permissions let another identity), from protocol version 16 `$actorId` (the identity deleting), the times and heights the type lists in `required`, and its `$revision` on a type that keeps one, as stored, by their plain paths: the rule is judged on the stored document itself, so `$old.` is refused. A `countOf` or `sumOf` reads a total from state as it will be once the document is gone: a total over the type's own documents no longer counts it, so `{ "greaterThanOrEqual": [{ "countOf": ["address", { "$ownerId": "$ownerId" }] }, 1] }` keeps the last address of each owner. Each total is a billed read.
 - **`$id` in a filter.** A filter may match a key by the document's own id, `"$id"`, which is what makes "while no vote points at it" a rule. The key must be an identifier property of the counted type. `$id` is a filter value in `propertyConstraints` too, as the example shows; it is not an operand anywhere else.
-- **Only the owner's delete.** The contract's moderators delete as their abilities allow, and a `ttl` expires documents on time, whatever the rules say. A `refersTo` with `consume` may not target the type, since a consume deletes without a delete transition to judge. A banned or suspended owner, who may still delete its documents, is held to the rules like any other.
+- **Only delete transitions.** The contract's moderators delete as their abilities allow, `deleteSettled` included, and a `ttl` expires documents on time, whatever the rules say. A `refersTo` with `consume` may not target the type, since a consume deletes without a delete transition to judge. A banned or suspended owner, who may still delete its documents, is held to the rules like any other.
 - **The totals are those of the block.** Each state transition of a block is applied before the next is validated, so a vote earlier in the block counts, and a vote later in the block finds the poll gone (`ReferencedEntityNotFoundError`, 40120).
 - A total of another type is judged at the delete alone. The rules do not stop the counted documents from changing later, which is what the example wants: deleting the last vote frees the poll.
 
@@ -529,6 +530,7 @@ Whether the owner of a document a moderator deletes is refunded its storage. By 
 | Who deletes | Allowed by | Refund to the owner |
 |---|---|---|
 | The document's owner | `canBeDeleted: true`, on a type that does not keep history, when the stored document meets every `deleteConstraints` rule | Yes, except on a type with a `ttl` |
+| An identity a type's `permissions` let delete it, the owner included (protocol version 16) | a rule granting `delete`, when the stored document meets every `deleteConstraints` rule | As for the owner's delete: to whoever paid for the storage, not to the identity deleting |
 | The document's owner, retaining history from protocol version 15 | `canBeDeleted: true`, when the stored document meets every `deleteConstraints` rule | Removed pointer/index storage only; retained revisions are refunded to their payers on erase |
 | The contract's moderators | `moderatorAbilities.delete: true`, within `moderatorAbilities.deleteWithin` when set | Only with `moderatorAbilities.deleteRefundsOwner: true`, except on a type with a `ttl` |
 | The seated moderation team, together | `moderatorAbilities.deleteSettled`, once `moderatorAbilities.deleteWithin` has passed | As for the moderators |

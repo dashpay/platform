@@ -200,6 +200,19 @@ A declaration keeps at least one list, unless a document type gives its moderato
 
 `moderation` is what [`moderatorAbilities`](moderator-abilities.md) and the moderators' share of [`actionFees`](action-fees.md) require.
 
+### `roles`
+
+| | |
+|---|---|
+| **Where** | `config` (config version 3) |
+| **Value** | object: role name → a role, each a lookup in the grammar of `ownerRefersTo` with its own `"$formatVersion": "0"` |
+| **Default** | absent: no roles |
+| **Since** | protocol version 16 |
+| **On update** | Fixed: adding, removing or changing a role is refused (40002) |
+| **Errors** | `InvalidContractStructure` (10231) |
+
+The contract's shared roles, which the [`permissions`](permissions.md) of its document types name as `@<name>`: whoever a lookup into a membership document type finds for the identity acting holds the role. See [`config.roles`](permissions.md#configroles).
+
 ## See also
 
 - [Data Contracts](../data-model/data-contracts.md) for the contract structure and its versions.
