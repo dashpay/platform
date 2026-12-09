@@ -73,7 +73,8 @@ pub(crate) fn ensure_token_purchase_count(
 
 /// Refuse a `TokenUnshieldWithShieldedFee` amount its basic structure validation refuses (DPP's
 /// `is_valid_amount`: zero, or above [`MAX_DISTRIBUTION_PARAM`], the most one transition moves
-/// out of a token pool). A
+/// out of a token pool). The unshield an identity pays for (`TokenTransition::Unshield`) is
+/// held to the same bound by its own structure validation and is refused with this too. A
 /// token shielded transfer moves nothing out of the pool and has no such bound. Store- and
 /// network-free, so an unshield is refused with it before anything is reserved or proved.
 pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> Result<(), PlatformWalletError> {

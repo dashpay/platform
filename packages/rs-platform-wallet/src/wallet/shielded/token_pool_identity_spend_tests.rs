@@ -1,6 +1,7 @@
 use dash_sdk::query_types::{ShieldedAnchors, TokenShieldedPoolQuery};
 use dash_sdk::SdkBuilder;
 use dashcore::Network;
+use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
 use dpp::data_contract::DataContract;
 use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
 
@@ -177,6 +178,15 @@ fn serving(credits: Credits) -> Answers {
     }
 }
 
+/// The transfer, as the steps the kinds share are told of it.
+fn transfer_kind() -> IdentitySpendKind {
+    IdentitySpendKind {
+        operation: TOKEN_TRANSFER_OPERATION,
+        max_notes: max_transfer_notes,
+        evidence: SpendEvidence::SpentNullifiers,
+    }
+}
+
 /// A transfer of `amount` refused before its build: the refusal as the operation reported
 /// it, which sent nothing.
 async fn refused_spend(
@@ -189,8 +199,7 @@ async fn refused_spend(
         store,
         &spender(),
         amount,
-        TOKEN_TRANSFER_OPERATION,
-        max_transfer_notes,
+        transfer_kind(),
         |_, _| async { panic!("nothing is built") },
     )
     .await
@@ -505,7 +514,7 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
         &spender(),
         reservation,
         &built(ANCHOR_HEIGHT),
-        TOKEN_TRANSFER_OPERATION,
+        &transfer_kind(),
     )
     .await
     .expect_err("nothing to send it to");
@@ -532,7 +541,7 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
         &spender(),
         reservation,
         &built(ANCHOR_HEIGHT),
-        TOKEN_TRANSFER_OPERATION,
+        &transfer_kind(),
     )
     .await
     .expect_err("no node answers");
@@ -1017,4 +1026,117 @@ async fn should_refuse_a_transfer_the_notes_do_not_cover_before_anything_is_prov
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(held_notes(&store).await, 0);
     assert!(records(&store).await.is_empty());
+}
+
+#[test]
+fn should_fit_no_more_notes_in_an_unshield_than_in_a_transfer() {
+    let v14 = PlatformVersion::get(TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION)
+        .expect("the activation version");
+    let latest = PlatformVersion::latest();
+
+    let at_activation = max_unshield_notes(v14).expect("a limit");
+
+    assert!(
+        at_activation >= 2,
+        "an unshield of two notes fits: {at_activation}"
+    );
+    assert!(at_activation <= max_transfer_notes(v14).expect("a limit"));
+    assert_eq!(
+        max_unshield_notes(latest).expect("a limit"),
+        max_bundle_actions(latest),
+        "only the action cap binds now"
+    );
+    let size = |notes: usize| {
+        unshield_batch_wire_size(token_pool_spend_token_actions(notes)).expect("a size")
+    };
+    assert!(validate_state_transition_size(size(at_activation), v14).is_ok());
+    assert!(validate_state_transition_size(size(at_activation + 1), v14).is_err());
+    assert!(
+        size(2) > transfer_batch_wire_size(token_pool_spend_token_actions(2)).expect("a size"),
+        "an unshield also carries its amount and its recipient"
+    );
+}
+
+#[test]
+fn should_take_only_the_answer_of_its_kind_as_an_accepted_spend() {
+    let recipient = Identifier::from([0x21; 32]);
+    let balance_of =
+        |identity: Identifier| StateTransitionProofResult::VerifiedTokenBalance(identity, 5);
+    let nullifiers = StateTransitionProofResult::VerifiedShieldedNullifiers(Vec::new());
+    let unshield = SpendEvidence::TokenBalanceOf(recipient);
+
+    assert!(unshield.shown_by(&balance_of(recipient)));
+    assert!(
+        !unshield.shown_by(&balance_of(Identifier::from(IDENTITY))),
+        "the balance of another identity says nothing of this unshield"
+    );
+    assert!(!unshield.shown_by(&nullifiers));
+    assert!(SpendEvidence::SpentNullifiers.shown_by(&nullifiers));
+    assert!(!SpendEvidence::SpentNullifiers.shown_by(&balance_of(recipient)));
+}
+
+/// An unshield of `amount` to another identity, refused before its build: the refusal, which
+/// sent nothing and never reached the prover.
+async fn refused_unshield(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<TestTables>,
+    amount: TokenAmount,
+) -> PlatformWalletError {
+    let keys = OrchardKeySet::from_seed(&[7u8; 64], Network::Testnet, 0).expect("keys");
+    let signing_key = crate::wallet::shielded::token_pool_identity::tests::authentication_key();
+    let signer = simple_signer::signer::SimpleSigner::default();
+
+    let error = token_unshield_from_identity(
+        sdk,
+        store,
+        &spender(),
+        &keys,
+        &signing_key,
+        Identifier::from([0x21; 32]),
+        amount,
+        &signer,
+        &UnreachableProver,
+    )
+    .await
+    .expect_err("refused before the build");
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(held_notes(store).await, 0);
+    assert!(records(store).await.is_empty());
+    match error {
+        PlatformWalletError::RefusedBeforeDispatch { source } => *source,
+        other => other,
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_an_unshield_the_notes_do_not_cover_before_anything_is_proved() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(PlatformVersion::latest(), serving(u64::MAX)).await;
+
+    let error = refused_unshield(&sdk, &store, 11).await;
+
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+        ),
+        "got {error:?}"
+    );
+}
+
+/// The bound is read before the network: the mock here answers nothing.
+#[tokio::test]
+async fn should_refuse_an_unshield_above_the_most_one_transition_moves_out_of_a_pool() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(PlatformVersion::latest(), Answers::default()).await;
+
+    let error = refused_unshield(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1).await;
+
+    assert!(
+        matches!(error, PlatformWalletError::InvalidParameter(_)),
+        "got {error:?}"
+    );
 }

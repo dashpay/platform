@@ -169,6 +169,139 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_transfer_from_id
     })
 }
 
+/// The operation name the identity-paid token unshield export reports.
+const TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION: &str = "shielded token unshield from identity";
+
+/// Move tokens out of the token's shielded pool into an identity's token
+/// balance, with the fee paid by an identity: a batch carrying
+/// `TokenTransition::Unshield`. `amount` of the token at
+/// `token_contract_position` of `data_contract_id` (in the token's smallest
+/// unit) leaves `account`'s notes in the token's pool for
+/// `recipient_identity_id`'s token balance; the change returns to the
+/// account's default address in the pool. `mnemonic_resolver_handle` supplies
+/// the spend authority over the notes, as it does for
+/// `platform_wallet_manager_shielded_token_unshield`. `identity_id` signs the
+/// batch with its AUTHENTICATION key at CRITICAL level through
+/// `signer_identity_handle`, the signer its other token transitions use, and
+/// pays the fee in credits. `recipient_identity_id` is any identity, the
+/// paying one or another. No note of the credit pool is spent.
+///
+/// Success means the proof the unshield came back with shows the
+/// recipient's token balance. That proof does not bind this unshield: the
+/// balance reads the same whatever last changed it. The notes stay reserved,
+/// and the token pool's balance shows them as pending, until a shielded sync
+/// has seen them spent; the manager requests that sync. No shielded activity
+/// entry is written.
+///
+/// Errors follow
+/// `platform_wallet_manager_shielded_token_transfer_from_identity`.
+/// `ErrorShieldedSpendUnconfirmed` means the unshield may have reached a node
+/// and its outcome is unknown, or Platform refused it after the broadcast (a
+/// recipient that does not exist, a paused token): its notes stay reserved
+/// until a shielded sync has seen them spent or has shown that the unshield
+/// can no longer execute, so do not repeat the call before the reserved
+/// amount has settled. Every other error was raised before anything was sent
+/// and holds no note; an amount above the most one transition moves out of a
+/// token pool is `ErrorInvalidParameter` with Rust's reason in the message.
+///
+/// Blocks the calling thread for the proof, the broadcast and the result
+/// wait; never call it from a thread of the Rust runtime.
+///
+/// # Safety
+/// - `wallet_id_bytes`, `identity_id`, `data_contract_id` and
+///   `recipient_identity_id` must each point to 32 readable bytes.
+/// - `mnemonic_resolver_handle` must be a valid, non-destroyed
+///   `*mut MnemonicResolverHandle` that outlives this call. The mnemonic is
+///   read into a buffer that is wiped, and the seed derived from it is wiped
+///   when the call returns.
+/// - `signer_identity_handle` must be a valid, non-destroyed `*const SignerHandle`
+///   that outlives this call. Both variants of `VTableSigner` sign for an
+///   identity: a native one, or a callback one, whose callbacks are invoked
+///   from a Rust worker thread.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_token_unshield_from_identity(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    recipient_identity_id: *const u8,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+) -> PlatformWalletFFIResult {
+    // Under `catch_unwind` like the other token pool spends: a panic in the
+    // proving task must not reach this `extern "C"` frame, and the notes may
+    // already be reserved or the transition broadcast when it strikes.
+    catch_spend_panic(TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION, || unsafe {
+        check_ptr!(wallet_id_bytes);
+        check_ptr!(mnemonic_resolver_handle);
+        check_ptr!(identity_id);
+        check_ptr!(data_contract_id);
+        check_ptr!(recipient_identity_id);
+        check_ptr!(signer_identity_handle);
+        // Never park a runtime worker on this call.
+        if let Err(result) = ensure_not_on_runtime(TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION) {
+            return result;
+        }
+
+        let mut wallet_id = [0u8; 32];
+        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+        let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+        let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
+        let recipient_id = unwrap_result_or_return!(read_identifier(recipient_identity_id));
+
+        let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+            runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
+        }) else {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+                format!("invalid manager handle: {handle}"),
+            );
+        };
+        let purchaser = match purchaser {
+            Ok(purchaser) => purchaser,
+            Err(e) => return map_spend_result(Err(e), TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION),
+        };
+
+        let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
+            Ok(seed) => seed,
+            Err(result) => return result,
+        };
+
+        // The signer is borrowed again inside the worker task, which this call
+        // waits for.
+        let signer_addr = signer_identity_handle as usize;
+        let result = block_on_worker(async move {
+            // SAFETY: valid for the duration of this synchronously-awaited task
+            // per the caller's documented lifetime contract.
+            let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let prover = CachedOrchardProver::new();
+            purchaser
+                .unshield_from_identity(
+                    seed.as_ref(),
+                    account,
+                    &identity_id,
+                    &data_contract_id,
+                    token_contract_position,
+                    &recipient_id,
+                    amount,
+                    identity_signer,
+                    &prover,
+                )
+                .await
+        });
+        map_spend_result(
+            result.map(|outcome| match outcome {
+                ShieldedTokenSpendOutcome::Submitted => (),
+            }),
+            TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +351,55 @@ mod tests {
         let keys = OrchardKeySet::from_seed(&[7u8; 64], dashcore::Network::Testnet, 0)
             .expect("an Orchard keyset");
         keys.default_address.to_raw_address_bytes()
+    }
+
+    /// Call the unshield export with the given pointers (the fifth is the
+    /// recipient identity), on a handle no manager has.
+    unsafe fn unshield(
+        (wallet, resolver, identity, contract, recipient, signer): Pointers,
+    ) -> PlatformWalletFFIResult {
+        platform_wallet_manager_shielded_token_unshield_from_identity(
+            Handle::MAX,
+            wallet,
+            resolver,
+            0,
+            identity,
+            contract,
+            0,
+            recipient,
+            1_000,
+            signer,
+        )
+    }
+
+    #[test]
+    fn should_refuse_null_pointers_of_an_unshield_from_identity() {
+        let id = [1u8; 32];
+        let (resolver, signer) = dangling();
+        let p = id.as_ptr();
+
+        for pointers in [
+            (ptr::null(), resolver, p, p, p, signer),
+            (p, ptr::null_mut(), p, p, p, signer),
+            (p, resolver, ptr::null(), p, p, signer),
+            (p, resolver, p, ptr::null(), p, signer),
+            (p, resolver, p, p, ptr::null(), signer),
+            (p, resolver, p, p, p, ptr::null()),
+        ] {
+            let result = unsafe { unshield(pointers) };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        }
+    }
+
+    #[test]
+    fn should_answer_an_unknown_manager_for_an_unshield_from_identity() {
+        let id = [1u8; 32];
+        let (resolver, signer) = dangling();
+        let p = id.as_ptr();
+
+        let result = unsafe { unshield((p, resolver, p, p, p, signer)) };
+
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
     }
 
     #[test]
