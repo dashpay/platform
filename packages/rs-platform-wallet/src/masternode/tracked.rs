@@ -227,8 +227,10 @@ impl TrackedMasternode {
 
         // Payout: the owner identity's CURRENT transfer key once it has been
         // read, else the registered script. Without an enabled transfer key,
-        // a registered P2PKH script is a replaced key; any other registered
-        // script (a sole P2SH payout) never had one and stays.
+        // a registered P2PKH script is a replaced key; any other one stays
+        // (Drive gives a payout-list node a transfer key only for a sole P2PKH
+        // entry). A legacy P2SH payout address does get one, holding the
+        // script hash, and so shows as P2PKH of that hash.
         let registered_script = reg
             .map(|r| r.payout_script.clone())
             .filter(|script| !script.is_empty());
@@ -1888,9 +1890,9 @@ mod tests {
         assert_eq!(platform.operator_payout_key_hash, None);
     }
 
-    /// Drive gives the owner identity of a node paid to a sole P2SH output
-    /// no TRANSFER key: the registered script stays its payout script,
-    /// though no payout key backs it.
+    /// Drive gives the owner identity of a node whose payout list has a
+    /// sole P2SH entry no TRANSFER key: the registered script stays its
+    /// payout script, though no payout key backs it.
     #[test]
     fn should_keep_a_registered_p2sh_payout_script_the_owner_identity_has_no_key_for() {
         let mut p2sh = vec![0xa9, 0x14];
