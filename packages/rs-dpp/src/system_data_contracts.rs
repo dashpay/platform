@@ -10,6 +10,26 @@ use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 pub use data_contracts::*;
 use platform_version::version::PlatformVersion;
 
+/// Every system contract the latest protocol version has: each of `SystemDataContract::ALL`
+/// but the reserved `FeatureFlags` slot, which no version has, and the token market contract
+/// before its protocol version (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). Every other
+/// system contract exists at the latest version. For the tests that load each of them: one
+/// that does not load is a failure, not a contract to leave out.
+#[cfg(test)]
+pub(crate) fn system_data_contracts_at_latest() -> Vec<SystemDataContract> {
+    use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
+
+    let latest = PlatformVersion::latest().protocol_version;
+    SystemDataContract::ALL
+        .into_iter()
+        .filter(|system_contract| match system_contract {
+            SystemDataContract::FeatureFlags => false,
+            SystemDataContract::TokenMarket => latest >= TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+            _ => true,
+        })
+        .collect()
+}
+
 pub trait ConfigurationForSystemContract {
     fn configuration_in_platform_version(
         &self,

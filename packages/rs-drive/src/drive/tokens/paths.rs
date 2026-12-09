@@ -32,7 +32,7 @@ pub const TOKEN_DISTRIBUTIONS_KEY: u8 = 32;
 pub const TOKEN_SHIELDED_POOLS_KEY: u8 = 224;
 /// Key for the token order escrow tree (a BigSumTree of per-token SumTrees).
 ///
-/// Introduced in protocol version 16 for the token marketplace. Each token that has had an open
+/// Introduced in protocol version 17 for the token marketplace. Each token that has had an open
 /// listing owns one child SumTree keyed by its token id, created with its first listing, whose
 /// SumItems, keyed by order id, are the tokens each open listing holds in escrow. The BigSumTree
 /// total is every token held in escrow and joins the identity balances and the shielded pools on
