@@ -234,10 +234,14 @@ still sign, so the shared Rust client code steps past the stopped type:
   another type can sign. It is not refused by the client: Platform gives the
   refusal, which names the switch and the end of the pause.
 
-So the first transition signed with a stopped key type is still refused once,
-in each run of a client that has not read the switches. The refusal is not
-charged, and the same call made again picks another key. A key the caller
-names is never replaced.
+So the first transition signed with a stopped key type is still refused, in
+each run of a client that has not read the switches. The refusal is not
+charged. The same call made again picks another key when the read that
+followed the refusal succeeded and the signer holds a key of a type that is
+not stopped. When the read failed, the call is refused again and the SDK reads
+again. An SDK built with proofs turned off does not make the read, which is a
+proved one, so a refusal teaches it no stopped type. A key the caller names is
+never replaced.
 
 ## Adding a switch
 

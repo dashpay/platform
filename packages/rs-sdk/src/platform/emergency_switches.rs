@@ -366,8 +366,11 @@ impl Sdk {
     ///
     /// The first state transition signed with a key of a stopped type is therefore still
     /// refused, in each run of a client that has not read the switches itself. The refusal
-    /// is not charged, and the same call made again picks another key. Clones of an SDK
-    /// share what was read.
+    /// is not charged. The same call made again picks another key when the read that
+    /// followed the refusal succeeded and the signer holds a key of a type that is not
+    /// stopped; when the read failed, the call is refused again and reads again. An SDK
+    /// that does not verify proofs does not make the read, which is a proved one, so a
+    /// refusal teaches it no stopped type. Clones of an SDK share what was read.
     pub fn stopped_key_types(&self) -> StoppedKeyTypes {
         self.last_switches_read.stopped_key_types()
     }
@@ -376,7 +379,14 @@ impl Sdk {
     /// a node's refusal by the switch of a key type, for [`Sdk::stopped_key_types`]. A
     /// refusal by another switch reads nothing: no other key would be accepted. A read that
     /// fails is dropped, and the next such refusal reads again.
+    ///
+    /// An SDK that does not verify proofs ([`SdkBuilder::with_proofs`](crate::SdkBuilder::with_proofs)`(false)`)
+    /// reads nothing: the read is a proved one, which such an SDK cannot make, and a node
+    /// that answers it without a proof must not be taken for a faulty one.
     pub(crate) async fn read_switches_after_refusal(&self, error: &Error) {
+        if !self.prove() {
+            return;
+        }
         let Some(ConsensusError::StateError(
             StateError::StateTransitionRefusedByEmergencySwitchError(refusal),
         )) = error.consensus_error()
@@ -650,6 +660,35 @@ mod tests {
             .with_version(PlatformVersion::latest())
             .build()
             .expect("expected a mock sdk");
+        sdk.read_switches_after_refusal(&refusal_by(EmergencySwitch::KeyTypeEcdsaSecp256k1))
+            .await;
+        assert!(sdk.stopped_key_types().is_empty());
+    }
+
+    /// An SDK that does not verify proofs cannot make the proved read, so it does not try:
+    /// the mock would answer the read, and nothing was kept.
+    #[tokio::test]
+    async fn should_not_read_the_switches_on_an_sdk_that_does_not_verify_proofs() {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .with_proofs(false)
+            .build()
+            .expect("expected a mock sdk");
+        sdk.mock()
+            .expect_fetch(
+                EmergencySwitchStatusesQuery,
+                Some(EmergencySwitchStatuses(
+                    [(
+                        EmergencySwitch::KeyTypeEcdsaSecp256k1,
+                        EmergencySwitchStatus::default()
+                            .advance(1, 4, 1_800_000_000_000, PlatformVersion::latest())
+                            .expect("advances"),
+                    )]
+                    .into(),
+                )),
+            )
+            .await
+            .expect("expected to set the expectation");
         sdk.read_switches_after_refusal(&refusal_by(EmergencySwitch::KeyTypeEcdsaSecp256k1))
             .await;
         assert!(sdk.stopped_key_types().is_empty());
