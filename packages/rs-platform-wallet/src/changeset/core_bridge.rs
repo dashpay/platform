@@ -1656,6 +1656,30 @@ async fn reconstruct_asset_locks_for_event(
     reconstruction::reconstruct_tracked_asset_locks(wallet_manager, &wallet_id, &candidates).await
 }
 
+/// Whether the wallet holds `txid` as chain-locked, which supersedes an
+/// InstantSend lock: such a lock is informative only for non-final records.
+/// - Any account counts, not the first: a chain lock promotes only the
+///   slices already in the block, so a sibling can still read unconfirmed.
+///   Re-emitted alone, that sibling would replace the stored chain-locked
+///   row with one account's unconfirmed share.
+/// - `transaction_is_finalized` also sees a chain-locked slice pruned from
+///   the records (`keep-finalized-transactions` off, the default).
+/// - A contact's watch-only slice never reaches the stored row, so its
+///   finality says nothing about that row.
+fn held_as_chain_locked(info: &PlatformWalletInfo, txid: &Txid) -> bool {
+    info.core_wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .filter(|account| !account.managed_account_type().is_contact_owned())
+        .any(|account| {
+            account.transaction_is_finalized(txid)
+                || account.transactions().get(txid).is_some_and(|record| {
+                    matches!(record.context, TransactionContext::InChainLockedBlock(_))
+                })
+        })
+}
+
 /// The changeset of an InstantSend lock: the lock, and the locked record as
 /// the manager holds it now. Nothing for a transaction the wallet already
 /// holds as chain-locked: the chain lock supersedes the lock.
@@ -1675,29 +1699,7 @@ async fn instant_lock_changeset(
             .insert(*txid, instant_lock.clone());
         return cs;
     };
-    // IS-lock is informative only for non-final records: drop it once any
-    // of the wallet's own accounts holds the transaction as chain-locked.
-    // - Any account counts, not the first: a chain lock promotes only the
-    //   slices already in the block, so a sibling can still read
-    //   unconfirmed. Re-emitted alone, that sibling would replace the
-    //   stored chain-locked row with one account's unconfirmed share.
-    // - `transaction_is_finalized` also sees a chain-locked slice pruned
-    //   from the records (`keep-finalized-transactions` off, the default).
-    // - A contact's watch-only slice never reaches the stored row, so its
-    //   finality says nothing about that row.
-    let chain_locked = info
-        .core_wallet
-        .accounts
-        .all_accounts()
-        .into_iter()
-        .filter(|account| !account.managed_account_type().is_contact_owned())
-        .any(|account| {
-            account.transaction_is_finalized(txid)
-                || account.transactions().get(txid).is_some_and(|record| {
-                    matches!(record.context, TransactionContext::InChainLockedBlock(_))
-                })
-        });
-    if chain_locked {
+    if held_as_chain_locked(info, txid) {
         return cs;
     }
     cs.instant_locks_for_non_final_records
@@ -1817,9 +1819,15 @@ async fn build_core_changeset(
             // survives that, so a truncation returning the transaction to
             // the mempool leaves its outputs InstantSend-locked in the store
             // as it does in the wallet. Read from the event, not the
-            // snapshot above, which may already be past that truncation.
+            // snapshot above, which may already be past that truncation;
+            // dropped once a chain lock supersedes it, as on the lock event.
+            let chain_locked = wallet_manager
+                .read()
+                .await
+                .get_wallet_info(wallet_id)
+                .is_some_and(|info| held_as_chain_locked(info, &record.txid));
             let instant_locks_for_non_final_records = match &record.context {
-                TransactionContext::InstantSend(lock) => {
+                TransactionContext::InstantSend(lock) if !chain_locked => {
                     BTreeMap::from([(record.txid, lock.clone())])
                 }
                 _ => BTreeMap::new(),
@@ -5600,6 +5608,44 @@ mod contact_watch_only_projection_tests {
             assert!(cs.records.is_empty());
             assert!(cs.account_records.is_empty());
         }
+    }
+
+    /// A detection that arrived with its lock and is drained after a chain
+    /// lock finalized the transaction stores no lock, as the lock event's
+    /// own path does.
+    #[tokio::test]
+    async fn should_store_no_lock_from_a_detection_drained_after_a_chain_lock() {
+        let (ctx, spend) = dual_account_mempool_spend().await;
+        let txid = spend.txid();
+        let mut info = platform_info(ctx.managed_wallet);
+        let mut detected = info
+            .core_wallet
+            .accounts
+            .all_accounts()
+            .into_iter()
+            .find_map(|account| account.transactions().get(&txid).cloned())
+            .expect("a held slice");
+        detected.update_context(TransactionContext::InstantSend(InstantLock::default()));
+        set_slice_context(
+            &mut info,
+            bip44_account_0(),
+            &txid,
+            in_chain_locked_block(2),
+        );
+        let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+        let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
+        let event = WalletEvent::TransactionDetected {
+            wallet_id,
+            record: Box::new(detected),
+            balance: WalletCoreBalance::default(),
+            account_balances: BTreeMap::new(),
+            addresses_derived: Vec::new(),
+            locked_outpoints: Vec::new(),
+        };
+
+        let cs = build_core_changeset(&Arc::new(RwLock::new(wm)), &event).await;
+
+        assert!(cs.instant_locks_for_non_final_records.is_empty());
     }
 
     /// A lock that arrives after the chain lock, for a transaction with a
