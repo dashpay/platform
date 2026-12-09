@@ -372,6 +372,17 @@ pub(super) enum NoteSyncOutcome {
     /// the pass is not a completed one and the next must not be skipped as
     /// caught up. See the gap note on [`sync_notes_across`].
     StoppedAtGap,
+    /// The scan completed, but its proofs show the local tree holds more
+    /// leaves than the chain. The pass committed as a completed one does,
+    /// except that the tree is not checkpointed and no watermark advances,
+    /// so `result` carries no synced indices. Note positions come from the
+    /// chain, not the local tree, so its notes and spends are still right.
+    /// `error` is the [`PlatformWalletError::ShieldedTreeInconsistent`] to
+    /// report.
+    TreeInconsistent {
+        result: MultiSyncNotesResult,
+        error: PlatformWalletError,
+    },
 }
 
 impl NoteSyncOutcome {
@@ -1037,12 +1048,18 @@ where
         return Ok(superseded(leaves_committed));
     }
 
-    check_tree_size(
+    // An inconsistent tree withholds only the checkpoint and the watermarks.
+    // The notes and spends below sit at chain positions, and a spend uses a
+    // witness only when its root is an anchor Platform recorded, so a note in
+    // a misplaced leaf, or past every checkpoint, cannot be spent until a
+    // rebuild rescans it.
+    let inconsistent = check_tree_size(
         leaves_committed,
         tree_height,
         chain_leaf_count,
         response_height,
-    )?;
+    )
+    .err();
 
     // Checkpoint whenever the tree is non-empty, not only when this pass
     // appended: the notes saved below may sit in leaves an earlier,
@@ -1052,7 +1069,9 @@ where
     // at this size (the usual caught-up pass) the call is a no-op —
     // shardtree ignores a checkpoint id that isn't above the current
     // maximum.
-    checkpoint_tree_at(&mut *store, leaves_committed)?;
+    if inconsistent.is_none() {
+        checkpoint_tree_at(&mut *store, leaves_committed)?;
+    }
 
     // Before any spend is applied: one can drop a saved record, and the
     // height it was seen at must outlive that, even across a restart. Kept
@@ -1211,12 +1230,12 @@ where
     // end below a subwallet that was already further along; a completed
     // pass reaches the tip, which is at or past every watermark. Only a
     // completed pass gets here (a cancelled one, and one that stopped at a
-    // gap, returned above), so the
+    // gap, returned above), so on a consistent tree the
     // write is unconditional: the setter also stamps the scan coverage
     // and the `ScannedThisSession` balance source, which is exactly what
     // reaching the tip means.
     let new_index = scanned_to;
-    for (id, views) in subwallets {
+    for (id, views) in subwallets.iter().filter(|_| inconsistent.is_none()) {
         let previous = watermarks.get(id).copied().unwrap_or(0);
         let advanced = previous.max(new_index);
         store
@@ -1249,13 +1268,17 @@ where
     // rewind), and the host counter is documented as scan throughput,
     // not tree growth.
     let scanned_volume = (aligned_start + total_notes_scanned).saturating_sub(already_have);
-    Ok(NoteSyncOutcome::Completed(MultiSyncNotesResult {
+    let result = MultiSyncNotesResult {
         per_subwallet_new_notes,
         per_subwallet_newly_spent: newly_spent_per_subwallet,
         total_scanned: scanned_volume,
         changeset,
         covered_height,
-    }))
+    };
+    Ok(match inconsistent {
+        None => NoteSyncOutcome::Completed(result),
+        Some(error) => NoteSyncOutcome::TreeInconsistent { result, error },
+    })
 }
 
 /// Compare the local count with the stream's highest proved count only

@@ -408,7 +408,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// selected a note past the leaves its pool's scan kept. Refused while the
     /// spend was assembled, before any proof or broadcast, and the notes were
     /// released: nothing was sent. Retryable: for a credit pool note, after the
-    /// next shielded sync, which checkpoints the tree. For a token pool note, a
+    /// next shielded sync, which checkpoints the tree, or rebuild the shielded
+    /// tree first if the sync reports it inconsistent. For a token pool note, a
     /// sync gets past it only when its scan reads the missing positions; a gap
     /// before the point the scan resumes from returns this after every sync
     /// until a scan starts at or before it (a shielded Clear restarts the scan

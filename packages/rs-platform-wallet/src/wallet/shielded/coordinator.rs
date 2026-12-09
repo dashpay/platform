@@ -2235,10 +2235,14 @@ impl NetworkShieldedCoordinator {
     /// partial ledger. The exception is a consumed prefix that proves the
     /// local tree inconsistent: that pass fails every wallet with
     /// `TreeInconsistent` ([`Self::try_sync`] returns the error), as a
-    /// completed pass would. A stop that lands after the scan completed skips
-    /// the remaining network work (spend re-drives, stranded releases,
-    /// identity-shield re-drives) but still runs the store-only steps
-    /// and flushes the completed scan to the host persisters. The
+    /// completed pass would. A completed pass that finds the tree
+    /// inconsistent saves its notes and spends, runs every step after the
+    /// scan, flushes to the host, and only then fails every wallet that way;
+    /// it withholds just the tree checkpoint and the scan cursors. A stop
+    /// that lands after the scan completed skips the remaining network work
+    /// (spend re-drives, stranded releases, identity-shield re-drives) but
+    /// still runs the store-only steps and flushes the completed scan to the
+    /// host persisters. The
     /// caught-up cooldown is never stamped by a cancelled pass.
     ///
     /// A scan that stops at a gap between two fetched ranges ends the pass
@@ -2362,7 +2366,7 @@ impl NetworkShieldedCoordinator {
         // tree as the interleaved consumer drains the SDK stream.
         let on_tree_progress = self.tree_progress_handler();
         let mut superseded_retries = 0;
-        let notes = loop {
+        let (notes, inconsistent) = loop {
             match super::sync::sync_notes_across(
                 &self.sdk,
                 &self.store,
@@ -2374,7 +2378,12 @@ impl NetworkShieldedCoordinator {
             )
             .await
             {
-                Ok(NoteSyncOutcome::Completed(r)) => break r,
+                Ok(NoteSyncOutcome::Completed(r)) => break (r, None),
+                // The ledger side committed; the pass runs on and fails every
+                // wallet with the error only after delivering it.
+                Ok(NoteSyncOutcome::TreeInconsistent { result, error }) => {
+                    break (result, Some(error))
+                }
                 // A scan cut short publishes nothing, whether the stop
                 // landed before the store lock or between batches: hand
                 // back the empty summary so the manager treats it as "no
@@ -2595,6 +2604,11 @@ impl NetworkShieldedCoordinator {
 
         let changeset = std::mem::take(&mut notes.changeset);
         self.queue_pass_changeset(&epoch, changeset).await;
+        // Left uncheckpointed with its cursors in place, the inconsistent
+        // tree is reported per wallet so the host can rebuild it.
+        if let Some(error) = inconsistent {
+            return Err(PassFailure { subwallets, error });
+        }
 
         // Cooldown decision based on aggregate activity across
         // every subwallet — any new commitment scanned or
@@ -8402,6 +8416,147 @@ pub(super) mod tests {
             state(&store, spends[1].0, spends[1].2),
             held,
             "an anchor read above the set may be newer than it"
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pass that finds the local tree holds more leaves than the chain still
+    /// releases a stranded reservation before it reports the tree: the note
+    /// is not held back until the host rebuilds.
+    #[tokio::test]
+    async fn should_release_a_stranded_spend_on_a_pass_that_finds_the_tree_inconsistent() {
+        use super::super::activity::{
+            ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
+        };
+        use crate::wallet::shielded::ShieldedNote;
+        use drive_proof_verifier::types::{
+            ShieldedAnchors, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
+        };
+
+        const SET_HEIGHT: u64 = 50;
+        let mut sdk = sdk_with_recorded_anchors(&[[0xEE; 32]]).await;
+        let count = 2048
+            * u32::from(
+                sdk.version()
+                    .drive_abci
+                    .query
+                    .shielded_queries
+                    .max_query_chunks,
+            );
+        // The scan's window of 16 chunk fetches, all of an empty pool.
+        for chunk in 0..16 {
+            sdk.mock()
+                .expect_fetch(
+                    ShieldedEncryptedNotesQuery {
+                        start_index: u64::from(count) * chunk,
+                        count,
+                    },
+                    Some(ShieldedEncryptedNotes {
+                        notes: Vec::new(),
+                        total_count: 0,
+                    }),
+                )
+                .await
+                .expect("an empty chunk");
+        }
+        sdk.mock()
+            .set_response_height_of::<ShieldedAnchors>(SET_HEIGHT)
+            .set_response_height_of::<ShieldedEncryptedNotes>(SET_HEIGHT);
+        let dir = temp_dir("release_inconsistent");
+        let coordinator = coordinator_with_one_wallet_on(&dir, sdk).await;
+        let id = SubwalletId::new([0x11; 32], 0);
+        let (nullifier, anchor, activity) = ([0x21; 32], [0x22; 32], [0x23; 32]);
+        {
+            let mut store = coordinator.store().write().await;
+            // One local leaf the empty pool contradicts.
+            store.set_tree_sync_height(0).expect("height");
+            store.append_commitment(&[1; 32], true).expect("leaf");
+            store
+                .save_note(
+                    id,
+                    &ShieldedNote {
+                        position: 0,
+                        cmx: [1; 32],
+                        nullifier,
+                        block_height: 1,
+                        is_spent: false,
+                        value: 1_000,
+                        note_data: vec![0u8; 115],
+                    },
+                )
+                .expect("note");
+            store.mark_pending(id, &nullifier).expect("reserved");
+            store
+                .set_pending_spend(id, &nullifier, anchor, activity, Some(SET_HEIGHT - 5))
+                .expect("anchored");
+            store
+                .arm_redrive(
+                    id,
+                    PendingRedrive {
+                        activity_id: activity,
+                        anchor,
+                        nullifiers: vec![nullifier],
+                        st_bytes: vec![0xDE, 0xAD],
+                        attempts: 0,
+                        identity_nonce_finalized: false,
+                        identity_user_abandoned: false,
+                        spend_context: None,
+                        anchor_height: Some(SET_HEIGHT - 5),
+                    },
+                )
+                .expect("record");
+            store
+                .save_activity(
+                    id,
+                    &ShieldedActivityEntry {
+                        id: activity,
+                        kind: ShieldedActivityKind::Unshield,
+                        direction: ShieldedDirection::Out,
+                        amount: 900,
+                        fee: None,
+                        counterparty: None,
+                        memo: None,
+                        block_height: None,
+                        status: ShieldedActivityStatus::Pending,
+                        created_at_ms: 1,
+                        min_note_position: None,
+                        note_cmxs: vec![],
+                        spent_nullifiers: vec![nullifier],
+                    },
+                )
+                .expect("activity");
+        }
+
+        let summary = coordinator.sync(true, &CancellationToken::new()).await;
+
+        assert!(
+            matches!(
+                summary.wallet_results.get(&id.wallet_id),
+                Some(WalletShieldedOutcome::TreeInconsistent {
+                    local_leaf_count: 1,
+                    chain_leaf_count: 0,
+                })
+            ),
+            "the host must still be told to rebuild, got {:?}",
+            summary.wallet_results
+        );
+        let store = coordinator.store().read().await;
+        assert!(
+            store
+                .get_unspent_notes(id)
+                .expect("notes")
+                .iter()
+                .any(|note| note.nullifier == nullifier),
+            "the stranded note is released"
+        );
+        assert!(store.pending_redrives(id).expect("records").is_empty());
+        assert_eq!(
+            store
+                .get_activity_by_entry_id(id, &activity)
+                .expect("activity")
+                .map(|entry| entry.status),
+            Some(ShieldedActivityStatus::Failed)
         );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);

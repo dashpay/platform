@@ -423,7 +423,8 @@ sealed class DashSdkError(
          * past the leaves its pool's scan kept. Refused before any proof or
          * broadcast, with the notes released: Rust classes it
          * [PaymentDelivery.NOT_SENT] and retryable. For a credit pool note, the
-         * next shielded sync checkpoints the tree. For a token pool note, a sync
+         * next shielded sync checkpoints the tree, or rebuild the shielded tree
+         * first if the sync reports it inconsistent. For a token pool note, a sync
          * gets past it only when its scan reads the missing positions; a gap
          * before the point the scan resumes from returns this after every sync
          * until a scan starts at or before it (a shielded Clear restarts the

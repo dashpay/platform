@@ -5375,9 +5375,10 @@ fn select_recorded_spends<S: ShieldedStore>(
     //
     // `strict` (depth 0 only): a note no checkpoint covers yet (`Ok(None)`) is
     // `ShieldedMerkleWitnessUnavailable`, which the next sync's checkpoint
-    // resolves; a store failure (`Err`: an unreadable store, a poisoned
-    // mutex, a position the tree does not hold, a tree that cannot produce a
-    // path for a covered position) is
+    // resolves, or a rebuild when sync finds the tree inconsistent; a store
+    // failure (`Err`: an unreadable store, a poisoned mutex, a position the
+    // tree does not hold, a tree that cannot produce a path for a covered
+    // position) is
     // `ShieldedStoreError`, which no sync repairs. At depth > 0, `Ok(None)`
     // means the note post-dates
     // this older checkpoint, so the depth is unusable — return `Ok(None)` and
@@ -5398,7 +5399,8 @@ fn select_recorded_spends<S: ShieldedStore>(
                 Ok(None) if strict => {
                     return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
                         "no checkpoint of the commitment tree covers the note at position {position} yet; \
-                         try again after the next shielded sync, which checkpoints the tree"
+                         try again after the next shielded sync, which checkpoints the tree, or, if that \
+                         sync reports the tree inconsistent, rebuild the shielded tree first"
                     )));
                 }
                 Err(e) if strict => {
@@ -12393,6 +12395,9 @@ mod select_recorded_spends_tests {
                     message.contains("after the next shielded sync"),
                     "{message}"
                 );
+                // No sync checkpoints a tree it finds inconsistent, so the
+                // text names the rebuild that does.
+                assert!(message.contains("rebuild the shielded tree"), "{message}");
             }
             Err(other) => panic!("expected ShieldedMerkleWitnessUnavailable, got {other:?}"),
             Ok(_) => panic!("expected ShieldedMerkleWitnessUnavailable, got Ok"),
