@@ -435,6 +435,18 @@ internal object WalletManagerNative {
      */
     external fun coreTxBuilderChangeToFirstInput(builder: Long)
 
+    /**
+     * `core_wallet_default_fee_rate_sat_per_kb` — the fee rate in duffs/kB
+     * every new builder starts at and the wallet's own transactions pay.
+     */
+    external fun coreDefaultFeeRateSatPerKb(): Long
+
+    /**
+     * `core_wallet_default_fee_for_size` — the fee in duffs of a transaction
+     * of `sizeBytes` bytes at the default rate, rounded as the builder rounds.
+     */
+    external fun coreDefaultFeeForSize(sizeBytes: Long): Long
+
     /** `core_wallet_tx_builder_set_fee_rate` — fee rate in duffs/kB (> 0). */
     external fun coreTxBuilderSetFeeRate(builder: Long, satPerKb: Long)
 
@@ -672,6 +684,74 @@ internal object WalletManagerNative {
         coreSignerHandle: Long,
     ): ByteArray
 
+    /**
+     * [walletFundFromAssetLock] to recipients of any address type; binds
+     * `platform_address_wallet_fund_from_asset_lock_signer_typed`. The
+     * fixed-row siblings above name P2PKH addresses only, which protocol
+     * version 16 no longer credits.
+     *
+     * @param recipientsBlob big-endian: `u32 rowCount` then per row
+     *   `u8 addressLen, u8[addressLen] address, u8 hasCredits (0/1),
+     *   u64 credits`, each address a `PlatformAddress`'s storage bytes (see
+     *   [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]).
+     *   Rust decodes every address and applies the recipient rules.
+     */
+    external fun walletFundFromAssetLockTyped(
+        walletHandle: Long,
+        amountDuffs: Long,
+        accountIndex: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * [walletResumeFundFromAssetLock] to recipients of any address type,
+     * with the recipient blob of [walletFundFromAssetLockTyped]; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
+     */
+    external fun walletResumeFundFromAssetLockTyped(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * [walletFundFromAssetLockExternal] to recipients of any address type,
+     * with the recipient blob of [walletFundFromAssetLockTyped]; binds
+     * `platform_address_wallet_fund_from_asset_lock_external_signer_typed`.
+     */
+    external fun walletFundFromAssetLockExternalTyped(
+        walletHandle: Long,
+        amountDuffs: Long,
+        accountIndex: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
+    ): ByteArray
+
+    /**
+     * [walletResumeFundFromAssetLockExternal] to recipients of any address
+     * type, with the recipient blob of [walletFundFromAssetLockTyped]; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
+     */
+    external fun walletResumeFundFromAssetLockExternalTyped(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
 
     /**
@@ -686,6 +766,25 @@ internal object WalletManagerNative {
      * @param signerHandle the platform-address per-input `SignerHandle`.
      */
     external fun walletPlatformAddressTransfer(
+        walletHandle: Long,
+        accountIndex: Int,
+        outputsBlob: ByteArray,
+        signerHandle: Long,
+    ): ByteArray
+
+    /**
+     * [walletPlatformAddressTransfer] to recipients of any address type;
+     * binds `platform_address_wallet_transfer_typed`. The fixed-row sibling
+     * names P2PKH addresses only, which protocol version 16 no longer
+     * credits.
+     *
+     * @param outputsBlob big-endian: `u32 rowCount` then per row
+     *   `u8 addressLen, u8[addressLen] address, u64 credits`, each address a
+     *   `PlatformAddress`'s storage bytes (see
+     *   [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]).
+     *   Rust decodes every address and refuses a malformed or repeated one.
+     */
+    external fun walletPlatformAddressTransferTyped(
         walletHandle: Long,
         accountIndex: Int,
         outputsBlob: ByteArray,
@@ -773,6 +872,25 @@ internal object WalletManagerNative {
      * rescan; the durable address bijection is preserved.
      */
     external fun platformAddressSyncReset(managerHandle: Long)
+
+    /**
+     * Run one platform-address sync pass across all registered wallets now,
+     * independent of the background loop (never starts or stops it). Blocks
+     * for the pass; call on `Dispatchers.IO`. A no-op when a pass is already
+     * in flight. Per-wallet failures arrive as sync events, not exceptions.
+     */
+    external fun platformAddressSyncNow(managerHandle: Long)
+
+    /**
+     * Whether a platform-address sync **pass is in flight right now** (loop
+     * or [platformAddressSyncNow]) — distinct from
+     * [platformAddressSyncIsRunning], which reports whether the background
+     * loop is alive.
+     */
+    external fun platformAddressSyncIsSyncing(managerHandle: Long): Boolean
+
+    /** Unix seconds of the last completed platform-address sync pass, or 0 if none ran. */
+    external fun platformAddressSyncLastSyncUnixSeconds(managerHandle: Long): Long
 
     external fun identitySyncStart(managerHandle: Long)
     external fun identitySyncStop(managerHandle: Long)

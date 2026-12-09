@@ -24,6 +24,7 @@ The archive contains:
 - Node configuration (with its secrets masked; the node description and the Let's Encrypt contact address are left out)
 - Service logs, metrics, and status
 - Docker container information (environment variable names without their values; the commands containers run and what their health checks print are left out)
+- The name of every node configured on the host and the helper image it runs
 
 Secrets in the current node configuration, such as private keys, passwords, API keys, build arguments, command-line option values and credentials in URLs, are masked in the archive's copy of the configuration. The values of container environment variables are left out, and so are the commands containers run and what their health checks print; the executable and the results of the health checks stay, masked like the rest of the archive's text as described below. The node description and the Let's Encrypt contact address are left out of the archive's copy of the configuration, which only says whether each was set, and the contact address is left out of the certificate check's results too. Logs can still quote the contact address, for example in an error from the certificate tool. Your home directory is masked, and so is your user name in logs and paths; it is left as it is in other configuration values, which it could be spelled like.
 

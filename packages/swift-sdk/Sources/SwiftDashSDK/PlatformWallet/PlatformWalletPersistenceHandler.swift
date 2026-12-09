@@ -4553,11 +4553,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // key on demand from the Keychain seed (derive-sign-destroy),
             // independent of whether a scalar was carried this callback. Always
             // overwrite when the key is wallet-derivable so a backfilled value
-            // and a freshly-persisted one stay byte-identical.
+            // and a freshly-persisted one stay byte-identical. The path is the
+            // one Rust gives for the key's type at the slot; a type Rust
+            // refuses gets none.
             if let indices = entry.derivationIndices {
                 let resolvedWalletId = entry.walletId ?? walletId
                 row.walletId = resolvedWalletId
-                if let path = identityAuthPath(walletId: resolvedWalletId, indices: indices) {
+                if let path = identityKeyDerivationPath(
+                    walletId: resolvedWalletId,
+                    keyType: entry.keyType,
+                    indices: indices
+                ) {
                     row.identityDerivationPath = path
                 }
             }
@@ -5231,14 +5237,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     // MARK: - Identity key derivation-path helpers
 
-    /// Resolve the wallet's network and format the DIP-9 identity-auth path
-    /// for `(identityIndex, keyIndex)`. Pure string formatting (the FFI
-    /// formatter takes only network + indices, no mnemonic — not key
-    /// derivation). `nil` if the wallet row is missing or the path build
-    /// fails. Scoped to THIS handler's network via `walletRecordPredicate`,
-    /// since the same `walletId` can have a row per network.
-    private func identityAuthPath(
+    /// Resolve the wallet's network and format the derivation path of the
+    /// identity key of `keyType` at `(identityIndex, keyIndex)`, as Rust gives
+    /// it for that key type (`KeyDerivation.identityKeyDerivationPath`). Pure
+    /// string formatting (the FFI formatter takes only network, key type and
+    /// indices, no mnemonic — not key derivation). `nil` if the wallet row is
+    /// missing or Rust refuses the key type or slot. Scoped to THIS handler's
+    /// network via `walletRecordPredicate`, since the same `walletId` can have
+    /// a row per network.
+    private func identityKeyDerivationPath(
         walletId: Data,
+        keyType: UInt8,
         indices: (identityIndex: UInt32, keyIndex: UInt32)
     ) -> String? {
         let walletDescriptor = FetchDescriptor<PersistentWallet>(
@@ -5248,8 +5257,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             return nil
         }
         let network: Network = persistentWallet.network ?? .testnet
-        return try? KeyDerivation.getIdentityAuthenticationPath(
+        return try? KeyDerivation.identityKeyDerivationPath(
             network: network,
+            keyType: keyType,
             identityIndex: indices.identityIndex,
             keyIndex: indices.keyIndex
         )
@@ -5259,9 +5269,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// breadcrumb columns for `walletId`'s identity keys that were materialized
     /// before those columns existed. For each `identity_privkey.*` item owned
     /// by the wallet it matches the `PersistentPublicKey` row by public key and
-    /// — when the stored path is the canonical DIP-9 path for its indices (a
-    /// seedless self-check) — writes `(walletId, identityDerivationPath)` so the
-    /// key signs via the resolver instead of the stored scalar.
+    /// — when the stored path is the path Rust gives for the row's key type at
+    /// its indices (a seedless self-check) — writes
+    /// `(walletId, identityDerivationPath)` so the key signs via the resolver
+    /// instead of the stored scalar.
     ///
     /// Idempotent: rows that already carry a path are skipped. Keychain-sourced,
     /// so it heals even after a SwiftData store rebuild. The sign-time pubkey
@@ -5293,6 +5304,30 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         items: [KeychainManager.IdentityPrivateKeyMetadata]
     ) -> (written: Int, skipped: Int, failed: Int) {
         onQueue { backfillCore(walletId: walletId, items: items) }
+    }
+
+    /// The row a Keychain metadata item describes, among `rows`, the rows
+    /// holding its public key bytes: the one whose key id is the item's and
+    /// whose identity the item names (by Base58 id, or by hex id as Add Key
+    /// tags it). Two identities can hold the same non-unique key data (an
+    /// `ML_DSA_65_HASH256` key, for example), so the bytes alone do not pick
+    /// the row, and the first row holding them may be another identity's. An
+    /// item that names no identity (registration's `pending`, or empty) is
+    /// matched by its key id only when exactly one row holding the bytes has
+    /// it; otherwise no row is picked and nothing is written.
+    static func backfillRow(
+        for meta: KeychainManager.IdentityPrivateKeyMetadata,
+        among rows: [PersistentPublicKey]
+    ) -> PersistentPublicKey? {
+        let candidates = rows.filter { UInt32(bitPattern: $0.keyId) == meta.keyId }
+        if meta.identityId.isEmpty || meta.identityId == "pending" {
+            return candidates.count == 1 ? candidates[0] : nil
+        }
+        let hexNamedIdentity = Data(hexString: meta.identityId)
+            .flatMap { $0.count == 32 ? $0.toBase58String() : nil }
+        return candidates.first { row in
+            row.identityId == meta.identityId || row.identityId == hexNamedIdentity
+        }
     }
 
     /// Backfill body. **Assumes it is already running on `serialQueue`** (it
@@ -5342,19 +5377,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let descriptor = FetchDescriptor<PersistentPublicKey>(
                 predicate: #Predicate<PersistentPublicKey> { $0.publicKeyData == pubKeyData }
             )
-            guard let row = try? backgroundContext.fetch(descriptor).first else {
-                // No row yet (e.g. store rebuilt before discovery re-ran).
-                // Discovery re-materializes and writes the column itself;
-                // nothing for the backfill to heal here.
+            let rows = (try? backgroundContext.fetch(descriptor)) ?? []
+            guard let row = Self.backfillRow(for: meta, among: rows) else {
+                // No row yet (e.g. store rebuilt before discovery re-ran), or
+                // none this item identifies. Discovery re-materializes and
+                // writes the column itself; nothing for the backfill to heal
+                // here.
                 continue
             }
             if row.identityDerivationPath != nil {
                 skipped += 1
                 continue
             }
+            // The row's own key type picks the path, through the same Rust
+            // formatter the persister uses: a row whose type Rust does not
+            // derive (or whose stored type does not read) has no path and
+            // fails the check, and a row of the hardened tree or the P-384
+            // tree passes only with its own tree's path.
             guard
-                let expectedPath = try? KeyDerivation.getIdentityAuthenticationPath(
+                let rowKeyType = UInt8(row.keyType),
+                let expectedPath = try? KeyDerivation.identityKeyDerivationPath(
                     network: network,
+                    keyType: rowKeyType,
                     identityIndex: meta.identityIndex,
                     keyIndex: meta.keyIndex
                 ),
@@ -5837,9 +5881,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let publicKeyHash: Data
         /// Owning wallet if this key is derivable from one we control.
         let walletId: Data?
-        /// DIP-9 `(identity_index, key_index)` pair. Present iff the key is
-        /// wallet-derivable; the client derives it on demand from the Keychain
-        /// seed at this path when it needs to sign (no secret crosses the FFI).
+        /// `(identity_index, key_index)` slot, present when Rust gives the key
+        /// one: registration and identity updates give an ECDSA key the slot
+        /// they added it at, by its type alone; a key of the hardened tree or
+        /// the P-384 tree (post-quantum, ML-KEM, ECDSA P-384, composite) gets
+        /// one only from discovery and loading, after Rust derived the key of
+        /// its type there and found it is the key. The breadcrumb path for the
+        /// slot comes from Rust by key type, and the signer signs at it
+        /// through Rust, which derives the key of the requested type there
+        /// and signs only when it is the key (no secret crosses the FFI).
         let derivationIndices: (identityIndex: UInt32, keyIndex: UInt32)?
         /// Full ContractBounds projection mirrored from Rust:
         /// `nil` when the key has no bounds; `.singleContract` for

@@ -365,6 +365,25 @@ impl DataContractWasm {
         Ok(())
     }
 
+    /// Makes this the contract a reader at `protocolVersion` builds from what it declares, or
+    /// throws and leaves it as it was: the step that takes a contract to the protocol
+    /// version of the network it is to be registered or updated on. A config whose
+    /// `$formatVersion` is `"0"` is raised to the lowest one that version registers, every
+    /// value kept and integer properties left as they are, and the document types are built
+    /// again by that version's rules.
+    ///
+    /// A network from protocol version 12 does not register a config `"0"`, and a create or
+    /// update transition built for one is refused before it is signed, naming this method.
+    #[wasm_bindgen(js_name=rebuildAt)]
+    pub fn rebuild_at(&mut self, protocol_version: u32) -> Result<(), JsValue> {
+        let platform_version = PlatformVersion::get(protocol_version)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+
+        self.inner
+            .rebuild_at(platform_version)
+            .map_err(|error| JsError::new(&error.to_string()).into())
+    }
+
     #[wasm_bindgen(js_name=toJSON)]
     pub fn to_json(&self) -> Result<JsValue, JsValue> {
         let json = serde_json::to_value(&self.inner)

@@ -1,7 +1,9 @@
 mod case_folding;
+mod definitions;
 
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
+use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::schema::validation_schema::{
     regex_syntax_parser, validator_regex_syntax, validator_regex_within,
 };
@@ -182,11 +184,17 @@ struct Definitions<'a> {
 
 impl<'a> Definitions<'a> {
     fn new(schema_defs: Option<&'a BTreeMap<String, Value>>) -> Self {
-        let definitions: BTreeMap<&str, Found> = schema_defs
-            .into_iter()
-            .flatten()
-            .map(|(name, definition)| (name.as_str(), Found::within(definition)))
-            .collect();
+        Self::of_found(
+            schema_defs
+                .into_iter()
+                .flatten()
+                .map(|(name, definition)| (name.as_str(), Found::within(definition))),
+        )
+    }
+
+    /// The definitions, each with what it holds.
+    fn of_found(found: impl IntoIterator<Item = (&'a str, Found<'a>)>) -> Self {
+        let definitions: BTreeMap<&str, Found> = found.into_iter().collect();
         let patterns = definitions.values().map(|found| found.patterns.len()).sum();
         let pattern_bytes = definitions
             .values()
@@ -253,154 +261,267 @@ impl DataContract {
         refuse_regex_format: bool,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        let max_patterns = usize::from(platform_version.system_limits.max_contract_schema_patterns);
-        let max_pattern_bytes =
-            usize::from(platform_version.system_limits.max_schema_pattern_bytes);
-        let max_contract_pattern_bytes = platform_version
-            .system_limits
-            .max_contract_schema_pattern_bytes as usize;
-        let max_case_folded = u64::from(
-            platform_version
-                .system_limits
-                .max_schema_pattern_case_folded_code_points,
-        );
-        let size_limit = platform_version
-            .system_limits
-            .max_schema_pattern_compiled_size as usize;
-
         let definitions = Definitions::new(schema_defs);
         let document_types: Vec<Found> = document_schemas.values().map(Found::within).collect();
+        judge_patterns(
+            definitions,
+            document_types,
+            definitions_count,
+            refuse_regex_format,
+            platform_version,
+        )
+    }
 
-        // One past the limit is as far as a count needs to go to be refused
-        let ceiling = max_patterns.saturating_add(1);
-        let compiled_through_each = match definitions_count {
-            DefinitionsCount::OncePerDocumentType => None,
-            DefinitionsCount::OncePerReference => {
-                Some(definitions.patterns_compiled_through_each(ceiling))
-            }
-        };
-        // The definitions' patterns count once in a contract with no document type
-        let mut count = if document_types.is_empty() {
-            definitions.patterns
-        } else {
-            0
-        };
-        for document_type in &document_types {
-            let of_definitions = match &compiled_through_each {
-                None => definitions.patterns,
-                Some(compiled_through_each) => document_type
-                    .references
+    /// [`Self::validate_schema_patterns_v0`] for a contract's typed definitions: each holds the
+    /// patterns, `$ref`s and keys the schema it writes back to holds, found without writing it
+    /// ([`Found::within_document_type`], [`Found::within_definition`]), and judged by the same
+    /// rule.
+    #[inline(always)]
+    pub(super) fn validate_definition_patterns_v0(
+        document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
+        definitions: Option<&SchemaDefinitions>,
+        definitions_count: DefinitionsCount,
+        refuse_regex_format: bool,
+        platform_version: &PlatformVersion,
+    ) -> SimpleConsensusValidationResult {
+        let definitions = Definitions::of_found(definitions.into_iter().flat_map(
+            |SchemaDefinitions::V0(definitions)| {
+                definitions
                     .iter()
-                    .map(|definition| compiled_through_each.get(definition).copied().unwrap_or(0))
-                    .fold(0usize, usize::saturating_add)
-                    .max(definitions.patterns),
-            };
-            count = count
-                .saturating_add(document_type.patterns.len())
-                .saturating_add(of_definitions);
-        }
-        // The bytes of the patterns, those of the definitions once for each document type, as the
-        // schema check reads every definition for each type it checks, and once in a contract
-        // with no document type. Not followed through `$ref`s: the count above already holds what
-        // they compile to `max_contract_schema_patterns` patterns of at most
-        // `max_schema_pattern_bytes` each
-        let bytes = if document_types.is_empty() {
-            definitions.pattern_bytes
-        } else {
-            document_types
-                .iter()
-                .map(|document_type| {
-                    document_type
-                        .pattern_bytes()
-                        .saturating_add(definitions.pattern_bytes)
-                })
-                .fold(0, usize::saturating_add)
-        };
-        if count > max_patterns {
-            return refusal(format!(
-                "the document schemas and `$defs` of a contract may hold at most {max_patterns} \
-                 patterns (`{PATTERN}` and `{REGEX_PATTERN}`), one in `$defs` counted for each {}",
-                definitions_count.counted_for_each()
-            ));
-        }
+                    .map(|(name, definition)| (name, Found::within_definition(definition)))
+            },
+        ));
+        let document_types: Vec<Found> = document_definitions
+            .values()
+            .map(Found::within_document_type)
+            .collect();
+        judge_patterns(
+            definitions,
+            document_types,
+            definitions_count,
+            refuse_regex_format,
+            platform_version,
+        )
+    }
+}
 
-        let schemas = || {
-            document_types
-                .iter()
-                .chain(definitions.definitions.values())
-        };
-        let patterns = || schemas().flat_map(|found| &found.patterns);
-        if let Some((compiler, pattern)) =
-            patterns().find(|(_, pattern)| pattern.len() > max_pattern_bytes)
-        {
-            return refusal(format!(
-                "a `{}` may be at most {max_pattern_bytes} bytes long, and one of the contract's \
-                 is {} bytes long",
-                compiler.key(),
-                pattern.len()
-            ));
+/// The rule of [`DataContract::validate_schema_patterns_v0`] over what the `$defs` and each
+/// document type hold.
+fn judge_patterns(
+    definitions: Definitions,
+    document_types: Vec<Found>,
+    definitions_count: DefinitionsCount,
+    refuse_regex_format: bool,
+    platform_version: &PlatformVersion,
+) -> SimpleConsensusValidationResult {
+    let max_patterns = usize::from(platform_version.system_limits.max_contract_schema_patterns);
+    let max_pattern_bytes = usize::from(platform_version.system_limits.max_schema_pattern_bytes);
+    let max_contract_pattern_bytes = platform_version
+        .system_limits
+        .max_contract_schema_pattern_bytes as usize;
+    let max_case_folded = u64::from(
+        platform_version
+            .system_limits
+            .max_schema_pattern_case_folded_code_points,
+    );
+    let size_limit = platform_version
+        .system_limits
+        .max_schema_pattern_compiled_size as usize;
+
+    // One past the limit is as far as a count needs to go to be refused
+    let ceiling = max_patterns.saturating_add(1);
+    let compiled_through_each = match definitions_count {
+        DefinitionsCount::OncePerDocumentType => None,
+        DefinitionsCount::OncePerReference => {
+            Some(definitions.patterns_compiled_through_each(ceiling))
         }
-        if bytes > max_contract_pattern_bytes {
-            return refusal(format!(
-                "the document schemas and `$defs` of a contract may hold patterns of at most \
+    };
+    // The definitions' patterns count once in a contract with no document type
+    let mut count = if document_types.is_empty() {
+        definitions.patterns
+    } else {
+        0
+    };
+    for document_type in &document_types {
+        let of_definitions = match &compiled_through_each {
+            None => definitions.patterns,
+            Some(compiled_through_each) => document_type
+                .references
+                .iter()
+                .map(|definition| compiled_through_each.get(definition).copied().unwrap_or(0))
+                .fold(0usize, usize::saturating_add)
+                .max(definitions.patterns),
+        };
+        count = count
+            .saturating_add(document_type.patterns.len())
+            .saturating_add(of_definitions);
+    }
+    // The bytes of the patterns, those of the definitions once for each document type, as the
+    // schema check reads every definition for each type it checks, and once in a contract
+    // with no document type. Not followed through `$ref`s: the count above already holds what
+    // they compile to `max_contract_schema_patterns` patterns of at most
+    // `max_schema_pattern_bytes` each
+    let bytes = if document_types.is_empty() {
+        definitions.pattern_bytes
+    } else {
+        document_types
+            .iter()
+            .map(|document_type| {
+                document_type
+                    .pattern_bytes()
+                    .saturating_add(definitions.pattern_bytes)
+            })
+            .fold(0, usize::saturating_add)
+    };
+    if count > max_patterns {
+        return refusal(format!(
+            "the document schemas and `$defs` of a contract may hold at most {max_patterns} \
+                 patterns (`{PATTERN}` and `{REGEX_PATTERN}`), one in `$defs` counted for each {}",
+            definitions_count.counted_for_each()
+        ));
+    }
+
+    let schemas = || {
+        document_types
+            .iter()
+            .chain(definitions.definitions.values())
+    };
+    let patterns = || schemas().flat_map(|found| &found.patterns);
+    if let Some((compiler, pattern)) =
+        patterns().find(|(_, pattern)| pattern.len() > max_pattern_bytes)
+    {
+        return refusal(format!(
+            "a `{}` may be at most {max_pattern_bytes} bytes long, and one of the contract's \
+                 is {} bytes long",
+            compiler.key(),
+            pattern.len()
+        ));
+    }
+    if bytes > max_contract_pattern_bytes {
+        return refusal(format!(
+            "the document schemas and `$defs` of a contract may hold patterns of at most \
                  {max_contract_pattern_bytes} bytes together (`{PATTERN}` and `{REGEX_PATTERN}`), \
                  one in `$defs` counted for each document type"
-            ));
-        }
-        if definitions_count == DefinitionsCount::OncePerReference
-            && schemas().any(|found| found.holds_pattern_properties)
-        {
-            return refusal(format!(
-                "a schema holding `{PATTERN_PROPERTIES}` is not accepted: the JSON Schema \
+        ));
+    }
+    if definitions_count == DefinitionsCount::OncePerReference
+        && schemas().any(|found| found.holds_pattern_properties)
+    {
+        return refusal(format!(
+            "a schema holding `{PATTERN_PROPERTIES}` is not accepted: the JSON Schema \
                  validator compiles each of its keys as a pattern, which is not counted"
-            ));
-        }
-        if definitions_count == DefinitionsCount::OncePerReference
-            && count > 0
-            && schemas().any(|found| found.moves_a_reference)
-        {
-            return refusal(format!(
-                "a contract holding a pattern is not accepted with a `{REFERENCE}` that is not \
+        ));
+    }
+    if definitions_count == DefinitionsCount::OncePerReference
+        && count > 0
+        && schemas().any(|found| found.moves_a_reference)
+    {
+        return refusal(format!(
+            "a contract holding a pattern is not accepted with a `{REFERENCE}` that is not \
                  `#/$defs/` and a definition's name, or an `{IDENTIFIER}` that is not a plain \
                  name: what the JSON Schema validator compiles through either is not counted"
-            ));
-        }
-        if refuse_regex_format && schemas().any(|found| found.declares_regex_format) {
-            return refusal(format!(
-                "a schema declaring `{FORMAT}: {REGEX_FORMAT}` is not accepted: every value of \
+        ));
+    }
+    if refuse_regex_format && schemas().any(|found| found.declares_regex_format) {
+        return refusal(format!(
+            "a schema declaring `{FORMAT}: {REGEX_FORMAT}` is not accepted: every value of \
                  such a property is compiled as a pattern when a document is checked"
-            ));
-        }
+        ));
+    }
 
-        // Every pattern is read before any is compiled: what a pattern's syntax shows bounds
-        // the time compiling it takes, which its compiled size does not
-        let mut read = BTreeSet::new();
-        for &(compiler, pattern) in patterns() {
-            if !read.insert((compiler, pattern)) {
-                continue;
-            }
-            let Some(syntax) = compiler.syntax(pattern) else {
-                return not_compiling(compiler, pattern, size_limit);
-            };
-            if case_folded_code_points(&syntax) > max_case_folded {
-                return refusal(format!(
-                    "the `{}` `{pattern}` matches case-insensitively and may fold more than \
+    // Every pattern is read before any is compiled: what a pattern's syntax shows bounds
+    // the time compiling it takes, which its compiled size does not
+    let mut read = BTreeSet::new();
+    for &(compiler, pattern) in patterns() {
+        if !read.insert((compiler, pattern)) {
+            continue;
+        }
+        let Some(syntax) = compiler.syntax(pattern) else {
+            return not_compiling(compiler, pattern, size_limit);
+        };
+        if case_folded_code_points(&syntax) > max_case_folded {
+            return refusal(format!(
+                "the `{}` `{pattern}` matches case-insensitively and may fold more than \
                      {max_case_folded} code points: a class naming a Unicode property, and a \
                      negated or Perl class inside a bracketed class, count as every code point, \
                      a range as the code points it spans, once more for each class around it",
-                    compiler.key()
-                ));
-            }
+                compiler.key()
+            ));
         }
-
-        let mut compiled = BTreeSet::new();
-        for &(compiler, pattern) in patterns() {
-            if compiled.insert((compiler, pattern)) && !compiler.compiles(pattern, size_limit) {
-                return not_compiling(compiler, pattern, size_limit);
-            }
-        }
-        SimpleConsensusValidationResult::new()
     }
+
+    let mut compiled = BTreeSet::new();
+    for &(compiler, pattern) in patterns() {
+        if compiled.insert((compiler, pattern)) && !compiler.compiles(pattern, size_limit) {
+            return not_compiling(compiler, pattern, size_limit);
+        }
+    }
+    SimpleConsensusValidationResult::new()
+}
+
+/// What the walk finds in `found`, written out to compare.
+#[cfg(test)]
+fn described(found: &Found) -> String {
+    format!(
+        "patterns {:?}, references {:?}, moves a reference {}, pattern properties {}, regex \
+         format {}",
+        found
+            .patterns
+            .iter()
+            .map(|(compiler, pattern)| (compiler.key(), *pattern))
+            .collect::<Vec<_>>(),
+        found.references,
+        found.moves_a_reference,
+        found.holds_pattern_properties,
+        found.declares_regex_format
+    )
+}
+
+/// What the pattern walk finds in each document schema and each definition of `$defs`.
+#[cfg(test)]
+pub(crate) fn pattern_walk_of_schemas(
+    document_schemas: &BTreeMap<DocumentName, Value>,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+) -> Vec<String> {
+    let definitions = Definitions::new(schema_defs);
+    document_schemas
+        .iter()
+        .map(|(name, schema)| format!("{name}: {}", described(&Found::within(schema))))
+        .chain(
+            definitions
+                .definitions
+                .iter()
+                .map(|(name, found)| format!("$defs.{name}: {}", described(found))),
+        )
+        .collect()
+}
+
+/// [`pattern_walk_of_schemas`] for typed definitions.
+#[cfg(test)]
+pub(crate) fn pattern_walk_of_definitions(
+    document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
+    definitions: Option<&SchemaDefinitions>,
+) -> Vec<String> {
+    document_definitions
+        .iter()
+        .map(|(name, definition)| {
+            format!(
+                "{name}: {}",
+                described(&Found::within_document_type(definition))
+            )
+        })
+        .chain(
+            definitions
+                .into_iter()
+                .flat_map(|SchemaDefinitions::V0(definitions)| definitions.iter())
+                .map(|(name, definition)| {
+                    format!(
+                        "$defs.{name}: {}",
+                        described(&Found::within_definition(definition))
+                    )
+                }),
+        )
+        .collect()
 }
 
 fn not_compiling(

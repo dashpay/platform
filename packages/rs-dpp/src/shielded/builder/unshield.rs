@@ -11,6 +11,31 @@ use platform_version::version::PlatformVersion;
 
 use super::{build_spend_bundle, serialize_authorized_bundle, OrchardProver, SpendableNote};
 
+/// Refuses an unshield to `output_address` at `platform_version` when that version does not
+/// have the address type. The fee of an unshield is the fee of the version it is built at, and
+/// its signature commits to the gross amount, not to the fee, so one to an address type a
+/// version lacks could only be included at a later version, whose fee may be higher, and the
+/// recipient would get the difference less. [`build_unshield_transition`] runs it first; a
+/// wallet runs it before it reserves notes or reads an anchor for the unshield, so it reports
+/// the address rather than a later failure.
+///
+/// # Errors
+/// `ShieldedBuildError` naming the address type and the first protocol version that has it.
+pub fn check_unshield_output_address(
+    output_address: &PlatformAddress,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    if output_address.initial_protocol_version() > platform_version.protocol_version {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "the output address is a {} address, which protocol version {} does not have: build the unshield at protocol version {} or later",
+            output_address.type_name(),
+            platform_version.protocol_version,
+            output_address.initial_protocol_version()
+        )));
+    }
+    Ok(())
+}
+
 /// Builds an Unshield state transition (shielded pool -> platform address).
 ///
 /// Spends existing notes and sends part of the value to a transparent platform
@@ -56,6 +81,8 @@ pub fn build_unshield_transition<P: OrchardProver>(
             i64::MAX as u64
         )));
     }
+
+    check_unshield_output_address(&output_address, platform_version)?;
 
     let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
 
@@ -197,6 +224,35 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+
+    /// An unshield built at protocol version 15 is priced with the fee of 15, which a later
+    /// version may raise, and its signature does not commit to the fee. One to a `P2pqkh`
+    /// address could only be included from protocol version 16, so it is not built at 15.
+    #[test]
+    fn should_not_build_an_unshield_to_an_address_type_its_protocol_version_lacks() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15 exists");
+        let change_address = test_orchard_address();
+        let sk = grovedb_commitment_tree::SpendingKey::from_bytes([42u8; 32]).expect("valid sk");
+        let fvk = FullViewingKey::from(&sk);
+        let ask = SpendAuthorizingKey::from(&sk);
+
+        let result = build_unshield_transition(
+            vec![test_spendable_note(10_000_000_000)],
+            PlatformAddress::P2pqkh([1u8; 32]),
+            1_000_000_000,
+            &change_address,
+            &fvk,
+            &ask,
+            Anchor::empty_tree(),
+            &TestProver,
+            [0u8; 36],
+            platform_version,
+        );
+        let err = result
+            .expect_err("protocol version 15 has no P2pqkh addresses")
+            .to_string();
+        assert!(err.contains("protocol version 15 does not have"), "{err}");
     }
 
     #[test]

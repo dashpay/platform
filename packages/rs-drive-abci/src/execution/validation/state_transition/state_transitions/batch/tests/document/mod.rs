@@ -23,6 +23,7 @@ mod id_reuse;
 mod immutable;
 mod immutable_conditions;
 mod index_only;
+mod integer_type_names;
 mod keep_history;
 mod lifecycle_contracts;
 mod list_element_reference;
@@ -49,6 +50,7 @@ mod system_agreement;
 mod token_cost_policy;
 mod token_market_orders;
 mod transfer;
+mod transition_size;
 mod typed_array_references;
 mod typed_array_where;
 

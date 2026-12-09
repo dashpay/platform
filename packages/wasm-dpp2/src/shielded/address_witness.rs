@@ -1,3 +1,4 @@
+use crate::enums::keys::key_type::{KeyTypeLikeJs, KeyTypeWasm};
 use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_try_from_js_value;
 use crate::impl_wasm_conversions_inner;
@@ -28,9 +29,52 @@ export interface AddressWitnessP2shObject {
 }
 
 /**
- * Address witness (P2PKH or P2SH) in Object form.
+ * Address witness for P2PQKH spending that carries the public key, in Object form.
  */
-export type AddressWitnessObject = AddressWitnessP2pkhObject | AddressWitnessP2shObject;
+export interface AddressWitnessP2pqkhObject {
+    $type: "p2pqkh";
+    keyType: number;
+    publicKey: Uint8Array;
+    signature: Uint8Array;
+    storePublicKey: boolean;
+}
+
+/**
+ * Address witness for P2PQKH spending with the public key stored for the address, in
+ * Object form.
+ */
+export interface AddressWitnessP2pqkhStoredKeyObject {
+    $type: "p2pqkhStoredKey";
+    keyType: number;
+    signature: Uint8Array;
+}
+
+/**
+ * One key of the set of a P2PQSH witness in Object form: a key that does not sign gives the
+ * hash of its public key, a key that signs gives its public key and its signature.
+ */
+export type P2pqshKeyWitnessObject =
+    | { $type: "hash"; keyType: number; keyHash: Uint8Array }
+    | { $type: "signature"; keyType: number; publicKey: Uint8Array; signature: Uint8Array };
+
+/**
+ * Address witness for P2PQSH spending in Object form: the threshold and every key of the set.
+ */
+export interface AddressWitnessP2pqshObject {
+    $type: "p2pqsh";
+    threshold: number;
+    keys: P2pqshKeyWitnessObject[];
+}
+
+/**
+ * Address witness (P2PKH, P2SH, P2PQKH or P2PQSH) in Object form.
+ */
+export type AddressWitnessObject =
+    | AddressWitnessP2pkhObject
+    | AddressWitnessP2shObject
+    | AddressWitnessP2pqkhObject
+    | AddressWitnessP2pqkhStoredKeyObject
+    | AddressWitnessP2pqshObject;
 
 /**
  * Address witness for P2PKH spending in JSON form.
@@ -50,9 +94,51 @@ export interface AddressWitnessP2shJSON {
 }
 
 /**
- * Address witness (P2PKH or P2SH) in JSON form.
+ * Address witness for P2PQKH spending that carries the public key, in JSON form.
  */
-export type AddressWitnessJSON = AddressWitnessP2pkhJSON | AddressWitnessP2shJSON;
+export interface AddressWitnessP2pqkhJSON {
+    $type: "p2pqkh";
+    keyType: number;
+    publicKey: string;
+    signature: string;
+    storePublicKey: boolean;
+}
+
+/**
+ * Address witness for P2PQKH spending with the public key stored for the address, in
+ * JSON form.
+ */
+export interface AddressWitnessP2pqkhStoredKeyJSON {
+    $type: "p2pqkhStoredKey";
+    keyType: number;
+    signature: string;
+}
+
+/**
+ * One key of the set of a P2PQSH witness in JSON form.
+ */
+export type P2pqshKeyWitnessJSON =
+    | { $type: "hash"; keyType: number; keyHash: string }
+    | { $type: "signature"; keyType: number; publicKey: string; signature: string };
+
+/**
+ * Address witness for P2PQSH spending in JSON form.
+ */
+export interface AddressWitnessP2pqshJSON {
+    $type: "p2pqsh";
+    threshold: number;
+    keys: P2pqshKeyWitnessJSON[];
+}
+
+/**
+ * Address witness (P2PKH, P2SH, P2PQKH or P2PQSH) in JSON form.
+ */
+export type AddressWitnessJSON =
+    | AddressWitnessP2pkhJSON
+    | AddressWitnessP2shJSON
+    | AddressWitnessP2pqkhJSON
+    | AddressWitnessP2pqkhStoredKeyJSON
+    | AddressWitnessP2pqshJSON;
 "#;
 
 #[wasm_bindgen]
@@ -66,8 +152,12 @@ extern "C" {
 
 /// The input witness data required to spend from a PlatformAddress.
 ///
-/// Captures the different spending patterns for P2PKH (recoverable signature only)
-/// and P2SH (signatures + redeem script) addresses.
+/// Captures the different spending patterns for P2PKH (recoverable signature only),
+/// P2SH (signatures + redeem script), P2PQKH (a post-quantum signature, with the
+/// public key or with the key stored for the address) and P2PQSH (the key set and the
+/// signatures of `threshold` of its keys) addresses.
+///
+/// A P2PQSH witness is built from its Object or JSON form (`fromObject`, `fromJSON`).
 #[wasm_bindgen(js_name = "AddressWitness")]
 #[derive(Clone, Debug)]
 pub struct AddressWitnessWasm(AddressWitness);
@@ -125,12 +215,117 @@ impl AddressWitnessWasm {
         }))
     }
 
-    /// Returns the witness kind: "p2pkh" or "p2sh".
+    /// Creates a P2PQKH witness that carries the public key (protocol version 16).
+    ///
+    /// The signature is made over the transition's signable bytes under the context string of
+    /// the witness's form, which `storePublicKey` is part of. This constructor checks nothing:
+    /// the key type, the sizes and the signature are DPP's to verify.
+    ///
+    /// @param keyType - The type of the key: ML_DSA_65, SLH_DSA_SHA2_128S or
+    /// ML_DSA_65_ECDSA_P384
+    /// @param publicKey - The encoded public key the address is the hash of
+    /// @param signature - The signature
+    /// @param storePublicKey - Asks that the key be stored for the address, so that later
+    /// witnesses can leave it out
+    #[wasm_bindgen(js_name = "p2pqkh")]
+    pub fn p2pqkh(
+        #[wasm_bindgen(js_name = "keyType")] key_type: KeyTypeLikeJs,
+        #[wasm_bindgen(js_name = "publicKey")] public_key: Vec<u8>,
+        signature: Vec<u8>,
+        #[wasm_bindgen(js_name = "storePublicKey")] store_public_key: bool,
+    ) -> WasmDppResult<AddressWitnessWasm> {
+        Ok(AddressWitnessWasm(AddressWitness::P2pqkh {
+            key_type: key_type.try_into()?,
+            public_key: BinaryData::new(public_key),
+            signature: BinaryData::new(signature),
+            store_public_key,
+        }))
+    }
+
+    /// Creates a P2PQKH witness that leaves the public key out (protocol version 16). It is
+    /// valid only when the public key is stored for the address.
+    ///
+    /// @param keyType - The type of the stored key
+    /// @param signature - The signature
+    #[wasm_bindgen(js_name = "p2pqkhStoredKey")]
+    pub fn p2pqkh_stored_key(
+        #[wasm_bindgen(js_name = "keyType")] key_type: KeyTypeLikeJs,
+        signature: Vec<u8>,
+    ) -> WasmDppResult<AddressWitnessWasm> {
+        Ok(AddressWitnessWasm(AddressWitness::P2pqkhStoredKey {
+            key_type: key_type.try_into()?,
+            signature: BinaryData::new(signature),
+        }))
+    }
+
+    /// Returns the witness kind: "p2pkh", "p2sh", "p2pqkh", "p2pqkhStoredKey" or "p2pqsh".
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         match self.0 {
             AddressWitness::P2pkh { .. } => "p2pkh".to_string(),
             AddressWitness::P2sh { .. } => "p2sh".to_string(),
+            AddressWitness::P2pqkh { .. } => "p2pqkh".to_string(),
+            AddressWitness::P2pqkhStoredKey { .. } => "p2pqkhStoredKey".to_string(),
+            AddressWitness::P2pqsh { .. } => "p2pqsh".to_string(),
+        }
+    }
+
+    /// Returns true if this is a witness of a P2PQSH address.
+    #[wasm_bindgen(js_name = "isP2pqsh", getter)]
+    pub fn is_p2pqsh(&self) -> bool {
+        self.0.is_p2pqsh()
+    }
+
+    /// Returns the threshold of a P2PQSH witness, the number of keys of its set that sign,
+    /// or `null` for every other witness.
+    #[wasm_bindgen(getter)]
+    pub fn threshold(&self) -> Option<u8> {
+        match &self.0 {
+            AddressWitness::P2pqsh { threshold, .. } => Some(*threshold),
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2sh { .. }
+            | AddressWitness::P2pqkh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. } => None,
+        }
+    }
+
+    /// Returns true if this is a witness of a P2PQKH address, in either form.
+    #[wasm_bindgen(js_name = "isP2pqkh", getter)]
+    pub fn is_p2pqkh(&self) -> bool {
+        self.0.is_p2pqkh()
+    }
+
+    /// Returns the key type a P2PQKH witness names, or `null` for P2PKH and P2SH.
+    #[wasm_bindgen(js_name = "keyType", getter)]
+    pub fn key_type(&self) -> Option<KeyTypeWasm> {
+        self.0.p2pqkh_key_type().map(KeyTypeWasm::from)
+    }
+
+    /// Returns the public key a P2PQKH witness carries, or `null` for a witness that
+    /// carries none.
+    #[wasm_bindgen(js_name = "publicKey", getter)]
+    pub fn public_key(&self) -> Option<Vec<u8>> {
+        match &self.0 {
+            AddressWitness::P2pqkh { public_key, .. } => Some(public_key.to_vec()),
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2sh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
+        }
+    }
+
+    /// Returns whether a P2PQKH witness asks for its public key to be stored, or `null` for
+    /// a witness that carries no public key.
+    #[wasm_bindgen(js_name = "storePublicKey", getter)]
+    pub fn store_public_key(&self) -> Option<bool> {
+        match &self.0 {
+            AddressWitness::P2pqkh {
+                store_public_key, ..
+            } => Some(*store_public_key),
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2sh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
         }
     }
 
@@ -146,16 +341,19 @@ impl AddressWitnessWasm {
         self.0.is_p2sh()
     }
 
-    /// Returns the signature bytes for a P2PKH witness, or `null` for P2SH.
+    /// Returns the signature bytes for a P2PKH or a P2PQKH witness, or `null` for P2SH and
+    /// P2PQSH, which hold more than one.
     #[wasm_bindgen(getter)]
     pub fn signature(&self) -> Option<Vec<u8>> {
         match &self.0 {
-            AddressWitness::P2pkh { signature } => Some(signature.to_vec()),
-            AddressWitness::P2sh { .. } => None,
+            AddressWitness::P2pkh { signature }
+            | AddressWitness::P2pqkh { signature, .. }
+            | AddressWitness::P2pqkhStoredKey { signature, .. } => Some(signature.to_vec()),
+            AddressWitness::P2sh { .. } | AddressWitness::P2pqsh { .. } => None,
         }
     }
 
-    /// Returns the signatures for a P2SH witness, or `null` for P2PKH.
+    /// Returns the signatures for a P2SH witness, or `null` for every other witness.
     #[wasm_bindgen(getter)]
     pub fn signatures(&self) -> Option<Vec<js_sys::Uint8Array>> {
         match &self.0 {
@@ -165,11 +363,14 @@ impl AddressWitnessWasm {
                     .map(|sig| js_sys::Uint8Array::from(sig.as_slice()))
                     .collect(),
             ),
-            AddressWitness::P2pkh { .. } => None,
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2pqkh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
         }
     }
 
-    /// Returns the redeem script for a P2SH witness, or `null` for P2PKH.
+    /// Returns the redeem script for a P2SH witness, or `null` for every other witness.
     #[wasm_bindgen(js_name = "redeemScript", getter)]
     pub fn redeem_script(&self) -> Option<Vec<u8>> {
         self.0.redeem_script().map(|s| s.to_vec())

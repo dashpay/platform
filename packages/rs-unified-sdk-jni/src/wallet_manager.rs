@@ -46,14 +46,19 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::credits::parse_credit_rows;
+use crate::destinations::{
+    credit_destinations, decode_rows, funding_destinations, parse_destination_credit_rows,
+    parse_destination_funding_rows, DestinationFundingRow,
+};
 use crate::dpns_marketplace::read_id32 as read_named_id32;
 use crate::events::{build_event_extension, build_event_vtable, KotlinEventCtx};
 use crate::persistence::{
     build_extension, build_vtable, restrict_account_writers, slice_or_empty, KotlinPersistenceCtx,
 };
 use crate::support::{
-    guard, read_jcstring, read_jcstring_zeroizing, read_jstring, take_pwffi_error,
-    throw_pwffi_result, throw_sdk_exception, JCStringError, JVM,
+    guard, paid_byte_array, paid_jstring, read_jcstring, read_jcstring_zeroizing, read_jstring,
+    take_pwffi_error, throw_handback_failure, throw_pwffi_result, throw_sdk_exception,
+    JCStringError, JVM,
 };
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{
@@ -949,6 +954,43 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
     })
 }
 
+/// `core_wallet_default_fee_rate_sat_per_kb` — the fee rate, in duffs/kB,
+/// every new builder starts at and the wallet's own transactions pay.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreDefaultFeeRateSatPerKb(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let rate = platform_wallet_ffi::core_wallet_default_fee_rate_sat_per_kb();
+        match jlong::try_from(rate) {
+            Ok(rate) => rate,
+            Err(_) => {
+                throw_sdk_exception(env, 1, "default fee rate does not fit a jlong");
+                0
+            }
+        }
+    })
+}
+
+/// `core_wallet_default_fee_for_size` — the fee in duffs of a transaction of
+/// `size_bytes` bytes at the default rate. Rejects a negative size.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreDefaultFeeForSize(
+    mut env: JNIEnv,
+    _class: JClass,
+    size_bytes: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Ok(size_bytes) = u64::try_from(size_bytes) else {
+            throw_sdk_exception(env, 1, "sizeBytes must not be negative");
+            return 0;
+        };
+        let fee = platform_wallet_ffi::core_wallet_default_fee_for_size(size_bytes);
+        jlong::try_from(fee).unwrap_or(jlong::MAX)
+    })
+}
+
 /// `core_wallet_tx_builder_set_fee_rate` — set the fee rate in duffs/kB.
 /// Rejects a non-positive value at the boundary (a negative jlong would
 /// otherwise bit-cast to a huge u64).
@@ -1368,16 +1410,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
             return ptr::null_mut();
         }
         if out_txid.is_null() {
-            throw_sdk_exception(env, 1, "broadcast returned a NULL txid");
+            // The broadcast went out: a handback failure.
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                "broadcast returned a NULL txid",
+            );
             return ptr::null_mut();
         }
         let txid = unsafe { CStr::from_ptr(out_txid) }
             .to_string_lossy()
             .into_owned();
         unsafe { platform_wallet_ffi::core_wallet_free_address(out_txid) };
-        env.new_string(txid)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &txid)
     })
 }
 
@@ -1680,16 +1725,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
             return ptr::null_mut();
         }
         if out_txid.is_null() {
-            throw_sdk_exception(env, 1, "broadcast returned a NULL txid");
+            // The broadcast went out: a handback failure.
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                "broadcast returned a NULL txid",
+            );
             return ptr::null_mut();
         }
         let txid = unsafe { CStr::from_ptr(out_txid) }
             .to_string_lossy()
             .into_owned();
         unsafe { platform_wallet_ffi::core_wallet_free_address(out_txid) };
-        env.new_string(txid)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &txid)
     })
 }
 
@@ -1968,11 +2016,17 @@ fn decode_credit_outputs(
 /// `changeset` must be a valid changeset freshly returned by the FFI.
 unsafe fn encode_changeset(
     changeset: &platform_wallet_ffi::PlatformAddressChangeSetFFI,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     let count = changeset.updated_count;
+    // A count with no rows, or one past `u32`, is not a changeset Kotlin
+    // can read back: refuse it instead of encoding rows that are not there.
+    let count_u32 = u32::try_from(count).ok()?;
+    if count > 0 && changeset.updated.is_null() {
+        return None;
+    }
     let mut blob = Vec::with_capacity(4 + count * 29);
-    blob.extend_from_slice(&(count as u32).to_be_bytes());
-    if !changeset.updated.is_null() && count > 0 {
+    blob.extend_from_slice(&count_u32.to_be_bytes());
+    if count > 0 {
         let rows = std::slice::from_raw_parts(changeset.updated, count);
         for row in rows {
             blob.push(row.address.address_type);
@@ -1980,7 +2034,35 @@ unsafe fn encode_changeset(
             blob.extend_from_slice(&row.balance.to_be_bytes());
         }
     }
-    blob
+    Some(blob)
+}
+
+/// The changeset of a paid address call that succeeded, as the Java byte
+/// array [`encode_changeset`] lays out, freed afterwards. A changeset that
+/// cannot be encoded (rows missing for its count) or held by the JVM is a
+/// handback failure: the call already went through.
+///
+/// # Safety
+/// `changeset` must be the one the platform-wallet call filled, not yet freed.
+unsafe fn paid_changeset(
+    env: &mut JNIEnv,
+    changeset: &platform_wallet_ffi::PlatformAddressChangeSetFFI,
+) -> jbyteArray {
+    let blob = encode_changeset(changeset);
+    platform_wallet_ffi::platform_address_wallet_free_changeset(
+        changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    );
+    match blob {
+        Some(blob) => paid_byte_array(env, &blob),
+        None => {
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                "the call succeeded but its changeset could not be read",
+            );
+            ptr::null_mut()
+        }
+    }
 }
 
 /// Which recipient-ownership rule an asset-lock funding call asks
@@ -1998,7 +2080,8 @@ enum FundRecipientScope {
     External,
 }
 
-/// Run one asset-lock funding FFI against a transient platform-address
+/// Run one platform-address FFI that writes a changeset (an asset-lock
+/// funding, or a typed transfer) against a transient platform-address
 /// wallet handle and return its changeset as a `byte[]` blob.
 ///
 /// Resolves the handle (`platform_wallet_get_platform`), calls `fund` with it
@@ -2036,15 +2119,7 @@ where
     let out = if take_pwffi_error(env, fund_result) {
         ptr::null_mut()
     } else {
-        let blob = unsafe { encode_changeset(&changeset) };
-        unsafe {
-            platform_wallet_ffi::platform_address_wallet_free_changeset(
-                &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-            )
-        };
-        env.byte_array_from_slice(&blob)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        unsafe { paid_changeset(env, &changeset) }
     };
 
     let destroy_result =
@@ -2061,6 +2136,7 @@ where
 /// Signature shared by the two fresh-build address-funding FFIs.
 type FundFromAssetLockFfi = unsafe extern "C" fn(
     Handle,
+    u64,
     u64,
     u32,
     u32,
@@ -2110,6 +2186,98 @@ fn resume_ffi_for(scope: FundRecipientScope) -> ResumeFundFromAssetLockFfi {
         FundRecipientScope::External => {
             platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer
         }
+    }
+}
+
+/// Signature shared by the two fresh-build address-funding FFIs that take
+/// typed recipients.
+type FundFromAssetLockTypedFfi = unsafe extern "C" fn(
+    Handle,
+    u64,
+    u64,
+    u32,
+    u32,
+    *const platform_wallet_ffi::PlatformAddressDestinationFundingFFI,
+    usize,
+    *mut rs_sdk_ffi::SignerHandle,
+    *mut rs_sdk_ffi::MnemonicResolverHandle,
+    *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    platform_wallet_ffi::AssetLockBuiltFn,
+    *mut c_void,
+) -> PlatformWalletFFIResult;
+
+/// Signature shared by the two resume address-funding FFIs that take typed
+/// recipients.
+type ResumeFundFromAssetLockTypedFfi = unsafe extern "C" fn(
+    Handle,
+    *const platform_wallet_ffi::OutPointFFI,
+    u32,
+    *const platform_wallet_ffi::PlatformAddressDestinationFundingFFI,
+    usize,
+    *mut rs_sdk_ffi::SignerHandle,
+    *mut rs_sdk_ffi::MnemonicResolverHandle,
+    *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult;
+
+/// The fresh-build typed FFI that enforces `scope`'s recipient rule.
+fn fund_typed_ffi_for(scope: FundRecipientScope) -> FundFromAssetLockTypedFfi {
+    match scope {
+        FundRecipientScope::Owned => {
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer_typed
+        }
+        FundRecipientScope::External => {
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_external_signer_typed
+        }
+    }
+}
+
+/// The resume typed FFI that enforces `scope`'s recipient rule.
+fn resume_typed_ffi_for(scope: FundRecipientScope) -> ResumeFundFromAssetLockTypedFfi {
+    match scope {
+        FundRecipientScope::Owned => {
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer_typed
+        }
+        FundRecipientScope::External => {
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed
+        }
+    }
+}
+
+/// The row format of a funding export's recipient BLOB.
+#[derive(Clone, Copy)]
+enum RecipientRows {
+    /// [`decode_funding_recipients`]: a type byte and a 20-byte hash per
+    /// row, P2PKH only.
+    Fixed,
+    /// [`parse_destination_funding_rows`]: each address's storage bytes
+    /// with their length, any address type.
+    Typed,
+}
+
+/// A recipient BLOB decoded per its [`RecipientRows`] format.
+enum DecodedRecipients {
+    Fixed(Vec<platform_wallet_ffi::FundingAddressEntryFFI>),
+    Typed(Vec<DestinationFundingRow>),
+}
+
+/// Decode `recipients_blob` as `rows` says; throws and returns `None` on a
+/// malformed BLOB.
+fn decode_recipients(
+    env: &mut JNIEnv,
+    rows: RecipientRows,
+    recipients_blob: &JByteArray,
+) -> Option<DecodedRecipients> {
+    match rows {
+        RecipientRows::Fixed => {
+            decode_funding_recipients(env, recipients_blob).map(DecodedRecipients::Fixed)
+        }
+        RecipientRows::Typed => decode_rows(
+            env,
+            recipients_blob,
+            "recipients blob",
+            parse_destination_funding_rows,
+        )
+        .map(DecodedRecipients::Typed),
     }
 }
 
@@ -2241,6 +2409,7 @@ fn fund_from_asset_lock(
     amount_duffs: jlong,
     account_index: jni::sys::jint,
     platform_account_index: jni::sys::jint,
+    rows: RecipientRows,
     recipients_blob: &JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
@@ -2261,7 +2430,7 @@ fn fund_from_asset_lock(
         return ptr::null_mut();
     }
 
-    let Some(entries) = decode_funding_recipients(env, recipients_blob) else {
+    let Some(recipients) = decode_recipients(env, rows, recipients_blob) else {
         return ptr::null_mut();
     };
 
@@ -2287,25 +2456,53 @@ fn fund_from_asset_lock(
             None => (None, ptr::null_mut()),
         };
 
-    let ffi = fund_ffi_for(scope);
-    let out = run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
-        ffi(
-            addr_handle,
-            amount_duffs as u64,
-            account_index as u32,
-            platform_account_index as u32,
-            entries.as_ptr(),
-            entries.len(),
-            // The fee strategy is derived Rust-side; these are ignored.
-            ptr::null(),
-            0,
-            signer_handle as *mut rs_sdk_ffi::SignerHandle,
-            core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
-            changeset,
-            built_fn,
-            built_ctx,
-        )
-    });
+    let out = match &recipients {
+        DecodedRecipients::Fixed(entries) => {
+            let ffi = fund_ffi_for(scope);
+            run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                ffi(
+                    addr_handle,
+                    amount_duffs as u64,
+                    // No fee ceiling: Kotlin hosts do not pass one.
+                    u64::MAX,
+                    account_index as u32,
+                    platform_account_index as u32,
+                    entries.as_ptr(),
+                    entries.len(),
+                    // The fee strategy is derived Rust-side; these are ignored.
+                    ptr::null(),
+                    0,
+                    signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                    core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                    changeset,
+                    built_fn,
+                    built_ctx,
+                )
+            })
+        }
+        DecodedRecipients::Typed(rows) => {
+            // Borrows `rows`, which outlive the blocking call below.
+            let entries = funding_destinations(rows);
+            let ffi = fund_typed_ffi_for(scope);
+            run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                ffi(
+                    addr_handle,
+                    amount_duffs as u64,
+                    // No fee ceiling: Kotlin hosts do not pass one.
+                    u64::MAX,
+                    account_index as u32,
+                    platform_account_index as u32,
+                    entries.as_ptr(),
+                    entries.len(),
+                    signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                    core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                    changeset,
+                    built_fn,
+                    built_ctx,
+                )
+            })
+        }
+    };
     // The FFI can no longer fire the callback; release the bridge now.
     drop(built_global);
     out
@@ -2321,6 +2518,7 @@ fn resume_fund_from_asset_lock(
     out_point_txid: &JByteArray,
     out_point_vout: jni::sys::jint,
     platform_account_index: jni::sys::jint,
+    rows: RecipientRows,
     recipients_blob: &JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
@@ -2355,26 +2553,47 @@ fn resume_fund_from_asset_lock(
         vout: out_point_vout as u32,
     };
 
-    let Some(entries) = decode_funding_recipients(env, recipients_blob) else {
+    let Some(recipients) = decode_recipients(env, rows, recipients_blob) else {
         return ptr::null_mut();
     };
 
-    let ffi = resume_ffi_for(scope);
-    run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
-        ffi(
-            addr_handle,
-            &out_point as *const platform_wallet_ffi::OutPointFFI,
-            platform_account_index as u32,
-            entries.as_ptr(),
-            entries.len(),
-            // The fee strategy is derived Rust-side; these are ignored.
-            ptr::null(),
-            0,
-            signer_handle as *mut rs_sdk_ffi::SignerHandle,
-            core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
-            changeset,
-        )
-    })
+    match &recipients {
+        DecodedRecipients::Fixed(entries) => {
+            let ffi = resume_ffi_for(scope);
+            run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                ffi(
+                    addr_handle,
+                    &out_point as *const platform_wallet_ffi::OutPointFFI,
+                    platform_account_index as u32,
+                    entries.as_ptr(),
+                    entries.len(),
+                    // The fee strategy is derived Rust-side; these are ignored.
+                    ptr::null(),
+                    0,
+                    signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                    core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                    changeset,
+                )
+            })
+        }
+        DecodedRecipients::Typed(rows) => {
+            // Borrows `rows`, which outlive the blocking call below.
+            let entries = funding_destinations(rows);
+            let ffi = resume_typed_ffi_for(scope);
+            run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                ffi(
+                    addr_handle,
+                    &out_point as *const platform_wallet_ffi::OutPointFFI,
+                    platform_account_index as u32,
+                    entries.as_ptr(),
+                    entries.len(),
+                    signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                    core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                    changeset,
+                )
+            })
+        }
+    }
 }
 
 /// Fund Platform addresses from a Core L1 asset lock built from the
@@ -2394,6 +2613,10 @@ fn resume_fund_from_asset_lock(
 /// Changeset blob layout (big-endian): `u32 rowCount` then per row
 /// `u8 addressType, u8[20] hash, u64 balance`. See
 /// [`decode_funding_recipients`] for the recipient blob layout.
+///
+/// The recipient rows name P2PKH addresses only, which protocol version 16
+/// no longer credits; [`walletFundFromAssetLockTyped`] and its siblings take
+/// recipients of any address type.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletFundFromAssetLock(
@@ -2415,6 +2638,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             amount_duffs,
             account_index,
             platform_account_index,
+            RecipientRows::Fixed,
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -2450,6 +2674,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &out_point_txid,
             out_point_vout,
             platform_account_index,
+            RecipientRows::Fixed,
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -2495,6 +2720,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             amount_duffs,
             account_index,
             platform_account_index,
+            RecipientRows::Fixed,
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -2529,6 +2755,147 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &out_point_txid,
             out_point_vout,
             platform_account_index,
+            RecipientRows::Fixed,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+        )
+    })
+}
+
+/// [`walletFundFromAssetLock`] to recipients of any address type.
+///
+/// `recipientsBlob` (big-endian): `u32 rowCount` then per row
+/// `u8 addressLen, u8[addressLen] address, u8 hasCredits (0/1), u64 credits`,
+/// each address the storage bytes of a `PlatformAddress` (21 or 33 bytes).
+/// The rows are framed here and decoded by
+/// `platform_address_wallet_fund_from_asset_lock_signer_typed`, which
+/// refuses a malformed address; the recipient rules (one remainder,
+/// ownership, the types the wallet and the protocol accept) are
+/// `platform-wallet`'s. Returns the changeset blob of
+/// [`walletFundFromAssetLock`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletFundFromAssetLockTyped(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    amount_duffs: jlong,
+    account_index: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        fund_from_asset_lock(
+            env,
+            FundRecipientScope::Owned,
+            wallet_handle,
+            amount_duffs,
+            account_index,
+            platform_account_index,
+            RecipientRows::Typed,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+            &JObject::null(),
+        )
+    })
+}
+
+/// [`walletResumeFundFromAssetLock`] to recipients of any address type: the
+/// recipient blob of [`walletFundFromAssetLockTyped`], decoded by
+/// `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletResumeFundFromAssetLockTyped(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    out_point_txid: JByteArray,
+    out_point_vout: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        resume_fund_from_asset_lock(
+            env,
+            FundRecipientScope::Owned,
+            wallet_handle,
+            &out_point_txid,
+            out_point_vout,
+            platform_account_index,
+            RecipientRows::Typed,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+        )
+    })
+}
+
+/// [`walletFundFromAssetLockExternal`] to recipients of any address type:
+/// the recipient blob of [`walletFundFromAssetLockTyped`], decoded by
+/// `platform_address_wallet_fund_from_asset_lock_external_signer_typed`.
+/// `onAssetLockBuilt` as on [`walletFundFromAssetLockExternal`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletFundFromAssetLockExternalTyped(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    amount_duffs: jlong,
+    account_index: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+    on_asset_lock_built: JObject,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        fund_from_asset_lock(
+            env,
+            FundRecipientScope::External,
+            wallet_handle,
+            amount_duffs,
+            account_index,
+            platform_account_index,
+            RecipientRows::Typed,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+            &on_asset_lock_built,
+        )
+    })
+}
+
+/// [`walletResumeFundFromAssetLockExternal`] to recipients of any address
+/// type: the recipient blob of [`walletFundFromAssetLockTyped`], decoded by
+/// `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletResumeFundFromAssetLockExternalTyped(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    out_point_txid: JByteArray,
+    out_point_vout: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        resume_fund_from_asset_lock(
+            env,
+            FundRecipientScope::External,
+            wallet_handle,
+            &out_point_txid,
+            out_point_vout,
+            platform_account_index,
+            RecipientRows::Typed,
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -2562,6 +2929,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
 ///
 /// `signer_handle` is the platform-address per-input `SignerHandle`
 /// (`PlatformWalletManager.signerHandle`).
+///
+/// The output rows name P2PKH addresses only, which protocol version 16 no
+/// longer credits; [`walletPlatformAddressTransferTyped`] takes outputs of
+/// any address type.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletPlatformAddressTransfer(
     mut env: JNIEnv,
@@ -2619,15 +2990,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
         let out = if take_pwffi_error(env, transfer_result) {
             ptr::null_mut()
         } else {
-            let blob = unsafe { encode_changeset(&changeset) };
-            unsafe {
-                platform_wallet_ffi::platform_address_wallet_free_changeset(
-                    &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-                )
-            };
-            env.byte_array_from_slice(&blob)
-                .map(|a| a.into_raw())
-                .unwrap_or(ptr::null_mut())
+            unsafe { paid_changeset(env, &changeset) }
         };
 
         let destroy_result =
@@ -2639,6 +3002,63 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
         }
 
         out
+    })
+}
+
+/// [`walletPlatformAddressTransfer`] to recipients of any address type.
+///
+/// `outputs_blob` (big-endian): `u32 rowCount` then per row
+/// `u8 addressLen, u8[addressLen] address, u64 credits`, each address the
+/// storage bytes of a `PlatformAddress` (21 or 33 bytes). The rows are
+/// framed here and decoded by `platform_address_wallet_transfer_typed`,
+/// which refuses a malformed address or one named twice; which address
+/// types may be credited is the wallet's and the protocol's decision (from
+/// protocol version 16 not a P2PKH or P2SH one). AUTO input selection and
+/// the default fee strategy, as on [`walletPlatformAddressTransfer`];
+/// returns the same changeset blob.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletPlatformAddressTransferTyped(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    account_index: jni::sys::jint,
+    outputs_blob: JByteArray,
+    signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        // Reject a negative account index at the boundary: it would
+        // otherwise bit-cast to a huge u32 on the FFI call.
+        if account_index < 0 {
+            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+            return ptr::null_mut();
+        }
+        let Some(rows) = decode_rows(
+            env,
+            &outputs_blob,
+            "outputs blob",
+            parse_destination_credit_rows,
+        ) else {
+            return ptr::null_mut();
+        };
+        // Borrows `rows`, which outlive the blocking call below.
+        let outputs = credit_destinations(&rows);
+        run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+            platform_wallet_ffi::platform_address_wallet_transfer_typed(
+                addr_handle,
+                account_index as u32,
+                platform_wallet_ffi::InputSelectionType::Auto,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                outputs.as_ptr(),
+                outputs.len(),
+                ptr::null(),
+                0,
+                signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                changeset,
+            )
+        })
     })
 }
 
@@ -2718,15 +3138,7 @@ fn withdraw_platform_address_credits(
     let out = if take_pwffi_error(env, withdraw_result) {
         ptr::null_mut()
     } else {
-        let blob = unsafe { encode_changeset(&changeset) };
-        unsafe {
-            platform_wallet_ffi::platform_address_wallet_free_changeset(
-                &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-            )
-        };
-        env.byte_array_from_slice(&blob)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        unsafe { paid_changeset(env, &changeset) }
     };
 
     let destroy_result =
@@ -3096,6 +3508,80 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_p
             )
         };
         let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// Run one platform-address (BLAST) sync pass across all registered wallets
+/// now, independent of the background loop (never starts or stops it).
+/// Blocks the calling thread for the pass; Kotlin wraps it in
+/// `Dispatchers.IO`. A no-op when a pass is already in flight. Mirrors
+/// Swift's `PlatformWalletManager.syncPlatformAddressNow()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_platformAddressSyncNow(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) {
+    guard(&mut env, (), |env| {
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_sync_now(
+                manager_handle as Handle,
+            )
+        };
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// Whether a platform-address sync pass is in flight right now (loop or
+/// sync-now), as opposed to `platformAddressSyncIsRunning`, which reports
+/// whether the background loop is alive. Mirrors Swift's
+/// `PlatformWalletManager.isPlatformAddressSyncing()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_platformAddressSyncIsSyncing(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let mut syncing = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_is_syncing(
+                manager_handle as Handle,
+                &mut syncing as *mut bool,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return JNI_FALSE;
+        }
+        if syncing {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+/// Unix seconds of the last completed platform-address sync pass, or `0`
+/// when none has run. Mirrors Swift's
+/// `PlatformWalletManager.lastPlatformAddressSyncUnixSeconds()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_platformAddressSyncLastSyncUnixSeconds(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut last_sync_unix: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_last_sync_unix_seconds(
+                manager_handle as Handle,
+                &mut last_sync_unix as *mut u64,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jlong::try_from(last_sync_unix).unwrap_or(jlong::MAX)
     })
 }
 
@@ -5938,6 +6424,40 @@ mod tests {
         );
         assert_eq!(
             resume_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    #[test]
+    fn should_route_each_typed_fund_scope_to_its_own_ffi() {
+        let owned: FundFromAssetLockTypedFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer_typed;
+        let external: FundFromAssetLockTypedFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_external_signer_typed;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            fund_typed_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            fund_typed_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    #[test]
+    fn should_route_each_typed_resume_scope_to_its_own_ffi() {
+        let owned: ResumeFundFromAssetLockTypedFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer_typed;
+        let external: ResumeFundFromAssetLockTypedFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            resume_typed_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            resume_typed_ffi_for(FundRecipientScope::External) as usize,
             external as usize
         );
     }

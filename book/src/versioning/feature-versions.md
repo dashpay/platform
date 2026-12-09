@@ -255,13 +255,17 @@ are configuration values -- limits, thresholds, constants -- that change between
 protocol versions. The version struct is flexible enough to hold both "which
 implementation to use" and "what parameters to use."
 
-Notice also that a contract has two serialization selectors.
-`contract_serialization_version` is the format state transitions carry and
-clients are sent; `contract_storage_serialization_version` is the format Drive
-writes to state. They are separate because a stored format need not be one a
-transition may carry: format version 2 holds the contract's compiled document
-types, which only state holds, and is written only from the protocol version
-whose table selects it. `contract_storage_document_type_version` picks the
+Notice also that a contract has three serialization selectors.
+`contract_serialization_version` is the format clients are sent;
+`contract_transition_serialization_version` is the format a contract create or
+update transition built at the protocol version carries (format version 3, the
+typed definitions, from protocol version 16, and the format
+`contract_serialization_version` names before it);
+`contract_storage_serialization_version` is the format Drive writes to state.
+They are separate because a stored format need not be one a transition may
+carry: format version 2 holds the contract's compiled document types, which only
+state holds, and is written only from the protocol version whose table selects
+it. `contract_storage_document_type_version` picks the
 generation each compiled document type is stored in; the stored form carries
 its generation, so a reader never needs the table to decode it.
 
@@ -340,6 +344,8 @@ pub struct SystemLimits {
     pub max_state_transition_size: u64,
     pub max_transitions_in_documents_batch: u16,
     pub withdrawal_transactions_per_block_limit: u16,
+    /// `None` for the protocol versions whose pooling stops at the first withdrawal that does not fit.
+    pub withdrawal_pooling_candidates_per_block_limit: Option<u16>,
     pub retry_signing_expired_withdrawal_documents_per_block_limit: u16,
     pub max_withdrawal_amount: u64,
     /// `None` for the protocol versions that predate the relative rule.
@@ -422,7 +428,8 @@ every time the number moves. A new method version is warranted only when the
 *logic* changes. `daily_withdrawal_limit` in `rs-dpp` is the reference case:
 `v0` derives the limit from the current total credits, `v2` reads
 `daily_withdrawal_limit_percent` from `SystemLimits`. Raising the percentage
-later is a `SYSTEM_LIMITS_V5`, not a `v3`.
+later is a new `SYSTEM_LIMITS_V*` table, not a new method version; `v3` exists
+because what the limit is floored at changed.
 
 ## How Subsystem Version Constants Compose
 

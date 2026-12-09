@@ -3,7 +3,8 @@
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_platform_address,
+        create_dummy_witness, create_output_address_for, create_p2pqkh_address,
+        create_platform_address, raise_total_credits_to_large_withdrawal_minimum,
         setup_address_with_balance_and_system_credits as setup_address_with_balance,
         TestAddressSigner, TestScriptBuf as ScriptBuf, OP_RETURN,
     };
@@ -1046,7 +1047,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Change output to a different address
-            let output = Some((create_platform_address(2), dash_to_credits!(0.3)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.3)));
 
             let transition = create_signed_address_credit_withdrawal_transition(
                 &signer,
@@ -1185,7 +1186,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Deduct fee from output instead of input
-            let output = Some((create_platform_address(2), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.5)));
 
             let transition = create_signed_address_credit_withdrawal_transition(
                 &signer,
@@ -1424,7 +1425,7 @@ mod tests {
             let input_address = signer.add_p2pkh([1u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
-            let output_address = create_platform_address(2);
+            let output_address = create_p2pqkh_address(2);
 
             // Verify output address doesn't exist initially
             let output_initial = platform
@@ -2994,7 +2995,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Output to another address
-            let output = Some((create_platform_address(2), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.5)));
 
             // Combined strategy: try input first, then reduce output if needed
             let transition = create_signed_address_credit_withdrawal_transition(
@@ -3973,7 +3974,7 @@ mod tests {
 
         #[tokio::test]
         async fn test_large_amount_withdrawal() {
-            // Test withdrawal at the maximum allowed amount (500 Dash)
+            // Test withdrawal at the maximum allowed amount (4000 Dash from protocol version 16)
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -3991,15 +3992,15 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
+            let max_withdrawal = platform_version.system_limits.max_withdrawal_amount;
             // Balance large enough to cover max withdrawal + fees
-            let large_balance = dash_to_credits!(600.0);
+            let large_balance = max_withdrawal + dash_to_credits!(100.0);
             setup_address_with_balance(&mut platform, input_address, 0, large_balance);
 
             let mut rng = StdRng::seed_from_u64(567);
 
             let mut inputs = BTreeMap::new();
-            // Withdraw the max allowed amount (500 Dash = 50_000_000_000_000 credits)
-            let max_withdrawal = platform_version.system_limits.max_withdrawal_amount;
+            // Withdraw the max allowed amount
             inputs.insert(input_address, (1 as AddressNonce, max_withdrawal));
 
             let transition = create_signed_address_credit_withdrawal_transition(
@@ -4012,6 +4013,51 @@ mod tests {
             .await;
 
             let result = transition.serialize_to_bytes().expect("should serialize");
+
+            // A withdrawal above the floor of the Core-anchored limit (1500 Dash) is accepted
+            // only while Platform holds 50,000 Dash of credits. One credit short of that,
+            // check tx refuses it and a block refuses it without a fee.
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 1);
+
+            assert_matches!(
+                run_check_tx(&platform, &result, platform_version)
+                    .errors
+                    .as_slice(),
+                [ConsensusError::StateError(
+                    StateError::LargeWithdrawalTotalCreditsTooLowError(error)
+                )] if error.amount() == max_withdrawal
+                    && error.total_credits() == dash_to_credits!(50000) - 1
+                    && error.min_total_credits() == dash_to_credits!(50000)
+            );
+
+            {
+                let platform_state = platform.state.load();
+                let transaction = platform.drive.grove.start_transaction();
+
+                let processing_result = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &vec![result.clone()],
+                        &platform_state,
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("expected to process state transition");
+
+                assert_matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::StateError(
+                            StateError::LargeWithdrawalTotalCreditsTooLowError(_)
+                        )
+                    )]
+                );
+            }
+
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 0);
 
             assert!(
                 check_tx_is_valid(&platform, &result, platform_version),
@@ -5206,7 +5252,7 @@ mod tests {
             let input_address = signer.add_p2pkh([1u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
-            let change_address = create_platform_address(99);
+            let change_address = create_p2pqkh_address(99);
 
             let mut rng = StdRng::seed_from_u64(567);
 
@@ -5927,8 +5973,12 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(0.01)),
             );
 
-            // Output (change) is 100x larger than input sum
-            let output = Some((create_platform_address(2), dash_to_credits!(1.0)));
+            // Output (change) is 100x larger than input sum. The change goes to an address the
+            // version may credit, so the refusal is the amounts' and not the receiver rule's.
+            let output = Some((
+                create_output_address_for(2, platform_version),
+                dash_to_credits!(1.0),
+            ));
 
             let transition = AddressCreditWithdrawalTransitionV0 {
                 inputs,
@@ -5945,11 +5995,13 @@ mod tests {
 
             let result = transition.validate_structure(platform_version);
 
-            // SHOULD be invalid: output (1.0 Dash) > input (0.01 Dash) would
-            // cause underflow in withdrawal amount calculation.
-            // Currently FAILS: structure validation does not check this invariant.
-            assert!(
-                !result.is_valid(),
+            // Output (1.0 Dash) > input (0.01 Dash) would underflow the withdrawal amount:
+            // structure validation refuses it for the amounts.
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::WithdrawalBalanceMismatchError(_)
+                )],
                 "AUDIT C1: Structure validation should reject when output amount ({}) exceeds \
                 input sum ({}). The withdrawal amount would underflow to a huge u64 value.",
                 dash_to_credits!(1.0),
@@ -6186,7 +6238,12 @@ mod tests {
                 (1 as AddressNonce, input_amount),
             );
 
-            let output = Some((create_platform_address(2), output_amount));
+            // The change goes to an address the version may credit, so the refusal is the
+            // amount's and not the receiver rule's.
+            let output = Some((
+                create_output_address_for(2, platform_version),
+                output_amount,
+            ));
 
             let transition = AddressCreditWithdrawalTransitionV0 {
                 inputs,
@@ -6203,10 +6260,12 @@ mod tests {
 
             let result = transition.validate_structure(platform_version);
 
-            // SHOULD be invalid: 1000 credits is below any reasonable MIN_WITHDRAWAL_AMOUNT.
-            // The identity credit withdrawal enforces this, but address withdrawal does not.
-            assert!(
-                !result.is_valid(),
+            // 1000 credits is below the minimum withdrawal amount.
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::WithdrawalBelowMinAmountError(_)
+                )],
                 "AUDIT H2: Dust withdrawal of 1000 credits (input {} - output {} = {}) \
                 should be rejected by structure validation. Identity credit withdrawal \
                 enforces MIN_WITHDRAWAL_AMOUNT but address credit withdrawal does not. \

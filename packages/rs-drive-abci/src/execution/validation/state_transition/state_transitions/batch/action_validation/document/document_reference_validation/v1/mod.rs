@@ -13,7 +13,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
-    is_path_listed, is_referring_system_agreement_property, DocumentPropertyReferenceTarget,
+    is_path_listed, names_the_writer, DocumentPropertyReferenceTarget,
     DocumentReferenceDeclaration, DocumentReferenceKind,
     DocumentReferenceLookup, DocumentTypeRef,
     IdentityKeyReferenceRequirements, KeyReferenceIdentityProperty, ListElementReference,
@@ -69,6 +69,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use dpp::fee::fee_result::FeeResult;
 
 use crate::error::execution::ExecutionError;
+use dpp::data_contract::document_type::permissions::ACTOR_ID;
 use crate::error::Error;
 use crate::execution::validation::state_transition::common::document_reference_kind::document_reference_kind_mismatch;
 use dpp::data_contract::document_type::methods::{read_data_at_path, RepeatedKey};
@@ -356,7 +357,8 @@ fn validate_document_type_references_v1(
                             owner_id,
                             document_data,
                             execution_context,
-                        ) else {
+                        )?
+                        else {
                             return preimage_invalid();
                         };
                         (billed_key.digest(), Some(billed_key))
@@ -1558,16 +1560,20 @@ fn validate_reference_target_v1(
                     // being written, or the writer's own `$ownerId`, which
                     // lives on the transition rather than in its data: that
                     // pair is a write gate, and the writer is `owner_id`.
-                    let referring_value: Option<Cow<Value>> = if referring_property == OWNER_ID {
-                        Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
-                    } else {
-                        let Ok(referring_value) =
-                            document_data.get_optional_at_path(referring_property)
-                        else {
-                            return Ok(mismatch());
+                    let referring_value: Option<Cow<Value>> =
+                        if names_the_writer(referring_property) {
+                            Some(Cow::Owned(Value::Identifier(writer_named(
+                                referring_property,
+                                owner_id,
+                            )?)))
+                        } else {
+                            let Ok(referring_value) =
+                                document_data.get_optional_at_path(referring_property)
+                            else {
+                                return Ok(mismatch());
+                            };
+                            referring_value.map(Cow::Borrowed)
                         };
-                        referring_value.map(Cow::Borrowed)
-                    };
                     // The referenced side may name one of the system
                     // identifiers a document carries outside its data:
                     // `$ownerId`, which follows the document through
@@ -1642,7 +1648,7 @@ fn validate_reference_target_v1(
                         referenced_property,
                     );
                     let Ok(bound) =
-                        where_bound_value(condition, document_data, owner_id, referring_system)
+                        where_bound_value(condition, document_data, owner_id, referring_system)?
                     else {
                         return Ok(condition_mismatch(path, condition, referenced_property));
                     };
@@ -2239,6 +2245,19 @@ fn bill_requirement_comparisons(
     Ok(())
 }
 
+/// The writer `owner_id`, as a `where` equality keyed `name`, a name of the writer, reads it:
+/// `$ownerId`. `$actorId`, which only `apply_property_reference` 2 parses, is an internal error:
+/// this generation is handed the writer alone, and never reads the actor as the writer.
+fn writer_named(name: &str, owner_id: Identifier) -> Result<[u8; 32], Error> {
+    if name == ACTOR_ID {
+        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "the actor is read only by `apply_property_reference` 2, and this generation is \
+             handed the writer alone",
+        )));
+    }
+    Ok(owner_id.to_buffer())
+}
+
 /// The value of the bound `condition` compares the referenced side with, read
 /// from the referring document: a property of `document_data` (`None` when it
 /// leaves it out), the writer `owner_id`, or a time or height of
@@ -2247,24 +2266,35 @@ fn bill_requirement_comparisons(
 /// is no object, which the caller refuses as a mismatch, as an equality's
 /// unreadable side is, never as absence: a `containsAll` would read an absent
 /// list as empty and hold.
+/// An internal error, outside that inner result, where the bound reads the
+/// actor, which this generation is never handed.
 fn where_bound_value<'a>(
     condition: &WhereCondition,
     document_data: &'a BTreeMap<String, Value>,
     owner_id: Identifier,
     referring_system: &DocumentSystemValues,
-) -> Result<Option<Cow<'a, Value>>, ValueError> {
+) -> Result<Result<Option<Cow<'a, Value>>, ValueError>, Error> {
     let Some(bound_read) = condition.bound_read() else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    Ok(match bound_read {
-        WhereBoundRead::Property(path) => {
-            document_data.get_optional_at_path(path)?.map(Cow::Borrowed)
-        }
+    Ok(Ok(match bound_read {
+        WhereBoundRead::Property(path) => match document_data.get_optional_at_path(path) {
+            Ok(value) => value.map(Cow::Borrowed),
+            Err(error) => return Ok(Err(error)),
+        },
         WhereBoundRead::Writer => Some(Cow::Owned(Value::Identifier(owner_id.to_buffer()))),
+        // Only `apply_property_reference` 2 parses the actor, and this generation is handed
+        // the writer alone: it never reads the actor as the writer
+        WhereBoundRead::Actor => {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "the actor is read only by `apply_property_reference` 2, and this generation is \
+                 handed the writer alone",
+            )))
+        }
         WhereBoundRead::System(property) => referring_system
             .value(property)
             .map(|value| Cow::Owned(Value::I128(value))),
-    })
+    }))
 }
 
 /// What a removal record holds of the document a moderator removed, read field
@@ -2376,7 +2406,7 @@ fn validate_pairs_against_removal(
     let checks_every_entry = rule_reads.is_some();
     for (referring_property, referenced_property) in property_agreement {
         let rechecked = checks_every_entry
-            || is_referring_system_agreement_property(referring_property)
+            || names_the_writer(referring_property)
             || is_changed_field(changed_fields, referring_property);
         if !rechecked {
             continue;
@@ -2384,10 +2414,13 @@ fn validate_pairs_against_removal(
         let Some(referenced_value) = record.value(referenced_property)? else {
             return Ok(removed(referenced_property));
         };
-        // As against a document in state: the writer for `$ownerId`, a
+        // As against a document in state: the writer for either of its names, a
         // property of the document otherwise, one unreadable a mismatch
-        let referring_value = if referring_property == OWNER_ID {
-            Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
+        let referring_value = if names_the_writer(referring_property) {
+            Some(Cow::Owned(Value::Identifier(writer_named(
+                referring_property,
+                owner_id,
+            )?)))
         } else {
             match document_data.get_optional_at_path(referring_property) {
                 Ok(referring_value) => referring_value.map(Cow::Borrowed),
@@ -2446,7 +2479,7 @@ fn validate_pairs_against_removal(
             return Ok(removed(referenced_property));
         };
         let kind = WhereLiteralKind::of_referenced(referenced_document_type, referenced_property);
-        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)
+        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)?
         else {
             return Ok(condition_mismatch(path, condition, referenced_property));
         };

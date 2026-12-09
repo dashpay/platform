@@ -69,8 +69,9 @@ pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{AssetLockBuiltObserver, AssetLockFunding};
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
-    decode_transaction, CoreWallet, DecodedTransaction, DecodedTxInput, DecodedTxOutput,
-    SignedCoreTransaction, ASSET_LOCK_FUNDING_SOURCES, SEND_FUNDING_SOURCES,
+    core_fee_for_size, core_fee_rate, core_transaction_builder, decode_transaction, CoreWallet,
+    DecodedTransaction, DecodedTxInput, DecodedTxOutput, SignedCoreTransaction,
+    ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::signed_payment_registry::{
     RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,
@@ -84,18 +85,26 @@ pub use masternode::{
     MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
+pub use wallet::identity::network::IdentityFundingInputs;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
-    contract_fee_claim_eligibility, contract_moderation_offer, derive_identity_auth_keypair,
-    fetch_identity_public_keys, AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened,
-    ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
-    ContractDocumentRestore, ContractFeeClaimEligibility, ContractModerationOffer,
-    ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
-    FetchedIdentityPublicKeys, IdentityKeyLimitsUpdatePreview, IdentityModerationOffer,
-    ModeratorsPotTeam, OpenedPrivateDocument, PaymentStarted, PreparedDashPayPayment,
-    PrivateContactReadiness, PrivateContactSyncReport, PrivateDocumentCursor,
-    PrivateDocumentDirection, PrivateDocumentKeyPaths, PrivateDocumentRead,
-    SeedBindingVerification, IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX,
+    check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
+    derive_identity_auth_keypair, fetch_identity_public_keys, usable_signing_key,
+    AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoPublishOutcome,
+    ContactInfoSealed, ContractDocumentDeletion, ContractDocumentRestore,
+    ContractFeeClaimEligibility, ContractModerationOffer, ContractModeratorRole,
+    ContractUserModerationKind, DocumentTypeModerationOffer, FetchedIdentityPublicKeys,
+    IdentityKeyLimitsUpdatePreview, IdentityModerationOffer, ModeratorsPotTeam,
+    OpenedPrivateDocument, PaymentStarted, PreparedDashPayPayment, PrivateContactReadiness,
+    PrivateContactSyncReport, PrivateDocumentCursor, PrivateDocumentDirection,
+    PrivateDocumentKeyPaths, PrivateDocumentRead, SeedBindingVerification, SigningBoundsCheck,
+    SigningScope, IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX, PLATFORM_SIGNING_KEY_TYPES,
+    WALLET_SIGNING_KEY_TYPES,
+};
+pub use wallet::identity::network::{
+    classical_new_identity_keys, new_identity_funding_minimum, new_identity_funding_minimum_now,
+    new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
+    NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
@@ -103,17 +112,18 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
+#[allow(deprecated)]
+pub use wallet::identity::pubkey_binds_expected_key_data;
 pub use wallet::identity::types::dashpay::profile::{
     valid_transparent_payment_address, validated_shielded_address,
 };
 pub use wallet::identity::{
     calculate_account_reference, derive_auto_accept_private_key, derive_contact_payment_address,
     derive_contact_payment_addresses, derive_contact_xpub, normalize_persisted_profile,
-    pubkey_binds_expected_key_data, unmask_account_reference, BlockTime, ContactProfileEntry,
-    ContactRequest, ContactXpubData, DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo,
-    EstablishedContact, IdentityLocation, IdentityManager, IdentityStatus, KeyStorage,
-    ManagedIdentity, PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate,
-    RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
+    unmask_account_reference, BlockTime, ContactProfileEntry, ContactRequest, ContactXpubData,
+    DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityLocation,
+    IdentityManager, IdentityStatus, KeyStorage, ManagedIdentity, PaymentAddressUpdate,
+    PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{
@@ -132,6 +142,11 @@ pub use wallet::provider_key_at_index::{ProviderDerivedKey, ProviderKeyKind};
 pub use wallet::shielded::operations::shield_fee_reserve_credits;
 pub use wallet::PlatformAddressTag;
 pub use wallet::PlatformWallet;
+pub use wallet::{
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+};
 
 // Re-export changeset types for caller-level staging.
 pub use changeset::Merge;

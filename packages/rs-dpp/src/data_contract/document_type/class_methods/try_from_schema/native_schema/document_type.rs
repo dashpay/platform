@@ -2,6 +2,9 @@
 //! (`moderatorAbilities`, `actionFees`, `tokenCost`, `immutable` and the rest).
 
 use super::*;
+use crate::data_contract::document_type::permissions::{
+    PERMISSIONS, RULE_ACTIONS, RULE_FIELDS, RULE_ROLES, RULE_WHEN,
+};
 
 /// The system properties a document schema's `properties` may name, each with any schema
 /// whose patterns compile ([`Checker::compiled_patterns`]).
@@ -24,9 +27,14 @@ pub(in super::super) const SYSTEM_PROPERTIES: [&str; 12] = [
 pub(super) const DOCUMENT_SCHEMA_URI: &str =
     "https://github.com/dashpay/platform/blob/master/packages/rs-dpp/schema/meta_schemas/document/v1/document-meta.json";
 
-/// The keys of a document schema: those of the document meta-schema it replaces, and
-/// `private` and `canBeErased`, which no meta-schema has.
-pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
+/// The keys of a document schema under protocol version 15's rules: those of the document
+/// meta-schema it replaces ([`META_SCHEMA_V3_ROOT_KEYS`]), and [`PROTOCOL_15_ROOT_KEYS`], which
+/// no meta-schema has.
+pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] =
+    concatenated(META_SCHEMA_V3_ROOT_KEYS, PROTOCOL_15_ROOT_KEYS);
+
+/// The keys meta-schema v3 admits in a document schema.
+const META_SCHEMA_V3_ROOT_KEYS: [&str; 43] = [
     "type",
     "$schema",
     "$defs",
@@ -38,7 +46,6 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "keepsPricingHistory",
     "documentsMutable",
     "canBeDeleted",
-    "canBeErased",
     "transferable",
     "tradeMode",
     "creationRestrictionMode",
@@ -52,7 +59,6 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "rangeAverageable",
     "moderatorAbilities",
     "ttl",
-    "private",
     "indexOnly",
     "entryPayload",
     "actionFees",
@@ -74,6 +80,18 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "dependentRequired",
 ];
 
+/// The keys of a document schema that protocol version 15 adds to meta-schema v3's.
+const PROTOCOL_15_ROOT_KEYS: [&str; 2] = ["private", "canBeErased"];
+
+/// The keys of a document schema under [`SchemaRules::Protocol15WithPermissions`]
+/// (`check_document_type_schema` 3): protocol version 15's ([`ROOT_KEYS`]) and `permissions`,
+/// a document type's permission rules.
+pub(in crate::data_contract) const ROOT_KEYS_WITH_PERMISSIONS: [&str; ROOT_KEYS.len() + 1] =
+    concatenated(ROOT_KEYS, [PERMISSIONS]);
+
+/// The keys of one rule of `permissions`.
+const PERMISSION_RULE_KEYS: [&str; 4] = [RULE_ROLES, RULE_ACTIONS, RULE_FIELDS, RULE_WHEN];
+
 /// The document actions `actionFees` and `tokenCost` price.
 const DOCUMENT_ACTIONS: [&str; 6] = [
     "create",
@@ -91,7 +109,16 @@ impl Checker<'_> {
             map,
             &["$schema", "type", "properties", "additionalProperties"],
         )?;
-        self.closed(map, &ROOT_KEYS)?;
+        // Only the entry point of `check_document_type_schema` 3 holds a schema to
+        // `Protocol15WithPermissions`, so the keys of 1 and 2 are as they were
+        match self.rules {
+            #[cfg(feature = "legacy-schema-validation")]
+            SchemaRules::MetaSchemaV3 => self.closed(map, &META_SCHEMA_V3_ROOT_KEYS)?,
+            SchemaRules::Protocol15 => self.closed(map, &ROOT_KEYS)?,
+            SchemaRules::Protocol15WithPermissions => {
+                self.closed(map, &ROOT_KEYS_WITH_PERMISSIONS)?
+            }
+        }
         for (key, value) in map {
             self.at(key, |c| c.root_keyword(key, value))?;
         }
@@ -150,6 +177,8 @@ impl Checker<'_> {
                 self.word(value)
             }
             "moderatorAbilities" => self.moderator_abilities(value),
+            // Reached under generation 2 only: generation 1's keys do not admit it
+            PERMISSIONS => self.permissions(value),
             "ttl" => self.integer(value, Some(1), Some(i64::from(u32::MAX))),
             "private" => self.private_document(value),
             "entryPayload" => {
@@ -208,7 +237,12 @@ impl Checker<'_> {
         let map = self.object(value)?;
         for (name, schema) in map {
             if SYSTEM_PROPERTIES.contains(&name.as_str()) {
-                self.at(name, |c| c.compiled_patterns(schema))?;
+                // Any schema, as the meta-schema admits one: the compile that follows the
+                // meta-schema's rules checks what it holds (`compile.rs`); protocol version 15's
+                // rules hold its patterns here
+                if self.admits_protocol_15_grammar() {
+                    self.at(name, |c| c.compiled_patterns(schema))?;
+                }
                 continue;
             }
             if !is_word(name) {
@@ -223,6 +257,30 @@ impl Checker<'_> {
             self.at(name, |c| c.property_schema(schema))?;
         }
         self.property_count(map, Some(1), Some(100))
+    }
+
+    /// A document type's `permissions`, as far as its shape goes: rules by name, each an
+    /// object of `roles` (a string or a list of strings) and `actions` (a list of strings),
+    /// with `fields` (a list of strings) and `when` (an object). What the names, the actions,
+    /// the fields and the condition say is read by the parser.
+    fn permissions(&self, value: &JsonValue) -> Checked {
+        let map = self.object(value)?;
+        for (name, rule) in map {
+            self.name_matching(name, WORD_PATTERN, is_word(name))?;
+            self.at(name, |c| {
+                let rule = c.object(rule)?;
+                c.required(rule, &[RULE_ROLES, RULE_ACTIONS])?;
+                c.closed(rule, &PERMISSION_RULE_KEYS)?;
+                c.member(rule, RULE_ROLES, |c, roles| match roles {
+                    JsonValue::String(_) => Ok(()),
+                    _ => c.string_array(roles),
+                })?;
+                c.member(rule, RULE_ACTIONS, |c, actions| c.string_array(actions))?;
+                c.member(rule, RULE_FIELDS, |c, fields| c.string_array(fields))?;
+                c.member(rule, RULE_WHEN, |c, when| c.object(when).map(drop))
+            })?;
+        }
+        Ok(())
     }
 
     /// The `private` object of a private document type, a rule of protocol version 15 alone:

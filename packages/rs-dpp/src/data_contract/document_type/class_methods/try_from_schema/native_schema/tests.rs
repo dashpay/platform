@@ -3,10 +3,10 @@
 //! check (0), on hand-written document types, on every document type of the contract corpus
 //! and on schemas generated from both.
 
-use super::super::common::select_document_meta_schema;
+use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
-use super::Checker;
+use super::{Checker, SchemaRules};
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::codes::ErrorWithCode;
@@ -17,14 +17,19 @@ use crate::data_contract::config::moderation::{
     ContractModerationConfig, ContractModerators, ElectedModerators, InterimModerators,
     ModerationAbility, DEFAULT_ELECTION_WINDOW_SECONDS,
 };
+use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::v0::property::referred_definition_name;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::schema::validation_schema::ValidationSchema;
-use crate::data_contract::document_type::schema::{DefinitionsRoot, MemberPositionOrder};
+use crate::data_contract::document_type::schema::{
+    definition_walks, first_definition_max_depth_error, validate_definition_max_depth,
+    validate_max_depth, written_difference, DefinitionsRoot, MemberPositionOrder,
+};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::{DataContract, TokenConfiguration, TokenContractPosition};
@@ -33,6 +38,8 @@ use crate::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     PlatformSerializable,
 };
+use crate::validation::crate_reference::select_document_meta_schema;
+use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};
 use platform_value::{Identifier, Value};
@@ -59,7 +66,9 @@ fn meta_schema_refusal(root: &JsonValue) -> Option<String> {
 
 /// The native check of `root`.
 fn native_refusal(root: &JsonValue) -> Option<JsonSchemaError> {
-    match Checker::new(PlatformVersion::latest()).root(root) {
+    match Checker::new(SchemaRules::Protocol15, PlatformVersion::latest())
+        .and_then(|checker| checker.root(root))
+    {
         Ok(()) => None,
         Err(ProtocolError::ConsensusError(error)) => match *error {
             ConsensusError::BasicError(BasicError::JsonSchemaError(error)) => Some(error),
@@ -77,18 +86,67 @@ fn is_index_property_name_cap(error: &JsonSchemaError) -> bool {
 
 /// A document type and what its contract gives its parse.
 #[derive(Clone)]
-struct Case {
-    origin: String,
-    name: String,
-    schema: JsonValue,
-    defs: Option<JsonValue>,
-    contract_id: Identifier,
-    config: DataContractConfig,
-    tokens: BTreeMap<TokenContractPosition, TokenConfiguration>,
+pub(super) struct Case {
+    pub(super) origin: String,
+    pub(super) name: String,
+    pub(super) schema: JsonValue,
+    pub(super) defs: Option<JsonValue>,
+    pub(super) contract_id: Identifier,
+    pub(super) config: DataContractConfig,
+    pub(super) tokens: BTreeMap<TokenContractPosition, TokenConfiguration>,
 }
 
 impl Case {
-    fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
+    /// This case as a client of protocol version 16 writes it: each integer property naming
+    /// the type it is stored as, the one its bounds gave it under the case's config
+    /// (`DocumentType::schema_naming_integer_types`). The cases are written as schemas of
+    /// protocol version 15 and below, which say `"type": "integer"`, the form the meta-schema
+    /// check reads; a typed definition holds the name. A case whose integer types cannot be
+    /// named (its `$defs` are no map, a bound is no integer) is returned as it is.
+    pub(super) fn naming_integer_types(&self) -> Case {
+        let platform_version = PlatformVersion::latest();
+        let sized = self.config.sized_integer_types();
+        let Some(schema_defs) = self.schema_defs() else {
+            return self.clone();
+        };
+        let schema = Value::from(self.schema.clone());
+        let Ok(named_schema) = DocumentType::schema_naming_integer_types(
+            &schema,
+            schema_defs.as_ref(),
+            sized,
+            platform_version,
+        ) else {
+            return self.clone();
+        };
+        let named_defs = match &schema_defs {
+            Some(defs) => {
+                match DocumentType::schema_defs_naming_integer_types(defs, sized, platform_version)
+                {
+                    Ok(named) => named,
+                    Err(_) => return self.clone(),
+                }
+            }
+            None => None,
+        };
+        let json = |value: Value| value.try_into_validating_json().ok();
+        let mut named = self.clone();
+        if let Some(schema) = named_schema.and_then(json) {
+            named.schema = schema;
+        }
+        if let Some(defs) = named_defs {
+            let Some(defs) = defs
+                .into_iter()
+                .map(|(name, schema)| Some((name, json(schema)?)))
+                .collect::<Option<serde_json::Map<String, JsonValue>>>()
+            else {
+                return self.clone();
+            };
+            named.defs = Some(JsonValue::Object(defs));
+        }
+        named
+    }
+
+    pub(super) fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
         match &self.defs {
             None => Some(None),
             Some(JsonValue::Object(defs)) => Some(Some(
@@ -102,7 +160,7 @@ impl Case {
 
     /// The schema the parse checks: expanded, with the base schema and the contract's
     /// expanded `$defs` added. `None` where the parse refuses before it checks the schema.
-    fn root(&self, platform_version: &PlatformVersion) -> Option<Value> {
+    pub(super) fn root(&self, platform_version: &PlatformVersion) -> Option<Value> {
         let schema_defs = self.schema_defs()?;
         let schema = Value::from(self.schema.clone());
         let expanded_defs = match &schema_defs {
@@ -318,7 +376,7 @@ fn identifier_property(position: u64) -> JsonValue {
 }
 
 /// Hand-written document types using the keywords the corpus uses little or not at all.
-fn written_cases() -> Vec<Case> {
+pub(super) fn written_cases() -> Vec<Case> {
     let platform_version = PlatformVersion::latest();
     let config = DataContractConfig::default_for_version(platform_version)
         .expect("expected a default config");
@@ -659,7 +717,7 @@ fn written_cases() -> Vec<Case> {
 }
 
 /// Every document type of the contract corpus (`tests/fixtures/contract_corpus`).
-fn corpus_cases() -> Vec<Case> {
+pub(super) fn corpus_cases() -> Vec<Case> {
     let platform_version = PlatformVersion::latest();
     let lines = include_str!("../../../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
         .lines()
@@ -711,7 +769,7 @@ fn corpus_cases() -> Vec<Case> {
 
 /// Keys a generated schema gains: every keyword the meta-schema names somewhere, and some
 /// it names nowhere.
-const GENERATED_KEYS: [&str; 47] = [
+pub(super) const GENERATED_KEYS: [&str; 47] = [
     "type",
     "properties",
     "additionalProperties",
@@ -761,7 +819,7 @@ const GENERATED_KEYS: [&str; 47] = [
     "a-b",
 ];
 
-fn generated_values() -> Vec<JsonValue> {
+pub(super) fn generated_values() -> Vec<JsonValue> {
     vec![
         json!(null),
         json!(true),
@@ -846,7 +904,17 @@ fn at_path<'v>(value: &'v mut JsonValue, path: &[JsonValue]) -> &'v mut JsonValu
 
 /// `case` with one to three changes at random places, one most often: a member removed, added, renamed,
 /// nulled or replaced, an item removed, added, repeated or replaced.
-fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
+pub(super) fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
+    mutated_with_keys(case, rng, values, &GENERATED_KEYS)
+}
+
+/// [`mutated`], with a member added or renamed under one of `keys`.
+pub(super) fn mutated_with_keys(
+    case: &Case,
+    rng: &mut StdRng,
+    values: &[JsonValue],
+    keys: &[&str],
+) -> Case {
     let mut mutated = case.clone();
     let mut target = json!({ "schema": mutated.schema, "defs": mutated.defs });
     let changes = match rng.gen_range(0..10) {
@@ -883,14 +951,14 @@ fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
                     }
                     _ => {
                         if let Some(member) = map.remove(&key) {
-                            let renamed = GENERATED_KEYS[rng.gen_range(0..GENERATED_KEYS.len())];
+                            let renamed = keys[rng.gen_range(0..keys.len())];
                             map.insert(renamed.to_string(), member);
                         }
                     }
                 }
             }
             JsonValue::Object(map) => {
-                let key = GENERATED_KEYS[rng.gen_range(0..GENERATED_KEYS.len())];
+                let key = keys[rng.gen_range(0..keys.len())];
                 map.insert(key.to_string(), value);
             }
             JsonValue::Array(items) if !items.is_empty() => {
@@ -1023,6 +1091,8 @@ fn registers(case: &Case) -> bool {
 /// not read back. `None` when registration refuses the type, which the definition's reader is
 /// not held to: it reads the shape of a schema, and registration's rules decide the rest.
 fn definition_difference(case: &Case) -> Option<String> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     if !registers(case) {
@@ -2240,7 +2310,7 @@ const ORDERINGS: [&str; 4] = [
 ];
 
 /// `case` with `change` applied to its schema and its `$defs`, named after `what` was done.
-fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
+pub(super) fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
     let mut changed = case.clone();
     let mut target = json!({ "schema": changed.schema, "defs": changed.defs });
     change(&mut target);
@@ -2261,7 +2331,7 @@ fn compiled(case: &Case) -> Option<DocumentTypeInSerializationFormat> {
     let schema_defs = case.schema_defs()?;
     DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        schema_defs.as_ref(),
+        ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
         PlatformVersion::latest(),
     )
     .ok()
@@ -2418,6 +2488,129 @@ fn should_read_as_a_typed_definition_every_change_registration_reads() {
     // both halves of the contract to be exercised
     assert!(registered > 1000, "{registered}");
     assert!(unread > 20, "{unread}");
+}
+
+/// Why `read`, a definition read from a schema, is not the definition the schema it writes back
+/// to reads as: `None` when it is.
+fn definition_round_trip_difference(
+    read: &DocumentTypeDefinition,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let written = match read.to_schema(platform_version) {
+        Ok(written) => written,
+        Err(error) => return Some(format!("not written: {error}")),
+    };
+    match DocumentTypeDefinition::try_from_schema(&written, platform_version) {
+        Ok(again) if again == *read => None,
+        Ok(_) => Some("written back, and read as another definition".to_string()),
+        Err(error) => Some(format!("written back, and not read again: {error}")),
+    }
+}
+
+/// [`definition_round_trip_difference`] for a contract's `$defs`.
+fn definitions_round_trip_difference(
+    read: &SchemaDefinitions,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let written = match read.to_schema_defs(platform_version) {
+        Ok(written) => written,
+        Err(error) => return Some(format!("`$defs` not written: {error}")),
+    };
+    match SchemaDefinitions::try_from_schema_defs(&written, platform_version) {
+        Ok(again) if again == *read => None,
+        Ok(_) => Some("`$defs` written back, and read as other definitions".to_string()),
+        Err(error) => Some(format!("`$defs` written back, and not read again: {error}")),
+    }
+}
+
+/// A definition read from a schema, written back and read again, is the definition it was: on
+/// the written document types, the corpus and the changes generated on both, wherever a schema
+/// reads as a definition, registered or not. Proof verification relies on it: a contract
+/// stored from definitions keeps the schemas they write back to, and must give the same
+/// definitions back.
+#[test]
+fn should_read_the_definition_a_schema_reads_as_from_the_schema_it_writes_back() {
+    let platform_version = PlatformVersion::latest();
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(17);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..300)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
+    cases.extend(corpus.iter().flat_map(|case| {
+        (0..2)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let (mut read, mut defs_read) = (0, 0);
+    // Each kind of difference once, with how many cases show it and the smallest of them
+    let mut differences: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
+    let mut record = |case: &Case, difference: String| {
+        let size = case.schema.to_string().len()
+            + case.defs.as_ref().map_or(0, |defs| defs.to_string().len());
+        let kind: String = difference.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let example = format!(
+            "{}: {difference}\nschema: {}\n$defs: {}",
+            case.origin,
+            case.schema,
+            case.defs.clone().unwrap_or(JsonValue::Null)
+        );
+        let entry = differences
+            .entry(kind)
+            .or_insert((0, usize::MAX, String::new()));
+        entry.0 += 1;
+        if size < entry.1 {
+            entry.1 = size;
+            entry.2 = example;
+        }
+    };
+    for case in &cases {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
+        let schema = Value::from(case.schema.clone());
+        if let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version) {
+            read += 1;
+            if let Some(difference) =
+                definition_round_trip_difference(&definition, platform_version)
+            {
+                record(case, difference);
+            }
+        }
+        if let Some(Some(schema_defs)) = case.schema_defs() {
+            if let Ok(definitions) =
+                SchemaDefinitions::try_from_schema_defs(&schema_defs, platform_version)
+            {
+                defs_read += 1;
+                if let Some(difference) =
+                    definitions_round_trip_difference(&definitions, platform_version)
+                {
+                    record(case, difference);
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} kinds of difference over {read} definitions and {defs_read} `$defs` read of {} \
+         cases:\n{}",
+        differences.len(),
+        cases.len(),
+        differences
+            .values()
+            .map(|(count, _, smallest)| format!("{count} x, the smallest: {smallest}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    // The corpus reads whole, and enough of the generated changes read for the comparison to
+    // mean something
+    // 2,449 definitions and 2,390 `$defs` of 7,218 cases when this was written
+    assert!(read > corpus.len() + written.len() + 500, "{read}");
+    assert!(defs_read > 1000, "{defs_read}");
 }
 
 /// A `contains` and the schema of a system property are the two places registration reads a
@@ -2597,6 +2790,8 @@ fn refused_from_its_definition(
     case: &Case,
     full_validation: bool,
 ) -> Option<Result<ProtocolError, String>> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let schema_defs = case.schema_defs()?;
     let definition = DocumentTypeDefinition::try_from_schema(
@@ -2621,6 +2816,7 @@ fn refused_from_its_definition(
             &case.tokens,
             &case.config,
             full_validation,
+            ContestedPatterns::CompiledOnBuild,
             &mut vec![],
             platform_version,
         ) {
@@ -2642,6 +2838,8 @@ fn refused_from_its_definition(
 /// schema holds them in its author's: the refusal of the definition is the refusal of the schema
 /// the definition writes back to, which holds them in the definition's order.
 fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<String>)> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     let schema_defs = case.schema_defs()?;
@@ -2676,13 +2874,14 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
         &case.tokens,
         &case.config,
         full_validation,
+        ContestedPatterns::CompiledOnBuild,
         &mut vec![],
         platform_version,
     );
     let compiled = |document_type: &DocumentType| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            schema_defs.as_ref(),
+            ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
             platform_version,
         )
         .unwrap_or_else(|error| {
@@ -2811,14 +3010,17 @@ fn verdict_on_the_written_schema(
     }
 }
 
-/// A document type is built from its typed definition as it is built from its schema: on the
-/// written document types, the corpus and schemas generated from both, under the rules of
-/// registration and as a contract holds it, the two build the same document type or both
-/// refuse. The keywords `try_from_definition` reads from the definition's typed fields are each
-/// declared by document types that build, so each typed reader is held to the reader of the
-/// schema it stands for.
-#[test]
-fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
+/// The cases a document type built from its definition is compared on: the written document
+/// types, the corpus and schemas generated from both, and changes made to declare what none of
+/// them does or to be refused.
+pub(super) struct DefinitionCases {
+    pub(super) cases: Vec<Case>,
+    written: Vec<Case>,
+    /// The case read as a contract holds it alone, and not registered.
+    pub(super) read_as_held_alone: String,
+}
+
+pub(super) fn definition_cases() -> DefinitionCases {
     let values = generated_values();
     let written = written_cases();
     let mut rng = StdRng::seed_from_u64(16);
@@ -3758,6 +3960,26 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             target["schema"]["properties"]["others"]["distinctFrom"] = json!("$ownerId");
         }),
     ]);
+    DefinitionCases {
+        cases,
+        written,
+        read_as_held_alone,
+    }
+}
+
+/// A document type is built from its typed definition as it is built from its schema: on the
+/// written document types, the corpus and schemas generated from both, under the rules of
+/// registration and as a contract holds it, the two build the same document type or both
+/// refuse. The keywords `try_from_definition` reads from the definition's typed fields are each
+/// declared by document types that build, so each typed reader is held to the reader of the
+/// schema it stands for.
+#[test]
+fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
+    let DefinitionCases {
+        cases,
+        written,
+        read_as_held_alone,
+    } = definition_cases();
 
     // The keywords read from the definition's typed fields, and whether a case declares one
     type Declares = fn(&JsonValue) -> bool;
@@ -5289,6 +5511,8 @@ enum ValidationSchemaVerdict {
 /// `$defs` its definitions write back to and the base schema added. `None` for a case that does
 /// not read as a definition, or whose definition does not write back.
 fn validation_schema_both_ways(case: &Case) -> Option<ValidationSchemaVerdict> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     let schema_defs = case.schema_defs()?;
@@ -6178,6 +6402,7 @@ fn should_refuse_a_definition_whose_ref_names_no_definition_of_the_contract() {
                 &BTreeMap::new(),
                 &config,
                 true,
+                ContestedPatterns::CompiledOnBuild,
                 &mut vec![],
                 platform_version,
             )
@@ -6388,6 +6613,8 @@ fn should_take_for_each_closed_keyword_the_values_the_schema_check_takes() {
     case.defs = None;
     case.schema = closed_keywords_schema();
     let verdicts = |case: &Case| {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
         let root = case
             .validating_root(platform_version)
             .expect("expected a root");
@@ -7430,7 +7657,7 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
                 let compile = |ty: &DocumentType| {
                     DocumentTypeInSerializationFormat::try_from_document_type(
                         ty.as_ref(),
-                        defs.as_ref(),
+                        ContractSchemaDefinitions::of_schema_defs(defs.as_ref()),
                         latest,
                     )
                     .unwrap()
@@ -7447,5 +7674,1304 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
     assert!(
         count > 100,
         "expected the fixture and deployed-contract corpus, got {count}"
+    );
+}
+
+/// Parser generation 5 parses every fixture and deployed contract declaring no permissions as
+/// generation 4 does, validating or not: the same document type, the same compiled form, the same
+/// validation operations, or the same refusal. The version selecting generation 5 differs from
+/// protocol version 16 in the permission slots alone, the schema check and the reference parse
+/// included, so this compares those generations with their predecessors on what both read.
+#[test]
+fn should_compile_every_fixture_without_permissions_identically_with_parsers_four_and_five() {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    let parser = |version: &PlatformVersion| {
+        version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_schema
+    };
+    assert_eq!((parser(protocol_16), parser(&TEST_PLATFORM_V5)), (4, 5));
+    let mut compared = 0;
+    for case in written_cases().into_iter().chain(corpus_cases()) {
+        if case.schema.get("permissions").is_some() {
+            continue;
+        }
+        let Some(defs) = case.schema_defs() else {
+            continue;
+        };
+        for full_validation in [false, true] {
+            let parse = |version: &PlatformVersion| {
+                let mut operations: Vec<ProtocolValidationOperation> = vec![];
+                let parsed = DocumentType::try_from_schema(
+                    case.contract_id,
+                    1,
+                    case.config.version(),
+                    &case.name,
+                    Value::from(case.schema.clone()),
+                    defs.as_ref(),
+                    &case.tokens,
+                    &case.config,
+                    full_validation,
+                    &mut operations,
+                    version,
+                );
+                (parsed, operations)
+            };
+            let (at_16, operations_16) = parse(protocol_16);
+            let (at_mock, operations_mock) = parse(&TEST_PLATFORM_V5);
+            let origin = format!("{} (full validation {full_validation})", case.origin);
+            match (at_16, at_mock) {
+                (Ok(old), Ok(new)) => {
+                    assert_eq!(old, new, "{origin}");
+                    let compile = |document_type: &DocumentType| {
+                        DocumentTypeInSerializationFormat::try_from_document_type(
+                            document_type.as_ref(),
+                            ContractSchemaDefinitions::of_schema_defs(defs.as_ref()),
+                            protocol_16,
+                        )
+                        .expect("the type compiles")
+                        .serialize_to_bytes()
+                        .expect("the compiled form serializes")
+                    };
+                    assert_eq!(compile(&old), compile(&new), "{origin}");
+                    assert_eq!(operations_16, operations_mock, "{origin}");
+                    compared += 1;
+                }
+                (Err(old), Err(new)) => {
+                    assert_eq!(old.to_string(), new.to_string(), "{origin}");
+                    compared += 1;
+                }
+                (old, new) => panic!("{origin}: parser mismatch: {old:?} vs {new:?}"),
+            }
+        }
+    }
+    assert!(
+        compared > 200,
+        "expected the fixture and deployed-contract corpus, got {compared}"
+    );
+}
+
+/// Schema compatibility generation 3 judges every change of a schema declaring no permissions as
+/// generation 2 does: on each fixture and deployed contract, the schema against itself, with a
+/// property added, without its first property, and with `documentsMutable` flipped, the two
+/// give the same answer.
+#[test]
+fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
+    use crate::data_contract::document_type::schema::validate_schema_compatibility;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    let generation = |version: &PlatformVersion| {
+        version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .validate_schema_compatibility
+    };
+    assert_eq!(
+        (generation(protocol_16), generation(&TEST_PLATFORM_V5)),
+        (2, 3)
+    );
+    let mut compared = 0;
+    for case in written_cases().into_iter().chain(corpus_cases()) {
+        let original = &case.schema;
+        if original.get("permissions").is_some() {
+            continue;
+        }
+        let Some(properties) = original.get("properties").and_then(JsonValue::as_object) else {
+            continue;
+        };
+        let mut added = original.clone();
+        added["properties"]["parityAdded"] =
+            serde_json::json!({ "type": "string", "maxLength": 8, "position": properties.len() });
+        let mut removed = original.clone();
+        if let (Some(first), Some(members)) = (
+            properties.keys().next().cloned(),
+            removed["properties"].as_object_mut(),
+        ) {
+            members.remove(&first);
+        }
+        let mut flipped = original.clone();
+        let mutable = original
+            .get("documentsMutable")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
+        flipped["documentsMutable"] = JsonValue::Bool(!mutable);
+        for changed in [original.clone(), added, removed, flipped] {
+            let judged = |version: &PlatformVersion| {
+                validate_schema_compatibility(original, &changed, version)
+                    .map(|result| format!("{:?}", result.errors))
+                    .map_err(|error| error.to_string())
+            };
+            assert_eq!(
+                judged(protocol_16),
+                judged(&TEST_PLATFORM_V5),
+                "{}",
+                case.origin
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 400, "expected the corpus, got {compared}");
+}
+
+/// The readers of a contract that is not parsed yet (`requiredSince` at creation, moderator
+/// abilities and the moderation declarations that read them, the action fees charging
+/// moderators, member order, the registration cost and the pattern bound) answer a contract
+/// holding the definition of a document type as they answer the schema it writes back to: on
+/// the written document types, the corpus and the changes generated on both, wherever the
+/// schema and its `$defs` read as definitions.
+#[cfg(feature = "validation")]
+#[test]
+fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_its_schema() {
+    use crate::data_contract::serialized_version::reader_parity::{answers, written_back};
+    use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+
+    let platform_version = PlatformVersion::latest();
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(18);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..100)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
+    cases.extend(corpus.iter().map(|case| mutated(case, &mut rng, &values)));
+
+    let mut compared = 0;
+    // How many cases each reader answered with something other than nothing
+    let mut reached: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut differences: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for case in &cases {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
+        let schema = Value::from(case.schema.clone());
+        let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+        else {
+            continue;
+        };
+        let definitions = match case.schema_defs() {
+            None => continue,
+            Some(None) => None,
+            Some(Some(defs)) => {
+                match SchemaDefinitions::try_from_schema_defs(&defs, platform_version) {
+                    Ok(definitions) => Some(definitions),
+                    Err(_) => continue,
+                }
+            }
+        };
+        // What does not write back has no schema to compare with
+        if definition.to_schema(platform_version).is_err()
+            || definitions
+                .as_ref()
+                .is_some_and(|definitions| definitions.to_schema_defs(platform_version).is_err())
+        {
+            continue;
+        }
+        let format: DataContractInSerializationFormat = DataContractInSerializationFormatV3 {
+            id: case.contract_id,
+            config: case.config.clone(),
+            version: 1,
+            owner_id: Identifier::from([8; 32]),
+            definitions,
+            document_definitions: BTreeMap::from([(case.name.clone(), definition)]),
+            created_at: None,
+            updated_at: None,
+            created_at_block_height: None,
+            updated_at_block_height: None,
+            created_at_epoch: None,
+            updated_at_epoch: None,
+            groups: Default::default(),
+            tokens: case.tokens.clone(),
+            keywords: vec![],
+            description: None,
+        }
+        .into();
+        compared += 1;
+        let from_definitions = answers(&format);
+        let from_schemas = answers(&written_back(&format));
+        for (reader, answered) in [
+            ("requiredSince", from_definitions.required_since.is_some()),
+            (
+                "moderator abilities",
+                from_definitions.has_document_type_with_moderator_abilities,
+            ),
+            (
+                "charging moderators",
+                from_definitions.charging_moderators.is_some(),
+            ),
+            (
+                "member order",
+                from_definitions.member_position_order.is_some(),
+            ),
+            (
+                "pattern refusal",
+                from_definitions
+                    .patterns
+                    .iter()
+                    .any(|errors| !errors.is_empty()),
+            ),
+        ] {
+            *reached.entry(reader).or_default() += usize::from(answered);
+        }
+        if from_definitions != from_schemas {
+            let difference = format!("{from_definitions:?}\n  !=\n{from_schemas:?}");
+            let entry = differences
+                .entry(
+                    case.origin
+                        .split(' ')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+                .or_insert((0, format!("{}: {difference}", case.origin)));
+            entry.0 += 1;
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} kinds of difference over {compared} cases:\n{}",
+        differences.len(),
+        differences
+            .values()
+            .map(|(count, first)| format!("{count} x {first}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    assert!(compared > corpus.len() + written.len() + 300, "{compared}");
+    // Two generated cases give an integer property a bound that is no 64-bit integer: such a
+    // property is given no type to name, and its schema reads as no definition
+    assert_eq!(compared, 1854);
+    assert_eq!(
+        reached,
+        BTreeMap::from([
+            ("charging moderators", 6),
+            ("member order", 5),
+            ("moderator abilities", 16),
+            ("pattern refusal", 2),
+            ("requiredSince", 18),
+        ]),
+        "the answers reached over {compared} cases"
+    );
+}
+
+/// A chain of `levels` objects, each holding the next as its one member, `n`.
+fn nested_objects(levels: usize) -> JsonValue {
+    let mut object = json!({ "type": "string", "maxLength": 5, "position": 0 });
+    for _ in 0..levels {
+        object = json!({
+            "type": "object",
+            "properties": { "n": object },
+            "additionalProperties": false,
+            "position": 0,
+        });
+    }
+    object
+}
+
+/// Document types made for the depth, `$ref` cycle and reference walk: nested near and past the
+/// most a schema registers, directly and through a definition, a `$ref` cycle, a `$ref` to a
+/// definition the contract does not have, one definition reached twice or through another, and
+/// `$ref` keys in literals and in a map of names, which the walk follows wherever it meets them.
+fn depth_walk_cases(written: &[Case]) -> Vec<Case> {
+    let base = written
+        .iter()
+        .find(|case| case.name == "profile")
+        .expect("expected the written profile");
+    let with = |what: &str, schema: JsonValue, defs: JsonValue| {
+        changed(base, what, |target| {
+            target["schema"] = schema;
+            target["defs"] = defs;
+        })
+    };
+    let one_property = |property: JsonValue| {
+        json!({
+            "type": "object",
+            "properties": { "p": property },
+            "additionalProperties": false,
+        })
+    };
+    let string_definition = json!({ "s": { "type": "string", "maxLength": 5 } });
+    let mut cases = Vec::new();
+    for levels in [100, 120, 123, 124, 125, 126, 127] {
+        cases.push(with(
+            &format!("{levels} objects deep"),
+            one_property(nested_objects(levels)),
+            JsonValue::Null,
+        ));
+        let mut deep = nested_objects(levels);
+        deep.as_object_mut()
+            .expect("expected an object")
+            .remove("position");
+        cases.push(with(
+            &format!("{levels} objects deep through a definition"),
+            one_property(json!({ "$ref": "#/$defs/deep", "position": 0 })),
+            json!({ "deep": deep }),
+        ));
+        cases.push(with(
+            &format!("{levels} objects deep in an unread definition"),
+            one_property(json!({ "type": "string", "maxLength": 5, "position": 0 })),
+            json!({ "deep": deep }),
+        ));
+    }
+    cases.extend([
+        with(
+            "a definition referring to itself",
+            one_property(json!({ "$ref": "#/$defs/a", "position": 0 })),
+            json!({ "a": {
+                "type": "object",
+                "properties": { "x": { "$ref": "#/$defs/a", "position": 0 } },
+                "additionalProperties": false,
+            } }),
+        ),
+        with(
+            "a definition the contract does not have",
+            one_property(json!({ "$ref": "#/$defs/missing", "position": 0 })),
+            string_definition.clone(),
+        ),
+        with(
+            "a definition and no definitions",
+            one_property(json!({ "$ref": "#/$defs/missing", "position": 0 })),
+            JsonValue::Null,
+        ),
+        with(
+            "one definition referred to twice",
+            json!({
+                "type": "object",
+                "properties": {
+                    "a": { "$ref": "#/$defs/s", "position": 0 },
+                    "b": { "$ref": "#/$defs/s", "position": 1 },
+                },
+                "additionalProperties": false,
+            }),
+            string_definition.clone(),
+        ),
+        with(
+            "a definition reached through another",
+            one_property(json!({ "$ref": "#/$defs/a", "position": 0 })),
+            json!({
+                "a": {
+                    "type": "object",
+                    "properties": { "x": { "$ref": "#/$defs/b", "position": 0 } },
+                    "additionalProperties": false,
+                },
+                "b": { "type": "string", "maxLength": 5 },
+            }),
+        ),
+        with(
+            "a definition referred to once",
+            one_property(json!({ "$ref": "#/$defs/s", "position": 0 })),
+            string_definition.clone(),
+        ),
+    ]);
+    // A `$ref` key in a literal or in a map of names an author writes
+    for (what, literal) in [
+        ("the properties", json!({ "$ref": "#/properties" })),
+        ("the root", json!({ "$ref": "#" })),
+        ("a name of required", json!({ "$ref": "#/required/0" })),
+        ("past required", json!({ "$ref": "#/required/5" })),
+        ("an escaped key", json!({ "$ref": "#/$defs/a~1b" })),
+        ("the base schema", json!({ "$ref": "#/$schema" })),
+        ("the definitions", json!({ "$ref": "#/$defs" })),
+        ("a definition", json!({ "$ref": "#/$defs/s" })),
+        ("its own literal", json!({ "$ref": "#/properties/p/const" })),
+        ("no pointer", json!({ "$ref": "other.json" })),
+        ("a leading zero", json!({ "$ref": "#/required/00" })),
+        ("a text that is no pointer", json!({ "$ref": 5 })),
+    ] {
+        cases.push(with(
+            &format!("a const referring to {what}"),
+            json!({
+                "type": "object",
+                "properties": {
+                    "p": { "type": "string", "maxLength": 5, "position": 0, "const": literal },
+                },
+                "required": ["p", "$createdAt"],
+                "additionalProperties": false,
+            }),
+            string_definition.clone(),
+        ));
+        cases.push(with(
+            &format!("an enum referring to {what}"),
+            one_property(json!({
+                "type": "string",
+                "maxLength": 5,
+                "position": 0,
+                "enum": ["a", literal],
+            })),
+            string_definition.clone(),
+        ));
+    }
+    // The walk of the properties: a `$ref` of another form, one reaching its own definition in
+    // another spelling, a property without a position, and definitions nested through others
+    let object_of = |member: JsonValue| {
+        json!({
+            "type": "object",
+            "properties": { "x": member },
+            "additionalProperties": false,
+        })
+    };
+    cases.extend([
+        with(
+            "a ref read as an array",
+            one_property(json!({ "$ref": "#/properties[0]", "position": 0 })),
+            string_definition.clone(),
+        ),
+        with(
+            "a ref reaching its definition in another spelling",
+            one_property(json!({ "$ref": "#/$defs/a", "position": 0 })),
+            json!({ "a": object_of(json!({ "$ref": "#/$defs.a", "position": 0 })) }),
+        ),
+        with(
+            "a property without a position",
+            json!({
+                "type": "object",
+                "properties": {
+                    "a": { "type": "string", "maxLength": 5, "position": 0 },
+                    "b": { "type": "string", "maxLength": 5 },
+                },
+                "additionalProperties": false,
+            }),
+            JsonValue::Null,
+        ),
+        with(
+            "definitions nested through others",
+            json!({
+                "type": "object",
+                "properties": {
+                    "p": { "$ref": "#/$defs/a", "position": 0 },
+                    "q": { "type": "string", "maxLength": 5, "position": 1 },
+                },
+                "required": ["p"],
+                "additionalProperties": false,
+            }),
+            json!({
+                "a": object_of(json!({ "$ref": "#/$defs/b", "position": 0 })),
+                "b": object_of(json!({ "$ref": "#/$defs/c", "position": 0 })),
+                "c": { "type": "integer", "minimum": 0, "maximum": 9 },
+            }),
+        ),
+        with(
+            "a definition referring to itself through a member",
+            one_property(json!({ "$ref": "#/$defs/a", "position": 0 })),
+            json!({ "a": object_of(object_of(json!({ "$ref": "#/$defs/a", "position": 0 }))) }),
+        ),
+    ]);
+    cases.push(with(
+        "a lookup keyed by a $ref",
+        one_property(json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": IDENTIFIER_MEDIA_TYPE,
+            "position": 0,
+            "refersTo": {
+                "type": "permanentDocument",
+                "documentType": "profile",
+                "findBy": { "$ref": "#/$defs/s" },
+            },
+        })),
+        string_definition,
+    ));
+    cases
+}
+
+/// Runs `checks` on a thread with the stack an unoptimized build needs to read, write and walk a
+/// definition nested to its bound.
+fn on_a_large_stack(checks: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(checks)
+        .expect("expected the thread to start")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// The cases a build from a definition is held to the walk of the schema it writes back to on:
+/// [`definition_cases`] and [`depth_walk_cases`].
+fn written_back_cases() -> (Vec<Case>, String) {
+    let DefinitionCases {
+        mut cases,
+        written,
+        read_as_held_alone,
+    } = definition_cases();
+    cases.extend(depth_walk_cases(&written));
+    cases.extend(
+        post_core_reader_cases(&written)
+            .into_iter()
+            .map(|(_, case)| case),
+    );
+    (cases, read_as_held_alone)
+}
+
+/// The definition `case` reads as, and the contract's definitions: `None` where its schema does
+/// not read as a definition.
+fn read_as_definitions(case: &Case) -> Option<(DocumentTypeDefinition, Option<SchemaDefinitions>)> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
+    let platform_version = PlatformVersion::latest();
+    let schema_defs = case.schema_defs()?;
+    let definition = DocumentTypeDefinition::try_from_schema(
+        &Value::from(case.schema.clone()),
+        platform_version,
+    )
+    .ok()?;
+    let definitions = match &schema_defs {
+        Some(schema_defs) => {
+            Some(SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version).ok()?)
+        }
+        None => None,
+    };
+    Some((definition, definitions))
+}
+
+/// How the depth walk refused, by the start of its error.
+fn depth_walk_refusal(errors: &[ConsensusError]) -> &'static str {
+    match errors.first() {
+        None => "accepted",
+        Some(ConsensusError::BasicError(BasicError::DataContractMaxDepthExceedError(_))) => {
+            "too deep"
+        }
+        Some(error) if error.to_string().contains("contains cycles") => "a cycle",
+        Some(error) if error.to_string().contains("does not resolve") => "unresolved",
+        Some(error) if error.to_string().contains("is not a JSON pointer") => "no pointer",
+        Some(_) => "another refusal",
+    }
+}
+
+/// A protocol version whose generation of the walk walks no definition refuses the document
+/// types of a contract with the error it refuses one definition with.
+#[test]
+fn should_refuse_a_contract_as_one_definition_where_no_generation_walks_a_definition() {
+    let definition = DocumentTypeDefinition::try_from_schema(
+        &Value::from(json!({
+            "type": "object",
+            "properties": { "a": { "type": "i64", "position": 0 } },
+            "additionalProperties": false,
+        })),
+        PlatformVersion::latest(),
+    )
+    .expect("expected the schema to read as a definition");
+    let DocumentTypeDefinition::V0(definition) = &definition;
+    let before_definitions = PlatformVersion::get(14).expect("expected protocol version 14");
+    let of_one = validate_definition_max_depth(Some(definition), None, before_definitions)
+        .expect_err("expected no generation to walk a definition");
+    let of_a_contract =
+        first_definition_max_depth_error(std::iter::once(definition), None, before_definitions)
+            .expect_err("expected no generation to walk a definition");
+    assert!(matches!(
+        of_one,
+        ProtocolError::UnknownVersionMismatch { .. }
+    ));
+    assert_eq!(of_a_contract.to_string(), of_one.to_string());
+}
+
+/// The depth, `$ref` cycle and reference walk of a definition, read off its typed fields, gives
+/// what the walk of the schema it writes back to gives, with the base schema and the `$defs` the
+/// contract's definitions write back to: the same depth, size and first error. The shape it reads
+/// off the definition is the schema written back, value for value, and so is the shape of the
+/// schema a contract of tokens alone is walked in.
+#[test]
+fn should_walk_a_definition_as_the_schema_it_writes_back_to() {
+    on_a_large_stack(walk_every_definition_as_the_schema_it_writes_back_to);
+}
+
+fn walk_every_definition_as_the_schema_it_writes_back_to() {
+    let platform_version = PlatformVersion::latest();
+    let (cases, _) = written_back_cases();
+    let mut differences = Vec::new();
+    let mut verdicts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut walked = 0;
+    let mut walked_without_document_types = 0;
+    let mut read_once = 0;
+    for case in &cases {
+        let Some((definition, definitions)) = read_as_definitions(case) else {
+            continue;
+        };
+        let DocumentTypeDefinition::V0(definition_v0) = &definition;
+        let definitions_v0 = definitions
+            .as_ref()
+            .map(|SchemaDefinitions::V0(definitions)| definitions);
+        let Ok(schema) = definition.to_schema(platform_version) else {
+            continue;
+        };
+        let Ok(schema_defs) = definitions
+            .as_ref()
+            .map(|definitions| definitions.to_schema_defs(platform_version))
+            .transpose()
+        else {
+            continue;
+        };
+        let enriched = DocumentType::enrich_with_base_schema(
+            schema,
+            schema_defs.map(Value::from),
+            platform_version,
+        )
+        .expect("expected the schema written back to take the base schema");
+        walked += 1;
+        if let Some(difference) = written_difference(
+            Some(definition_v0),
+            definitions_v0,
+            &enriched,
+            platform_version,
+        ) {
+            differences.push(format!(
+                "{}: the shape differs at {difference}",
+                case.origin
+            ));
+        }
+        let typed =
+            validate_definition_max_depth(Some(definition_v0), definitions_v0, platform_version)
+                .expect("expected the walk to run");
+        let written =
+            validate_max_depth(&enriched, platform_version).expect("expected the walk to run");
+        *verdicts
+            .entry(depth_walk_refusal(&written.errors))
+            .or_default() += 1;
+        if typed.data != written.data
+            || format!("{:?}", typed.errors) != format!("{:?}", written.errors)
+        {
+            differences.push(format!(
+                "{}: walked to {:?} {:?}, where the schema written back walks to {:?} {:?}",
+                case.origin, typed.data, typed.errors, written.data, written.errors
+            ));
+        }
+        // As a document type of a contract, whose definitions are read once for all its
+        // document types: the error the walk gives, from the walk, and no walk where the
+        // definitions read show it accepts
+        let walks = definition_walks();
+        let first = first_definition_max_depth_error(
+            std::iter::once(definition_v0),
+            definitions_v0,
+            platform_version,
+        )
+        .expect("expected the walk to run");
+        let walked_for_it = definition_walks() - walks;
+        if format!("{first:?}") != format!("{:?}", typed.errors.first()) {
+            differences.push(format!(
+                "{}: refused as one of a contract with {first:?}, where the walk gives {:?}",
+                case.origin, typed.errors
+            ));
+        }
+        let answered_without_a_walk = definitions_v0.is_some() && typed.errors.is_empty();
+        if answered_without_a_walk {
+            read_once += 1;
+        }
+        if walked_for_it != usize::from(!answered_without_a_walk) {
+            differences.push(format!(
+                "{}: walked {walked_for_it} times as one of a contract, the walk giving {:?}",
+                case.origin, typed.errors
+            ));
+        }
+        // The schema a contract of tokens alone with these definitions is walked in
+        if let Some(definitions) = &definitions {
+            let enriched = definitions
+                .schema_for_depth_check_without_document_types(platform_version)
+                .expect("expected the definitions to write back");
+            walked_without_document_types += 1;
+            if let Some(difference) =
+                written_difference(None, definitions_v0, &enriched, platform_version)
+            {
+                differences.push(format!(
+                    "{} (tokens alone): the shape differs at {difference}",
+                    case.origin
+                ));
+            }
+            let typed = validate_definition_max_depth(None, definitions_v0, platform_version)
+                .expect("expected the walk to run");
+            let written =
+                validate_max_depth(&enriched, platform_version).expect("expected the walk to run");
+            if typed.data != written.data
+                || format!("{:?}", typed.errors) != format!("{:?}", written.errors)
+            {
+                differences.push(format!(
+                    "{} (tokens alone): walked to {:?} {:?}, where the schema written back walks \
+                     to {:?} {:?}",
+                    case.origin, typed.data, typed.errors, written.data, written.errors
+                ));
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences over {walked} definitions:\n{}",
+        differences.len(),
+        differences
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(walked > 1000, "{walked} walked");
+    assert!(
+        walked_without_document_types > 20,
+        "{walked_without_document_types} walked as a contract of tokens alone"
+    );
+    assert!(
+        read_once > 20,
+        "{read_once} accepted from the contract's definitions read once"
+    );
+    for verdict in [
+        "accepted",
+        "too deep",
+        "a cycle",
+        "unresolved",
+        "no pointer",
+    ] {
+        assert!(
+            verdicts.get(verdict).is_some_and(|count| *count > 0),
+            "no walk {verdict}: {verdicts:?}"
+        );
+    }
+}
+
+/// Without the rules of registration, the walk of the properties of a definition refuses a
+/// `$ref` naming a definition (`#/$defs/<name>`) as the walk of the schema the definition writes
+/// back to refuses it: a name the contract has no definition of, no definitions at all, and a
+/// definition reached again on the way to it. It refuses a property without a position as that
+/// walk does. A `$ref` of any other form is refused by its form, before anything is resolved,
+/// where the walk of the schema resolves it in the schema and refuses what it finds there.
+#[test]
+fn should_refuse_a_ref_as_the_schema_written_back_does_or_by_its_form() {
+    let platform_version = PlatformVersion::latest();
+    let written = definition_cases().written;
+    let cases = depth_walk_cases(&written);
+    let refusal_of = |origin: &str| -> (String, String) {
+        let case = cases
+            .iter()
+            .find(|case| case.origin.ends_with(&format!("({origin})")))
+            .unwrap_or_else(|| panic!("expected the case {origin}"));
+        let (definition, definitions) =
+            read_as_definitions(case).unwrap_or_else(|| panic!("{origin} reads as definitions"));
+        let (built, _) = built_from_definition(case, &definition, definitions.as_ref(), false);
+        let from_definition = built.expect_err("expected the definition to be refused");
+        let schema = definition
+            .to_schema(platform_version)
+            .expect("expected the definition to write back");
+        let schema_defs = definitions
+            .as_ref()
+            .map(|definitions| definitions.to_schema_defs(platform_version))
+            .transpose()
+            .expect("expected the definitions to write back");
+        let from_schema = DocumentType::try_from_schema(
+            case.contract_id,
+            1,
+            case.config.version(),
+            &case.name,
+            schema,
+            schema_defs.as_ref(),
+            &case.tokens,
+            &case.config,
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .map(|_| ())
+        .expect_err("expected the schema written back to be refused");
+        (from_definition, format!("{from_schema:?}"))
+    };
+    for origin in [
+        "a definition the contract does not have",
+        "a definition and no definitions",
+        "a definition referring to itself",
+        "a definition referring to itself through a member",
+        "a property without a position",
+    ] {
+        let (from_definition, from_schema) = refusal_of(origin);
+        assert_eq!(from_definition, from_schema, "{origin}");
+    }
+    for origin in [
+        "a ref read as an array",
+        "a ref reaching its definition in another spelling",
+    ] {
+        let (from_definition, from_schema) = refusal_of(origin);
+        assert!(
+            from_definition.contains("does not name a definition of the contract"),
+            "{origin}: {from_definition}"
+        );
+        assert!(
+            !from_schema.contains("does not name a definition of the contract"),
+            "{origin}: {from_schema}"
+        );
+    }
+}
+
+/// Document types made for the stages after the core parse that read a property's schema:
+/// `dependentRequired` on a private type, `generatedFrom` under an object declared with a `$ref`
+/// or declaring `const` or `enum`, and the key id properties of an `encryptedFor` declared with a
+/// `$ref`, each made to build and to be refused.
+fn post_core_reader_cases(written: &[Case]) -> Vec<(&'static str, Case)> {
+    let named = |name: &str| {
+        written
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("expected a written document type {name}"))
+    };
+    let mut cases = Vec::new();
+    let private = |dependent_required: JsonValue| {
+        json!({
+            "type": "object",
+            "private": { "entrySize": 704 },
+            "documentsMutable": false,
+            "canBeDeleted": false,
+            "properties": {
+                "accountReference": {
+                    "type": "integer", "minimum": 0, "maximum": 4_294_967_295u64, "position": 0,
+                },
+                "encryptedPublicKey": {
+                    "type": "array", "byteArray": true, "minItems": 96, "maxItems": 96,
+                    "position": 1,
+                },
+            },
+            "dependentRequired": dependent_required,
+            "additionalProperties": false,
+        })
+    };
+    for (what, dependent_required) in [
+        (
+            "private dependentRequired",
+            json!({ "accountReference": ["encryptedPublicKey"] }),
+        ),
+        (
+            "private dependentRequired",
+            json!({ "accountReference": ["$createdAt"] }),
+        ),
+        (
+            "private dependentRequired",
+            json!({ "$ownerId": ["accountReference"] }),
+        ),
+    ] {
+        cases.push((
+            what,
+            changed(
+                named("profile"),
+                &format!("{what} {dependent_required}"),
+                |target| {
+                    target["defs"] = JsonValue::Null;
+                    target["schema"] = private(dependent_required);
+                },
+            ),
+        ));
+    }
+    let decimals = json!({
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 255,
+        "generatedFrom": { "function": "sys.tokens.decimals", "params": ["wrap.tokenId"] },
+        "position": 1,
+    });
+    let holder = |extra: Option<(&str, JsonValue)>| {
+        let mut holder = json!({
+            "type": "object",
+            "properties": { "tokenId": identifier_property(0), "decimals": decimals.clone() },
+            "required": ["tokenId"],
+            "additionalProperties": false,
+        });
+        if let Some((keyword, value)) = extra {
+            holder[keyword] = value;
+        }
+        holder
+    };
+    for (what, wrap, defs) in [
+        ("generatedFrom in place", holder(None), JsonValue::Null),
+        (
+            "generatedFrom under a $ref",
+            json!({ "$ref": "#/$defs/holder" }),
+            json!({ "holder": holder(None) }),
+        ),
+        (
+            "generatedFrom under a const",
+            holder(Some(("const", json!({ "decimals": 2 })))),
+            JsonValue::Null,
+        ),
+        (
+            "generatedFrom under an enum",
+            holder(Some(("enum", json!([{ "decimals": 2 }])))),
+            JsonValue::Null,
+        ),
+    ] {
+        let mut wrap = wrap;
+        wrap["position"] = json!(1);
+        cases.push((
+            "generatedFrom",
+            changed(named("profile"), what, |target| {
+                target["defs"] = defs;
+                target["schema"] = json!({
+                    "type": "object",
+                    "properties": {
+                        "label": { "type": "string", "maxLength": 8, "position": 0 },
+                        "wrap": wrap,
+                    },
+                    "additionalProperties": false,
+                });
+            }),
+        ));
+    }
+    let encrypted = named("reference");
+    let key_path = encrypted.schema["properties"]
+        .as_object()
+        .and_then(|properties| {
+            properties
+                .values()
+                .find_map(|property| property["encryptedFor"]["recipientKey"].as_str())
+        })
+        .expect("expected a property encrypted for a recipient key")
+        .to_string();
+    for (what, key_id) in [
+        (
+            "a key id through a $ref",
+            json!({ "type": "integer", "minimum": 0, "maximum": 4_294_967_295u64 }),
+        ),
+        (
+            "a key id too wide through a $ref",
+            json!({ "type": "integer", "minimum": 0, "maximum": 4_294_967_296u64 }),
+        ),
+        (
+            "a key id of no single type through a $ref",
+            json!({ "type": ["integer", "null"], "minimum": 0, "maximum": 5 }),
+        ),
+    ] {
+        cases.push((
+            "encryptedFor",
+            changed(encrypted, what, |target| {
+                if !target["defs"].is_object() {
+                    target["defs"] = json!({});
+                }
+                target["defs"]["keyId"] = key_id;
+                let position = target["schema"]["properties"][&key_path]["position"].clone();
+                target["schema"]["properties"][&key_path] =
+                    json!({ "$ref": "#/$defs/keyId", "position": position });
+            }),
+        ));
+    }
+    cases
+}
+
+/// The stages after the core parse that read a property's schema read it from the definition of
+/// a type built from one, and give what they give on the schema it writes back to: each case of
+/// [`post_core_reader_cases`] builds from its definition as from its schema, or is refused both
+/// ways, under the rules of registration and without them, and each reader both admits and
+/// refuses a case.
+#[test]
+fn should_read_a_property_after_the_core_parse_from_the_definition_as_from_the_schema() {
+    let written = definition_cases().written;
+    let mut differences = Vec::new();
+    let mut verdicts: BTreeMap<(&str, bool), usize> = BTreeMap::new();
+    for (reader, case) in post_core_reader_cases(&written) {
+        for full_validation in [true, false] {
+            let Some((built, difference)) = built_both_ways(&case, full_validation) else {
+                differences.push(format!("{}: does not read as a definition", case.origin));
+                continue;
+            };
+            differences.extend(difference);
+            if full_validation {
+                *verdicts.entry((reader, built)).or_default() += 1;
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    for reader in ["private dependentRequired", "generatedFrom", "encryptedFor"] {
+        for built in [true, false] {
+            assert!(
+                verdicts
+                    .get(&(reader, built))
+                    .is_some_and(|count| *count > 0),
+                "{reader}: no case {} ({verdicts:?})",
+                if built { "built" } else { "refused" }
+            );
+        }
+    }
+}
+
+/// What a build from a definition gives that a decoy must not change: the document type it
+/// compiles to, or its refusal, and the operations it records.
+type DefinitionBuild = (
+    Result<DocumentTypeInSerializationFormat, String>,
+    Vec<ProtocolValidationOperation>,
+);
+
+/// `case` built from `definition` and the contract's `definitions`.
+fn built_from_definition(
+    case: &Case,
+    definition: &DocumentTypeDefinition,
+    definitions: Option<&SchemaDefinitions>,
+    full_validation: bool,
+) -> DefinitionBuild {
+    let platform_version = PlatformVersion::latest();
+    let mut operations = Vec::new();
+    let built = DocumentType::try_from_definition(
+        case.contract_id,
+        1,
+        case.config.version(),
+        &case.name,
+        definition,
+        definitions,
+        &case.tokens,
+        &case.config,
+        full_validation,
+        ContestedPatterns::CompiledOnBuild,
+        &mut operations,
+        platform_version,
+    );
+    let schema_defs = case.schema_defs().flatten();
+    let compiled = match built {
+        Ok(document_type) => Ok(DocumentTypeInSerializationFormat::try_from_document_type(
+            document_type.as_ref(),
+            ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
+            platform_version,
+        )
+        .unwrap_or_else(|error| panic!("{} does not compile: {error}", case.origin))),
+        Err(error) => Err(format!("{error:?}")),
+    };
+    (compiled, operations)
+}
+
+/// The decoys the stages that read a definition are handed for the schema and `$defs`: another
+/// document schema that registers, with other definitions, and values that are no schema at all.
+fn written_back_decoys(written: &[Case]) -> Vec<written_back_decoy::Decoy> {
+    let other = written
+        .iter()
+        .find(|case| case.name == "constrained")
+        .expect("expected the written constrained document type");
+    vec![
+        (
+            Value::from(other.schema.clone()),
+            Some(BTreeMap::from([(
+                "decoy".to_string(),
+                Value::from(json!({ "type": "integer", "minimum": 0 })),
+            )])),
+        ),
+        (
+            Value::Text("no schema".to_string()),
+            Some(BTreeMap::from([("decoy".to_string(), Value::Null)])),
+        ),
+        (Value::from(json!({ "$schema": 1, "properties": [] })), None),
+    ]
+}
+
+/// A document type built from its definition is built alike whatever its build is handed for the
+/// schema and `$defs` the definitions write back to: every stage, from the repeated-key walk and
+/// the core parse with its depth walk and its walk of the properties to the last check after it,
+/// is handed a decoy in place of nothing, and the build gives the same document type, or the
+/// same refusal, and records the same operations.
+#[test]
+fn should_build_a_definition_alike_whatever_its_core_parse_is_handed_for_a_schema() {
+    on_a_large_stack(build_every_definition_alike_whatever_its_core_parse_is_handed);
+}
+
+fn build_every_definition_alike_whatever_its_core_parse_is_handed() {
+    let (cases, read_as_held_alone) = written_back_cases();
+    let written = definition_cases().written;
+    let decoys = written_back_decoys(&written);
+    let mut differences = Vec::new();
+    let (mut built, mut refused) = (0, 0);
+    let mut depth_refusals: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut checked_as_a_definition = 0;
+    for case in &cases {
+        let Some((definition, definitions)) = read_as_definitions(case) else {
+            continue;
+        };
+        let modes: &[bool] =
+            if case.origin.contains(" (reference ") || case.origin == read_as_held_alone {
+                &[false]
+            } else {
+                &[true, false]
+            };
+        for &full_validation in modes {
+            let without =
+                built_from_definition(case, &definition, definitions.as_ref(), full_validation);
+            match &without.0 {
+                Ok(_) => built += 1,
+                Err(refusal) => {
+                    refused += 1;
+                    if full_validation {
+                        let walk = if refusal.contains("DataContractMaxDepthExceedError") {
+                            "too deep"
+                        } else if refusal.contains("contains cycles") {
+                            "a cycle"
+                        } else if refusal.contains("does not resolve") {
+                            "unresolved"
+                        } else {
+                            "another refusal"
+                        };
+                        *depth_refusals.entry(walk).or_default() += 1;
+                        if refusal.contains("InvalidDocumentTypeDefinitionError") {
+                            checked_as_a_definition += 1;
+                        }
+                    }
+                }
+            }
+            for decoy in &decoys {
+                let with = written_back_decoy::with_decoy(decoy.clone(), || {
+                    built_from_definition(case, &definition, definitions.as_ref(), full_validation)
+                });
+                if with != without {
+                    differences.push(format!(
+                        "{} (full validation: {full_validation}): with the decoy {:?} it gives \
+                         {:?}, where it gives {:?}",
+                        case.origin, decoy.0, with, without
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(built > 1000, "{built} built, {refused} refused");
+    assert!(refused > 100, "{built} built, {refused} refused");
+    for walk in ["too deep", "a cycle", "unresolved"] {
+        assert!(
+            depth_refusals.get(walk).is_some_and(|count| *count > 0),
+            "no registration refused {walk}: {depth_refusals:?}"
+        );
+    }
+    assert!(
+        checked_as_a_definition > 0,
+        "no registration refused by the check of a definition"
+    );
+}
+
+/// Whether a reference may name the writer `$actorId` is a constant of the generation of the
+/// native check, set by its entry point, whatever reference parse the version selects:
+/// generation 1 refuses it, generation 3 admits it wherever it admits `$ownerId`. Both admit
+/// `$ownerId`.
+#[test]
+fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
+    use crate::data_contract::document_type::DocumentType;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let reading = |writer: &str| {
+        json!({
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 20, "position": 0 },
+                "r": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": IDENTIFIER_MEDIA_TYPE,
+                    "position": 1,
+                    "refersTo": {
+                        "type": "permanentDocument",
+                        "documentType": "a",
+                        "findBy": { "a": writer }
+                    }
+                }
+            },
+            "additionalProperties": false
+        })
+    };
+    let root = |schema: JsonValue, platform_version: &PlatformVersion| {
+        DocumentType::enrich_with_base_schema(Value::from(schema), None, platform_version)
+            .expect("expected the schema to enrich")
+    };
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    let mock = &TEST_PLATFORM_V5;
+    for platform_version in [version_16, mock] {
+        let owner = root(reading("$ownerId"), platform_version);
+        let actor = root(reading("$actorId"), platform_version);
+        let protocol_version = platform_version.protocol_version;
+        assert!(
+            super::check_document_type_schema(&owner, platform_version).is_ok(),
+            "protocol version {protocol_version}: generation 1 admits the owner"
+        );
+        assert!(
+            super::check_document_type_schema(&actor, platform_version).is_err(),
+            "protocol version {protocol_version}: generation 1 refuses the actor"
+        );
+        assert!(
+            super::check_document_type_schema_admitting_permissions(&owner, platform_version)
+                .is_ok(),
+            "protocol version {protocol_version}: generation 3 admits the owner"
+        );
+        assert!(
+            super::check_document_type_schema_admitting_permissions(&actor, platform_version)
+                .is_ok(),
+            "protocol version {protocol_version}: generation 3 admits the actor"
+        );
+    }
+}
+
+/// A version whose references read the actor (`apply_property_reference` 2) checks schemas
+/// with the generation of the native check admitting it (3), and only such a version selects
+/// that generation: every protocol version and mock pairs the two.
+#[test]
+fn should_pair_the_reference_parse_reading_the_actor_with_the_check_admitting_it() {
+    use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
+    use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
+    use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    use platform_version::version::PLATFORM_VERSIONS;
+    let mocks = [
+        TEST_PLATFORM_V2,
+        TEST_PLATFORM_V3,
+        TEST_PLATFORM_V4,
+        TEST_PLATFORM_V5,
+    ];
+    let mut pairing = 0;
+    for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
+        let schema = &platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema;
+        let reads_the_actor = schema.apply_property_reference == Some(2);
+        assert_eq!(
+            reads_the_actor,
+            schema.check_document_type_schema == 3,
+            "protocol version {}: reference parse {:?} beside native check {}",
+            platform_version.protocol_version,
+            schema.apply_property_reference,
+            schema.check_document_type_schema
+        );
+        pairing += usize::from(reads_the_actor);
+    }
+    assert!(
+        pairing > 0,
+        "no table selects the reference parse reading the actor"
+    );
+}
+
+/// The check reads whether a `type` may name an integer type off the version table, and
+/// refuses a generation of that selector it does not know: it never falls back to the rules
+/// of a version without the names.
+#[test]
+fn should_refuse_a_generation_of_integer_type_names_the_check_does_not_know() {
+    let mut unknown = PlatformVersion::latest().clone();
+    unknown
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .integer_type_names = Some(1);
+    let root = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+    let refusal = Checker::new(SchemaRules::Protocol15, &unknown)
+        .and_then(|checker| checker.root(&root))
+        .expect_err("expected an unknown generation to be refused");
+    assert!(
+        matches!(
+            refusal,
+            ProtocolError::UnknownVersionMismatch { received: 1, .. }
+        ),
+        "{refusal}"
     );
 }

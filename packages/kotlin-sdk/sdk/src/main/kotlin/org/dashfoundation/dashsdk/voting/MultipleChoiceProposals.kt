@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.voting
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.MultipleChoiceProposalsNative
 import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.wallet.TeardownGate
@@ -246,7 +247,11 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
                 proposalId,
             )
         }
-        CreatedMultipleChoiceProposal(id = proposalId.toBase58String(), documentJson = documentJson)
+        // The proposal is already filed and paid for: a result Kotlin cannot
+        // build carries Rust's handback class.
+        readingPaidOutput("the created proposal") {
+            CreatedMultipleChoiceProposal(id = proposalId.toBase58String(), documentJson = documentJson)
+        }
     }
 
     /**
@@ -322,7 +327,11 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
                 choiceId,
             )
         }
-        EnteredProposalChoice(id = choiceId.toBase58String(), documentJson = documentJson)
+        // The choice is already entered and its fund paid: a result Kotlin
+        // cannot build carries Rust's handback class.
+        readingPaidOutput("the entered choice") {
+            EnteredProposalChoice(id = choiceId.toBase58String(), documentJson = documentJson)
+        }
     }
 
     private companion object {

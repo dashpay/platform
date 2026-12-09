@@ -16,9 +16,12 @@ use dpp::data_contract::{DataContract, DataContractWithSerialization, TokenContr
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
+use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
 /// How many times the contract is fetched after an applied configuration
@@ -184,6 +187,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<(ConfigUpdateResult, ResponseMetadata), dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::config_update::TokenConfigUpdateTransitionBuilder;
 
+        check_token_signing_key(
+            signing_key,
+            signer,
+            &data_contract,
+            token_position,
+            TokenTransitionActionType::ConfigUpdate,
+        )?;
+
         let mut builder = TokenConfigUpdateTransitionBuilder::new(
             data_contract,
             token_position,
@@ -223,23 +234,42 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::ConfigUpdateResult, PlatformWalletError>
     {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        let signing_key = self.token_resolve_signing_key(&identity_id, signer).await?;
-
-        self.token_update_config_with_signer(
-            data_contract,
-            token_position,
-            identity_id,
-            config_change,
-            &signing_key,
-            signer,
-            public_note,
-            group_info,
-            None,
-        )
-        .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
-        .map_err(|e| PlatformWalletError::token_operation_failed("config update", e))
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, config_change, public_note, group_info) =
+            (&data_contract, &config_change, &public_note, &group_info);
+        signer
+            .sign_with_a_usable_key(
+                || {
+                    self.token_resolve_signing_key(
+                        &identity_id,
+                        token_contract_id,
+                        token_position,
+                        signer,
+                        TokenTransitionActionType::ConfigUpdate,
+                    )
+                },
+                |signing_key| async move {
+                    let signer = &KeyCheckWitness::new(signer);
+                    self.token_update_config_with_signer(
+                        Arc::clone(data_contract),
+                        token_position,
+                        identity_id,
+                        config_change.clone(),
+                        &signing_key,
+                        signer,
+                        public_note.clone(),
+                        *group_info,
+                        None,
+                    )
+                    .await
+                    // Keeps the SDK error, so a consensus rejection reaches the FFI
+                    // boundary with its code instead of as rendered text.
+                    .map_err(|e| signer.failure("config update", e))
+                },
+            )
+            .await
     }
 
     /// Update config with an external signer, then report what the update
@@ -266,22 +296,40 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<TokenConfigUpdateOutcome, PlatformWalletError> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let minimum_version = data_contract.version().saturating_add(1);
-        let signing_key = self.token_resolve_signing_key(&identity_id, signer).await?;
-
-        let (result, metadata) = self
-            .token_update_config_with_metadata(
-                data_contract,
-                token_position,
-                identity_id,
-                config_change,
-                &signing_key,
-                signer,
-                public_note,
-                group_info,
-                None,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, config_change, public_note, group_info) =
+            (&data_contract, &config_change, &public_note, &group_info);
+        let (result, metadata) = signer
+            .sign_with_a_usable_key(
+                || {
+                    self.token_resolve_signing_key(
+                        &identity_id,
+                        token_contract_id,
+                        token_position,
+                        signer,
+                        TokenTransitionActionType::ConfigUpdate,
+                    )
+                },
+                |signing_key| async move {
+                    let signer = &KeyCheckWitness::new(signer);
+                    self.token_update_config_with_metadata(
+                        Arc::clone(data_contract),
+                        token_position,
+                        identity_id,
+                        config_change.clone(),
+                        &signing_key,
+                        signer,
+                        public_note.clone(),
+                        *group_info,
+                        None,
+                    )
+                    .await
+                    .map_err(|e| signer.failure("config update", e))
+                },
             )
-            .await
-            .map_err(|e| PlatformWalletError::token_operation_failed("config update", e))?;
+            .await?;
 
         if !config_update_applied(&result) {
             return Ok(TokenConfigUpdateOutcome::Pending);

@@ -32,6 +32,14 @@ import SwiftDashSDK
 /// pool); identity funding stays available either way. A shielded purchase
 /// that returns is submitted, not confirmed: a shielded sync confirms it once
 /// it lands.
+/// **Credits to pool** has the identity pay the same agreed total in credits
+/// while the tokens are minted as a note in the token's shielded pool
+/// instead of the identity's balance
+/// (`walletManager.shieldedTokenPurchaseToPoolFromIdentity`, a batch carrying
+/// `TokenTransition::DirectPurchaseToPool`). It is offered under the same
+/// Rust answer as the shielded choice. Rust picks the key, checks the
+/// identity's credits and keeps the record of a purchase whose outcome is
+/// unknown; this view only passes the count and the total on.
 struct TokenPurchaseActionView: View {
     let token: PersistentToken
     let identity: PersistentIdentity
@@ -67,6 +75,7 @@ struct TokenPurchaseActionView: View {
     private enum FundingSource: String, CaseIterable, Identifiable {
         case identityCredits = "Identity credits"
         case shieldedPool = "Shielded pool"
+        case identityCreditsToPool = "Credits to pool"
 
         var id: String { rawValue }
     }
@@ -121,6 +130,9 @@ struct TokenPurchaseActionView: View {
                 case .shieldedPool:
                     Text("The price and a pool fee are paid from this wallet's shielded balance; no identity is involved. The tokens are minted to this wallet's own address in the token's shielded pool.")
                         .font(.subheadline)
+                case .identityCreditsToPool:
+                    Text("This identity pays the price and the fee in credits. The tokens are minted to this wallet's own address in the token's shielded pool, not to the identity's token balance.")
+                        .font(.subheadline)
                 }
             }
 
@@ -141,6 +153,14 @@ struct TokenPurchaseActionView: View {
             if fundingSource == .shieldedPool {
                 shieldedPoolSection
             }
+            if fundingSource == .identityCreditsToPool {
+                Section("Shielded pool") {
+                    Text("The purchased tokens go to this wallet's shielded token pool. They appear in Wallet > Shielded Tokens after a shielded sync, not in the token list.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("tokenPurchase.toPoolNote")
+                }
+            }
 
             Section {
                 Button {
@@ -149,7 +169,7 @@ struct TokenPurchaseActionView: View {
                     HStack {
                         if isSubmitting {
                             ProgressView().controlSize(.small)
-                            Text(fundingSource == .shieldedPool
+                            Text(provesShieldedBundle
                                 ? "Proving and broadcasting…"
                                 : "Submitting…")
                         } else {
@@ -161,7 +181,7 @@ struct TokenPurchaseActionView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!canSubmit || isSubmitting)
                 .accessibilityIdentifier("tokenPurchase.buyButton")
-                if isSubmitting && fundingSource == .shieldedPool {
+                if isSubmitting && provesShieldedBundle {
                     Text(PlatformWalletManager.isShieldedProverReady
                         ? "Building the shielded proofs can take up to a minute."
                         : "Preparing the prover, then building the shielded proofs. This can take a minute or more.")
@@ -207,12 +227,12 @@ struct TokenPurchaseActionView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
         case .loaded(.noShieldedPool):
-            Text("This token has no shielded pool, so it can't be bought from the shielded pool.")
+            Text("This token has no shielded pool, so it can't be bought from or into the shielded pool.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .accessibilityIdentifier("tokenPurchase.shieldedUnavailable")
         case .loaded(.configurationUnreadable), .failed:
-            Text("Couldn't read this token's configuration, so paying from the shielded pool isn't offered.")
+            Text("Couldn't read this token's configuration, so the shielded pool choices aren't offered.")
                 .font(.caption)
                 .foregroundColor(.red)
                 .accessibilityIdentifier("tokenPurchase.shieldedUnavailable")
@@ -366,12 +386,24 @@ struct TokenPurchaseActionView: View {
         return pricing.cost(forAmount: amount)
     }
 
+    /// Whether the chosen funding builds a shielded proof, which takes far
+    /// longer than a plain submission.
+    private var provesShieldedBundle: Bool {
+        fundingSource != .identityCredits
+    }
+
     private var canSubmit: Bool {
         guard let amount = parsedAmount, amount > 0 else { return false }
         guard expectedTotalCost != nil else { return false }
         switch fundingSource {
         case .identityCredits:
             return managedWallet != nil
+        case .identityCreditsToPool:
+            // Offered only on Rust's answer that the token has a shielded
+            // pool. Whether the identity's credits cover price and fee is
+            // Rust's call.
+            guard shieldedAvailability == .loaded(.available) else { return false }
+            return identity.wallet?.walletId != nil
         case .shieldedPool:
             // Offered only on Rust's answer that the token has a shielded
             // pool. A shielded spend needs a known, non-zero balance, as the
@@ -451,6 +483,10 @@ struct TokenPurchaseActionView: View {
     private func submit() {
         if fundingSource == .shieldedPool {
             submitShielded()
+            return
+        }
+        if fundingSource == .identityCreditsToPool {
+            submitToPool()
             return
         }
         guard let wallet = managedWallet else {
@@ -562,6 +598,75 @@ struct TokenPurchaseActionView: View {
                     self.shieldedOutcome = .init(message: "The purchase may have gone through; a shielded sync confirms it once it lands. Do not retry.")
                 }
             } catch {
+                await MainActor.run {
+                    guard self.submitGeneration == gen else { return }
+                    self.submitError = .init(message: error.localizedDescription)
+                    self.isSubmitting = false
+                }
+            }
+        }
+    }
+
+    /// Buy with the identity's credits at the same agreed total the identity
+    /// path submits, the tokens going to the token's shielded pool (the
+    /// identity's wallet's shielded account 0). Rust picks the signing key,
+    /// checks the credits, proves, broadcasts and requests the shielded sync.
+    private func submitToPool() {
+        guard let walletId = identity.wallet?.walletId else {
+            submitError = .init(message: "This identity is not linked to a loaded wallet.")
+            return
+        }
+        guard let amount = parsedAmount, amount > 0 else {
+            submitError = .init(message: "Amount must be greater than zero.")
+            return
+        }
+        guard let totalCost = expectedTotalCost else {
+            submitError = .init(message: "This amount can't be purchased at the configured price.")
+            return
+        }
+        guard let position = UInt16(exactly: token.position) else {
+            submitError = .init(message: "Invalid token position.")
+            return
+        }
+
+        isSubmitting = true
+        submitGeneration &+= 1
+        let gen = submitGeneration
+        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let identityId = identity.identityId
+        let contractId = token.contractId
+        let manager = walletManager
+
+        Task {
+            do {
+                try await manager.shieldedTokenPurchaseToPoolFromIdentity(
+                    walletId: walletId,
+                    shieldedAccount: 0,
+                    identityId: identityId,
+                    dataContractId: contractId,
+                    tokenContractPosition: position,
+                    tokenCount: amount,
+                    totalAgreedPrice: totalCost,
+                    identitySigner: signer
+                )
+                await MainActor.run {
+                    guard self.submitGeneration == gen else { return }
+                    self.isSubmitting = false
+                    self.shieldedOutcome = .init(message: "Purchase submitted. The tokens go to this wallet's shielded token pool; Wallet > Shielded Tokens shows them after a shielded sync.")
+                }
+            } catch let unconfirmed as PlatformWalletError
+                where SendViewModel.mayHaveGoneThrough(unconfirmed) {
+                // Platform may have taken the credits, or refused the
+                // purchase after it was sent: Rust cannot tell yet, and a
+                // second purchase now could pay twice.
+                await MainActor.run {
+                    guard self.submitGeneration == gen else { return }
+                    self.isSubmitting = false
+                    self.shieldedOutcome = .init(message: "The purchase may have gone through. Run a shielded sync and check the price, this identity's credits and Wallet > Shielded Tokens before buying again.\n\n\(unconfirmed.localizedDescription)")
+                }
+            } catch {
+                // Every other refusal, an earlier deposit still unsettled
+                // included, carries Rust's reason.
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.submitError = .init(message: error.localizedDescription)

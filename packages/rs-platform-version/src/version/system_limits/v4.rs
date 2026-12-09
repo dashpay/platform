@@ -134,7 +134,8 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_page_size: 2048,
     credit_pool_nullifier_backfill_batch_size: 2048,
     estimated_contract_max_serialized_size: 16384,
-    max_field_value_size: 5120, //5 KiB
+    max_field_value_size: 5120,                   //5 KiB
+    max_elected_moderated_field_value_size: None, // backfilled: read from protocol version 16
     // Use the protocol's existing data-contract schema-depth ceiling as the conservative
     // instance budget, bounding pre-schema work well above known document requirements.
     max_document_value_depth: Some(256),
@@ -146,6 +147,7 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096, // and all of them at most 4 KiB together, one in `$defs` once for each document type
     max_schema_pattern_case_folded_code_points: 4096, // and each is estimated to case-fold at most 4096 code points when it is translated
     max_compiled_contract_size: None, // no contract is stored compiled before protocol version 15
+    max_expanded_definitions_size: None, // no document type is built from a definition before protocol version 16
     max_private_document_entry_size: None, // no private document type before protocol version 15
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
@@ -165,11 +167,13 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.
     max_transitions_in_documents_batch: 1,
     withdrawal_transactions_per_block_limit: 4,
+    withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,
     max_withdrawal_amount: 50_000_000_000_000, //500 Dash
     daily_withdrawal_limit_percent: Some(15), // 15% of the total credits a day ago (replaces the flat 2000 Dash in v14)
     core_credit_pool_unlock_limit_percent: Some(15), // Core v24 allows 20% of the pool a window ago
     core_credit_pool_unlock_limit_floor: Some(150_000_000_000_000), // 1500 Dash; Core v24's floor is 2000 Dash
+    large_withdrawal_min_total_credits: None, // large withdrawals are held to Platform's total credits from v16
     core_credit_pool_window_blocks: Some(576), // Core's credit pool window (CreditPoolPeriodBlocks), mainnet, testnet and devnets
     regtest_core_credit_pool_window_blocks: Some(100), // Core's credit pool window on regtest
     min_withdrawal_amount: 1_000_000,          //1000 duffs (raised from 190 in v12)
@@ -250,4 +254,9 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_choose_first_candidates: 1_000, // refersTo chooseFirst (new in v14): competitors a create reads, oldest first
     max_rekey_batch_moves: Some(10_000), // the protocol version 14 rewrite of unsigned index value keys applies its moves in batches of this many moves
     max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
+    max_permission_rules_per_document_type: 16, // read only by validate_permissions 0
+    max_contract_roles: 16,              // read only by validate_permissions 0
+    max_role_delegation_depth: 4,        // read only by validate_permissions 0
+    max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
+    max_p2pqsh_keys: None,               // read only from protocol version 16
 };

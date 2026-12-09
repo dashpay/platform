@@ -8,6 +8,7 @@
 //! error that costs the submitter nothing.
 
 use super::*;
+use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::edit_carried_schemas;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use dpp::data_contract::accessors::v0::DataContractV0Setters;
@@ -127,10 +128,14 @@ async fn refused_create(
         DataContractCreateTransition::V0(create) => &mut create.data_contract,
         DataContractCreateTransition::V1(create) => &mut create.data_contract,
     };
-    contract
-        .document_schemas_mut()
-        .expect("expected contract schemas")
-        .insert("note".to_string(), schema);
+    // Schemas, or the typed definitions a transition carries from protocol version 16
+    edit_carried_schemas(
+        contract,
+        |schemas, _| {
+            schemas.insert("note".to_string(), schema);
+        },
+        platform_version,
+    );
     transition
         .sign_external(
             &key,
@@ -248,11 +253,14 @@ async fn should_charge_for_a_signed_contract_update_asking_for_erasure_without_h
     else {
         panic!("expected a v0 contract update");
     };
-    update
-        .data_contract
-        .document_schemas_mut()
-        .expect("expected contract schemas")
-        .insert("note".to_string(), erasure_without_history());
+    // Schemas, or the typed definitions a transition carries from protocol version 16
+    edit_carried_schemas(
+        &mut update.data_contract,
+        |schemas, _| {
+            schemas.insert("note".to_string(), erasure_without_history());
+        },
+        platform_version,
+    );
     transition
         .sign_external(
             &key,

@@ -7,9 +7,12 @@ use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
+use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
@@ -30,6 +33,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::EmergencyActionResult, dash_sdk::Error>
     {
         use dash_sdk::platform::tokens::builders::emergency_action::TokenEmergencyActionTransitionBuilder;
+
+        check_token_signing_key(
+            signing_key,
+            signer,
+            &data_contract,
+            token_position,
+            TokenTransitionActionType::EmergencyAction,
+        )?;
 
         let mut builder = TokenEmergencyActionTransitionBuilder::resume(
             data_contract,
@@ -65,21 +76,39 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::EmergencyActionResult, PlatformWalletError>
     {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        let signing_key = self.token_resolve_signing_key(&identity_id, signer).await?;
-
-        self.token_resume_with_signer(
-            data_contract,
-            token_position,
-            identity_id,
-            &signing_key,
-            signer,
-            public_note,
-            group_info,
-            None,
-        )
-        .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
-        .map_err(|e| PlatformWalletError::token_operation_failed("resume", e))
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, public_note, group_info) = (&data_contract, &public_note, &group_info);
+        signer
+            .sign_with_a_usable_key(
+                || {
+                    self.token_resolve_signing_key(
+                        &identity_id,
+                        token_contract_id,
+                        token_position,
+                        signer,
+                        TokenTransitionActionType::EmergencyAction,
+                    )
+                },
+                |signing_key| async move {
+                    let signer = &KeyCheckWitness::new(signer);
+                    self.token_resume_with_signer(
+                        Arc::clone(data_contract),
+                        token_position,
+                        identity_id,
+                        &signing_key,
+                        signer,
+                        public_note.clone(),
+                        *group_info,
+                        None,
+                    )
+                    .await
+                    // Keeps the SDK error, so a consensus rejection reaches the FFI
+                    // boundary with its code instead of as rendered text.
+                    .map_err(|e| signer.failure("resume", e))
+                },
+            )
+            .await
     }
 }

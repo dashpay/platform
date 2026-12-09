@@ -1,12 +1,13 @@
 //! Updating a contract with a new document type that breaks a structural rule of the parser,
 //! through `check_tx` and block processing.
 
+use dpp::tests::json_document::written_for_protocol_version;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     add_ref_dag_document_type, add_token_with_trade_mode,
     assert_kept_out_of_the_mempool_and_executed_in_block, assert_paid_contract_structure_error,
     assert_paid_contract_structure_error_in_block, assert_paid_ref_cycle_error,
     assert_refused_unpaid_as_not_active, assert_unpaid_internal_error, check_and_process,
-    expiring_summed_schema, one_pattern_too_many, patterned_schema, private_schema,
+    edit_carried_schemas, expiring_summed_schema, one_pattern_too_many, patterned_schema, private_schema,
     resign_with_contract, summed_u64_schema, terminal_without_index_only_schema,
     transient_summed_schema, Outcome,
     EXPIRING_UNBOUNDED_SUM_MESSAGE, PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, SMALL_PATTERN, SUMMED_U64_MESSAGE,
@@ -44,12 +45,17 @@ async fn update_contract_adding_schema(
     schema: Value,
     protocol_version: ProtocolVersion,
 ) -> Outcome {
+    let platform_version =
+        PlatformVersion::get(protocol_version).expect("expected the protocol version");
     update_fixture_contract(
         |contract| {
-            contract
-                .document_schemas_mut()
-                .expect("expected a transport format's schemas")
-                .insert("item".to_string(), schema);
+            edit_carried_schemas(
+                contract,
+                |schemas, _| {
+                    schemas.insert("item".to_string(), schema);
+                },
+                platform_version,
+            )
         },
         protocol_version,
     )
@@ -122,10 +128,13 @@ async fn update_expiring_summed_amount(amount: Value) -> Outcome {
         &key,
         &data_contract,
         |contract| {
-            contract
-                .document_schemas_mut()
-                .expect("expected a transport format's schemas")
-                .insert("tally".to_string(), expiring_summed_schema(amount));
+            edit_carried_schemas(
+                contract,
+                |schemas, _| {
+                    schemas.insert("tally".to_string(), expiring_summed_schema(amount));
+                },
+                platform_version,
+            )
         },
         platform_version,
     )
@@ -187,10 +196,13 @@ async fn update_tagged_like(like: Value) -> Outcome {
         &key,
         &data_contract,
         |contract| {
-            contract
-                .document_schemas_mut()
-                .expect("expected a transport format's schemas")
-                .insert("like".to_string(), like);
+            edit_carried_schemas(
+                contract,
+                |schemas, _| {
+                    schemas.insert("like".to_string(), like);
+                },
+                platform_version,
+            )
         },
         platform_version,
     )
@@ -222,6 +234,10 @@ async fn update_stored_contract(
 
     let mut updated_data_contract = data_contract.clone();
     updated_data_contract.set_version(2);
+    // From protocol version 16 an update names the type each integer property is stored as
+    let updated_data_contract =
+        written_for_protocol_version(updated_data_contract, platform_version)
+            .expect("expected the contract to name its integer types");
 
     let mut state_transition = DataContractUpdateTransition::new_from_data_contract(
         updated_data_contract,
@@ -309,7 +325,7 @@ async fn should_refuse_an_update_adding_a_terminal_outside_an_index_only_type_wi
 #[tokio::test]
 async fn should_refuse_an_update_adding_an_exponential_ref_dag_in_check_tx_as_the_block_does() {
     let outcome = update_fixture_contract(
-        |contract| add_ref_dag_document_type(contract, 12),
+        |contract| add_ref_dag_document_type(contract, 12, PlatformVersion::latest()),
         PlatformVersion::latest().protocol_version,
     )
     .await;

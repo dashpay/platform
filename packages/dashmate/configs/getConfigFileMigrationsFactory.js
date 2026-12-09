@@ -2026,6 +2026,38 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
+      // Re-render the Tenderdash config: the template raises `max-tx-bytes` from
+      // 20480 to 65535, the state transition size of protocol version 16. No stored
+      // option changes. Every node needs the new value in place before protocol
+      // version 16 activates; until then Drive still refuses a transition over
+      // 20480 bytes, so the larger Tenderdash cap admits nothing new.
+      '5.2.0-dev.1': (configFile) => configFile,
+      // The bytes all pending transactions may take together (`maxTxsBytes`) go
+      // from 1 GiB to 100 MiB. 1 GiB was never reached: 5000 transactions of 20480
+      // bytes are 102.4 MB, so the transaction count was the mempool's byte budget
+      // too. At 65535 bytes, the largest state transition of protocol version 16,
+      // the count allows 327.7 MB, and the byte limit takes the budget back to what
+      // a mempool could hold before. Only the previous default is replaced: a value
+      // an operator chose stays.
+      //
+      // An entry of its own, after the one above: a config a development build
+      // already stamped `5.2.0-dev.1` has run that entry and would never run it
+      // again.
+      '5.2.0-dev.2': (configFile) => {
+        const previousDefaultMaxTxsBytes = 1073741824;
+        const maxTxsBytes = 104857600;
+
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const mempool = options.platform?.drive?.tenderdash?.mempool;
+
+            if (mempool?.maxTxsBytes === previousDefaultMaxTxsBytes) {
+              mempool.maxTxsBytes = maxTxsBytes;
+            }
+          });
+
+        return configFile;
+      },
     };
   }
 

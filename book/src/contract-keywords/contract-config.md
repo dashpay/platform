@@ -46,7 +46,7 @@ A first version of a small social contract. Its config states the defaults expli
 
 | Key | Value | What it is | Since |
 |---|---|---|---|
-| `$formatVersion` | `"0"` or `"1"` | The contract's serialization format. Format 1 is the default from protocol version 9 and is the one that carries `groups`, `tokens`, `keywords`, `description` and the timestamps. | 1 |
+| `$formatVersion` | `"0"`, `"1"` or `"3"` | The contract's serialization format. Format 1 is the default from protocol version 9 and is the one that carries `groups`, `tokens`, `keywords`, `description` and the timestamps. Format 3 holds what format 1 holds, with typed definitions (`documentDefinitions`, `definitions`) in place of `documentSchemas` and `schemaDefs`. A create or update transition carries format 3 from protocol version 16, and formats 0 and 1 only before it. From the same version a contract registered or updated is stored as format 3, the contracts stored before it are rewritten to it where that leaves them unchanged, and a query gives a contract held as definitions in format 3 and one still held with its schemas in format 1 (see [What a contract transition carries](../data-model/data-contracts.md#what-a-contract-transition-carries)). | 1 |
 | `id` | identifier | The contract's id: a hash of `ownerId` and the identity nonce of the create transition. A create whose id is not that hash is refused (`InvalidDataContractIdError`, 10204). | 1 |
 | `ownerId` | identifier | The identity that registers the contract, and the only one that can update it. | 1 |
 | `version` | integer | 1 when the contract is created; each update must raise it by exactly one (`InvalidDataContractVersionError`, 10212). | 1 |
@@ -173,7 +173,9 @@ Let identities add encryption, or decryption, keys bound to the whole contract, 
 | **Since** | protocol version 9 |
 | **On update** | May be turned on, not off (40002) |
 
-With `true`, each integer property is stored in the smallest width its `minimum`, `maximum` or `enum` allow: `"minimum": 0, "maximum": 100` takes one byte. With `false`, every integer is a signed 8-byte value. Turning it off would make stored documents unreadable, so it is refused. Turning it on is allowed by the config check, but it changes the width of every bounded integer of the existing document types, and an update that changes how an existing property's values are stored is refused (`DocumentTypeUpdateError`, 40212); in practice it can only be turned on when it leaves the width of every existing integer property unchanged.
+From protocol version 16 a property names its integer type (`"type": "u16"`; see [Integer types](property-schemas.md#integer-types)), and this key no longer decides anything for a contract registered or updated from that version: the type is the one named, with the key on or off. The key stays in the config, and may still be turned on and not off.
+
+Before protocol version 16, with `true`, each integer property was stored in the smallest width its `minimum`, `maximum` or `enum` allow: `"minimum": 0, "maximum": 100` took one byte. With `false`, every integer was a signed 8-byte value. The first block of protocol version 16 writes into each registered contract the type each of its integer properties is stored as under this rule, so an `integer` of a contract with the key off becomes an `i64`. Turning the key off would have made stored documents unreadable, so it is refused. Turning it on was allowed by the config check, but it changed the width of every bounded integer of the existing document types, and an update that changes how an existing property's values are stored is refused (`DocumentTypeUpdateError`, 40212).
 
 The width also decides what a summed property may be: see [Counts, Sums and Averages](aggregates.md#documentssummable).
 

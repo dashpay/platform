@@ -9,7 +9,7 @@ use crate::util::test_helpers::setup::{setup_drive, setup_drive_with_initial_sta
 use dpp::block::block_info::BlockInfo;
 use dpp::identity::Identity;
 use dpp::version::PlatformVersion;
-use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
+use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -304,7 +304,7 @@ mod fixtures {
     use crate::util::test_helpers::setup::setup_document;
     use crate::util::test_helpers::setup_contract;
     use crate::util::test_helpers::{open_yes_no_vote_poll_with_votes, test_yes_no_vote_poll};
-    use dpp::address_funds::PlatformAddress;
+    use dpp::address_funds::{AddressPublicKey, PlatformAddress};
     use dpp::block::block_info::BlockInfo;
     use crate::drive::credit_pools::epochs::paths::EpochProposers;
     use dpp::block::epoch::Epoch;
@@ -1375,6 +1375,8 @@ mod fixtures {
     fn address_balances(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let p2pqkh_public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[12; 32])
+            .expect("expected a public key");
         let operations = vec![
             DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
                 address: PlatformAddress::P2pkh([10; 20]),
@@ -1386,6 +1388,18 @@ mod fixtures {
                 nonce: 7,
                 balance: 2_000_000,
             }),
+            // A post-quantum address, and its public key stored beside the balances.
+            DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
+                address: p2pqkh_public_key.address(),
+                nonce: 1,
+                balance: 3_000_000,
+            }),
+            DriveOperation::AddressFundsOperation(
+                AddressFundsOperationType::StoreAddressPublicKey {
+                    address: p2pqkh_public_key.address(),
+                    public_key: p2pqkh_public_key,
+                },
+            ),
         ];
         drive
             .apply_drive_operations(
@@ -1978,10 +1992,10 @@ mod fixtures {
         conformance_of(&drive, "token_shielded_pool", run);
     }
     /// The token marketplace escrow: two listings of one token holding tokens, and two offers
-    /// holding credits. The marketplace starts with protocol version 16.
+    /// holding credits. No protocol version of this release starts the marketplace: the mock
+    /// version with it does.
     fn token_order_escrow(run: &mut FixtureRun) {
-        let platform_version = PlatformVersion::get(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
-            .expect("expected the token marketplace's first protocol version");
+        let platform_version = &TEST_PLATFORM_V6;
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let token_id = [7; 32];
         for (order_id, amount) in [([1; 32], 500), ([2; 32], 30)] {

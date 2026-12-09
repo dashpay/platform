@@ -23,12 +23,13 @@
 //! A definition breaking a rule is refused with an [`InvalidDocumentTypeDefinitionError`],
 //! which says where in the definition the rule is broken, by the keywords an author writes.
 
-use super::native_schema::{is_path, is_word, number_above, number_below};
+use super::native_schema::{is_word, number_above, number_below, SchemaRules};
 use crate::consensus::basic::data_contract::InvalidDocumentTypeDefinitionError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::{Integer, Number, SortedMap};
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::schema::validation_schema::is_unique;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -46,48 +47,135 @@ mod tests;
 
 type Checked = Result<(), ProtocolError>;
 
-// The bounds the schema check writes out where it checks a value, named here.
+// The bounds the schema check writes out where it checks a value, named here; those every
+// build holds too (a shared role's leaf is held to them) live in `reference_shape`.
+use super::super::reference_shape::{
+    is_short_path, MAX_LISTED, MAX_NAME_CHARS, MAX_PARAMS, MAX_SHORT_TEXT_CHARS, MAX_WHERE_IN,
+};
 
-/// The longest property path, a `findBy` or `where` name and the other short strings.
-const MAX_SHORT_TEXT_CHARS: usize = 256;
-/// The longest document type name, slot name and the like.
-const MAX_NAME_CHARS: usize = 64;
 /// The longest index name and `summableOffCountIndex`.
 const MAX_INDEX_NAME_CHARS: usize = 32;
 /// The most properties a document type, an object or the contract's definitions declare.
 const MAX_PROPERTIES: usize = 100;
-/// The most indexes a document type declares, and the most properties an index lists.
+/// The most indexes a document type declares. The most properties an index lists is
+/// `MAX_INDEX_PROPERTIES`, beside the typed index, which a reader without this check reads too.
 const MAX_INDEXES: usize = 10;
-/// The most names a ranking's `at`, a `terminal` or a `skipIfAbsent` lists, and the most
-/// entries of a `findBy`, a `where` and a `chooseFirst` ordering.
-const MAX_LISTED: usize = 10;
-/// The most parameters of a function, and the most names of an `entryPayload`.
-const MAX_PARAMS: usize = 16;
 /// The most approvals `deleteSettled` asks.
 const MAX_APPROVALS: u8 = 31;
 /// The largest `maxLength` beside a `pattern` or a `format`.
 const MAX_PATTERNED_LENGTH: u64 = 50000;
 /// The largest token amount a cost names.
 const MAX_TOKEN_AMOUNT: u64 = 281_474_976_710_655;
-/// The most members of a `where` `in`.
-const MAX_WHERE_IN: usize = 30;
 /// The size of an identifier, in bytes.
 const IDENTIFIER_BYTES: u64 = 32;
 
 /// Checks `definition`, the definition of the document type `name`, and the contract's
-/// `definitions` its properties may refer to, against the rules of registration.
+/// `definitions` its properties may refer to, against the rules of registration, as the schema
+/// check of `check_document_type_schema` 1 checks the schema it writes back to: `permissions` is
+/// not a keyword it takes.
 pub(super) fn check_document_type_definition(
     name: &str,
     definition: &DocumentTypeDefinitionV0,
     definitions: Option<&SortedMap<Property>>,
     platform_version: &PlatformVersion,
 ) -> Checked {
-    let root = Place::root(name, platform_version);
-    document_type::check(&root, definition)?;
+    let root = Place::root(name, SchemaRules::Protocol15, platform_version);
+    if definition.permissions.is_some() {
+        root.at("permissions", |place| {
+            place.ensure(false, || "is not a keyword of this version".to_string())
+        })?;
+    }
+    check_definition_from_root(&root, definition, definitions)
+}
+
+/// [`check_document_type_definition`] of `check_document_type_schema` 3, as the schema check of
+/// that generation: the same rules, with `permissions` a keyword a definition may declare.
+pub(super) fn check_document_type_definition_admitting_permissions(
+    name: &str,
+    definition: &DocumentTypeDefinitionV0,
+    definitions: Option<&SortedMap<Property>>,
+    platform_version: &PlatformVersion,
+) -> Checked {
+    let root = Place::root(
+        name,
+        SchemaRules::Protocol15WithPermissions,
+        platform_version,
+    );
+    if let Some(permissions) = &definition.permissions {
+        root.at("permissions", |place| {
+            document_type::permissions(place, permissions)
+        })?;
+    }
+    check_definition_from_root(&root, definition, definitions)
+}
+
+/// The rules every generation makes of `definition`, from its `root`, and of the contract's
+/// `definitions`.
+fn check_definition_from_root(
+    root: &Place<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    definitions: Option<&SortedMap<Property>>,
+) -> Checked {
+    document_type::check(root, definition)?;
     if let Some(definitions) = definitions {
         root.at("$defs", |place| properties::definitions(place, definitions))?;
     }
     Ok(())
+}
+
+/// The refusal [`check_document_type_definition`] gives the first index of `definition`, the
+/// definition of the document type `name`, that lists more properties than an index may.
+/// `None` where no index does.
+///
+/// That one rule alone, and so not always the first refusal registration gives the document
+/// type: for a reader about to build it without validation, which holds an index to what a
+/// registered one lists before it builds the index structure.
+pub(in crate::data_contract) fn first_index_listing_too_many_properties(
+    name: &str,
+    definition: &DocumentTypeDefinitionV0,
+    platform_version: &PlatformVersion,
+) -> Result<Option<ConsensusError>, ProtocolError> {
+    let Some(indices) = &definition.indices else {
+        return Ok(None);
+    };
+    // An index names no writer, which is all the rules of the generations tell apart here
+    let checked = Place::root(name, SchemaRules::Protocol15, platform_version)
+        .at("indices", |place| {
+            indexes::check_no_index_lists_too_many_properties(place, indices)
+        });
+    match checked {
+        Ok(()) => Ok(None),
+        Err(ProtocolError::ConsensusError(error)) => Ok(Some(*error)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Checks the contract's `definitions` alone, against the rules a document type holds them to
+/// in [`check_document_type_definition`], for a contract that declares no document type. The
+/// refusal names no document type: its document type name is empty.
+pub(in crate::data_contract::document_type::class_methods) fn check_shared_definitions(
+    definitions: &SortedMap<Property>,
+    platform_version: &PlatformVersion,
+) -> Checked {
+    let rules = match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 | 1 => SchemaRules::Protocol15,
+        3 => SchemaRules::Protocol15WithPermissions,
+        version => {
+            return Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::check_document_type_schema (shared definitions)".to_string(),
+                known_versions: vec![0, 1, 3],
+                received: version,
+            })
+        }
+    };
+    Place::root("", rules, platform_version)
+        .at("$defs", |place| properties::definitions(place, definitions))
 }
 
 /// A check of one value of a definition, knowing where the value is.
@@ -97,15 +185,23 @@ struct Place<'a> {
     parent: Option<(&'a Place<'a>, String)>,
     /// The name of the document type the definition is of.
     document_type_name: &'a str,
+    /// The rules of the generation of the check, chosen by its entry point: under
+    /// [`SchemaRules::Protocol15WithPermissions`] a reference may name the writer `$actorId`.
+    rules: SchemaRules,
     platform_version: &'a PlatformVersion,
 }
 
 impl<'a> Place<'a> {
     /// The check of a definition of the document type `document_type_name`, at its root.
-    fn root(document_type_name: &'a str, platform_version: &'a PlatformVersion) -> Self {
+    fn root(
+        document_type_name: &'a str,
+        rules: SchemaRules,
+        platform_version: &'a PlatformVersion,
+    ) -> Self {
         Self {
             parent: None,
             document_type_name,
+            rules,
             platform_version,
         }
     }
@@ -120,6 +216,7 @@ impl<'a> Place<'a> {
         check(&Place {
             parent: Some((self, segment.to_string())),
             document_type_name: self.document_type_name,
+            rules: self.rules,
             platform_version: self.platform_version,
         })
     }
@@ -149,6 +246,14 @@ impl<'a> Place<'a> {
                 message.into(),
             ),
         )))
+    }
+
+    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` under
+    /// [`SchemaRules::Protocol15WithPermissions`], as the schema check of the same generation
+    /// reads the schema the definition writes back to.
+    fn is_writer_name(&self, text: &str) -> bool {
+        text == "$ownerId"
+            || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
     }
 
     // ---- limits ----
@@ -298,11 +403,6 @@ fn rule_is_left_out(site: &'static std::panic::Location<'static>) -> bool {
     let site = (site.file(), site.line(), site.column());
     RULES_APPLIED.with(|applied| applied.borrow_mut().insert(site));
     RULE_LEFT_OUT.get() == Some(site)
-}
-
-/// A property path of at most 256 characters, as the schema check reads one.
-fn is_short_path(text: &str) -> bool {
-    text.chars().count() <= MAX_SHORT_TEXT_CHARS && is_path(text)
 }
 
 /// `number` as the JSON number the schema it writes holds.

@@ -24,11 +24,17 @@
 //! the rules a document type declares beside its schema, such as `propertyConstraints`,
 //! which document validation checks in a step of its own.
 //!
-//! Document storage refuses some values the validation schema accepts: when the contract
-//! uses sized integer types, an integer outside the width the document type parser derives
-//! from `minimum`, `maximum` and `enum`; and wherever the parser stores an integer, a float
-//! or one beyond that width (above `i64::MAX` for an unbounded one). The validation schema
-//! does not model these widths.
+//! Document storage refuses some values the validation schema accepts of a property
+//! declared as `"type": "integer"`: when the contract uses sized integer types, an integer
+//! outside the width the document type parser derives from `minimum`, `maximum` and `enum`;
+//! and wherever the parser stores an integer, a float or one beyond that width (above
+//! `i64::MAX` for an unbounded one). The validation schema does not model these widths.
+//!
+//! From protocol version 16 a property names the integer type it is stored as (`"type":
+//! "u16"`, [`JsonType::integer_range`]), and the validation schema holds a value to it: an
+//! integer inside the range of the type, in whichever form a document carries it, and no
+//! float. What passes is then what storage takes. A schema read as JSON takes the names from
+//! that version only (`integer_type_names`); a typed definition always holds them.
 //!
 //! It follows JSON Schema, not the document type parser, where the two differ:
 //!
@@ -58,9 +64,10 @@
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::property::{Property, ValueType};
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::held_definition::DeclaredRef;
 use crate::data_contract::document_type::property::EncryptedFor;
 use crate::data_contract::document_type::property_names::{
     ITEMS, POSITION, PROPERTIES, REF, REQUIRED,
@@ -72,7 +79,6 @@ use crate::data_contract::document_type::validator::{
 };
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
-use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
 use crate::util::json_schema::resolve_uri;
 use crate::ProtocolError;
@@ -98,9 +104,14 @@ pub use keyword::{
 /// document validator does.
 #[cfg(feature = "validation")]
 pub(crate) use validate::{equal_json, is_unique};
+/// The schema checks of protocol versions 1 to 14 read a format and compare numbers as the
+/// document validator does.
+#[cfg(feature = "legacy-schema-validation")]
+pub(crate) use validate::{format_admits, is_multiple_of, num_gt, num_lt, Num};
 pub use validate::{DocumentSchemaValidator, EnumViolationListing};
 
-/// A JSON Schema simple type.
+/// A JSON Schema simple type, or the name of the integer type a value is stored as, which a
+/// schema writes from protocol version 16 (`integer_type_names`).
 #[derive(
     Debug,
     Clone,
@@ -121,7 +132,24 @@ pub enum JsonType {
     Array,
     Number,
     String,
+    /// A whole number of any size, a float with no fraction among them.
     Integer,
+    /// An integer from 0 to 255.
+    U8,
+    /// An integer from 0 to 65,535.
+    U16,
+    /// An integer from 0 to 4,294,967,295.
+    U32,
+    /// An integer from 0 to 18,446,744,073,709,551,615.
+    U64,
+    /// An integer from -128 to 127.
+    I8,
+    /// An integer from -32,768 to 32,767.
+    I16,
+    /// An integer from -2,147,483,648 to 2,147,483,647.
+    I32,
+    /// An integer from -9,223,372,036,854,775,808 to 9,223,372,036,854,775,807.
+    I64,
 }
 
 impl JsonType {
@@ -132,6 +160,29 @@ impl JsonType {
 
     fn from_name(name: &str) -> Option<Self> {
         name.parse().ok()
+    }
+
+    /// The least and the most a value of the integer type the name stands for may be, `None`
+    /// for a JSON type, `integer` among them.
+    pub fn integer_range(self) -> Option<(i128, i128)> {
+        let integer_type = match self {
+            JsonType::U8 => ValueType::U8,
+            JsonType::U16 => ValueType::U16,
+            JsonType::U32 => ValueType::U32,
+            JsonType::U64 => ValueType::U64,
+            JsonType::I8 => ValueType::I8,
+            JsonType::I16 => ValueType::I16,
+            JsonType::I32 => ValueType::I32,
+            JsonType::I64 => ValueType::I64,
+            JsonType::Null
+            | JsonType::Boolean
+            | JsonType::Object
+            | JsonType::Array
+            | JsonType::Number
+            | JsonType::String
+            | JsonType::Integer => return None,
+        };
+        integer_type.integer_range()
     }
 }
 
@@ -353,9 +404,10 @@ impl ValidationSchema {
     /// parser does not resolve, or resolves to another schema.
     ///
     /// This is generation 0 of the builder ([`Self::try_from_root_v0`]), with no version
-    /// check: consensus builds through [`Self::build`].
+    /// check, reading a `type` that names an integer type as protocol version 16 does:
+    /// consensus builds through [`Self::build`].
     pub(crate) fn try_from_root(root: &Value) -> Result<Self, DataContractError> {
-        Self::try_from_root_v0(root)
+        Self::try_from_root_v0(root, true)
     }
 
     /// The validation schema of `root`, built by the generation of the builder
@@ -367,7 +419,10 @@ impl ValidationSchema {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         match builder_generation(platform_version)? {
-            0 => Ok(Self::try_from_root_v0(root)?),
+            0 => Ok(Self::try_from_root_v0(
+                root,
+                reads_integer_type_names(platform_version)?,
+            )?),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "ValidationSchema::build".to_string(),
                 known_versions: vec![0],
@@ -418,7 +473,7 @@ impl DataContract {
     /// are checked against ([`native_validator_of`]): the one stored with it when it was read
     /// back from its stored form (refused when it was stored without one), otherwise the one
     /// the builder `platform_version` selects builds from the schema the document validator
-    /// compiles for it. Refuses a protocol version that selects none (`validation_schema`) for a
+    /// compiles for it, or from the type's typed definition where it holds one. Refuses a protocol version that selects none (`validation_schema`) for a
     /// type parsed from its schema.
     pub fn document_type_validation_schema(
         &self,
@@ -430,8 +485,7 @@ impl DataContract {
         {
             match native_validator_of(
                 document_type.json_schema_validator_ref(),
-                document_type.schema(),
-                self.schema_defs(),
+                document_type.declared_in(self.contract_definitions()),
                 platform_version,
             )? {
                 Ok(validator) => Ok(validator.schema().clone()),
@@ -440,9 +494,23 @@ impl DataContract {
         }
         #[cfg(not(feature = "validation"))]
         {
-            let root =
-                validated_schema(document_type.schema(), self.schema_defs(), platform_version)?;
-            ValidationSchema::build(&root, platform_version)
+            match document_type.declared_in(self.contract_definitions()) {
+                DeclaredRef::Schema {
+                    schema,
+                    schema_defs,
+                } => {
+                    let root = validated_schema(schema, schema_defs, platform_version)?;
+                    ValidationSchema::build(&root, platform_version)
+                }
+                DeclaredRef::Definition {
+                    definition,
+                    definitions,
+                } => ValidationSchema::build_from_definition(
+                    definition,
+                    definitions,
+                    platform_version,
+                ),
+            }
         }
     }
 }
@@ -451,8 +519,9 @@ impl DataContract {
 /// schema, built on first use and kept in `validators`, the type's own: built from the typed
 /// validation schema it was read back with from a stored form, by the generation that built
 /// it, or refused as it was stored; otherwise built by the builder `platform_version` selects
-/// from `schema`, the type's schema, in a contract whose `$defs` are `schema_defs`. Both are
-/// lent from `validators`. Any error other than the schema's refusal (a [`DataContractError`])
+/// from `declared`: the type's schema in a contract with its `$defs`, or the type's typed
+/// definition with the contract's definitions, from which it builds with no schema written.
+/// Both are lent from `validators`. Any error other than the schema's refusal (a [`DataContractError`])
 /// is returned as it is, and not kept. Refuses a protocol version that selects no builder for
 /// a type parsed from its schema.
 ///
@@ -462,24 +531,31 @@ impl DataContract {
 #[cfg(feature = "validation")]
 pub(crate) fn native_validator_of<'v>(
     validators: &'v StatelessJsonSchemaLazyValidator,
-    schema: &Value,
-    schema_defs: Option<&BTreeMap<String, Value>>,
+    declared: DeclaredRef<'_>,
     platform_version: &PlatformVersion,
 ) -> Result<Result<&'v DocumentSchemaValidator, &'v DataContractError>, ProtocolError> {
-    // The generation that built the stored schema, or that this version selects
-    let (generation, stored) = match validators.loaded_validation_schema() {
-        Some(LoadedValidationSchema::Built { generation, schema }) => (*generation, Some(schema)),
+    // The generation that built the stored schema, or that this version selects. A stored
+    // schema is the same one whichever protocol version asks, and is kept in one slot; one
+    // built here is kept apart by whether this protocol version reads a `type` that names an
+    // integer type, which protocol version 15 refuses and 16 reads with the same generation
+    let (generation, integer_type_names, stored) = match validators.loaded_validation_schema() {
+        Some(LoadedValidationSchema::Built { generation, schema }) => {
+            (*generation, false, Some(schema))
+        }
         Some(LoadedValidationSchema::Refused { refusal, .. }) => return Ok(Err(refusal)),
-        None => (builder_generation(platform_version)?, None),
+        None => (
+            builder_generation(platform_version)?,
+            reads_integer_type_names(platform_version)?,
+            None,
+        ),
     };
-    let slot =
-        validators
-            .native(generation)
-            .ok_or_else(|| ProtocolError::UnknownVersionMismatch {
-                method: "native_validator_of".to_string(),
-                known_versions: vec![0],
-                received: generation,
-            })?;
+    let slot = validators
+        .native(generation, integer_type_names)
+        .ok_or_else(|| ProtocolError::UnknownVersionMismatch {
+            method: "native_validator_of".to_string(),
+            known_versions: vec![0],
+            received: generation,
+        })?;
     if let Some(built) = slot.get() {
         return Ok(built.as_ref());
     }
@@ -487,10 +563,25 @@ pub(crate) fn native_validator_of<'v>(
         Some(encoded) => {
             DocumentSchemaValidator::with_patterns(Arc::new(encoded.decode()?), generation)
         }
-        None => DocumentSchemaValidator::try_from_root(
-            &validated_schema(schema, schema_defs, platform_version)?,
-            platform_version,
-        ),
+        None => match declared {
+            DeclaredRef::Schema {
+                schema,
+                schema_defs,
+            } => DocumentSchemaValidator::try_from_root(
+                &validated_schema(schema, schema_defs, platform_version)?,
+                platform_version,
+            ),
+            // A type held as its definition, which only protocol version 16 builds: the
+            // validator registration builds of it, with no schema written back
+            DeclaredRef::Definition {
+                definition,
+                definitions,
+            } => DocumentSchemaValidator::try_from_definition(
+                definition,
+                definitions,
+                platform_version,
+            ),
+        },
     };
     let built = match built {
         Ok(validator) => Ok(validator),
@@ -501,17 +592,21 @@ pub(crate) fn native_validator_of<'v>(
     Ok(slot.get_or_init(|| built).as_ref())
 }
 
-/// Keeps `validator`, built of a document type's schema by the generation it names, in
-/// `validators`, the type's own, for document validation and the type's stored form to use
-/// rather than build it again. A slot already filled holds the same build.
+/// Keeps `validator`, built of a document type's schema at `platform_version` by the
+/// generation it names, in `validators`, the type's own, for document validation and the
+/// type's stored form at that protocol version to use rather than build it again. A slot
+/// already filled holds the same build.
 #[cfg(feature = "validation")]
 pub(crate) fn keep_native_validator(
     validators: &StatelessJsonSchemaLazyValidator,
     validator: DocumentSchemaValidator,
-) {
-    if let Some(slot) = validators.native(validator.generation()) {
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let integer_type_names = reads_integer_type_names(platform_version)?;
+    if let Some(slot) = validators.native(validator.generation(), integer_type_names) {
         let _ = slot.set(Ok(validator));
     }
+    Ok(())
 }
 
 /// The schema the document validator compiles for a document type whose own schema is
@@ -558,6 +653,29 @@ impl DocumentSchemaValidator {
         let schema =
             ValidationSchema::build_from_definition(definition, definitions, platform_version)?;
         Self::with_patterns(Arc::new(schema), builder_generation(platform_version)?)
+    }
+}
+
+/// Whether a schema's `type` may name the integer type a value is stored as at
+/// `platform_version` (`integer_type_names`): not before protocol version 16, where such a
+/// name is no type and the builder refuses it.
+pub(crate) fn reads_integer_type_names(
+    platform_version: &PlatformVersion,
+) -> Result<bool, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .integer_type_names
+    {
+        None => Ok(false),
+        Some(0) => Ok(true),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "integer_type_names".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
     }
 }
 
