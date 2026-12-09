@@ -19,16 +19,11 @@ mod tests {
     use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
     use dpp::version::PlatformVersion;
 
-    /// The rate the wallet pays for its own Core transactions (#6499).
-    const WALLET_CORE_FEE_PER_BYTE: u32 = 100;
-
+    /// The value is pinned here; that it is the smallest accepted rate at or above the
+    /// wallet's own Core fee rate is checked in rs-platform-wallet, which owns that rate.
     #[test]
-    fn should_default_to_the_smallest_accepted_rate_at_or_above_the_wallet_rate() {
-        let smallest = (WALLET_CORE_FEE_PER_BYTE..)
-            .find(|rate| is_non_zero_fibonacci_number(*rate as u64))
-            .expect("a Fibonacci number follows 100");
-        assert_eq!(smallest, 144);
-        assert_eq!(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE, smallest);
+    fn should_default_to_144_duffs_per_byte() {
+        assert_eq!(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE, 144);
     }
 
     #[test]

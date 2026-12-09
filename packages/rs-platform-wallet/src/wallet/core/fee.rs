@@ -58,4 +58,22 @@ mod tests {
         assert_eq!(fee, 22_600);
         assert_eq!(core_fee_rate().as_sat_per_kb(), CORE_FEE_RATE_DUFFS_PER_KB);
     }
+
+    /// Withdrawals cannot pay this rate exactly (Platform accepts only a non-zero
+    /// Fibonacci rate), so the SDK's withdrawal default is the smallest accepted rate
+    /// at or above it. Raising this rate past that default fails here.
+    #[test]
+    fn should_default_withdrawals_to_the_smallest_accepted_rate_at_or_above_this_one() {
+        use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+        use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
+
+        let duffs_per_byte = CORE_FEE_RATE_DUFFS_PER_KB.div_ceil(1_000);
+        let smallest_accepted = (duffs_per_byte..)
+            .find(|rate| is_non_zero_fibonacci_number(*rate))
+            .expect("a Fibonacci number follows any rate");
+        assert_eq!(
+            u64::from(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
+            smallest_accepted
+        );
+    }
 }
