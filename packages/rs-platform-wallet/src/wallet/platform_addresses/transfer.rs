@@ -210,6 +210,19 @@ impl PlatformAddressWallet {
             ));
         }
 
+        // A transfer that names a `P2pqkh` address, as an input the caller
+        // chose or as an output, is one a network without the address type
+        // refuses, and its node refuses the nonce lookup of such an input
+        // before that. Refused here, before anything is asked or built.
+        // (The inputs automatic selection picks are held to the same answer
+        // where it picks them.)
+        if names_a_p2pqkh_address(&input_selection, &outputs) {
+            self.require_p2pqkh_addresses_active(
+                "the transfer names a P2PQKH address and was not built",
+            )
+            .await?;
+        }
+
         // `proof_height` is the broadcast proof's committed block — the
         // height pin for the reconciled absolutes below. Transfer outputs
         // are recorded on-chain as `AddBalanceToAddress` DELTAS at that
@@ -585,9 +598,10 @@ impl PlatformAddressWallet {
         // lookup of the `P2pkh` candidates with it. And a transfer that
         // spends one can only be built by a client that has the type. So
         // they are candidates only when the caller's own version, if it
-        // gave one, has the type, and the SDK says it can use that version
-        // (`Sdk::can_use_protocol_version`): it is not pinned below it, and
-        // no verified answer shows the network below it.
+        // gave one, has the type, and the wallet uses its `P2pqkh` addresses
+        // on this network (`p2pqkh_addresses_active`, which asks
+        // `Sdk::can_use_protocol_version`): the SDK is not pinned below the
+        // version, and no verified answer shows the network below it.
         //
         // That is the SDK's one answer, not a reading of its own version:
         // an unpinned SDK that has made no proved read yet is still at its
@@ -597,7 +611,7 @@ impl PlatformAddressWallet {
         // has no such addresses".
         if let Some(since) = p2pqkh_candidates_since(&p2pqkh_key_types) {
             if explicit_version_is_below(explicit_version, since)
-                || !self.sdk.can_use_protocol_version(since).await?
+                || !self.p2pqkh_addresses_active().await?
             {
                 candidate_addresses.retain(|address| !address.is_p2pqkh());
                 p2pqkh_key_types.clear();
@@ -822,6 +836,20 @@ fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
     };
     candidates.extend(p2pqkh_key_types.keys().copied());
     (candidates, p2pqkh_key_types)
+}
+
+/// Whether a transfer names a `P2pqkh` address before any input is selected for it: among the
+/// inputs the caller chose, or among `outputs`.
+fn names_a_p2pqkh_address(
+    input_selection: &InputSelection,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+) -> bool {
+    let among_inputs = match input_selection {
+        InputSelection::Explicit(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
+        InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
+        InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
+    };
+    among_inputs || outputs.keys().any(PlatformAddress::is_p2pqkh)
 }
 
 /// Whether the caller gave a planning version of its own that is below `since`, the protocol
@@ -4192,6 +4220,64 @@ mod p2pqkh_auto_select_tests {
             older.protocol_version
         ));
         assert!(!explicit_version_is_below(None, u32::MAX));
+    }
+
+    /// A transfer that names a `P2pqkh` address, as an input the caller chose or as an
+    /// output, is refused on a network that does not have the address type yet, before a
+    /// nonce is looked up or anything is built: the refusal is the wallet's own (the SDKs
+    /// here answer no lookup). On a network that has the type the same transfers pass that
+    /// check, and fail only where the SDK is asked.
+    #[tokio::test]
+    async fn should_refuse_a_transfer_that_names_a_p2pqkh_address_until_the_network_has_the_type() {
+        let since = POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
+        let to_p2pkh: BTreeMap<_, _> = [(p2pkh(0xEE), DASH)].into();
+        let to_p2pqkh: BTreeMap<_, _> = [(p2pqkh(0xEE), DASH)].into();
+        let transfers = || {
+            [
+                (
+                    "an explicit P2PQKH input",
+                    InputSelection::Explicit([(p2pqkh(1), DASH)].into()),
+                    to_p2pkh.clone(),
+                ),
+                (
+                    "an explicit P2PQKH input with its nonce",
+                    InputSelection::ExplicitWithNonces([(p2pqkh(1), (1, DASH))].into()),
+                    to_p2pkh.clone(),
+                ),
+                (
+                    "a P2PQKH output of explicit inputs",
+                    InputSelection::Explicit([(p2pkh(1), DASH)].into()),
+                    to_p2pqkh.clone(),
+                ),
+                (
+                    "a P2PQKH output of automatic selection",
+                    InputSelection::Auto,
+                    to_p2pqkh.clone(),
+                ),
+            ]
+        };
+        let dormant = |error: &PlatformWalletError| {
+            matches!(error, PlatformWalletError::AddressOperation(message)
+                if message.contains(&format!("P2PQKH addresses exist from protocol version {since}")))
+        };
+
+        for (network, refused) in [(since - 1, true), (since, false)] {
+            let (platform, _) = wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
+            for (case, input_selection, outputs) in transfers() {
+                let error = platform
+                    .transfer(
+                        0,
+                        input_selection,
+                        outputs,
+                        vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                        None,
+                        &SignsP2pqkhOnly,
+                    )
+                    .await
+                    .expect_err("the mock SDK completes no transfer");
+                assert_eq!(dormant(&error), refused, "{case} at {network}: {error:?}");
+            }
+        }
     }
 
     /// The `P2pqkh` candidates count from the protocol version that brought the address

@@ -49,6 +49,7 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::cold_mock_sdk_on_network_at;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletManager;
@@ -182,7 +183,19 @@ async fn registered_wallet_and_manager() -> (
     Arc<PlatformWallet>,
     Arc<ModelStore>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    registered_wallet_and_manager_on(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"))
+        .await
+}
+
+/// As [`registered_wallet_and_manager`], on `sdk`.
+async fn registered_wallet_and_manager_on(
+    sdk: dash_sdk::Sdk,
+) -> (
+    Arc<PlatformWalletManager<ModelStore>>,
+    Arc<PlatformWallet>,
+    Arc<ModelStore>,
+) {
+    let sdk = Arc::new(sdk);
     let store = Arc::new(ModelStore::default());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -1630,4 +1643,77 @@ async fn should_treat_p2pkh_addresses_as_a_wallet_without_p2pqkh_addresses_does(
     // And the wallet that holds `P2pqkh` addresses had them scanned in that same pass.
     assert_eq!(with.platform().p2pqkh_balance().proven, 70);
     assert!(with.platform().p2pqkh_balance().is_complete());
+}
+
+/// On a network that does not have the address type yet, the wallet's `P2pqkh` addresses are
+/// dormant: a pass asks for none of them and is forced into no scan, as the pass of a wallet
+/// that holds none. Such a pass learned nothing of them, so it does not leave their states
+/// current up to its cursor, also when every one of them has a state (rows a store kept).
+/// The first pass after a verified answer shows the network at the type's version asks for
+/// them and scans the tree.
+#[tokio::test]
+async fn should_leave_p2pqkh_addresses_out_of_a_pass_until_the_network_has_the_address_type() {
+    let since = PlatformAddress::P2pqkh(Default::default()).initial_protocol_version();
+    let (_, wallet, _store) =
+        registered_wallet_and_manager_on(cold_mock_sdk_on_network_at(since - 1)).await;
+    let platform = wallet.platform();
+    let held = platform.p2pqkh_addresses();
+    assert!(!held.is_empty(), "derived at registration, and dormant");
+
+    // Every address has a state, as rows written on a network that had the type would give.
+    let mut proof = AddressInfos::new();
+    for record in &held {
+        let address = record.address();
+        proof.insert(
+            address,
+            Some(AddressInfo {
+                address,
+                nonce: 0,
+                balance: 5,
+            }),
+        );
+    }
+    platform
+        .try_reconcile_address_infos(&proof, 3, "test", &[])
+        .await
+        .expect("the wallet is registered");
+    let proven_before = platform.p2pqkh_balance().proven;
+
+    let mut asked_for_a_p2pqkh_address = false;
+    platform
+        .run_pass(None, async |provider, config, _| {
+            assert!(config.is_none(), "no scan is forced: {config:?}");
+            asked_for_a_p2pqkh_address = provider
+                .pending_addresses()
+                .any(|(tag, address)| matches!(tag, ScanTag::P2pqkh(_)) || address.is_p2pqkh());
+            scan_finding_the_first_of_each_kind(provider).await
+        })
+        .await
+        .expect("the pass ends well");
+    assert!(!asked_for_a_p2pqkh_address);
+    assert_eq!(platform.p2pqkh_balance().proven, proven_before);
+    assert!(
+        !follows_changes(&wallet).await,
+        "a pass that left the addresses out says nothing of their states"
+    );
+
+    platform
+        .sdk
+        .mock_verified_protocol_version(since)
+        .expect("a mock SDK takes a verified version");
+    let mut asked_for = 0;
+    platform
+        .run_pass(None, async |provider, config, _| {
+            assert!(config.is_some_and(|config| config.force_full_scan));
+            asked_for = provider
+                .pending_addresses()
+                .filter(|(_, address)| address.is_p2pqkh())
+                .count();
+            scan_finding_the_first_of_each_kind(provider).await
+        })
+        .await
+        .expect("the pass ends well");
+    assert_eq!(asked_for, held.len());
+    assert_eq!(platform.p2pqkh_balance().proven, 70);
+    assert!(follows_changes(&wallet).await);
 }
