@@ -1777,6 +1777,20 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         return configFile;
       },
+      // Keyed at the release this branch ships, above the released 5.x line:
+      // a key at or below an operator's config format version never fires.
+      '6.0.0-dev.1': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const p2p = options.platform?.drive?.tenderdash?.p2p;
+
+            if (p2p) {
+              p2p.queueType = 'simple-priority';
+            }
+          });
+
+        return configFile;
+      },
     };
   }
 

@@ -37,6 +37,7 @@ These settings control the peer-to-peer network for Tenderdash nodes:
 | `platform.drive.tenderdash.p2p.recvRate` | P2P receive rate limit | `5120000` | `10240000` |
 | `platform.drive.tenderdash.p2p.maxConnections` | Maximum P2P connections | `64` | `128` |
 | `platform.drive.tenderdash.p2p.maxOutgoingConnections` | Maximum outgoing P2P connections | `30` | `60` |
+| `platform.drive.tenderdash.p2p.queueType` | Internal queue of the Tenderdash P2P router: `fifo`, `priority` or `simple-priority` | `simple-priority` | `fifo` |
 
 Example of P2P peers configuration:
 ```json

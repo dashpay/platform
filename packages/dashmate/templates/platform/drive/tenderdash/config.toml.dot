@@ -253,7 +253,7 @@ pprof-laddr = "{{? it.platform.drive.tenderdash.pprof.enabled}}:{{=it.platform.d
 # Select the p2p internal queue.
 # Options are: "fifo" and "simple-priority", and "priority",
 # with the default being "simple-priority".
-queue-type = "simple-priority"
+queue-type = "{{=it.platform.drive.tenderdash.p2p.queueType}}"
 
 # Address to listen for incoming connections
 laddr = "tcp://0.0.0.0:{{=it.platform.drive.tenderdash.p2p.port}}"

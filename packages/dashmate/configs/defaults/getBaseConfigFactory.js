@@ -388,6 +388,7 @@ export default function getBaseConfigFactory() {
               recvRate: 5120000,
               maxConnections: 64,
               maxOutgoingConnections: 30,
+              queueType: 'simple-priority',
             },
             rpc: {
               host: '127.0.0.1',

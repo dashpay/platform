@@ -1182,8 +1182,12 @@ export default {
                       type: 'integer',
                       minimum: 1,
                     },
+                    queueType: {
+                      type: 'string',
+                      enum: ['fifo', 'priority', 'simple-priority'],
+                    },
                   },
-                  required: ['host', 'port', 'persistentPeers', 'seeds', 'allowlistOnly', 'flushThrottleTimeout', 'maxPacketMsgPayloadSize', 'sendRate', 'recvRate', 'maxConnections', 'maxOutgoingConnections'],
+                  required: ['host', 'port', 'persistentPeers', 'seeds', 'allowlistOnly', 'flushThrottleTimeout', 'maxPacketMsgPayloadSize', 'sendRate', 'recvRate', 'maxConnections', 'maxOutgoingConnections', 'queueType'],
                   additionalProperties: false,
                 },
                 mempool: {
