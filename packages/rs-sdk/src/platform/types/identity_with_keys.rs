@@ -371,9 +371,10 @@ enum WholeIdentityRead {
 }
 
 /// Whether the network is proven to serve `requirement`, asked for its version first when
-/// the gate has reason to ask ([`Sdk::ensure_network_serves`]): no verified answer shows the
-/// version, and no earlier answer shows that the epoch it was asked in still runs. A refusal
-/// means the network does not serve it, or its version could not be shown.
+/// the gate finds reason to ask. The gate ([`Sdk::ensure_network_serves`]) owns that
+/// decision: whether a query is sent, which queries, and how long an answer keeps it from
+/// asking again. A refusal means the network does not serve `requirement`, or its version
+/// could not be shown.
 async fn network_serves(
     sdk: &Sdk,
     requirement: ProtocolRequirement,
@@ -404,11 +405,9 @@ fn answer_exceeds_size_limit(error: &Error) -> bool {
 /// The request the query encodes to is answered with every key of the identity in one
 /// answer. On a network proven to run protocol version 16 the identity is read page by page
 /// instead, so that an identity whose keys do not fit one answer can be read. When no
-/// verified answer has shown the network's version yet, the network is asked for it first,
-/// with one proved query that is not repeated before the epoch ends. A network below the
-/// version, or an SDK pinned below it, reads the identity in one answer, as before.
-/// What keeps the query from being repeated is an answer to it that verified the epoch: a
-/// query that failed is sent again by the next call that has reason to ask.
+/// verified answer has shown the network's version yet, the network is asked for it first
+/// ([`network_serves`]). A network below the version, or an SDK pinned below it, reads the
+/// identity in one answer, as before.
 ///
 /// An SDK that has verified an earlier version does not ask first: the answer to the read
 /// itself shows the network's version, so the next read is in pages once the network serves
@@ -497,8 +496,8 @@ async fn fetch_whole_identity_in_one_answer(
 /// it, though the network may serve pages by now (an SDK kept running across the upgrade).
 /// So it asks the network for its version then, and
 /// reads the identity in pages when the network serves them. When it does not, the failure
-/// of the read in one answer is returned as it is. An SDK that had seen no version and whose
-/// first ask failed asks a second time here, in the same read.
+/// of the read in one answer is returned as it is. An SDK that had seen no version passes
+/// the gate a second time here, in the same read.
 pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
