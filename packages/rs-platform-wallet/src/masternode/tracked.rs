@@ -34,13 +34,13 @@ use dashcore::transaction::special_transaction::provider_registration::ProviderM
 use dashcore::transaction::TransactionPayload;
 use dashcore::{Address as DashAddress, Network, OutPoint, Transaction};
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, Purpose};
 use dpp::prelude::Identifier;
 use key_wallet_manager::WalletManager;
 use serde_json::{json, Value};
 
-use super::list::MasternodeListSummary;
+use super::key_reference::enabled_key_hash;
+use super::list::{CurrentMasternodeList, MasternodeListSummary};
 use super::locator::{
     operator_identity_ids, p2pkh_script_hash, MasternodeKeyReference, MasternodeKeyRole,
 };
@@ -101,8 +101,31 @@ pub struct PlatformKeySnapshot {
     pub operator_payout_key_hash: Option<[u8; 20]>,
     /// Owner identity balance in credits at the last refresh (the
     /// claimable amount). Display hint only — hosts re-read live before a
-    /// withdrawal.
+    /// withdrawal. Set exactly when the owner identity has been read.
     pub owner_identity_balance: Option<u64>,
+}
+
+impl PlatformKeySnapshot {
+    /// Whether the owner identity has been read: its owner and payout keys
+    /// are then the current ones, and a key it lacks is gone, not unknown.
+    fn has_owner_identity(&self) -> bool {
+        self.owner_identity_balance.is_some()
+    }
+
+    /// Take the owner identity's enabled OWNER and TRANSFER keys and its
+    /// balance. A key the identity no longer has enabled is gone: Drive
+    /// disables every payout key when the payout is no sole P2PKH output.
+    fn learn_owner_identity(&mut self, identity: &Identity) {
+        self.owner_key_hash = enabled_key_hash(identity, Purpose::OWNER);
+        self.payout_key_hash = enabled_key_hash(identity, Purpose::TRANSFER);
+        self.owner_identity_balance = Some(identity.balance());
+    }
+
+    /// Take the operator identity's enabled TRANSFER key; `None` once Drive
+    /// disabled it with the removal of the operator payout.
+    fn learn_operator_identity(&mut self, identity: &Identity) {
+        self.operator_payout_key_hash = enabled_key_hash(identity, Purpose::TRANSFER);
+    }
 }
 
 /// Everything learned about a tracked masternode so far. Every field is
@@ -142,9 +165,7 @@ impl TrackedMasternode {
         let reg = self.snapshot.registration.as_ref();
         let platform = self.snapshot.platform.as_ref();
         MasternodeKeyReference {
-            owner_key_hash: platform
-                .and_then(|p| p.owner_key_hash)
-                .or(reg.map(|r| r.owner_key_hash)),
+            owner_key_hash: self.current_owner_key_hash(),
             voting_key_id: list
                 .map(|l| l.voting_key_id)
                 .or(reg.map(|r| r.voting_key_hash)),
@@ -154,10 +175,32 @@ impl TrackedMasternode {
             platform_node_id: list
                 .and_then(|l| l.platform_node_id)
                 .or(reg.and_then(|r| r.platform_node_id)),
-            payout_key_hash: platform
-                .and_then(|p| p.payout_key_hash)
-                .or(reg.and_then(|r| p2pkh_script_hash(&r.payout_script))),
+            payout_key_hash: match self.owner_identity() {
+                Some(owner) => owner.payout_key_hash,
+                None => reg.and_then(|r| p2pkh_script_hash(&r.payout_script)),
+            },
             operator_payout_key_hash: platform.and_then(|p| p.operator_payout_key_hash),
+        }
+    }
+
+    /// The Platform key hashes, once the owner identity has been read.
+    fn owner_identity(&self) -> Option<&PlatformKeySnapshot> {
+        self.snapshot
+            .platform
+            .as_ref()
+            .filter(|platform| platform.has_owner_identity())
+    }
+
+    /// The owner key: the owner identity's once it has been read, else the
+    /// registered one.
+    fn current_owner_key_hash(&self) -> Option<[u8; 20]> {
+        match self.owner_identity() {
+            Some(owner) => owner.owner_key_hash,
+            None => self
+                .snapshot
+                .registration
+                .as_ref()
+                .map(|r| r.owner_key_hash),
         }
     }
 
@@ -169,7 +212,6 @@ impl TrackedMasternode {
         let cached = self.snapshot.list.as_ref();
         let list = live.or(cached);
         let reg = self.snapshot.registration.as_ref();
-        let platform = self.snapshot.platform.as_ref();
 
         let membership = match list_now {
             None => ListMembership::ListUnavailable,
@@ -183,15 +225,22 @@ impl TrackedMasternode {
             }
         };
 
-        // Payout: the owner identity's CURRENT transfer key wins over the
-        // registered script; both may be absent before enrichment.
-        let payout_script = platform
-            .and_then(|p| p.payout_key_hash)
-            .map(|hash| p2pkh_script(&hash))
-            .or_else(|| {
-                reg.map(|r| r.payout_script.clone())
-                    .filter(|script| !script.is_empty())
-            });
+        // Payout: the owner identity's CURRENT transfer key once it has been
+        // read, else the registered script. Without an enabled transfer key,
+        // a registered P2PKH script is a replaced key; any other one stays
+        // (Drive gives a payout-list node a transfer key only for a sole P2PKH
+        // entry). A legacy P2SH payout address does get one, holding the
+        // script hash, and so shows as P2PKH of that hash.
+        let registered_script = reg
+            .map(|r| r.payout_script.clone())
+            .filter(|script| !script.is_empty());
+        let payout_script = match self.owner_identity() {
+            Some(owner) => owner
+                .payout_key_hash
+                .map(|hash| p2pkh_script(&hash))
+                .or_else(|| registered_script.filter(|script| p2pkh_script_hash(script).is_none())),
+            None => registered_script,
+        };
 
         MasternodeRecord {
             pro_tx_hash: self.pro_tx_hash,
@@ -206,9 +255,7 @@ impl TrackedMasternode {
             is_evonode: list
                 .map(|l| l.is_evonode)
                 .unwrap_or_else(|| reg.map(|r| r.is_evonode).unwrap_or(false)),
-            owner_key_hash: platform
-                .and_then(|p| p.owner_key_hash)
-                .or(reg.map(|r| r.owner_key_hash)),
+            owner_key_hash: self.current_owner_key_hash(),
             voting_key_hash: list
                 .map(|l| l.voting_key_id)
                 .or(reg.map(|r| r.voting_key_hash)),
@@ -564,7 +611,7 @@ fn mutate_registry_and_persist<T>(
 /// status from it) and the first error it hit, if any.
 #[derive(Default)]
 struct RefreshOutcome {
-    list_now: Option<Vec<MasternodeListSummary>>,
+    list_now: Option<CurrentMasternodeList>,
     first_error: Option<PlatformWalletError>,
 }
 
@@ -624,7 +671,7 @@ where
 /// `ids`, in order. A missing identity moves on to the next id; a found one
 /// ends the search. A failed fetch ends it too, with the error: the next id
 /// may find an older identity while the current one was unreadable.
-async fn first_operator_identity<F, Fut, E>(
+pub(super) async fn first_operator_identity<F, Fut, E>(
     ids: impl IntoIterator<Item = Identifier>,
     mut fetch: F,
 ) -> Result<Option<Identity>, E>
@@ -885,7 +932,7 @@ impl TrackedMasternodes {
         let entry = outcome
             .list_now
             .as_ref()
-            .map(|s| s.iter().find(|e| e.pro_tx_hash == *pro_tx_hash));
+            .map(|list| list.entry(pro_tx_hash));
         match outcome.first_error {
             Some(e) => Err(e),
             None => Ok(tracked.record(entry)),
@@ -902,12 +949,10 @@ impl TrackedMasternodes {
         pro_tx_hash: &[u8; 32],
         mut snapshot: TrackedMasternodeSnapshot,
     ) -> (TrackedMasternodeSnapshot, RefreshOutcome) {
-        // 1. Current list entry (local).
-        let list_now = self.spv.masternode_list_summaries().await;
-        if let Some(Some(entry)) = list_now
-            .as_ref()
-            .map(|s| s.iter().find(|e| e.pro_tx_hash == *pro_tx_hash))
-        {
+        // 1. Current list entry (local). A list that does not follow the
+        // chain is no current entry: the cached one stays.
+        let list_now = self.spv.current_masternode_list().await.ok();
+        if let Some(entry) = list_now.as_ref().and_then(|list| list.entry(pro_tx_hash)) {
             snapshot.list = Some(entry.clone());
             snapshot.ever_listed = true;
         }
@@ -921,19 +966,7 @@ impl TrackedMasternodes {
         match Identity::fetch(self.sdk.as_ref(), Identifier::from(display)).await {
             Ok(Some(identity)) => {
                 let mut platform = snapshot.platform.clone().unwrap_or_default();
-                for key in identity.public_keys().values() {
-                    let data: Option<[u8; 20]> = key.data().as_slice().try_into().ok();
-                    match key.purpose() {
-                        Purpose::OWNER => {
-                            platform.owner_key_hash = data.or(platform.owner_key_hash)
-                        }
-                        Purpose::TRANSFER => {
-                            platform.payout_key_hash = data.or(platform.payout_key_hash)
-                        }
-                        _ => {}
-                    }
-                }
-                platform.owner_identity_balance = Some(identity.balance());
+                platform.learn_owner_identity(&identity);
                 snapshot.platform = Some(platform);
             }
             Ok(None) => {
@@ -965,12 +998,7 @@ impl TrackedMasternodes {
             {
                 Ok(Some(identity)) => {
                     let mut platform = snapshot.platform.clone().unwrap_or_default();
-                    platform.operator_payout_key_hash = identity
-                        .public_keys()
-                        .values()
-                        .find(|k| k.purpose() == Purpose::TRANSFER)
-                        .and_then(|k| k.data().as_slice().try_into().ok())
-                        .or(platform.operator_payout_key_hash);
+                    platform.learn_operator_identity(&identity);
                     snapshot.platform = Some(platform);
                 }
                 Ok(None) => {}
@@ -1004,7 +1032,8 @@ impl TrackedMasternodes {
             }
         }
 
-        if first_error.is_none() {
+        // A pass without a current list is partial, however the rest went.
+        if first_error.is_none() && list_now.is_some() {
             snapshot.refreshed_at = Some(now_unix());
         }
 
@@ -1227,10 +1256,14 @@ pub(crate) type TrackedMasternodeMap = BTreeMap<[u8; 32], TrackedMasternode>;
 
 #[cfg(test)]
 mod tests {
+    use super::super::key_reference::test_support::{identity_with, key};
     use super::super::list::test_support::{evonode, masternode};
     use super::*;
     use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
+    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::wallet::persister::NoPlatformPersistence;
     use crate::wallet::platform_wallet::WalletId;
+    use dpp::identity::KeyType;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, RwLock};
 
@@ -1763,5 +1796,180 @@ mod tests {
             Some("68.67.122.237:20001")
         );
         assert_eq!(details.platform_http_port, Some(1443));
+    }
+
+    /// Drive disables every owner TRANSFER key when the payout stops being a
+    /// sole P2PKH output, and adds none: the fetched identity then has no
+    /// current payout key, so the one learned earlier must not survive.
+    #[test]
+    fn should_forget_a_learned_payout_key_once_the_owner_identity_disables_it() {
+        let identity = identity_with(
+            Identifier::from([9u8; 32]),
+            vec![
+                key(
+                    0,
+                    Purpose::TRANSFER,
+                    KeyType::ECDSA_HASH160,
+                    [0x01; 20],
+                    true,
+                ),
+                key(1, Purpose::OWNER, KeyType::ECDSA_HASH160, [0x11; 20], false),
+            ],
+        );
+        let mut platform = PlatformKeySnapshot {
+            payout_key_hash: Some([0x01; 20]),
+            ..Default::default()
+        };
+
+        platform.learn_owner_identity(&identity);
+
+        assert_eq!(platform.payout_key_hash, None);
+        assert_eq!(platform.owner_key_hash, Some([0x11; 20]));
+        assert_eq!(platform.owner_identity_balance, Some(0));
+    }
+
+    /// Once the owner identity has been read, its keys are the current ones:
+    /// a payout key it disabled stays gone from the public reads instead of
+    /// coming back from the registration. Before that read, the registration
+    /// is all there is.
+    #[test]
+    fn should_not_bring_back_the_registered_payout_key_once_the_owner_identity_disabled_it() {
+        let registered = [4u8; 20];
+        let identity = identity_with(
+            Identifier::from([9u8; 32]),
+            vec![
+                key(
+                    0,
+                    Purpose::TRANSFER,
+                    KeyType::ECDSA_HASH160,
+                    registered,
+                    true,
+                ),
+                key(1, Purpose::OWNER, KeyType::ECDSA_HASH160, [1u8; 20], false),
+            ],
+        );
+        let mut node = tracked();
+        node.snapshot.list = None;
+        node.snapshot.platform = None;
+        assert_eq!(node.key_reference().payout_key_hash, Some(registered));
+        assert_eq!(
+            node.record(None).payout_script,
+            Some(p2pkh_script(&registered))
+        );
+
+        let mut platform = PlatformKeySnapshot::default();
+        platform.learn_owner_identity(&identity);
+        node.snapshot.platform = Some(platform);
+
+        assert_eq!(node.key_reference().payout_key_hash, None);
+        assert_eq!(node.record(None).payout_script, None);
+        assert_eq!(node.key_reference().owner_key_hash, Some([1u8; 20]));
+    }
+
+    /// Drive disables the operator identity's TRANSFER key when the operator
+    /// payout is removed, and adds none: the learned one must not survive.
+    #[test]
+    fn should_forget_a_learned_operator_payout_key_once_the_operator_identity_disables_it() {
+        let identity = identity_with(
+            Identifier::from([9u8; 32]),
+            vec![key(
+                0,
+                Purpose::TRANSFER,
+                KeyType::ECDSA_HASH160,
+                [0x01; 20],
+                true,
+            )],
+        );
+        let mut platform = PlatformKeySnapshot {
+            operator_payout_key_hash: Some([0x01; 20]),
+            ..Default::default()
+        };
+
+        platform.learn_operator_identity(&identity);
+
+        assert_eq!(platform.operator_payout_key_hash, None);
+    }
+
+    /// Drive gives the owner identity of a node whose payout list has a
+    /// sole P2SH entry no TRANSFER key: the registered script stays its
+    /// payout script, though no payout key backs it.
+    #[test]
+    fn should_keep_a_registered_p2sh_payout_script_the_owner_identity_has_no_key_for() {
+        let mut p2sh = vec![0xa9, 0x14];
+        p2sh.extend_from_slice(&[4u8; 20]);
+        p2sh.push(0x87);
+        let identity = identity_with(
+            Identifier::from([9u8; 32]),
+            vec![key(
+                1,
+                Purpose::OWNER,
+                KeyType::ECDSA_HASH160,
+                [1u8; 20],
+                false,
+            )],
+        );
+        let mut node = tracked();
+        node.snapshot.list = None;
+        node.snapshot
+            .registration
+            .as_mut()
+            .expect("fixture has a registration")
+            .payout_script = p2sh.clone();
+        let mut platform = PlatformKeySnapshot::default();
+        platform.learn_owner_identity(&identity);
+        node.snapshot.platform = Some(platform);
+
+        assert_eq!(node.record(None).payout_script, Some(p2sh));
+        assert_eq!(node.key_reference().payout_key_hash, None);
+    }
+
+    struct NoopEventHandler;
+    impl EventHandler for NoopEventHandler {}
+    impl PlatformEventHandler for NoopEventHandler {}
+
+    /// A refresh that could not read a list following the chain is no full
+    /// refresh: `refreshed_at` keeps its last value although every other
+    /// step succeeded. A manager whose SPV never started has no such list.
+    #[tokio::test]
+    async fn should_not_advance_refreshed_at_while_the_list_is_unavailable() {
+        let pro_tx_hash = [7u8; 32];
+        let snapshot = TrackedMasternodeSnapshot {
+            list: None,
+            ..snapshot_full()
+        };
+        let operator_key = snapshot
+            .registration
+            .as_ref()
+            .expect("fixture has a registration")
+            .operator_public_key;
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        sdk.mock()
+            .expect_fetch::<Identity, Identifier>(Identifier::from(pro_tx_hash), None)
+            .await
+            .expect("owner identity expectation");
+        for id in operator_identity_ids(&pro_tx_hash, &operator_key) {
+            sdk.mock()
+                .expect_fetch::<Identity, Identifier>(id, None)
+                .await
+                .expect("operator identity expectation");
+        }
+        let manager = PlatformWalletManager::new(
+            Arc::new(sdk),
+            Arc::new(NoPlatformPersistence),
+            Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+        );
+
+        let (learned, outcome) = manager
+            .tracked_masternodes_service()
+            .learn(&pro_tx_hash, snapshot)
+            .await;
+
+        assert!(outcome.list_now.is_none(), "the list must be unavailable");
+        assert!(
+            outcome.first_error.is_none(),
+            "every other step must succeed: {:?}",
+            outcome.first_error
+        );
+        assert_eq!(learned.refreshed_at, Some(1_700_000_000));
     }
 }
