@@ -12153,6 +12153,50 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(1, handler.onLoadWalletList().single().utxos.size)
     }
 
+    // A coin this store holds spent without a spender link — written so by
+    // a credit verdict at save time, or flipped by the reconcile pass — has
+    // only the truncation to undo that write when a fork drops its spender:
+    // `restoredOutpoints` releases it by outpoint, link or not.
+
+    @Test
+    fun shouldRestoreACoinBornSpentWhenATruncationHandsItBack() = runTest {
+        seedWalletWithAddress(walletId, bornSpentAddress)
+        val outpoint = makeOutpoint(bornSpentFundingTxid, 0)
+        verdictRound {
+            stageVerdicts(handler, CreditVerdict(bornSpentFundingTxid, 0, observedSpent, 2_402_896))
+            stageBornSpentUtxo(handler, bornSpentFundingTxid)
+        }
+        assertTrue(db.txoDao().getByOutpoint(outpoint)!!.isSpent)
+
+        verdictRound {
+            assertEquals(0, truncate(handler, height = 2_400_000, restored = listOf(outpoint)))
+        }
+
+        assertFalse(db.txoDao().getByOutpoint(outpoint)!!.isSpent)
+        assertEquals(
+            "the coin is spendable after a restart",
+            listOf(0),
+            newHandler().onLoadWalletList().single().utxos.map { it.vout },
+        )
+    }
+
+    @Test
+    fun shouldRestoreACoinTheReconcileFlippedWhenATruncationHandsItBack() = runTest {
+        seedReconcileWallet()
+        val txid = ByteArray(32) { 0x74 }
+        seedUnspentTxo(txid)
+        val report = handler.reconcileWith(FakeEngine(inventoryJson(spent = listOf(txid to 0))))
+        assertEquals(1, report.flipped)
+        assertTrue(storedIsSpent(txid))
+
+        verdictRound {
+            assertEquals(0, truncate(handler, height = 2_400_000, restored = listOf(makeOutpoint(txid, 0))))
+        }
+
+        assertFalse(storedIsSpent(txid))
+        assertEquals("the coin is spendable after a restart", 1, restoredUtxoCount(newHandler()))
+    }
+
     @Test
     fun aVerdictKeepsASweepStampOnARedeliveredRow() = runTest {
         // The veto covers the whole clear, the stamp included: a sweep-held
