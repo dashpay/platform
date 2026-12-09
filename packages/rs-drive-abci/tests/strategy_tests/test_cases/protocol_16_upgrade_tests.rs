@@ -1020,6 +1020,20 @@ mod tests {
                     hex::encode(id)
                 );
                 assert_eq!(rewritten.contract.version(), expected.version());
+                // The version stored beside the contract (key 2), which a version query
+                // answers with, is the one of the contract stored
+                assert_eq!(
+                    drive
+                        .fetch_contract_version(
+                            id.as_slice().try_into().expect("expected a contract id"),
+                            None,
+                            version_16,
+                        )
+                        .expect("expected to read the contract's version"),
+                    Some(expected.version()),
+                    "contract {}",
+                    hex::encode(id)
+                );
             }
 
             // The root trees the block wrote to: the three the upgrade to 16 writes to, and
