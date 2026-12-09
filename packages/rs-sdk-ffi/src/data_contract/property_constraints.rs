@@ -144,7 +144,8 @@ pub unsafe extern "C" fn dash_sdk_data_contract_get_property_constraints(
 /// `properties_json` is the document's properties as `dash_sdk_document_create`
 /// takes them (a JSON object keyed by property name, byte arrays as hex or
 /// base64 and identifiers as base58 or hex strings), and `owner_id` the 32
-/// bytes of the identity that will own it, which `$ownerId` reads. The
+/// bytes of the identity that will own it, which `$ownerId` reads, and which
+/// `$actorId` reads too, since the owner signs its create. The
 /// properties are turned into the document `dash_sdk_document_create` builds,
 /// with the same parsing, sanitizing and `create_document_from_data`, so every
 /// value is typed as it would be sent; the document is then judged by DPP's
@@ -580,6 +581,42 @@ mod tests {
             .clone()
     }
 
+    /// A `note` type whose `pinnedBy` may only name the identity signing the write, created at
+    /// `platform_version` (16 or later, which reads `$actorId` in a rule).
+    fn serialized_pinned_contract(platform_version: &PlatformVersion) -> Vec<u8> {
+        let documents = platform_value!({
+            "note": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "maxLength": 64, "position": 0 },
+                    "pinnedBy": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 32,
+                        "maxItems": 32,
+                        "contentMediaType": "application/x.dash.dpp.identifier",
+                        "position": 1
+                    }
+                },
+                "required": ["text"],
+                "additionalProperties": false,
+                "propertyConstraints": {
+                    "pinnedBySigner": {
+                        "anyOf": [{ "absent": "pinnedBy" }, { "equal": ["pinnedBy", "$actorId"] }]
+                    }
+                }
+            }
+        });
+        let factory = DataContractFactory::new(platform_version.protocol_version)
+            .expect("factory for the protocol version");
+        factory
+            .create_with_value_config(Identifier::new(OWNER), 1, documents, None, None)
+            .expect("note contract")
+            .data_contract()
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("serialized contract")
+    }
+
     fn serialized_contract(platform_version: &PlatformVersion) -> Vec<u8> {
         contract(platform_version)
             .serialize_to_bytes_with_platform_version(platform_version)
@@ -893,6 +930,28 @@ mod tests {
             owned_by_the_seller.expect("checked"),
             serde_json::Value::Null
         );
+    }
+
+    /// A create is signed by the identity that will own the document, so a rule reading
+    /// `$actorId` is judged with the owner, as consensus judges it.
+    #[test]
+    fn should_read_the_owner_signing_the_create_for_actor_id() {
+        let platform_version = PlatformVersion::latest();
+        let sdk = sdk_handle(platform_version);
+        let contract = serialized_pinned_contract(platform_version);
+        let pinned_by = |pinner: [u8; 32]| json!({ "text": "hi", "pinnedBy": base58(pinner) });
+
+        let pinned_by_the_owner = check(sdk, &contract, "note", pinned_by(OWNER), OWNER);
+        let pinned_by_another = check(sdk, &contract, "note", pinned_by(OTHER), OWNER);
+        destroy_mock_sdk_handle(sdk);
+
+        assert_eq!(
+            pinned_by_the_owner.expect("checked"),
+            serde_json::Value::Null
+        );
+        let violation = pinned_by_another.expect("checked");
+        assert_eq!(violation["rule"], "pinnedBySigner");
+        assert_eq!(violation["violation"], "NotMet");
     }
 
     /// Parsers before protocol version 14 ignore the keyword, so an SDK at such

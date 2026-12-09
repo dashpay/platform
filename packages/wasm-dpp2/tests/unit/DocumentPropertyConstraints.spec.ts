@@ -983,6 +983,85 @@ describe('DataContract: propertyConstraints (v14)', () => {
     });
   });
 
+  describe('rules reading $actorId (v16)', () => {
+    /**
+     * A `note` anyone may write, whose `pinnedBy` may only name the identity
+     * signing the write. Consensus judges the rule with the signer as
+     * `$actorId`; the pre-check judges it with the signer it is told of, and
+     * otherwise with the document's owner, who signs every create and, unless
+     * the type's permissions grant another identity the action, every replace.
+     */
+    const noteSchemas = {
+      note: {
+        type: 'object',
+        documentsMutable: true,
+        properties: {
+          text: { type: 'string', maxLength: 64, position: 0 },
+          pinnedBy: identifierProperty(1),
+        },
+        required: ['text'],
+        additionalProperties: false,
+        propertyConstraints: {
+          pinnedBySigner: {
+            anyOf: [{ absent: 'pinnedBy' }, { equal: ['pinnedBy', '$actorId'] }],
+          },
+        },
+        permissions: {
+          anyoneCreates: { roles: '$authenticated', actions: ['create'], fields: ['*'] },
+          anyoneEdits: { roles: '$authenticated', actions: ['replace'], fields: ['*'] },
+        },
+      },
+    };
+    const noteId = '4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF';
+
+    function note(
+      contract: InstanceType<typeof wasm.DataContract>,
+      properties: Record<string, unknown>,
+      revision: number,
+    ) {
+      return new wasm.Document({
+        id: noteId,
+        properties: { text: 'hello', ...properties },
+        documentTypeName: 'note',
+        dataContractId: contract.id,
+        ownerId,
+        revision: BigInt(revision),
+      });
+    }
+
+    it('should judge a create with its owner as the signer', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      expect(contract.checkDocumentPropertyConstraints(note(contract, { pinnedBy: ownerId }, 1), null))
+        .to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(note(contract, { pinnedBy: otherId }, 1), null))
+        .to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a replace with the signer it is told of', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const stored = note(contract, {}, 1);
+
+      // Another identity the permissions let edit pins the note to itself
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        stored,
+        otherId,
+      )).to.equal(undefined);
+      // and may not pin it to the owner
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: ownerId }, 2),
+        stored,
+        otherId,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+      // Told of no signer, the owner signs, as the transition builders sign
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        stored,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+  });
+
   describe('a malformed rule', () => {
     it('should throw with the consensus code Platform would refuse the contract with', () => {
       const malformed = {
