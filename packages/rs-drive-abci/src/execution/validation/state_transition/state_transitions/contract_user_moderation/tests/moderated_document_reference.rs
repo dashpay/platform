@@ -439,6 +439,96 @@ async fn should_judge_an_actor_bound_with_the_identity_signing() {
     .await;
 }
 
+/// A post naming its `cosigners`, which only the moderators take down, its removal record
+/// keeping them
+fn cosigned_post_schema() -> Value {
+    post_schema_with(platform_value!({
+        "canBeDeleted": false,
+        "moderatorAbilities": { "delete": true, "deleteKeepsFields": ["cosigners"] },
+        "properties": {
+            "text": { "type": "string", "maxLength": 50, "position": 0 },
+            "cosigners": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                },
+                "position": 1,
+            },
+        },
+    }))
+}
+
+/// The actor as the element a `contains` bound looks for: the post must name the actor among
+/// its cosigners. The user writes a post naming the stranger alone, so the stranger may quote
+/// it and the user, its owner, may not: the bound reads the identity signing the quote.
+#[tokio::test]
+async fn should_judge_an_actor_contains_bound_with_the_identity_signing() {
+    let mut cosigned_quote = quote_schema();
+    cosigned_quote
+        .set_value(
+            "properties",
+            platform_value!({
+                "postId": identifier_property(0, platform_value!({
+                    "type": "moderatedDocument",
+                    "documentType": POST,
+                    "where": { "cosigners": { "contains": "$actorId" } },
+                })),
+                "body": { "type": "string", "minLength": 1, "maxLength": 50, "position": 1 },
+            }),
+        )
+        .expect("sets");
+    cosigned_quote
+        .set_value("required", platform_value!(["postId", "body"]))
+        .expect("sets");
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| {
+            // Parsed at the version that reads the actor
+            for (name, schema) in [(POST, cosigned_post_schema()), (QUOTE, cosigned_quote)] {
+                contract
+                    .set_document_schema(name, schema, true, &mut vec![], PlatformVersion::latest())
+                    .expect("expected to add the document type");
+            }
+        },
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (post, create_post) = setup
+        .create_with(
+            &setup.user,
+            POST,
+            vec![
+                ("text", "together".into()),
+                (
+                    "cosigners",
+                    Value::Array(vec![id_value(setup.stranger.id())]),
+                ),
+            ],
+        )
+        .await;
+    assert_success(&setup.process(&create_post, &transaction));
+    let quote_by = |actor| {
+        setup.create_with(
+            actor,
+            QUOTE,
+            vec![("postId", id_value(post.id())), ("body", "q".into())],
+        )
+    };
+    let (_, strangers_quote) = quote_by(&setup.stranger).await;
+    let (_, users_quote) = quote_by(&setup.user).await;
+    assert_success(&setup.process(&strangers_quote, &transaction));
+    assert_paid_with_code(
+        &setup.process(&users_quote, &transaction),
+        REFERENCED_DOCUMENT_PROPERTY_MISMATCH,
+    );
+}
+
 /// A write through a reference reading the actor, proposed in a block beside a valid create,
 /// is judged there as alone: executed or paid, never an internal error left out of the block.
 #[tokio::test]
