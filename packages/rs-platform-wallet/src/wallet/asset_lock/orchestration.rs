@@ -395,7 +395,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         credited_addresses: impl IntoIterator<Item = &'a PlatformAddress>,
     ) -> Result<(), PlatformWalletError> {
         let credited: Vec<&PlatformAddress> = credited_addresses.into_iter().collect();
-        let sends_core_lock = self.may_send_core_lock(funding).await;
+        let sends_core_lock = self
+            .may_send_core_lock(funding)
+            .await
+            .map_err(|error| funding.refused_before_funding(error))?;
         refuse_uncreditable_addresses(
             &credited,
             transition_type,
@@ -418,17 +421,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// The one answer to that question, for a request's check of the addresses it credits
     /// ([`Self::refuse_uncreditable_addresses_before_funding`]) and for a catch-up's check of
     /// what its lock's payment can credit ([`Self::refuse_uncreditable_catch_up_send`]).
-    /// A status read cut short by finality cancellation counts as a possible send, so the
-    /// check still runs; the resume itself then reports the cancellation.
-    pub(crate) async fn may_send_core_lock(&self, funding: &AssetLockFunding) -> bool {
+    ///
+    /// Once finality waits are cancelled, a resume that would send ends here with
+    /// `FinalityCancelled`, before the network is asked ([`Self::amount_needing_a_send`],
+    /// [`Self::refuse_a_send_after_cancellation`]).
+    pub(crate) async fn may_send_core_lock(
+        &self,
+        funding: &AssetLockFunding,
+    ) -> Result<bool, PlatformWalletError> {
         match funding {
             AssetLockFunding::FromWalletBalance { .. }
             | AssetLockFunding::DrainWalletBalance { .. }
-            | AssetLockFunding::DrainAccountBalance { .. } => true,
+            | AssetLockFunding::DrainAccountBalance { .. } => Ok(true),
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                !matches!(self.status_needing_a_send(out_point).await, Ok(None))
+                if self.amount_needing_a_send(out_point).await?.is_none() {
+                    return Ok(false);
+                }
+                self.refuse_a_send_after_cancellation(out_point)?;
+                Ok(true)
             }
         }
+    }
+
+    /// `FinalityCancelled` for the tracked lock at `out_point`, held, once finality waits are
+    /// cancelled: a resume that would relay its Core transaction stops before any network
+    /// query, and the lock stays tracked for a later resume.
+    fn refuse_a_send_after_cancellation(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<(), PlatformWalletError> {
+        if self.finality_cancel.is_cancelled() {
+            return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
+        }
+        Ok(())
     }
 
     /// The amount, in duffs, the tracked lock at `out_point` was built to lock, when resuming it
@@ -439,33 +464,29 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// earlier attempt sent it does not matter: a `Broadcast` row records an attempt, not a
     /// delivery, and the resume relays it again. `None` when the record proves the lock final,
     /// so the resume completes from that proof without a send, and for a lock that holds its
-    /// proof, is consumed or is not tracked. A status read cut short by finality cancellation
-    /// does not skip the amount, so the caller's check still runs.
+    /// proof, is consumed or is not tracked. Once finality waits are cancelled, a lock the resume
+    /// would relay ends with `FinalityCancelled` instead, before the caller asks the network.
     ///
     /// For a funded flow that must hold a lock to an amount before this resume relays it:
     /// identity registration refuses such a lock below what its keys need.
     pub(crate) async fn amount_of_a_lock_a_resume_would_send(
         &self,
         out_point: &OutPoint,
-    ) -> Option<u64> {
-        if let Ok(None) = self.status_needing_a_send(out_point).await {
-            return None;
-        }
-        let amount = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
-                .and_then(|info| info.tracked_asset_locks.get(out_point))
-                .map(|lock| lock.amount)
-        }?;
+    ) -> Result<Option<u64>, PlatformWalletError> {
+        let Some(amount) = self.amount_needing_a_send(out_point).await? else {
+            return Ok(None);
+        };
+        self.refuse_a_send_after_cancellation(out_point)?;
         // One local record check, never a wait: the probe the resume itself starts with.
         if self
             .wait_for_proof(out_point, Some(Duration::ZERO))
             .await
             .is_ok()
         {
-            return None;
+            return Ok(None);
         }
-        Some(amount)
+        self.refuse_a_send_after_cancellation(out_point)?;
+        Ok(Some(amount))
     }
 
     /// Refuses a catch-up's resume of the tracked lock at `out_point` that would broadcast its
@@ -503,7 +524,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             out_point: *out_point,
             consume_invitation_voucher: false,
         };
-        if !self.may_send_core_lock(&resume).await {
+        if !self.may_send_core_lock(&resume).await? {
             return Ok(());
         }
         // One local record check, never a wait: the probe the resume itself starts with.
@@ -514,6 +535,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         {
             return Ok(());
         }
+        self.refuse_a_send_after_cancellation(out_point)?;
         let network_version =
             verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
         refuse_unless_valid(credits.at(network_version))
@@ -2166,7 +2188,8 @@ mod tests {
             assert_eq!(
                 ctx.manager
                     .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
-                    .await,
+                    .await
+                    .expect("finality waits are not cancelled"),
                 expected,
                 "{status:?}"
             );
@@ -2209,7 +2232,8 @@ mod tests {
             assert_eq!(
                 ctx.manager
                     .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
-                    .await,
+                    .await
+                    .expect("finality waits are not cancelled"),
                 None,
                 "{status:?}: the record proves the lock final, so the resume sends nothing"
             );
@@ -2277,6 +2301,150 @@ mod tests {
                     status,
                     "{context}: the row is as it was"
                 );
+            }
+        }
+    }
+
+    /// Each status of a [`TrackedLockContext`] row, with whether its resume would relay the
+    /// Core transaction: the record holds no finality proof, so only `Built` and `Broadcast` would.
+    const CANCELLED_GATE_ROWS: [(AssetLockStatus, bool); 6] = [
+        (AssetLockStatus::Built, true),
+        (AssetLockStatus::Broadcast, true),
+        (AssetLockStatus::InstantSendLocked, false),
+        (AssetLockStatus::ChainLocked, false),
+        (AssetLockStatus::RecoveredFromChain, false),
+        (AssetLockStatus::Consumed, false),
+    ];
+
+    fn assert_finality_cancelled(error: &PlatformWalletError, out_point: OutPoint, context: &str) {
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityCancelled(Some(cancelled)) if *cancelled == out_point
+            ),
+            "{context}: {error:?}"
+        );
+    }
+
+    /// Once finality waits are cancelled, a request's pre-send check of a resumed lock decides
+    /// from the row: a lock whose resume would relay its Core transaction ends with
+    /// `FinalityCancelled` before the network is asked, and a lock that would send nothing
+    /// passes without a refusal, on a network at 16 that refuses the P2PKH recipient.
+    #[tokio::test]
+    async fn should_end_a_cancelled_request_check_only_for_a_lock_a_resume_would_send() {
+        let p2pkh = PlatformAddress::P2pkh([1; 20]);
+        for (status, would_send) in CANCELLED_GATE_ROWS {
+            let ctx =
+                TrackedLockContext::new(cold_mock_sdk_on_network_at(16), status.clone()).await;
+            ctx.manager.finality_cancel.cancel();
+            let resume = AssetLockFunding::FromExistingAssetLock {
+                out_point: ctx.out_point,
+                consume_invitation_voucher: false,
+            };
+            let context = format!("{status:?}");
+
+            let result = ctx
+                .manager
+                .refuse_uncreditable_addresses_before_funding(
+                    &resume,
+                    StateTransitionType::AddressFundingFromAssetLock,
+                    [&p2pkh],
+                )
+                .await;
+
+            if would_send {
+                let error = result.expect_err(&context);
+                assert_finality_cancelled(&error, ctx.out_point, &context);
+                assert_eq!(error.held_asset_lock(), Some(ctx.out_point), "{context}");
+            } else {
+                result.unwrap_or_else(|error| panic!("{context}: {error:?}"));
+            }
+            assert_eq!(
+                ctx.status().await,
+                status,
+                "{context}: the row is as it was"
+            );
+        }
+    }
+
+    /// A catch-up cancelled before it would relay a lock's Core transaction reports the
+    /// cancellation instead of leaving the row silently for the next catch-up, and asks the
+    /// network nothing (at 16 it would refuse what the lock credits).
+    #[tokio::test]
+    async fn should_report_the_cancellation_of_a_catch_up_that_would_send() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let ctx =
+                TrackedLockContext::new(cold_mock_sdk_on_network_at(16), status.clone()).await;
+            ctx.manager.finality_cancel.cancel();
+            let context = format!("{status:?}");
+
+            let error = ctx
+                .manager
+                .catch_up_asset_lock(&ctx.out_point, Some(Duration::ZERO))
+                .await
+                .expect_err(&context);
+
+            assert_finality_cancelled(&error, ctx.out_point, &context);
+            assert_eq!(
+                ctx.status().await,
+                status,
+                "{context}: the row is as it was"
+            );
+        }
+    }
+
+    /// A cancelled check of a lock whose row cannot be read, because a writer holds the
+    /// wallet, ends with `FinalityCancelled` naming no held lock: its status is unconfirmed.
+    #[tokio::test]
+    async fn should_end_a_cancelled_check_of_an_unreadable_row_naming_no_held_lock() {
+        let ctx =
+            TrackedLockContext::new(cold_mock_sdk_on_network_at(16), AssetLockStatus::Built).await;
+        ctx.manager.finality_cancel.cancel();
+        let resume = AssetLockFunding::FromExistingAssetLock {
+            out_point: ctx.out_point,
+            consume_invitation_voucher: false,
+        };
+        let p2pkh = PlatformAddress::P2pkh([1; 20]);
+        let writer = ctx.wallet_manager.write().await;
+
+        let error = ctx
+            .manager
+            .refuse_uncreditable_addresses_before_funding(
+                &resume,
+                StateTransitionType::AddressFundingFromAssetLock,
+                [&p2pkh],
+            )
+            .await
+            .expect_err("the row cannot be read");
+
+        drop(writer);
+        assert_finality_cancelled(&error, ctx.out_point, "unreadable row");
+        assert_eq!(error.held_asset_lock(), None);
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    }
+
+    /// Once finality waits are cancelled, the amount check before a resumed identity
+    /// registration decides from the row: a lock whose resume would relay its Core transaction
+    /// ends with `FinalityCancelled`, and a lock that would send nothing gives no amount.
+    #[tokio::test]
+    async fn should_end_a_cancelled_amount_check_only_for_a_lock_a_resume_would_send() {
+        for (status, would_send) in CANCELLED_GATE_ROWS {
+            let ctx =
+                TrackedLockContext::new(cold_mock_sdk_on_network_at(16), status.clone()).await;
+            ctx.manager.finality_cancel.cancel();
+            let context = format!("{status:?}");
+
+            let amount = ctx
+                .manager
+                .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
+                .await;
+
+            if would_send {
+                let error = amount.expect_err(&context);
+                assert_finality_cancelled(&error, ctx.out_point, &context);
+                assert_eq!(error.held_asset_lock(), Some(ctx.out_point), "{context}");
+            } else {
+                assert_eq!(amount.expect(&context), None, "{context}");
             }
         }
     }

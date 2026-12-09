@@ -581,6 +581,36 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .filter(|status| matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast)))
     }
 
+    /// The amount of the row at `out_point` when its status, read in the same snapshot, still
+    /// needs a send (`Built` or `Broadcast`); `None` for a row that is settled, consumed or gone.
+    /// Unlike [`Self::status_needing_a_send`], a wallet free to read is read even after finality
+    /// waits are cancelled, so the answer comes from the row. Only a read a writer holds up past
+    /// cancellation ends with `FinalityCancelled`, naming no held lock: the status is unconfirmed.
+    pub(crate) async fn amount_needing_a_send(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<Option<u64>, PlatformWalletError> {
+        let wm = tokio::select! {
+            biased;
+            wm = self.wallet_manager.read() => wm,
+            _ = self.finality_cancel.cancelled() => {
+                return Err(
+                    PlatformWalletError::FinalityCancelled(Some(*out_point)).without_held_lock(),
+                );
+            }
+        };
+        Ok(wm
+            .get_wallet_info(&self.wallet_id)
+            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .filter(|lock| {
+                matches!(
+                    lock.status,
+                    AssetLockStatus::Built | AssetLockStatus::Broadcast
+                )
+            })
+            .map(|lock| lock.amount))
+    }
+
     /// Retry a resume whose bounded transport wait expired, once the
     /// transport actually comes up — off the caller's thread.
     ///
@@ -1034,7 +1064,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// A lock refused that way, or one for which the network's version cannot be read, is left
     /// exactly as it is: no broadcast, no status or proof written, and no readiness-deferred
     /// retry. That is `Ok(None)`; the next catch-up asks again, and an explicit resume names
-    /// its addresses and checks them itself.
+    /// its addresses and checks them itself. A catch-up that would broadcast after finality
+    /// waits are cancelled asks nothing and ends with `FinalityCancelled`, the row as it was.
     ///
     /// Every other lock is resumed as [`Self::resume_asset_lock`] resumes it, with its result,
     /// as `Ok(Some(..))` or its error.
@@ -1044,6 +1075,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
     ) -> Result<Option<(dpp::prelude::AssetLockProof, DerivationPath)>, PlatformWalletError> {
         if let Err(refusal) = self.refuse_uncreditable_catch_up_send(out_point).await {
+            if matches!(
+                refusal.dispatched_source(),
+                PlatformWalletError::FinalityCancelled(_)
+            ) {
+                return Err(refusal);
+            }
             tracing::warn!(
                 outpoint = %out_point,
                 %refusal,
