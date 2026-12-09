@@ -2156,7 +2156,8 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::InsufficientIdentityCredits { .. }
             | PlatformWalletError::ContestedNameNotTradable { .. }
             | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
-            | PlatformWalletError::InvitationClaimedByThisWallet { .. } => {
+            | PlatformWalletError::InvitationClaimedByThisWallet { .. }
+            | PlatformWalletError::IdentityFundingBelowMinimum { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
         };
