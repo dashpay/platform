@@ -366,6 +366,26 @@ impl DataContractConfig {
         Ok(())
     }
 
+    /// The config version a config without a format version is read as: the platform
+    /// version's default, or 3, the version carrying shared roles, for one declaring them.
+    /// A platform version admitting no config of version 3 refuses one declaring roles.
+    fn version_to_read(
+        declares_roles: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<u16, ProtocolError> {
+        Self::refuse_roles_the_version_can_not_parse(declares_roles, platform_version)?;
+        let default = platform_version
+            .dpp
+            .contract_versions
+            .config
+            .default_current_version;
+        Ok(if declares_roles {
+            default.max(3)
+        } else {
+            default
+        })
+    }
+
     /// A config version below 2 has no `moderation` key and would parse a value around one,
     /// dropping it. Refused instead, like lowering a moderated config.
     fn refuse_moderation_the_version_can_not_parse(
@@ -418,10 +438,7 @@ impl DataContractConfig {
             let declares_roles = map
                 .iter()
                 .any(|(key, value)| key.as_text() == Some(property::ROLES) && !value.is_null());
-            Self::refuse_roles_the_version_can_not_parse(declares_roles, platform_version)?;
-            if declares_roles {
-                read_as = read_as.max(3);
-            }
+            read_as = Self::version_to_read(declares_roles, platform_version)?;
             v3::refuse_unread_roles(&value, read_as)?;
         }
         match read_as {
@@ -478,18 +495,13 @@ impl DataContractConfig {
                 .is_some_and(|value| !value.is_null()),
             platform_version,
         )?;
-        Self::refuse_roles_the_version_can_not_parse(
+        let read_as = Self::version_to_read(
             contract
                 .get(property::ROLES)
                 .is_some_and(|value| !value.is_null()),
             platform_version,
         )?;
-        match platform_version
-            .dpp
-            .contract_versions
-            .config
-            .default_current_version
-        {
+        match read_as {
             0 => Ok(
                 DataContractConfigV0::get_contract_configuration_properties_v0(contract)?.into(),
             ),
