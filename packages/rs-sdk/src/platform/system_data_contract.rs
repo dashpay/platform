@@ -54,6 +54,34 @@ impl Sdk {
         if let Some(contract) = provider.get_data_contract(&contract_id, self.version())? {
             return Ok(Some(contract));
         }
+        self.fetch_and_register_data_contract(provider, contract_id)
+            .await
+    }
+
+    /// The system data contract `contract_id` as the network holds it now: fetched and proved
+    /// whatever the context provider holds, and registered with the provider as
+    /// [`Sdk::fetch_system_data_contract`] registers one.
+    ///
+    /// For a caller that found the provider's contract to be the one an earlier protocol
+    /// version had (the limitation [`Sdk::fetch_system_data_contract`] describes) and knows
+    /// the network has replaced it. A provider keeps a held contract of a higher version, so
+    /// registering the newer one replaces the one it served.
+    pub(crate) async fn refetch_system_data_contract(
+        &self,
+        contract_id: Identifier,
+    ) -> Result<Option<Arc<DataContract>>, Error> {
+        self.fetch_and_register_data_contract(self.context_provider_arc(), contract_id)
+            .await
+    }
+
+    /// Fetches and proves the contract `contract_id` and registers it with `provider`, the
+    /// provider the SDK held when the caller started, unless the SDK's provider was replaced
+    /// meanwhile.
+    async fn fetch_and_register_data_contract(
+        &self,
+        provider: Arc<dyn ContextProvider>,
+        contract_id: Identifier,
+    ) -> Result<Option<Arc<DataContract>>, Error> {
         let contract = DataContract::fetch(self, contract_id).await?.map(Arc::new);
         // Each `set_context_provider` installs a new `Arc`, so an unchanged pointer means the
         // fetch verified with `provider`.

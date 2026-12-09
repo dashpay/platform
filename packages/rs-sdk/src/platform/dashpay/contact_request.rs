@@ -5,8 +5,8 @@
 //! in place of the secp256k1 key exchange (see [`super::ContactRequestKind`]).
 
 use super::hybrid_contact_request::{
-    carries_hybrid_properties, hybrid_request_keying, is_hybrid_key, SenderRecovery,
-    CONTACT_REQUEST, KEM_CIPHERTEXT, SENDER_RECOVERY,
+    carries_hybrid_properties, dashpay_contact_requests_can_be_hybrid, hybrid_request_keying,
+    is_hybrid_key, SenderRecovery, CONTACT_REQUEST, KEM_CIPHERTEXT, SENDER_RECOVERY,
 };
 use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use crate::platform::transition::put_document::prepare_document_state_transition;
@@ -909,6 +909,10 @@ impl Sdk {
     /// would be refused on a network that accepts it. The same holds for a `hybrid` request
     /// and the two properties it carries, which come at protocol version 16. A classical
     /// request without an address resolves the contract as before, with no extra read.
+    ///
+    /// For a `hybrid` request the contract the context provider holds is also checked for the
+    /// two properties, and read from the network again when it lacks them: an SDK that was
+    /// running when the network upgraded may hold the DashPay of the version before.
     async fn dashpay_contract_for_contact_request(
         &self,
         with_shielded_address: bool,
@@ -920,7 +924,18 @@ impl Sdk {
         if hybrid {
             self.require_hybrid_protocol_version().await?;
         }
-        self.fetch_dashpay_contract().await
+        let contract = self.fetch_dashpay_contract().await?;
+        if hybrid && !dashpay_contact_requests_can_be_hybrid(&contract) {
+            // The network runs a version whose DashPay has the hybrid properties, so this is
+            // the DashPay of an earlier version: a context provider that keeps a contract it
+            // was given keeps serving it after the upgrade that replaced it. Read the
+            // network's, which also takes the older one's place in the provider.
+            return self
+                .refetch_system_data_contract(contract.id())
+                .await?
+                .ok_or_else(|| Error::Generic("DashPay contract not found".to_string()));
+        }
+        Ok(contract)
     }
 
     /// Send a contact request to the platform
@@ -2685,5 +2700,62 @@ mod tests {
             .expect_err("building a hybrid request the prepared schema lacks is refused")
             .to_string();
         assert!(refusal.contains(KEM_CIPHERTEXT), "{refusal}");
+    }
+
+    /// An SDK that was running when the network upgraded to protocol version 16 may hold the
+    /// DashPay of the version before: a context provider that keeps a contract it was given
+    /// keeps serving it. A hybrid request is then prepared against the network's DashPay,
+    /// read again, which takes the older one's place in the provider, so the proof confirming
+    /// the request is verified with it too. A classical request takes the held contract as
+    /// before, with no read.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_prepare_a_hybrid_request_when_the_provider_holds_dashpay_from_before_the_upgrade(
+    ) {
+        use dash_context_provider::ContextProvider;
+
+        let latest = PlatformVersion::latest();
+        let before_upgrade = dashpay(PlatformVersion::get(15).expect("protocol version 15"));
+        let after_upgrade = dashpay(latest);
+        assert_eq!(before_upgrade.id(), after_upgrade.id());
+
+        let provider = DashPayProvider::default();
+        provider.register_data_contract(Arc::new(before_upgrade));
+        let mut sdk = crate::SdkBuilder::new_mock()
+            .with_version(latest)
+            .with_context_provider(provider)
+            .build()
+            .expect("the mock SDK builds");
+
+        // No network expectation yet: a read would fail the classical preparation.
+        let classical = sdk
+            .prepare_contact_request(None)
+            .await
+            .expect("a classical request is prepared against the held contract");
+        assert!(!carries_hybrid_properties(
+            classical.contact_request_document_type()
+        ));
+
+        sdk.mock()
+            .expect_fetch(after_upgrade.id(), Some(after_upgrade.clone()))
+            .await
+            .expect("the DashPay fetch is expected");
+        let prepared = sdk
+            .prepare_hybrid_contact_request(None)
+            .await
+            .expect("the hybrid request is prepared against the network's DashPay");
+        assert!(carries_hybrid_properties(
+            prepared.contact_request_document_type()
+        ));
+
+        let held = sdk
+            .context_provider_arc()
+            .get_data_contract(&after_upgrade.id(), latest)
+            .expect("the provider answers")
+            .expect("the provider holds DashPay");
+        assert!(
+            dashpay_contact_requests_can_be_hybrid(&held),
+            "the provider holds the network's DashPay for the confirmation proof"
+        );
     }
 }
