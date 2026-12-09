@@ -2,8 +2,10 @@
 //! whose `page` the author edits and deletes, editors (a shared role, read from the `editor`
 //! membership the contract owner keeps) fix the text of, and the contract owner deletes; a
 //! `notice` only the contract owner posts; a listed `item` an editor annotates and only its
-//! owner reprices; a `badge`, unique by owner and name, its owner and the editors transfer and
-//! reprice and only editors buy; and a `plain` type without permissions, owner-only as before.
+//! owner reprices; a `gift` its owner gives and an editor passes on to anyone but itself, by
+//! rules reading the actor, the stored owner and the recipient; a `badge`, unique by owner and
+//! name, its owner and the editors transfer and reprice and only editors buy; and a `plain`
+//! type without permissions, owner-only as before.
 //!
 //! A grantee's write is written in the owner's name; a write no rule could permit is refused
 //! before any read, one a role or a condition refuses is refused once the reads are made and
@@ -14,7 +16,7 @@ use super::*;
 mod document_permissions_tests {
     use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
     use super::super::reference_test_setup::{
-        assert_successful, create_document, process_and_commit,
+        assert_successful, create_document, create_transition, process_and_commit,
     };
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
@@ -38,12 +40,13 @@ mod document_permissions_tests {
     use dpp::identifier::Identifier;
     use dpp::identity::signer::Signer;
     use dpp::identity::IdentityPublicKey;
+    use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::to_value;
     use dpp::prelude::DataContract;
     use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::document_permissions::{
-        contract_json, find_by_identity, membership_type, versioned_role,
+        base58, contract_json, find_by_identity, membership_type, versioned_role,
     };
     use serde_json::json;
     use simple_signer::signer::SimpleSigner;
@@ -212,6 +215,30 @@ mod document_permissions_tests {
                         "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
                         "ownerPrices": { "roles": "$owner", "actions": ["update_price"] },
                         "editorsAnnotate": { "roles": "@editors", "actions": ["replace"], "fields": ["notes"] }
+                    }
+                },
+                "gift": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "transferable": 1,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 63, "position": 0 }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "previousOwnerGives": {
+                            "roles": "$authenticated",
+                            "actions": ["transfer"],
+                            "when": { "equal": ["$actorId", "$old.$ownerId"] }
+                        },
+                        "editorsPassItOn": {
+                            "roles": "@editors",
+                            "actions": ["transfer"],
+                            "when": { "notEqual": ["$ownerId", "$actorId"] }
+                        }
                     }
                 },
                 "badge": {
@@ -560,7 +587,20 @@ mod document_permissions_tests {
             document: &Document,
             recipient: Who,
         ) -> StateTransitionsProcessingResult {
+            self.transfer_of(who, "badge", document, recipient).await
+        }
+
+        /// `who` hands the `type_name` document `document` to `recipient`, at its next
+        /// revision.
+        async fn transfer_of(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            recipient: Who,
+        ) -> StateTransitionsProcessingResult {
             let recipient_id = self.member(recipient).id;
+            let type_name = type_name.to_string();
             let mut transferred = document.clone();
             transferred.properties_mut().remove("$price");
             transferred
@@ -571,7 +611,9 @@ mod document_permissions_tests {
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_transfer_transition_from_document(
                         transferred,
-                        contract.document_type_for_name("badge").expect("the type"),
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
                         recipient_id,
                         key,
                         nonce,
@@ -1531,5 +1573,224 @@ mod document_permissions_tests {
         );
         let (permitted, billed) = decide(setup.stranger.id);
         assert!(!permitted && billed > 0, "refused after a billed lookup");
+    }
+
+    /// A transfer's rules read the actor, the stored owner through `$old.$ownerId` and the
+    /// recipient through `$ownerId`, three identities apart: the gift's owner gives it, an
+    /// editor passes another's gift on to anyone but itself, and a stranger may do neither.
+    #[tokio::test]
+    async fn should_judge_a_transfer_by_the_actor_the_stored_owner_and_the_recipient() {
+        let mut setup = Setup::new().await;
+        let (gift, result) = setup
+            .create(Who::Author, "gift", &[("name", "vase".into())])
+            .await;
+        assert_successful(&result, "anyoneMints");
+        let (other, result) = setup
+            .create(Who::Author, "gift", &[("name", "lamp".into())])
+            .await;
+        assert_successful(&result, "anyoneMints");
+
+        let result = setup
+            .transfer_of(Who::Stranger, "gift", &gift, Who::Editor)
+            .await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger is not the gift's owner, nor an editor, whatever the recipient",
+        );
+        let result = setup
+            .transfer_of(Who::Editor, "gift", &gift, Who::Editor)
+            .await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "an editor may not pass a gift on to itself",
+        );
+        let result = setup
+            .transfer_of(Who::Editor, "gift", &gift, Who::Stranger)
+            .await;
+        assert_successful(&result, "editorsPassItOn");
+        assert_eq!(
+            setup
+                .stored("gift", gift.id())
+                .expect("the gift")
+                .owner_id(),
+            setup.stranger.id
+        );
+
+        let result = setup
+            .transfer_of(Who::Author, "gift", &other, Who::Editor)
+            .await;
+        assert_successful(&result, "previousOwnerGives");
+        assert_eq!(
+            setup
+                .stored("gift", other.id())
+                .expect("the gift")
+                .owner_id(),
+            setup.editor.id
+        );
+    }
+
+    /// Check tx reserves the fetch of another contract a role's leaf reads, as Drive prices it in
+    /// the block check tx estimates in, beside one allowance for the leaf: a member's event on a
+    /// club whose `@registered` role finds the member's registration in a registry contract is
+    /// reserved exactly that, and the block charges it no more.
+    #[tokio::test]
+    async fn should_reserve_the_fetch_of_the_contract_a_role_reads_when_admitting_a_write() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load_full();
+        let (registrar, registrar_signer, registrar_key) =
+            setup_identity(&mut platform, 9701, dash_to_credits!(1.0));
+        let (club_owner, _, _) = setup_identity(&mut platform, 9702, dash_to_credits!(1.0));
+        let (member, member_signer, member_key) =
+            setup_identity(&mut platform, 9703, dash_to_credits!(1.0));
+        let mut rng = StdRng::seed_from_u64(9700);
+
+        let mut registry = contract_json(
+            json!({}),
+            serde_json::Value::Null,
+            json!({
+                "registration": membership_type(json!({}), json!({
+                    "registrarAdds": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+                }))
+            }),
+        );
+        registry["id"] = json!(base58(21));
+        let mut registry = DataContract::from_value(
+            to_value(registry).expect("the registry converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the registry to register");
+        registry.set_owner_id(registrar.id());
+        let mut club = contract_json(
+            json!({ "registered": versioned_role(json!({
+                "contractId": registry.id().to_string(Encoding::Base58),
+                "documentType": "registration",
+                "findBy": { "identityId": "$actorId" }
+            })) }),
+            serde_json::Value::Null,
+            json!({
+                "event": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "title": { "type": "string", "maxLength": 63, "position": 0 }
+                    },
+                    "required": ["title"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "registeredPost": { "roles": "@registered", "actions": ["create"], "fields": ["*"] }
+                    }
+                }
+            }),
+        );
+        club["id"] = json!(base58(22));
+        let mut club = DataContract::from_value(
+            to_value(club).expect("the club converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the club to register");
+        club.set_owner_id(club_owner.id());
+        for contract in [&registry, &club] {
+            platform
+                .drive
+                .apply_contract(
+                    contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to apply the contract");
+        }
+        let (_, result) = create_document(
+            &platform,
+            &platform_state,
+            &registry,
+            "registration",
+            &[("identityId", Value::Identifier(member.id().to_buffer()))],
+            registrar.id(),
+            &registrar_key,
+            2,
+            &registrar_signer,
+            &mut rng,
+            platform_version,
+        )
+        .await;
+        assert_successful(&result, "the registrar registers the member");
+
+        let (_, event) = create_transition(
+            &club,
+            "event",
+            &[("title", "launch".into())],
+            member.id(),
+            &member_key,
+            2,
+            &member_signer,
+            &mut rng,
+            platform_version,
+        )
+        .await;
+        let state = platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+        let checked = platform
+            .check_tx(
+                &event.serialize_to_bytes().expect("serialized"),
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected to check the transaction");
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let checked = checked.data.expect("a check tx result");
+        let required = checked
+            .fee_result
+            .expect("an estimated fee")
+            .total_base_fee();
+        let bounds = required - checked.gas_wanted;
+
+        let allowance = platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        let (fetch_fee, _) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                registry.id().to_buffer(),
+                Some(&state.last_block_info().epoch),
+                false,
+                None,
+                platform_version,
+            )
+            .expect("the registry's fetch is priced");
+        let fetch_fee = fetch_fee.expect("a fee").processing_fee;
+        assert!(fetch_fee > 0);
+        assert_eq!(
+            bounds,
+            allowance + fetch_fee,
+            "one allowance for the leaf and the registry's fetch as Drive prices it"
+        );
+
+        let result = process(&platform, &platform_state, &event);
+        assert_successful(&result, "registeredPost");
+        let charged = match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                fee_result.total_base_fee()
+            }
+            other => panic!("expected the member's event, got {other:?}"),
+        };
+        assert!(charged <= required, "{charged} > {required}");
     }
 }
