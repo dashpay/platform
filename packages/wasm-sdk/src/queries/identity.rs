@@ -1265,7 +1265,9 @@ mod identity_keys_search_request_tests {
 
         let request = build_search_identity_keys_request(identity_id, purposes, Some(42), Some(7));
 
-        let Version::V0(request) = request.version.expect("request version");
+        let Version::V0(request) = request.version.expect("request version") else {
+            panic!("a search for keys is sent as a V0 request");
+        };
         assert!(request.prove);
         assert_eq!(request.identity_id, identity_id.to_vec());
         assert_eq!(request.limit, Some(42));
