@@ -148,9 +148,11 @@ impl ValidateStateTransitionIdentitySignatureV0<'_> for StateTransition {
         };
 
         // Needed: the signature check passes an EdDSA or script hash key without verifying it.
-        // In place: dpp's `signs_identity_signed_transitions` answers for every key type as the
-        // set this generation shipped with did, pinned by a test below, so the outcome is the
-        // same at every protocol version that runs this generation.
+        // In place: dpp's `signs_identity_signed_transitions` answers for every key type as this
+        // generation's own list did before the refactor, pinned by a test below, so the outcome
+        // is the same at every protocol version that runs this generation. v5.1.1 (protocol 15)
+        // shipped only the first three of those types; the other six were added in place before
+        // any release, and no identity holds such a key before protocol 16.
         if !public_key.key_type().signs_identity_signed_transitions() {
             validation_result.add_error(SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),
@@ -260,12 +262,13 @@ mod tests {
     use dpp::state_transition::errors::WrongPublicKeyPurposeError;
     use std::collections::HashSet;
 
-    /// The key types this generation shipped verifying identity signatures by. dpp's
+    /// The key types this generation verified identity signatures by before the refactor: the
+    /// three v5.1.1 (protocol 15) shipped, plus the six added in place for protocol 16. dpp's
     /// `KeyType::signs_identity_signed_transitions`, which it reads, answers exactly so for every
     /// key type, at every protocol version: the answer takes none.
     #[test]
-    fn should_verify_identity_signatures_by_the_key_types_it_shipped_with() {
-        let shipped = HashSet::from([
+    fn should_verify_identity_signatures_by_the_pre_refactor_key_types() {
+        let pre_refactor = HashSet::from([
             KeyType::ECDSA_SECP256K1,
             KeyType::BLS12_381,
             KeyType::ECDSA_HASH160,
@@ -279,7 +282,7 @@ mod tests {
         for key_type in KeyType::all_key_types() {
             assert_eq!(
                 key_type.signs_identity_signed_transitions(),
-                shipped.contains(&key_type),
+                pre_refactor.contains(&key_type),
                 "{key_type}"
             );
         }
