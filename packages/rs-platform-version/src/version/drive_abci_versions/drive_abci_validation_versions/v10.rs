@@ -467,6 +467,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
         process_state_transition: 0,
         state_transition_to_execution_event_for_check_tx: 0,
         validate_emergency_switches: None,
+        validate_large_withdrawal_total_credits: None,
         sha256_block_count: 0,
         penalties: PenaltyAmounts {
             identity_id_not_correct: 50000000,

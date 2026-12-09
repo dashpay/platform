@@ -2,8 +2,8 @@ use crate::shielded::compute_shielded_withdrawal_fee;
 use crate::state_transition::shielded_withdrawal_transition::v0::ShieldedWithdrawalTransitionV0;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::withdrawal::{
-    min_withdrawal_amount_with_core_fee, validate_core_fee_per_byte_cap,
-    validate_withdrawal_reserved_amount_range,
+    max_withdrawal_amount_with_core_fee_or_unsupported, min_withdrawal_amount_with_core_fee,
+    validate_core_fee_per_byte_cap, validate_withdrawal_reserved_amount_range,
 };
 use platform_version::version::PlatformVersion;
 
@@ -42,7 +42,17 @@ impl ShieldedWithdrawalTransitionV0 {
 
         let minimum_reserved_amount =
             min_withdrawal_amount_with_core_fee(self.core_fee_per_byte, platform_version);
-        let max_withdrawal_amount = platform_version.system_limits.max_withdrawal_amount;
+        // In-place change to a shipped generation, inert: the maximum is read through
+        // `max_withdrawal_amount_with_core_fee`, whose gate is `None` at every protocol version
+        // up to 15, where it returns `system_limits.max_withdrawal_amount` whatever the rate,
+        // the number this check compared against and reported before.
+        let max_withdrawal_amount = match max_withdrawal_amount_with_core_fee_or_unsupported(
+            self.core_fee_per_byte,
+            platform_version,
+        ) {
+            Ok(max_withdrawal_amount) => max_withdrawal_amount,
+            Err(error) => return SimpleConsensusValidationResult::new_with_error(error),
+        };
 
         // In-place change to a shipped generation, inert: the two inline range checks moved
         // unchanged into `validate_withdrawal_reserved_amount_range`, which the shielded
@@ -143,5 +153,40 @@ mod tests {
         zero_anchor.anchor = [0; 32];
 
         assert!(!zero_anchor.validate_structure(platform_version).is_valid());
+    }
+
+    /// Protocol version 16 applies the largest withdrawal after the Core fee: the reserve may
+    /// exceed `max_withdrawal_amount` by that fee and no more. Protocol version 15 holds the
+    /// reserve itself to its limit.
+    #[test]
+    fn should_admit_the_core_fee_above_the_largest_withdrawal_only_from_protocol_version_16() {
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let latest = PlatformVersion::latest();
+
+        for core_fee_per_byte in [1, 6_765] {
+            let core_fee = core_fee_in_credits(core_fee_per_byte).expect("Core fee");
+            for (platform_version, largest) in [
+                (
+                    latest,
+                    latest.system_limits.max_withdrawal_amount + core_fee,
+                ),
+                (version_15, version_15.system_limits.max_withdrawal_amount),
+            ] {
+                let platform_fee =
+                    compute_shielded_withdrawal_fee(1, platform_version).expect("platform fee");
+                assert!(transition(platform_fee + largest, core_fee_per_byte)
+                    .validate_structure(platform_version)
+                    .is_valid());
+                assert_matches!(
+                    transition(platform_fee + largest + 1, core_fee_per_byte)
+                        .validate_structure(platform_version)
+                        .errors
+                        .as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(error)
+                    )] if error.max_amount() == largest
+                );
+            }
+        }
     }
 }
