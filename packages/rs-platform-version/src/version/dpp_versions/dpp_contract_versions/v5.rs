@@ -98,6 +98,7 @@ pub const CONTRACT_VERSIONS_V5: DPPContractVersions = DPPContractVersions {
             canonical_contested_index_values: None,
             fill_generated_properties: None,
             validate_generated_from: None,
+            authorize_document_action: None,
         },
     },
     token_versions: TokenVersions {
