@@ -96,6 +96,12 @@ pub const ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 1
 /// registers one is not active before it, as software that predates the key type cannot decode
 /// one, so no identity holds such a key earlier.
 pub const ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_KEM_768_ECDH_P384 identity keys (key type 13, the ML-KEM-768 and ECDH P-384 composite key
+/// encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of the IETF Composite ML-KEM
+/// specification) exist from protocol version 16: a transition that registers one is not active
+/// before it, as software that predates the key type cannot decode one, so no identity holds
+/// such a key earlier.
+pub const ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Contract create and update transitions carry a contract's document types as typed
 /// definitions (format version 3 of a contract) from protocol version 16, and their JSON
 /// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
