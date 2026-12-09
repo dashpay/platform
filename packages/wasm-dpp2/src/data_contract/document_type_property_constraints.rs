@@ -411,11 +411,11 @@ pub(crate) fn integer_to_js(integer: i128) -> JsValue {
     }
 }
 
-/// A declared rule as JS, the JSON it was declared as. Not through
-/// `serde_json`: a rule may compare with any 64-bit literal, and the JSON
-/// conversion throws on one past `Number.MAX_SAFE_INTEGER`, which would hide
-/// every rule of the type.
-fn rule_to_js(value: &Value, rule: &str) -> WasmDppResult<JsValue> {
+/// A declared rule as JS, the JSON it was declared as, `rule` named in an
+/// error as a rule of `keyword`. Not through `serde_json`: a rule may compare
+/// with any 64-bit literal, and the JSON conversion throws on one past
+/// `Number.MAX_SAFE_INTEGER`, which would hide every rule of the type.
+pub(crate) fn rule_to_js(value: &Value, keyword: &str, rule: &str) -> WasmDppResult<JsValue> {
     Ok(match value {
         Value::Text(text) => JsValue::from_str(text),
         Value::Bool(flag) => JsValue::from_bool(*flag),
@@ -437,7 +437,7 @@ fn rule_to_js(value: &Value, rule: &str) -> WasmDppResult<JsValue> {
         Value::Array(items) => {
             let array = Array::new();
             for item in items {
-                array.push(&rule_to_js(item, rule)?);
+                array.push(&rule_to_js(item, keyword, rule)?);
             }
             array.into()
         }
@@ -446,16 +446,16 @@ fn rule_to_js(value: &Value, rule: &str) -> WasmDppResult<JsValue> {
             for (key, entry) in entries {
                 let key = key.as_text().ok_or_else(|| {
                     WasmDppError::generic(format!(
-                        "the propertyConstraints rule '{rule}' has a key that is not a string"
+                        "the {keyword} rule '{rule}' has a key that is not a string"
                     ))
                 })?;
-                set_field(&object, key, &rule_to_js(entry, rule)?, rule)?;
+                set_field(&object, key, &rule_to_js(entry, keyword, rule)?, rule)?;
             }
             object.into()
         }
         other => {
             return Err(WasmDppError::generic(format!(
-                "the propertyConstraints rule '{rule}' holds {other}, which is not JSON"
+                "the {keyword} rule '{rule}' holds {other}, which is not JSON"
             )));
         }
     })
@@ -489,7 +489,12 @@ pub(crate) fn property_constraints_for_document_type(
                      schema"
                 ))
             })?;
-        set_field(&object, "rule", &rule_to_js(declared, name)?, name)?;
+        set_field(
+            &object,
+            "rule",
+            &rule_to_js(declared, "propertyConstraints", name)?,
+            name,
+        )?;
 
         let reads = Array::new();
         for (path, read) in constraint.own_property_reads() {

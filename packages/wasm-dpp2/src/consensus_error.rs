@@ -382,6 +382,41 @@ impl DocumentGeneratedFromErrorCodeWasm {
     }
 }
 
+/// Consensus error codes emitted by a document type's `permissions` (protocol
+/// version 16+), which decide who may create, replace, delete, erase,
+/// transfer, reprice or buy its documents.
+///
+/// Branch on an error's `code` against this instead of matching its message:
+///
+/// ```js
+/// try {
+///   await sdk.documents.replace({ document, identityKey, signer });
+/// } catch (e) {
+///   if (e.code === DocumentPermissionErrorCode.DocumentActionNotPermitted) {
+///     // no rule of the type grants the signer this action on the document
+///   }
+/// }
+/// ```
+#[wasm_bindgen(js_name = "DocumentPermissionErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DocumentPermissionErrorCodeWasm {
+    /// The document type's `permissions` refuse the action: no rule granting
+    /// it covers every top-level property the create sets or the replace
+    /// changes, or none names the signer as a subject it holds with a `when`
+    /// that holds. A state error, so the transition is paid for.
+    DocumentActionNotPermitted = 40156,
+}
+
+impl DocumentPermissionErrorCodeWasm {
+    /// The permissions error a code names, or `None` for any other code.
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            40156 => Some(Self::DocumentActionNotPermitted),
+            _ => None,
+        }
+    }
+}
+
 #[wasm_bindgen(js_name = "ConsensusError")]
 pub struct ConsensusErrorWasm(ConsensusError);
 
@@ -457,6 +492,13 @@ impl ConsensusErrorWasm {
     pub fn document_generated_from_error_code(&self) -> Option<DocumentGeneratedFromErrorCodeWasm> {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
     }
+
+    /// The permissions error this is, or `undefined` when it is not code
+    /// 40156.
+    #[wasm_bindgen(getter = "documentPermissionErrorCode")]
+    pub fn document_permission_error_code(&self) -> Option<DocumentPermissionErrorCodeWasm> {
+        DocumentPermissionErrorCodeWasm::from_code(self.0.code())
+    }
 }
 
 impl From<ConsensusError> for ConsensusErrorWasm {
@@ -529,6 +571,35 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    /// Built from the real DPP error, for the same reason as the test above.
+    #[test]
+    fn permission_error_code_mirrors_the_dpp_error() {
+        use dpp::consensus::state::document::document_action_not_permitted_error::{
+            DocumentActionNotPermittedError, DocumentActionRefusal,
+        };
+
+        let error: ConsensusError =
+            StateError::DocumentActionNotPermittedError(DocumentActionNotPermittedError::new(
+                id(),
+                "page".to_string(),
+                "replace".to_string(),
+                Identifier::from([2u8; 32]),
+                DocumentActionRefusal::NotPermitted,
+            ))
+            .into();
+
+        assert_eq!(
+            DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted as u32,
+            error.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(error).document_permission_error_code(),
+            Some(DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted)
+        );
+        // A neighbouring code is not claimed.
+        assert_eq!(DocumentPermissionErrorCodeWasm::from_code(40154), None);
     }
 
     /// Built from the real DPP error, for the same reason as the test above.
