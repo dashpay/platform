@@ -2,6 +2,38 @@
 
 ### Changed
 
+- **dpp (protocol version 16):** a document's properties are checked against
+  their document type's schema as the platform values they are, where they
+  were converted to JSON first. No verdict and no error changes: every
+  document is accepted or refused as before, with the same error. The check
+  takes less time, about a third to a fifth of it on the documents of mainnet
+  and testnet. New: `platform_value::Value::validating_json_error`, the error
+  `try_into_validating_json` refuses a value with, found without converting
+  it. Protocol version 15 and below are unchanged.
+- **dpp, drive (breaking, protocol version 16):** an integer property of a
+  data contract names the type it is stored as. Write `"type": "u8"`, `"u16"`,
+  `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` where a schema said
+  `"type": "integer"`. The type is the one named: it is no longer read off
+  `minimum`, `maximum` and `enum`, and the config's `sizedIntegerTypes` does
+  not change it. `minimum`, `maximum`, `enum` and `const` must be whole
+  numbers inside the type, and a document's value must be an integer inside
+  its range (a float such as `5.0` is refused). `"integer"` is still written
+  inside a `contains`, which stores nothing. A contract create or update built
+  at protocol version 16 from a schema that still says `"type": "integer"` for
+  a stored value is refused when the transition is built
+  (`DocumentTypeDefinition::try_from_schema`); the error names the type the
+  bounds gave before. To convert a contract written before, call the new
+  `DataContract::naming_integer_types` (or
+  `DataContractInSerializationFormat::naming_integer_types`, or
+  `DocumentType::schema_naming_integer_types` for one document schema; in
+  JavaScript, `DataContract.namingIntegerTypes(platformVersion)` of
+  `wasm-dpp2`): each integer property names the type it was stored as, so its
+  documents are stored as before. Contracts already registered need nothing:
+  the first block of protocol version 16 names their types, and an update of
+  one names the type each existing integer property has. A schema read back
+  from a contract of protocol version 16 shows the names, so a client that
+  switches on `"integer"` to find integer fields has to take the eight names
+  too. Protocol version 15 and below are unchanged, and refuse the names.
 - **platform-wallet (breaking):** a new identity registers the keys the
   wallet decides from the network's proved protocol version: the SDK's four
   ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)
@@ -112,9 +144,30 @@
   address tree again. A persister that keeps the larger value has to keep the
   value it is given, in the order the changesets were written. A cursor such a
   persister already holds ahead of its balance rows is not repaired by this:
-  open that wallet with the changed persister and run one `sync_balances` with
-  `AddressSyncConfig::force_full_scan` set. The scan writes the balances as
-  they are and a cursor that fits them.
+  open that wallet with the changed persister and run `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set, again if need be, until a result
+  has `scanned` set and a `new_sync_timestamp` above zero. A zero says that
+  the scan left an address unresolved, which `unresolved` does not list when
+  the address is a `P2pqkh` one. The scan writes the balances as they are and
+  a cursor that fits them. Both fields say what the scan found, not that your
+  persister kept the write: a pass whose write is refused logs that and
+  returns its result all the same.
+- **platform-wallet:** `sync_balances` covers a wallet's `P2pqkh` platform
+  addresses, on a store that keeps them (the SQLite store). The first pass
+  after every start of a wallet that holds such addresses scans the address
+  tree, whatever its configuration says, and so does the pass after an address
+  was derived, the wallet took a stored or replayed state later than the one
+  it held, or a reset. Loading or replaying what the wallet already holds does
+  not: set `AddressSyncConfig::force_full_scan` for a scan whatever the wallet
+  holds. The passes after it follow balance changes as before, and a wallet
+  without `P2pqkh` addresses syncs as it did. In a `P2pqkh` row a pass wrote
+  (`P2pqkhAddressEntry::funds`), `as_of_height` speaks for the balance and the
+  nonce is the one the pass started from: ask Platform for the nonce to spend
+  with. Nothing stored says that the `P2pqkh` balances fit
+  the stored cursor, so a wallet stored by an earlier development build needs
+  no repair of them: its first pass scans. A result's `new_sync_timestamp` can
+  be zero while its `unresolved` is empty: the address the scan could not
+  resolve was a `P2pqkh` one.
 
 - **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
   updated to `546138ac`, where the Core RPC client gives a masternode payout as

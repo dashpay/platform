@@ -86,9 +86,9 @@ A token's decimals live in its contract and can change (a `Conventions` update b
       "contentMediaType": "application/x.dash.dpp.identifier",
       "position": 0
     },
-    "price": { "type": "integer", "minimum": 1, "position": 1 },
+    "price": { "type": "u64", "minimum": 1, "position": 1 },
     "decimals": {
-      "type": "integer", "minimum": 0, "maximum": 255,
+      "type": "u8", "minimum": 0, "maximum": 255,
       "generatedFrom": { "function": "sys.tokens.decimals", "params": ["tokenId"] },
       "position": 2
     }

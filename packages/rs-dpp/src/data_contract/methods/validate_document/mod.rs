@@ -27,6 +27,28 @@ pub fn is_unreadable_byte_array_refusal(error: &ConsensusError) -> bool {
     v2::is_unreadable_byte_array_refusal(error)
 }
 
+#[cfg(test)]
+impl DataContract {
+    /// The checks of a document's properties at the latest protocol version as they ran
+    /// before the schema was checked on platform values: the properties converted to JSON
+    /// and that checked. What the tests of this crate hold
+    /// [`DataContractDocumentValidationMethodsV0::validate_document_properties`] to there.
+    pub(crate) fn validate_document_properties_through_json(
+        &self,
+        name: &str,
+        properties: Value,
+        system: &DocumentSystemValues,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        self.validate_document_properties_v3_through_json(
+            name,
+            properties,
+            system,
+            platform_version,
+        )
+    }
+}
+
 impl DataContractDocumentValidationMethodsV0 for DataContract {
     fn validate_document(
         &self,

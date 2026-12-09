@@ -78,7 +78,10 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
         .found
         .insert((tag(&old, 0), address), funds_at(70, 0, 55));
     result.new_sync_height = 56;
-    let ended = old.platform().finish_pass(provider, &before, &result).await;
+    let ended = old
+        .platform()
+        .finish_pass(provider, &before, &result, &Default::default())
+        .await;
     assert!(
         matches!(ended, Err(PlatformWalletError::WalletNotFound(_))),
         "{ended:?}"
@@ -239,7 +242,7 @@ async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it
         result.found.insert((tag(&wallet, 0), address), found);
         result.new_sync_height = 71;
         platform
-            .finish_pass(provider, &before, &result)
+            .finish_pass(provider, &before, &result, &Default::default())
             .await
             .expect("the pass ends");
     }

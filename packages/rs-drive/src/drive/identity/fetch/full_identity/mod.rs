@@ -1,5 +1,6 @@
 mod fetch_full_identities;
 mod fetch_full_identity;
+mod fetch_identity_with_keys;
 
 #[cfg(feature = "server")]
 #[cfg(test)]

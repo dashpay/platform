@@ -553,7 +553,7 @@ mod tests {
     fn object_of_an_integer() -> Value {
         platform_value!({
             "type": "object",
-            "properties": { "v": { "type": "integer", "position": 0 } },
+            "properties": { "v": { "type": "i64", "position": 0 } },
             "additionalProperties": false,
         })
     }
@@ -599,7 +599,7 @@ mod tests {
                         "type": "object",
                         "properties": {
                             "p": { "$ref": "#/$defs/shared", "position": 0 },
-                            "n": { "type": "integer", "position": 1 }
+                            "n": { "type": "i64", "position": 1 }
                         },
                         "additionalProperties": false,
                     }),
@@ -982,7 +982,7 @@ mod tests {
                     .map(|position| {
                         (
                             Value::Text(format!("a{position}")),
-                            platform_value!({ "type": "integer", "position": position as u64 }),
+                            platform_value!({ "type": "i64", "position": position as u64 }),
                         )
                     })
                     .collect(),
@@ -1087,7 +1087,7 @@ mod tests {
                     .map(|position| {
                         (
                             Value::Text(format!("a{position}")),
-                            platform_value!({ "type": "integer", "position": position as u64 }),
+                            platform_value!({ "type": "i64", "position": position as u64 }),
                         )
                     })
                     .collect(),
@@ -1430,14 +1430,14 @@ mod tests {
             (0..objects)
                 .map(|object| {
                     let property = if fields == 0 {
-                        platform_value!({ "type": "integer", "position": object })
+                        platform_value!({ "type": "i64", "position": object })
                     } else {
                         let nested = Value::Map(
                             (0..fields)
                                 .map(|field| {
                                     (
                                         Value::Text(format!("f{field}")),
-                                        platform_value!({ "type": "integer", "position": field }),
+                                        platform_value!({ "type": "i64", "position": field }),
                                     )
                                 })
                                 .collect(),
