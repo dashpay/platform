@@ -1133,7 +1133,8 @@ async fn run(args: Args) -> Result<u8, String> {
                     signer.add_identity_public_key_with_private_key_bytes(key.clone(), private_key)
                 }
             }
-            let UpdateSigningKey::Signable(master_key) = update_signing_key(&identity, &signer)
+            let UpdateSigningKey::Signable(master_key) =
+                update_signing_key(&identity, &signer, &sdk.stopped_key_types())
             else {
                 return Err(
                     "the credentials file holds no private key of a master key of the identity"

@@ -14,6 +14,7 @@
 use super::super::key_selection::{
     check_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
+use super::super::signing_key::SelectionFailure;
 use super::super::{
     has_group_bound_authentication_key, token_key_after_group_fallback,
     token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
@@ -27,7 +28,7 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -155,6 +156,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// identity has such a key); for a lone transfer or claim, when no AUTHENTICATION key
     /// qualifies, a CRITICAL TRANSFER key, which consensus also takes for one. No qualifying
     /// key is `NoUsableSigningKey`.
+    ///
+    /// The key types an emergency switch stops (`Sdk::stopped_key_types`) are left out of
+    /// all three steps first, so a key of another type signs whichever step finds it; only
+    /// when no such key can sign are the steps run over every type, and the refusal of a key
+    /// of a stopped type is then Platform's to give.
     /// The FFI token functions ignore the `signing_key_id` they take and
     /// call this path: the key chosen here signs, and Drive validates it.
     pub(crate) async fn token_resolve_signing_key(
@@ -177,14 +183,70 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
+        let stopped = self.sdk.stopped_key_types();
+        let working_key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES
+            .into_iter()
+            .filter(|key_type| !stopped.contains(*key_type))
+            .collect();
+        // Each pass is boxed: every token operation holds this choice in its own future, and
+        // two passes inline, each with the read of the contract's groups, overflow a test
+        // thread's stack in a debug build.
+        let mut chosen = Box::pin(self.token_signing_key_of_types(
+            &identity,
+            token_contract_id,
+            token_contract_position,
+            signer,
+            action,
+            &working_key_types,
+        ))
+        .await;
+        // A read that failed ends the choice; a signer that can sign with no key of a working
+        // type, or an identity without one, does not.
+        let none_of_a_working_type = match &chosen {
+            Ok(key) => key.is_none(),
+            Err(failure) => !failure.could_not_find_out(),
+        };
+        if none_of_a_working_type && !stopped.is_empty() {
+            chosen = Box::pin(self.token_signing_key_of_types(
+                &identity,
+                token_contract_id,
+                token_contract_position,
+                signer,
+                action,
+                &WALLET_SIGNING_KEY_TYPES,
+            ))
+            .await;
+        }
+        chosen?.ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+            identity_id: *identity_id,
+            purposes: token_signing_purposes(action).to_vec(),
+            security_levels: TOKEN_SIGNING_LEVELS.to_vec(),
+            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+            transition: format!("a token transition of contract {token_contract_id}"),
+        })
+    }
+
+    /// The three steps of [`Self::token_resolve_signing_key`] among the keys of `identity` of
+    /// one of `key_types`. `Ok(None)` when no key of those types qualifies; the
+    /// signer-unavailable error when keys qualify and the signer can sign with none; the
+    /// refusal before dispatch when the token contract's groups could not be read.
+    async fn token_signing_key_of_types(
+        &self,
+        identity: &Identity,
+        token_contract_id: Identifier,
+        token_contract_position: TokenContractPosition,
+        signer: &impl Signer<IdentityPublicKey>,
+        action: TokenTransitionActionType,
+        key_types: &[KeyType],
+    ) -> Result<Option<IdentityPublicKey>, PlatformWalletError> {
         // A key Platform authorizes outright is chosen without asking Platform anything.
         let outright = token_key_authorized_outright(
-            &identity,
+            identity,
             signer,
             token_contract_id,
             token_contract_position,
             &TOKEN_SIGNING_LEVELS,
-            &WALLET_SIGNING_KEY_TYPES,
+            key_types,
         );
         let chosen = match outright {
             Ok(Some(key)) => Ok(Some(key)),
@@ -196,9 +258,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // answer is kept for when none of them signs either.
             outright
                 if has_group_bound_authentication_key(
-                    &identity,
+                    identity,
                     &TOKEN_SIGNING_LEVELS,
-                    &WALLET_SIGNING_KEY_TYPES,
+                    key_types,
                 ) =>
             {
                 let memberships =
@@ -209,13 +271,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 token_key_after_group_fallback(
                     outright,
                     token_key_bound_to_a_covering_group(
-                        &identity,
+                        identity,
                         signer,
                         token_contract_id,
                         token_contract_position,
                         &memberships,
                         &TOKEN_SIGNING_LEVELS,
-                        &WALLET_SIGNING_KEY_TYPES,
+                        key_types,
                     ),
                 )
             }
@@ -225,26 +287,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // qualifies.
         let chosen = match chosen {
             Ok(None) if token_signing_purposes(action).contains(&Purpose::TRANSFER) => {
-                token_transfer_key(
-                    &identity,
-                    signer,
-                    &TOKEN_SIGNING_LEVELS,
-                    &WALLET_SIGNING_KEY_TYPES,
-                )
+                token_transfer_key(identity, signer, &TOKEN_SIGNING_LEVELS, key_types)
             }
             chosen => chosen,
         };
-        let signing_key = chosen?
-            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                identity_id: *identity_id,
-                purposes: token_signing_purposes(action).to_vec(),
-                security_levels: TOKEN_SIGNING_LEVELS.to_vec(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: format!("a token transition of contract {token_contract_id}"),
-            })?
-            .clone();
-
-        Ok(signing_key)
+        Ok(chosen?.cloned())
     }
 
     /// Fetch a data contract by id from Platform.
@@ -754,6 +801,74 @@ mod signing_tests {
                 && message.contains("Signing key 2 ")),
             "a TRANSFER key stands in only when no AUTHENTICATION key qualifies, so an \
              identity with one keeps the outcome it had: {unreachable:?}"
+        );
+    }
+
+    /// While an emergency switch stops a key type, a token operation signs with a key of
+    /// another type, whichever step of the choice finds it: for a lone transfer, the TRANSFER
+    /// key of a working type signs before the AUTHENTICATION key of the stopped one, which
+    /// goes first otherwise. A burn takes no TRANSFER key, so the key of the stopped type is
+    /// still chosen and Platform gives the refusal.
+    #[tokio::test]
+    async fn should_sign_a_token_operation_with_a_key_of_a_type_no_emergency_switch_stops() {
+        use crate::wallet::identity::network::key_selection::tests::identity;
+        use crate::wallet::identity::network::signing_key::tests::{
+            sdk_stopping, wallet_with_identity_on,
+        };
+
+        let keys = || {
+            identity(vec![
+                key(1, SecurityLevel::CRITICAL),
+                IdentityPublicKeyV0 {
+                    id: 2,
+                    purpose: Purpose::TRANSFER,
+                    security_level: SecurityLevel::CRITICAL,
+                    key_type: KeyType::ML_DSA_65,
+                    data: vec![2; KeyType::ML_DSA_65.default_size()].into(),
+                    ..Default::default()
+                }
+                .into(),
+            ])
+        };
+        let identity_id = keys().id();
+        let chosen = |wallet: Arc<crate::PlatformWallet>, action| async move {
+            wallet
+                .identity()
+                .token_resolve_signing_key(
+                    &identity_id,
+                    Identifier::default(),
+                    0,
+                    &KeyFilter(|_| true),
+                    action,
+                )
+                .await
+                .map(|key| key.id())
+        };
+
+        let no_switch = wallet_with_identity(keys()).await;
+        assert_eq!(
+            chosen(no_switch, TokenTransitionActionType::Transfer)
+                .await
+                .unwrap(),
+            1
+        );
+
+        let ecdsa_stopped =
+            wallet_with_identity_on(sdk_stopping(KeyType::ECDSA_SECP256K1).await, keys()).await;
+        assert_eq!(
+            chosen(
+                Arc::clone(&ecdsa_stopped),
+                TokenTransitionActionType::Transfer
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            chosen(ecdsa_stopped, TokenTransitionActionType::Burn)
+                .await
+                .unwrap(),
+            1
         );
     }
 

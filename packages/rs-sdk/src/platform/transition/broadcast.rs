@@ -254,10 +254,11 @@ impl BroadcastStateTransition for StateTransition {
             sdk.version(),
         )
         .await;
-        if result.is_err() {
+        if let Err(error) = &result {
             if let Some(owner) = self.owner_id() {
                 sdk.refresh_identity_nonce(&owner).await;
             }
+            sdk.read_switches_after_refusal(&error.inner).await;
         }
         finish_broadcast(result)
     }
