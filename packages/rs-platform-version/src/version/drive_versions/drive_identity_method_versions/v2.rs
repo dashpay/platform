@@ -104,6 +104,7 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V2: DriveIdentityMethodVersions =
             full_identity: DriveIdentityFetchFullIdentityMethodVersions {
                 fetch_full_identity: Some(0),
                 fetch_full_identities: Some(0),
+                fetch_identity_with_keys: None,
             },
         },
         prove: DriveIdentityProveMethodVersions {
@@ -118,6 +119,7 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V2: DriveIdentityMethodVersions =
             prove_identity_ids_by_unique_public_key_hashes: 0,
             prove_full_identity_by_non_unique_public_key_hash: 0,
             prove_full_identity_by_non_unique_public_key_hash_two_proofs: 0,
+            prove_identity_with_keys: None,
         },
         keys: DriveIdentityKeysMethodVersions {
             fetch: DriveIdentityKeysFetchMethodVersions {
