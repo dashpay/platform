@@ -260,6 +260,7 @@ fn make_create_v0() -> DocumentCreateTransitionActionV0 {
         consumed_documents: Vec::new(),
         derived_index_values: None,
         decision_proposal: None,
+        change_set: None,
     }
 }
 
@@ -361,6 +362,7 @@ fn test_create_action_take_current_store_contest_info_none() {
 fn make_delete_v0() -> DocumentDeleteTransitionActionV0 {
     DocumentDeleteTransitionActionV0 {
         base: test_document_base(),
+        bar: None,
     }
 }
 
@@ -414,6 +416,8 @@ fn make_replace_v0() -> DocumentReplaceTransitionActionV0 {
         property_constraint_reads: Default::default(),
         stored_owner_id: None,
         storage_holder_id: None,
+        bar: None,
+        judged: None,
     }
 }
 
@@ -2969,6 +2973,7 @@ fn stamp_test_create_action(protocol_version: u32) -> DocumentCreateTransitionAc
         consumed_documents: Vec::new(),
         derived_index_values: None,
         decision_proposal: None,
+        change_set: None,
     })
 }
 
@@ -3006,6 +3011,8 @@ fn stamp_test_replace_action(protocol_version: u32) -> DocumentReplaceTransition
         property_constraint_reads: Default::default(),
         stored_owner_id: None,
         storage_holder_id: None,
+        bar: None,
+        judged: None,
     })
 }
 
@@ -3467,6 +3474,7 @@ mod erase_action {
         BatchedTransitionAction::DocumentAction(DocumentTransitionAction::DeleteAction(
             DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 {
                 base: test_document_base(),
+                bar: None,
             }),
         ))
     }
@@ -3605,6 +3613,7 @@ fn should_preserve_shielded_token_payment_when_deleting_with_lifecycle_conversio
         }));
         let action = DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 {
             base: base.into(),
+            bar: None,
         });
         for generation in [0, 1] {
             let mut version = PlatformVersion::latest().clone();

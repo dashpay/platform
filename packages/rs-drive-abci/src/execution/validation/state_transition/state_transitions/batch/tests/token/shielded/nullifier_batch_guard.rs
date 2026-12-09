@@ -2,6 +2,7 @@
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
 //! Validator-verified proof. Production batches remain capped at one.
 
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use super::token_shielded_pool_tests::{
     assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
     build_spend_bundle, enable_shielded_pool, insert_token_pool_anchor, nullifier_is_spent,
@@ -2200,6 +2201,15 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // rules of its types and the protocol version its cached contract was parsed under are
         // incidental Debug output; keep actions, charges and operations in the original pin.
         // Only an absent value is stripped, so a type with permission rules still moves it.
+        // The fixture's types declare no permissions, so what a permission decision reads is
+        // absent from every action, and stripping it hides no change
+        assert!(
+            pool.contract
+                .document_types()
+                .values()
+                .all(|document_type| document_type.permissions().is_none()),
+            "{case}: the fixture's types declare no permissions"
+        );
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
@@ -2207,6 +2217,11 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
         .replace(", permissions: None", "")
+        // What a permission decision reads, which an action on a type without permissions
+        // carries none of
+        .replace(", change_set: None", "")
+        .replace(", judged: None", "")
+        .replace(", bar: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
