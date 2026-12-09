@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use dashcore::Network;
-use grovedb_commitment_tree::Scope;
+use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSeed, Rho, Scope};
 use key_wallet::account::StandardAccountType;
 
 use crate::changeset::PersistenceError;
@@ -25,6 +25,7 @@ use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
 use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::store::{PendingRedrive, ShieldedStore};
+use crate::wallet::shielded::sync::serialize_note;
 use crate::wallet::shielded::{
     FileBackedShieldedStore, NetworkShieldedCoordinator, ShieldedBalanceSource,
     ShieldedLocalBalanceState, ShieldedNote, SubwalletId,
@@ -694,6 +695,70 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
         persister2.captured_viewing_keys().is_empty(),
         "seedless rebind must not re-emit viewing keys"
     );
+}
+
+#[tokio::test]
+async fn should_write_restored_spend_to_host_when_binding_from_persisted_keys() {
+    let host = Arc::new(CapturingPersistence::default());
+    let wallet = platform_wallet_with(host.clone()).await;
+    let id = SubwalletId::new(wallet.wallet_id(), 0);
+    let keys = OrchardKeySet::from_seed(&BIND_SEED, wallet.network(), 0).unwrap();
+    let fvk = keys.full_viewing_key.to_bytes();
+    let rho = Rho::from_bytes(&[0; 32]).unwrap();
+    let rseed = RandomSeed::from_bytes([1; 32], &rho).unwrap();
+    let orchard =
+        Note::from_parts(keys.default_address, NoteValue::from_raw(100), rho, rseed).unwrap();
+    let mut note = ShieldedNote {
+        position: 0,
+        cmx: ExtractedNoteCommitment::from(orchard.commitment()).to_bytes(),
+        nullifier: orchard.nullifier(&keys.full_viewing_key).to_bytes(),
+        block_height: 1,
+        value: orchard.value().inner(),
+        is_spent: true,
+        note_data: serialize_note(&orchard),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let coordinator = coordinator_at(dir.path());
+        let mut store = coordinator.store().write().await;
+        store.reset_commitment_tree().unwrap();
+        store.save_note(id, &note).unwrap();
+        store.record_rebuild_scan(id, 1, &fvk).unwrap();
+    }
+
+    // The host saved the receipt but missed the spend recorded by the scan.
+    note.is_spent = false;
+    host.serve_viewing_keys(BTreeMap::from([(id, fvk.to_vec())]));
+    host.serve_subwallets(BTreeMap::from([(
+        id,
+        ShieldedSubwalletStartState {
+            notes: vec![note.clone()],
+            ..Default::default()
+        },
+    )]));
+    let coordinator = coordinator_at(dir.path());
+    assert!(wallet
+        .bind_shielded_from_persisted(&[0], &coordinator)
+        .await
+        .unwrap());
+
+    let stored = host.stored.lock().unwrap();
+    let correction = stored
+        .iter()
+        .filter_map(|cs| cs.shielded.as_ref())
+        .find(|cs| cs.notes_saved.contains_key(&id))
+        .expect("bind must queue the corrected receipt on the host");
+    let [saved] = correction.notes_saved[&id].as_slice() else {
+        panic!("expected one corrected receipt");
+    };
+    assert!(saved.is_spent);
+    assert_eq!(saved.position, note.position);
+    assert_eq!(saved.cmx, note.cmx);
+    assert_eq!(saved.nullifier, note.nullifier);
+    assert_eq!(saved.block_height, note.block_height);
+    assert_eq!(saved.value, note.value);
+    assert_eq!(saved.note_data, note.note_data);
+    assert_eq!(correction.nullifiers_spent[&id], [note.nullifier]);
 }
 
 /// A seed whose derived key disagrees with the persisted one must not
