@@ -465,8 +465,8 @@ pub fn should_restore_the_tracked_masternodes_when_it_attests_them<B: Conformanc
 }
 
 /// A successful store is durable before any flush when the backend says its
-/// stores commit inline. When it does not say so, nothing of the store is
-/// durable before the flush and all of it is after.
+/// stores commit inline. When it does not say so, the store is durable after
+/// the flush at the latest.
 pub fn should_make_a_store_durable_when_it_says_it_does<B: ConformanceBackend>(backend: &B) {
     let wallet = FixtureWallet::new(0x10);
     let persister = backend.open();
@@ -485,9 +485,11 @@ pub fn should_make_a_store_durable_when_it_says_it_does<B: ConformanceBackend>(b
         );
         return;
     }
-    assert_eq!(
-        found, None,
-        "a buffered store is not durable before a flush"
+    // A backend that does not say so may still write at once: only the
+    // flush is owed.
+    assert!(
+        found.is_none() || found == Some(CURSOR),
+        "what is durable before a flush is what was stored"
     );
 
     persister
@@ -524,12 +526,17 @@ pub fn should_flush_one_wallet_without_another<B: ConformanceBackend>(backend: &
             .store(wallet.id, wallet.write(CURSOR))
             .expect("the changeset is stored");
     }
+    // A backend may write a store at once without saying so, and then has
+    // no buffer for the flush to leave alone.
+    let buffers = backend.durable_cursor(&persister, &left.id).is_none();
     persister.flush(flushed.id).expect("one wallet is flushed");
-    assert_eq!(
-        backend.durable_cursor(&persister, &left.id),
-        None,
-        "the flush of one wallet wrote what another had buffered"
-    );
+    if buffers {
+        assert_eq!(
+            backend.durable_cursor(&persister, &left.id),
+            None,
+            "the flush of one wallet wrote what another had buffered"
+        );
+    }
     persister.flush(left.id).expect("the other is flushed");
 
     let persister = restart(backend, persister);

@@ -52,6 +52,7 @@ impl RecordingStore {
     }
 }
 
+type Buffer = BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>;
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 
 /// A persister that records every changeset and keeps the contract of a
@@ -70,7 +71,7 @@ pub struct RecordingPersister {
     reissuable: bool,
     capabilities: PersistenceCapabilities,
     start_state: Option<StartStateFactory>,
-    buffer: Mutex<BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>>,
+    buffer: Mutex<Buffer>,
     dropped: Mutex<BTreeMap<WalletId, u64>>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
     flushes: AtomicUsize,
@@ -195,6 +196,7 @@ impl RecordingPersister {
 
     fn stage(
         &self,
+        buffer: &mut Buffer,
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
@@ -202,17 +204,21 @@ impl RecordingPersister {
         if let Some(kind) = locked(&self.next_store_failure).take() {
             return Err(refused(kind, "the store was refused"));
         }
-        locked(&self.buffer)
-            .entry(wallet_id)
-            .or_default()
-            .push(changeset);
+        buffer.entry(wallet_id).or_default().push(changeset);
         Ok(())
     }
 
-    fn commit(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        let mut buffer = locked(&self.buffer);
+    /// Commit the wallet's buffer. `reissued` says the caller will issue the
+    /// changeset again after a transient failure, so nothing of it is kept:
+    /// true only for the `store` of a persister told to take a store again.
+    fn commit(
+        &self,
+        buffer: &mut Buffer,
+        wallet_id: WalletId,
+        reissued: bool,
+    ) -> Result<(), PersistenceError> {
         match locked(&self.next_write_failure).take() {
-            Some(PersistenceErrorKind::Transient) if self.reissuable => {
+            Some(PersistenceErrorKind::Transient) if reissued => {
                 buffer.remove(&wallet_id);
                 Err(refused(
                     PersistenceErrorKind::Transient,
@@ -265,16 +271,19 @@ impl PlatformWalletPersistence for RecordingPersister {
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        self.stage(wallet_id, changeset)?;
+        // One hold of the buffer from the staging to the commit: no flush
+        // drains the changeset in between.
+        let mut buffer = locked(&self.buffer);
+        self.stage(&mut buffer, wallet_id, changeset)?;
         if self.commits_inline {
-            self.commit(wallet_id)?;
+            self.commit(&mut buffer, wallet_id, self.reissuable)?;
         }
         Ok(())
     }
 
     fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
         self.flushes.fetch_add(1, Ordering::SeqCst);
-        self.commit(wallet_id)
+        self.commit(&mut locked(&self.buffer), wallet_id, false)
     }
 
     fn offers_store_and_commit(&self) -> bool {
@@ -292,9 +301,10 @@ impl PlatformWalletPersistence for RecordingPersister {
                 "this persister does not offer an atomic store and commit",
             )));
         }
-        self.stage(wallet_id, changeset)
+        let mut buffer = locked(&self.buffer);
+        self.stage(&mut buffer, wallet_id, changeset)
             .map_err(StoreAndCommitError::NotStaged)?;
-        self.commit(wallet_id)
+        self.commit(&mut buffer, wallet_id, false)
             .map_err(StoreAndCommitError::NotCommitted)
     }
 
@@ -543,5 +553,22 @@ mod tests {
         assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Constraint));
         assert_eq!(persister.stored().len(), 1);
         assert!(persister.buffered(&[2; 32]).is_empty());
+    }
+
+    #[test]
+    fn should_keep_the_buffer_of_a_one_step_commit_that_failed_transiently() {
+        let persister = RecordingPersister::new()
+            .reissuing_a_store_after_a_transient_failure()
+            .offering_store_and_commit();
+        persister.fail_next_write(PersistenceErrorKind::Transient);
+
+        let failure = persister
+            .store_and_commit([3; 32], PlatformWalletChangeSet::default())
+            .expect_err("the commit fails");
+
+        assert!(matches!(failure, StoreAndCommitError::NotCommitted(_)));
+        assert_eq!(persister.buffered(&[3; 32]).len(), 1);
+        persister.flush([3; 32]).expect("the flush writes it");
+        assert_eq!(persister.committed(&[3; 32]).len(), 1);
     }
 }
