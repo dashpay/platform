@@ -340,13 +340,10 @@ fn registration_signing_requirement(
     preorder: DocumentTypeRef,
     domain: DocumentTypeRef,
 ) -> SecurityLevel {
-    let preorder_requirement = preorder.security_level_requirement();
-    let domain_requirement = domain.security_level_requirement();
-    if domain_requirement.stronger_security_than(preorder_requirement) {
-        domain_requirement
-    } else {
-        preorder_requirement
-    }
+    SecurityLevel::strongest([
+        preorder.security_level_requirement(),
+        domain.security_level_requirement(),
+    ])
 }
 
 impl Sdk {

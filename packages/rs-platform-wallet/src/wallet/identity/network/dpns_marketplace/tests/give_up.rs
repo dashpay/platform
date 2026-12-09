@@ -2,7 +2,9 @@
 //! signed, and that the wallet forgets a name only once the network confirmed it gone.
 
 use super::super::super::signing_key::tests::KeyFilter;
-use super::super::give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned};
+use super::super::give_up::{
+    give_up_signing_levels, DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned,
+};
 use super::*;
 use dash_sdk::query_types::Documents;
 use dash_sdk::{Sdk, SdkBuilder};
@@ -1469,4 +1471,44 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
         .expect_err("the earlier give-up is unconfirmed");
     assert!(unconfirmed(&second), "{second:?}");
     assert!(later.asked().is_empty(), "nothing was signed again");
+}
+
+/// The bundled DPNS contract with `tombstone` requiring `level`, built without validating
+/// it, as the document meta-schemas accept no `MASTER` requirement.
+fn dpns_with_unvalidated_tombstone_level(level: SecurityLevel) -> DataContract {
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+    use dpp::version::TryFromPlatformVersioned;
+
+    let platform_version = PlatformVersion::latest();
+    let mut format = DataContractInSerializationFormat::try_from_platform_versioned(
+        load_system_data_contract(SystemDataContract::DPNS, platform_version)
+            .expect("bundled DPNS contract"),
+        platform_version,
+    )
+    .expect("serialization format")
+    .into_schema_form();
+    format
+        .document_schemas_mut()
+        .expect("schema form")
+        .get_mut("tombstone")
+        .expect("tombstone schema")
+        .set_value("signatureSecurityLevelRequirement", Value::U8(level as u8))
+        .expect("schema is a map");
+    DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
+        .expect("a contract")
+}
+
+/// One key signs a tombstone and consumes the domain, so it may have the levels of the
+/// strongest of their requirements, as Platform takes for the batch: `MASTER` alone when one
+/// type requires `MASTER`, not the empty overlap with the other type's levels.
+#[test]
+fn should_sign_a_give_up_at_the_levels_of_the_strongest_requirement() {
+    let contract = dpns_with_unvalidated_tombstone_level(SecurityLevel::MASTER);
+    for names in [["tombstone", "domain"], ["domain", "tombstone"]] {
+        assert_eq!(
+            give_up_signing_levels(&contract, &names).expect("the levels"),
+            vec![SecurityLevel::MASTER],
+            "{names:?}"
+        );
+    }
 }
