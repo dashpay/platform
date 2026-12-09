@@ -204,6 +204,9 @@ fn should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable() {
                 message.contains("after the next shielded sync"),
                 "{message}"
             );
+            // No sync checkpoints a tree it finds inconsistent, so the
+            // text names the rebuild that does.
+            assert!(message.contains("rebuild the shielded tree"), "{message}");
         }
         Err(other) => panic!("expected ShieldedMerkleWitnessUnavailable, got {other:?}"),
         Ok(_) => panic!("expected ShieldedMerkleWitnessUnavailable, got Ok"),
