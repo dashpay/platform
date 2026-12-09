@@ -139,7 +139,11 @@ internal object QueriesNative {
      */
     external fun dataContractJsonExpandPropertyTypeShorthands(contractJson: String): String?
 
-    /** JSON array of documents. whereJson/orderByJson may be null. */
+    /**
+     * JSON array of documents. whereJson/orderByJson/startAfter may be null.
+     * [startAfter] is the base58 id of the last document of the previous
+     * page; [startAt] above 0 is refused by the FFI.
+     */
     external fun documentSearch(
         sdk: Long,
         contractHandle: Long,
@@ -148,6 +152,7 @@ internal object QueriesNative {
         orderByJson: String?,
         limit: Int,
         startAt: Int,
+        startAfter: String?,
     ): String?
 
     /**

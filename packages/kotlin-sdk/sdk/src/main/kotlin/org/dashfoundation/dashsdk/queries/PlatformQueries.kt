@@ -1015,13 +1015,28 @@ class Documents internal constructor(private val sdk: Sdk) {
         val whereJson = """[{"field":"${'$'}id","operator":"=","value":"$documentId"}]"""
         val response = mapNativeErrors {
             QueriesNative.documentSearch(
-                sdk.handle, contract.value, documentType, whereJson, null, 1, 0,
+                sdk.handle, contract.value, documentType, whereJson, null, 1, 0, null,
             )
         } ?: return@op null
         unwrapFirstDocument(response)
     }
 
-    /** Search documents; returns a JSON array. */
+    /**
+     * Search documents; returns the JSON object
+     * `{"documents":[…],"total_count":n}`.
+     *
+     * To page, pass the `${'$'}id` of the last document of the previous page
+     * as [startAfter] (base58), with the same [whereJson], [orderByJson] and
+     * [limit]. The next page starts after that document in the index's
+     * order, so it resumes inside a run of documents that share the ordered
+     * field's value (for example the same `${'$'}updatedAt`), which a
+     * `>`/`>=` on that field cannot do. A page with fewer documents than
+     * [limit] (100 when [limit] is 0) is the last one. [startAfter] null is
+     * the first page.
+     *
+     * [startAt] is not implemented: any value above 0 is refused. Use
+     * [startAfter].
+     */
     suspend fun search(
         contract: DataContractRef,
         documentType: String,
@@ -1029,10 +1044,12 @@ class Documents internal constructor(private val sdk: Sdk) {
         orderByJson: String? = null,
         limit: Int = 0,
         startAt: Int = 0,
+        startAfter: String? = null,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
             QueriesNative.documentSearch(
                 sdk.handle, contract.value, documentType, whereJson, orderByJson, limit, startAt,
+                startAfter,
             )
         }
     }
