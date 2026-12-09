@@ -6,6 +6,7 @@ use super::ValidationSchema;
 use crate::consensus::ConsensusError;
 use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
+use platform_value::Value;
 use platform_version::version::FeatureVersion;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
@@ -133,6 +134,28 @@ impl DocumentSchemaValidator {
             0 => self.validate_v0(instance, max_value_depth, enum_listing),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentSchemaValidator::validate".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::validate`] of a document's properties read as the platform values they are:
+    /// the result [`Self::validate`] gives the JSON `instance` converts to
+    /// (`Value::try_into_validating_json`), the same verdict and the same error, without
+    /// converting it. A value with no JSON form is refused with the error the conversion
+    /// gives it. `instance` holds no map that repeats a key: document validation refuses one
+    /// before this check, and the two walks would read such a map differently.
+    pub fn validate_value(
+        &self,
+        instance: &Value,
+        max_value_depth: Option<usize>,
+        enum_listing: Option<EnumViolationListing>,
+    ) -> Result<Option<ConsensusError>, ProtocolError> {
+        match self.generation {
+            0 => self.validate_value_v0(instance, max_value_depth, enum_listing),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentSchemaValidator::validate_value".to_string(),
                 known_versions: vec![0],
                 received: version,
             }),
