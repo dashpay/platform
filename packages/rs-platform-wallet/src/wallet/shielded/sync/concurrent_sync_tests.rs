@@ -225,9 +225,12 @@ async fn should_reject_duplicated_commitments_after_sync() {
     assert!(
         matches!(
             result,
-            Err(PlatformWalletError::ShieldedTreeInconsistent {
-                local_leaf_count: 5,
-                chain_leaf_count: 4,
+            Ok(NoteSyncOutcome::TreeInconsistent {
+                error: PlatformWalletError::ShieldedTreeInconsistent {
+                    local_leaf_count: 5,
+                    chain_leaf_count: 4,
+                },
+                ..
             })
         ),
         "a duplicated tree must fail sync with evidence, got {result:?}"

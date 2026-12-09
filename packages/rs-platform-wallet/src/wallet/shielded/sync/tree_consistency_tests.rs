@@ -18,10 +18,15 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{serialize_note, sync_notes_across, StoreEpoch, MAX_CONCURRENT_CHUNK_FETCHES};
+use crate::changeset::{
+    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ShieldedChangeSet,
+};
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
 use crate::manager::shielded_sync::{ShieldedSyncManager, WalletShieldedOutcome};
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
+use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::shielded::balance::ShieldedBalanceSource;
 use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::store::{ShieldedNote, ShieldedStore, SubwalletId};
@@ -33,6 +38,16 @@ use crate::wallet::shielded::{
 fn owned_note(keys: &OrchardKeySet, position: u64) -> (ShieldedNote, ShieldedEncryptedNote) {
     let mut rho_bytes = [0; 32];
     rho_bytes[0] = position as u8 + 1;
+    owned_note_spending(keys, position, rho_bytes)
+}
+
+/// A note owned by `keys` whose action spends the note with nullifier
+/// `rho_bytes` (an Orchard output's rho is its action's nullifier).
+fn owned_note_spending(
+    keys: &OrchardKeySet,
+    position: u64,
+    rho_bytes: [u8; 32],
+) -> (ShieldedNote, ShieldedEncryptedNote) {
     let rho = Rho::from_bytes(&rho_bytes).unwrap();
     let rseed = (1u16..=u16::MAX)
         .find_map(|n| {
@@ -661,4 +676,147 @@ async fn should_checkpoint_leaves_kept_from_a_pass_whose_checkpoint_failed() {
         store.witness_at_depth(note.position, 0).unwrap().is_some(),
         "the retried pass must checkpoint the tree so the note can be spent"
     );
+}
+
+/// Keeps every shielded changeset handed to the host.
+#[derive(Default)]
+struct CapturingPersister {
+    shielded: std::sync::Mutex<Vec<ShieldedChangeSet>>,
+}
+
+impl PlatformWalletPersistence for CapturingPersister {
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        if let Some(shielded) = changeset.shielded {
+            self.shielded.lock().unwrap().push(shielded);
+        }
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
+    }
+}
+
+#[tokio::test]
+async fn should_save_notes_and_spends_but_withhold_checkpoint_and_cursor_when_tree_is_inconsistent()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let keys = OrchardKeySet::from_seed(&[42; 32], Network::Testnet, 0).unwrap();
+    let id = SubwalletId::new([42; 32], 0);
+    let (first, first_wire) = owned_note(&keys, 0);
+    let (second, second_wire) = owned_note(&keys, 1);
+    // Received at position 2, past the cursor, by the action spending `first`.
+    let (third, third_wire) = owned_note_spending(&keys, 2, first.nullifier);
+    // Four local leaves against three on chain; checkpointed only up to 2.
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    for note in [&first, &second] {
+        store.append_commitment(&note.cmx, true).unwrap();
+    }
+    store.checkpoint_tree(2).unwrap();
+    for note in [&third, &third] {
+        store.append_commitment(&note.cmx, true).unwrap();
+    }
+    store.save_note(id, &first).unwrap();
+    store.set_tree_sync_height(0).unwrap();
+    store.set_last_synced_note_index(id, 2).unwrap();
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
+        sdk_with_notes(vec![first_wire, second_wire, third_wire]).await,
+        Network::Testnet,
+        path.clone(),
+        store,
+    ));
+    let host = Arc::new(CapturingPersister::default());
+    coordinator
+        .register_wallet(
+            id.wallet_id,
+            BTreeMap::from([(0, keys.viewing_keys())]),
+            WalletPersister::new(id.wallet_id, Arc::clone(&host) as _),
+        )
+        .await
+        .unwrap();
+
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+
+    assert!(
+        matches!(
+            summary.wallet_results.get(&id.wallet_id),
+            Some(WalletShieldedOutcome::TreeInconsistent {
+                local_leaf_count: 4,
+                chain_leaf_count: 3,
+            })
+        ),
+        "the host must still be told to rebuild, got {:?}",
+        summary.wallet_results
+    );
+    {
+        let store = coordinator.store().read().await;
+        let received = store.get_note(id, &third.nullifier).unwrap();
+        assert!(
+            received.is_some_and(|n| !n.is_spent),
+            "the incoming note must be saved"
+        );
+        assert!(
+            store.is_note_spent(id, &first.nullifier).unwrap(),
+            "the scanned spend must be applied"
+        );
+        assert_eq!(
+            store.last_synced_note_index(id).unwrap(),
+            2,
+            "the cursor must not advance over an inconsistent tree"
+        );
+        assert!(
+            store.witness_at_depth(third.position, 0).unwrap().is_none(),
+            "the inconsistent tree must not be checkpointed"
+        );
+    }
+    let delivered = std::mem::take(&mut *host.shielded.lock().unwrap());
+    assert!(
+        delivered.iter().any(|cs| cs
+            .notes_saved
+            .get(&id)
+            .is_some_and(|notes| notes.iter().any(|n| n.nullifier == third.nullifier))),
+        "the host must get the incoming note"
+    );
+    assert!(
+        delivered.iter().any(|cs| cs
+            .nullifiers_spent
+            .get(&id)
+            .is_some_and(|spent| spent.contains(&first.nullifier))),
+        "the host must get the spend"
+    );
+    assert!(
+        delivered.iter().all(|cs| cs.synced_indices.is_empty()),
+        "the host must not get an advanced cursor"
+    );
+
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(summary.error_count(), 0, "{:?}", summary.wallet_results);
+    let store = coordinator.store().read().await;
+    assert_eq!(store.tree_size().unwrap(), 3);
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 3);
+    let mut nullifiers: Vec<_> = store
+        .get_all_notes(id)
+        .unwrap()
+        .iter()
+        .map(|n| (n.nullifier, n.is_spent))
+        .collect();
+    nullifiers.sort();
+    let mut expected = vec![
+        (first.nullifier, true),
+        (second.nullifier, false),
+        (third.nullifier, false),
+    ];
+    expected.sort();
+    assert_eq!(nullifiers, expected, "the rebuild must not duplicate notes");
+    assert!(store.witness_at_depth(third.position, 0).unwrap().is_some());
 }
