@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dash_async::{ThreadRegistry, WorkerConfig};
+use dash_async::{StartOutcome, ThreadRegistry, WorkerConfig};
 use tokio::sync::Notify;
 
 use crate::manager::{
@@ -352,7 +352,8 @@ pub(crate) trait SyncCoordinator: Send + Sync + 'static {
 }
 
 /// Start `this` coordinator's background loop. Idempotent — a no-op if the
-/// loop is already running, or if teardown has begun.
+/// loop is already running, or if teardown has begun; the returned
+/// [`StartOutcome`] says which.
 ///
 /// The loop runs on a dedicated registry-owned OS thread, not on a tokio
 /// worker: the SDK futures a pass drives are `!Send`, so they cannot ride
@@ -367,7 +368,7 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     this: Arc<C>,
     stack_size: Option<NonZeroUsize>,
     label: &'static str,
-) {
+) -> StartOutcome {
     let handle = tokio::runtime::Handle::current();
     let started = Arc::clone(&this);
     let sync = this.sync_loop();
@@ -388,7 +389,7 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     // the `closing` / `clearing` latches, installs the cancellation token,
     // spawns the thread, and parks any still-draining prior generation, so
     // there is no check-then-spawn gap to race.
-    registry.start_thread(worker, cfg, move |cancel| {
+    let outcome = registry.start_thread(worker, cfg, move |cancel| {
         handle.block_on(async move {
             let sync = this.sync_loop();
             // Passes still owed to the last stream wake. A pass that could not run, because
@@ -429,6 +430,7 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     });
     // After the loop is registered, so what it starts sees the loop running.
     started.sync_loop().trigger.loop_started();
+    outcome
 }
 
 #[cfg(test)]

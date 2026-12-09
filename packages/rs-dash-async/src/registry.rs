@@ -61,6 +61,21 @@ impl<T: Copy + Ord + Eq + std::fmt::Debug + Send + Sync + 'static> RegistryKey f
 // Status
 // ---------------------------------------------------------------------
 
+/// What [`ThreadRegistry::start_thread`] did with a start request.
+#[derive(Debug)]
+pub enum StartOutcome {
+    /// A new worker thread is running for the key.
+    Started,
+    /// A worker was already running for the key; nothing changed.
+    AlreadyRunning,
+    /// Refused: [`shutdown`](ThreadRegistry::shutdown) has begun.
+    Closing,
+    /// Refused: a [`ClearingGuard`] holds the key.
+    Clearing,
+    /// The OS refused the thread; the slot was rolled back.
+    SpawnFailed(std::io::Error),
+}
+
 /// Terminal status of one worker as classified by the registry at the end
 /// of [`quiesce`](ThreadRegistry::quiesce) or the orphan reap.
 ///
@@ -340,7 +355,7 @@ impl<K: RegistryKey> ThreadRegistry<K> {
     /// worker is a no-op; a key whose prior thread has not been reaped is
     /// reaped-or-parked first (the restart-reap path). After
     /// [`shutdown`](Self::shutdown) has begun the call is also a no-op (the
-    /// one-way closing latch).
+    /// one-way closing latch). The returned [`StartOutcome`] says which.
     ///
     /// **Requires a multi-thread runtime**: the worker drives its loop
     /// via `Handle::block_on` and needs the shared timer/IO driver.
@@ -358,30 +373,30 @@ impl<K: RegistryKey> ThreadRegistry<K> {
     /// [`shutdown`](Self::shutdown)). It does **not** panic on thread-spawn
     /// failure: a failed spawn (e.g. the OS thread-count limit) is rolled
     /// back — the prior handle is re-installed rather than detached and the
-    /// slot returns to not-running — and the call simply does not start a
-    /// worker.
-    pub fn start_thread<F>(self: &Arc<Self>, key: K, cfg: WorkerConfig, body: F)
+    /// slot returns to not-running — and the call returns
+    /// [`StartOutcome::SpawnFailed`].
+    pub fn start_thread<F>(self: &Arc<Self>, key: K, cfg: WorkerConfig, body: F) -> StartOutcome
     where
         F: FnOnce(CancellationToken) + Send + 'static,
     {
         Self::assert_multi_thread("start_thread");
-        let prior_tid = {
+        let (prior_tid, outcome) = {
             let mut slots = self.lock_slots();
             // One-way teardown latch: refuse new workers once shutdown has
             // begun, under the same lock shutdown snapshots tiers with.
             if self.closing.load(Ordering::Acquire) {
-                return;
+                return StartOutcome::Closing;
             }
             // Per-key clearing latch: refuse a (re)start while this key's
             // owner is mid clear-then-wipe, so a fresh worker cannot slip
             // past the "no new pass" barrier and re-persist into the store
             // the clear is about to wipe.
             if self.lock_clearing().contains_key(&key) {
-                return;
+                return StartOutcome::Clearing;
             }
             let slot = slots.entry(key).or_default();
             if slot.cancel.is_some() {
-                return;
+                return StartOutcome::AlreadyRunning;
             }
             // Snapshot the slot's pre-start config so a spawn failure can roll
             // the slot back to exactly its prior state: a re-installed prior
@@ -425,7 +440,7 @@ impl<K: RegistryKey> ThreadRegistry<K> {
                     // See `park_prior_locked` for the lock-order rationale; the
                     // bounded join stays out of the lock in `reap_parked_prior`.
                     slot.handle = Some(WorkerHandle(join));
-                    self.park_prior_locked(key, prior)
+                    (self.park_prior_locked(key, prior), StartOutcome::Started)
                 }
                 Err(e) => {
                     // Spawn failed (e.g. EAGAIN at the OS thread ceiling). Roll
@@ -446,7 +461,7 @@ impl<K: RegistryKey> ThreadRegistry<K> {
                     slot.handle = prior;
                     slot.generation = prev_generation;
                     slot.join_budget = prev_join_budget;
-                    None
+                    (None, StartOutcome::SpawnFailed(e))
                 }
             }
         };
@@ -458,6 +473,7 @@ impl<K: RegistryKey> ThreadRegistry<K> {
         // on a genuine wedge, in which case the still-live handle is left
         // parked (not dropped) so teardown can account for it.
         self.reap_parked_prior(key, prior_tid);
+        outcome
     }
 
     /// Whether a worker is currently registered and running for `key`.
@@ -1438,6 +1454,33 @@ mod tests {
         // Cleanup.
         assert_eq!(reg.quiesce("shielded").await, WorkerStatus::Ok);
         assert_eq!(reg.quiesce("identity").await, WorkerStatus::Ok);
+    }
+
+    /// `start_thread` tells its caller what it did, so one that must report a
+    /// worker that did not start can tell a refusal from a failed spawn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn should_report_the_outcome_of_each_start() {
+        let reg = ThreadRegistry::<&str>::new();
+        let start = |key| {
+            let handle = Handle::current();
+            reg.start_thread(key, WorkerConfig::default(), move |cancel| {
+                handle.block_on(async move { cancel.cancelled().await });
+            })
+        };
+
+        assert!(matches!(start("k"), StartOutcome::Started));
+        assert!(matches!(start("k"), StartOutcome::AlreadyRunning));
+
+        let clearing = reg.hold_clearing("cleared");
+        assert!(matches!(start("cleared"), StartOutcome::Clearing));
+        drop(clearing);
+
+        reg.force_spawn_failure.store(true, Ordering::Release);
+        assert!(matches!(start("failed"), StartOutcome::SpawnFailed(_)));
+        reg.force_spawn_failure.store(false, Ordering::Release);
+
+        assert!(reg.shutdown().await.all_clean());
+        assert!(matches!(start("late"), StartOutcome::Closing));
     }
 
     /// Refcounted nesting: two concurrent / nested holders for the same
