@@ -850,13 +850,18 @@ repeated until the epoch ends.
 Three limits apply to an identity read whole in pages:
 
 - **One block.** The pages are put together only when they are all of one block.
-  The read starts over when they are not, up to five times, and then fails: a
-  large identity on a busy chain may need the pages read by hand.
+  The read starts over when they are not, up to three times. After that the
+  identity is read in one answer, with the earlier request, as on a network that
+  serves no pages: an identity of many pages on a chain whose blocks come faster
+  than its pages are read stays readable as long as one answer holds it. Only an
+  identity that fits neither way is refused, and its pages are then read by hand.
 - **A budget of keys.** `Identity::fetch` reads up to `WHOLE_IDENTITY_MAX_KEYS`
   (15,000, as many as a node ever answered a whole identity with) and refuses an
   identity that holds more, instead of cutting it. Reading the identity of someone
   else therefore costs at most that much; code that needs one of its keys should
-  ask for that key. `fetch_whole_identity_within` takes another budget.
+  ask for that key. `fetch_whole_identity_within` takes another budget. The budget
+  holds however the identity is read; in one answer the answer is received and
+  verified before its keys can be counted.
 - **One proof needs one answer.** One proof holds a whole identity only when one
   answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
   request, answered with every key, on every network, as it did before pages

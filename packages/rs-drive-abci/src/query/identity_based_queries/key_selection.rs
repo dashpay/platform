@@ -36,17 +36,15 @@ pub(super) fn key_selection_from_request(
         return Ok(IdentityKeySelection::first_page());
     };
     IdentityKeySelection::selected_from_request_entries(
-        selected.key_ids,
+        selected.key_ids.into_iter(),
         selected
             .last_of_kinds
             .into_iter()
-            .map(|kind| (kind.purpose, kind.security_level))
-            .collect(),
+            .map(|kind| (kind.purpose, kind.security_level)),
         selected
             .current_contract_bound
             .into_iter()
-            .map(|bound| (bound.contract_id, bound.document_type_name, bound.purpose))
-            .collect(),
+            .map(|bound| (bound.contract_id, bound.document_type_name, bound.purpose)),
         platform_version,
     )
     .map_err(selection_error)

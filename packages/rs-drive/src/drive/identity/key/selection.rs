@@ -226,10 +226,14 @@ impl IdentityKeySelection {
     /// entries are counted as the request lists them, before a repeated one is dropped: a
     /// request cannot make its reader sort out a list longer than an answer holds, and one
     /// that names a key a hundred and one times is refused as one that names too many.
+    ///
+    /// The entries come as iterators of a known length, and none is read before the count is
+    /// checked, so a caller that converts or copies an entry as it hands it over does no such
+    /// work for a request that is refused for its length.
     pub fn selected_from_request_entries(
-        key_ids: Vec<KeyID>,
-        last_of_kinds: Vec<(i32, Option<u32>)>,
-        current_contract_bound: Vec<(Vec<u8>, Option<String>, i32)>,
+        key_ids: impl ExactSizeIterator<Item = KeyID>,
+        last_of_kinds: impl ExactSizeIterator<Item = (i32, Option<u32>)>,
+        current_contract_bound: impl ExactSizeIterator<Item = (Vec<u8>, Option<String>, i32)>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, Error> {
         let max = platform_version.drive_abci.query.max_returned_elements as usize;
@@ -247,7 +251,6 @@ impl IdentityKeySelection {
             })
         };
         let last_of_kinds = last_of_kinds
-            .into_iter()
             .map(|(kind_purpose, security_level)| {
                 let security_level = security_level
                     .map(|security_level| {
@@ -268,7 +271,6 @@ impl IdentityKeySelection {
             })
             .collect::<Result<_, Error>>()?;
         let current_contract_bound = current_contract_bound
-            .into_iter()
             .map(|(contract_id, document_type_name, bound_purpose)| {
                 Ok(ContractBoundKeyKind {
                     contract_id: contract_id.try_into().map_err(|_| {
@@ -282,7 +284,7 @@ impl IdentityKeySelection {
             })
             .collect::<Result<_, Error>>()?;
         let selection = IdentityKeySelection::Selected(SelectedIdentityKeys {
-            key_ids: key_ids.into_iter().collect(),
+            key_ids: key_ids.collect(),
             last_of_kinds,
             current_contract_bound,
         });

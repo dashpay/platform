@@ -169,13 +169,82 @@ async fn should_not_put_together_pages_of_different_blocks() {
         1,
     );
 
+    // One answer cannot hold this identity either: nothing is registered for that request.
     let error = Identity::fetch(&sdk, identity.id())
         .await
         .expect_err("pages of different blocks are not one identity");
     assert!(
-        matches!(&error, Error::Generic(message) if message.contains("not all of one block")),
+        matches!(&error, Error::Generic(message) if message.contains("not all of one block")
+            && message.contains("could not be read in one answer either")),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn should_read_an_identity_in_one_answer_when_its_pages_are_never_of_one_block() {
+    // An identity of many pages on a chain whose blocks come faster than its pages are read:
+    // no attempt gets every page at one block. One answer still holds the identity, as it did
+    // before pages existed, so it is read that way and stays readable.
+    let identity = identity_of(250);
+    let mut sdk = sdk_on(Some(16));
+    register_pages(&mut sdk, &identity, |_| 5).await;
+    sdk.mock().set_response_height_for::<IdentityKeysPage, _>(
+        IdentityKeysPageQuery {
+            identity_id: identity.id(),
+            start_after: Some(99),
+        },
+        1,
+    );
+    let in_one_answer = IdentityRequest::GetIdentity(
+        GetIdentityRequestV0 {
+            id: identity.id().to_vec(),
+            prove: true,
+        }
+        .into(),
+    );
+    sdk.mock()
+        .expect_fetch(in_one_answer, Some(identity.clone()))
+        .await
+        .expect("expected to register the identity");
+
+    assert_eq!(
+        Identity::fetch(&sdk, identity.id())
+            .await
+            .expect("expected the fetch to succeed"),
+        Some(identity.clone())
+    );
+    // The budget holds for an identity read in one answer too.
+    let error = fetch_whole_identity_within(&sdk, identity.id(), 249, None)
+        .await
+        .expect_err("an identity over the budget is refused however it is read");
+    assert!(
+        matches!(&error, Error::InvalidRequest(message) if message.contains("holds more than")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_hold_an_identity_read_in_one_answer_to_the_budget() {
+    // A network that serves no pages answers with the whole identity. It is received and
+    // verified first, then refused when it holds more keys than the caller reads up to.
+    let identity = identity_of(3);
+    let mut sdk = sdk_on(Some(15));
+    sdk.mock()
+        .expect_fetch(identity.id(), Some(identity.clone()))
+        .await
+        .expect("expected to register the identity");
+
+    let error = fetch_whole_identity_within(&sdk, identity.id(), 2, None)
+        .await
+        .expect_err("an identity over the budget is refused");
+    assert!(
+        matches!(&error, Error::InvalidRequest(message) if message.contains("holds more than")),
+        "{error:?}"
+    );
+    let (fetched, _) = fetch_whole_identity_within(&sdk, identity.id(), 3, None)
+        .await
+        .expect("an identity within the budget is read");
+    assert_eq!(fetched, Some(identity));
 }
 
 #[tokio::test]

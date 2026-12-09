@@ -57,23 +57,18 @@ pub(crate) fn key_selection_from_request(
         return Ok(IdentityKeySelection::first_page());
     };
     IdentityKeySelection::selected_from_request_entries(
-        selected.key_ids.clone(),
+        selected.key_ids.iter().copied(),
         selected
             .last_of_kinds
             .iter()
-            .map(|kind| (kind.purpose, kind.security_level))
-            .collect(),
-        selected
-            .current_contract_bound
-            .iter()
-            .map(|bound| {
-                (
-                    bound.contract_id.clone(),
-                    bound.document_type_name.clone(),
-                    bound.purpose,
-                )
-            })
-            .collect(),
+            .map(|kind| (kind.purpose, kind.security_level)),
+        selected.current_contract_bound.iter().map(|bound| {
+            (
+                bound.contract_id.clone(),
+                bound.document_type_name.clone(),
+                bound.purpose,
+            )
+        }),
         platform_version,
     )
     .map_err(request_error)
@@ -129,6 +124,8 @@ pub(crate) struct IdentityWithKeysQuery {
     lookup: IdentityLookup,
     selection: IdentityKeySelection,
     with_balance: bool,
+    /// Whether the request asks for a proof.
+    prove: bool,
 }
 
 impl IdentityWithKeysQuery {
@@ -151,6 +148,7 @@ impl IdentityWithKeysQuery {
             ),
             selection: key_selection_from_request(v1.keys.as_ref(), platform_version)?,
             with_balance: true,
+            prove: v1.prove,
         }))
     }
 
@@ -173,6 +171,7 @@ impl IdentityWithKeysQuery {
             ),
             selection: key_selection_from_request(v1.keys.as_ref(), platform_version)?,
             with_balance: true,
+            prove: v1.prove,
         }))
     }
 
@@ -207,6 +206,7 @@ impl IdentityWithKeysQuery {
             },
             selection: key_selection_from_request(v2.keys.as_ref(), platform_version)?,
             with_balance: true,
+            prove: v2.prove,
         }))
     }
 
@@ -251,7 +251,21 @@ impl IdentityWithKeysQuery {
                 start_after: v1.start_after_key_id,
             },
             with_balance: false,
+            prove: v1.prove,
         }))
+    }
+
+    /// Refuses a request that asks for no proof. These types are read from a proof only, and
+    /// a node asked for none answers with none: sending such a request would get an answer
+    /// that cannot be read, which would count against the node that gave it.
+    pub(crate) fn sent_with_proof(self) -> Result<(), Error> {
+        if self.prove {
+            Ok(())
+        } else {
+            Err(request_error(
+                "this result is read from a proof only: set prove on the request",
+            ))
+        }
     }
 
     /// Verifies the proof of an answer to this query, and its signature.
@@ -418,8 +432,8 @@ impl FromProof<GetIdentityRequest> for IdentityWithKeys {
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         IdentityWithKeysQuery::from_identity_request(request, platform_version)?
-            .map(|_| ())
-            .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))
+            .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))?
+            .sent_with_proof()
     }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
@@ -457,8 +471,8 @@ impl FromProof<GetIdentityByPublicKeyHashRequest> for IdentityWithKeys {
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         IdentityWithKeysQuery::from_unique_public_key_hash_request(request, platform_version)?
-            .map(|_| ())
-            .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))
+            .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))?
+            .sent_with_proof()
     }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
@@ -499,8 +513,8 @@ impl FromProof<GetIdentityByNonUniquePublicKeyHashRequest> for IdentityWithKeys 
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         IdentityWithKeysQuery::from_non_unique_public_key_hash_request(request, platform_version)?
-            .map(|_| ())
-            .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))
+            .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))?
+            .sent_with_proof()
     }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
@@ -542,8 +556,8 @@ impl FromProof<GetIdentityKeysRequest> for IdentityKeysPage {
         _platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         IdentityWithKeysQuery::from_keys_request(request)?
-            .map(|_| ())
-            .ok_or_else(|| request_error(KEYS_PAGE_REQUEST))
+            .ok_or_else(|| request_error(KEYS_PAGE_REQUEST))?
+            .sent_with_proof()
     }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
@@ -995,5 +1009,41 @@ mod tests {
         // The request versions every node serves are served at every version.
         require_request_version_served(&signed_at(14), 0, |queries| &queries.keys)
             .expect("V0 is served at protocol version 14");
+    }
+
+    #[test]
+    fn should_refuse_before_sending_a_request_that_asks_for_no_proof() {
+        let platform_version = PlatformVersion::latest();
+        let unproved: GetIdentityRequest = GetIdentityRequestV1 {
+            id: vec![7; 32],
+            prove: false,
+            keys: None,
+        }
+        .into();
+        let error = <IdentityWithKeys as FromProof<GetIdentityRequest>>::check_request(
+            &unproved,
+            platform_version,
+        )
+        .expect_err("selected keys are read from a proof only");
+        assert!(matches!(error, Error::RequestError { .. }), "{error:?}");
+
+        let page = |prove| -> GetIdentityKeysRequest {
+            GetIdentityKeysRequestV1 {
+                identity_id: vec![7; 32],
+                request_type: Some(KeyRequestType {
+                    request: Some(KeyRequest::AllKeys(AllKeysRequest {})),
+                }),
+                limit: None,
+                offset: None,
+                prove,
+                start_after_key_id: None,
+            }
+            .into()
+        };
+        let error = IdentityKeysPage::check_request(&page(false), platform_version)
+            .expect_err("a page of keys is read from a proof only");
+        assert!(matches!(error, Error::RequestError { .. }), "{error:?}");
+        IdentityKeysPage::check_request(&page(true), platform_version)
+            .expect("expected a proved request for a page to be sent");
     }
 }
