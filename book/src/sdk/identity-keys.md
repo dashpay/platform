@@ -548,6 +548,14 @@ All key types are hashed to 20 bytes for storage in the hash tables:
   by, so the full key in the unique table and its hash in the non-unique table never share
   an entry, and neither can keep the other from being registered.
 
+From protocol version 16, registering a key whose hash is computed pays for that hash as
+a processing fee, at the SHA-256 + RIPEMD-160 rate of the
+[fee schedule](../fees/overview.md): 6,000 credits and 5,000 for each 64 byte block of
+the key's data. That is 11,000 credits for a key of up to 63 bytes, 101,000 for an
+`ML_KEM_768` key, 111,000 for an `ML_DSA_44` key, 131,000 for an `ML_KEM_1024` key,
+161,000 for an `ML_DSA_65` key and 166,000 for an `ML_DSA_65_ECDSA_P384` key. A key stored as-is pays nothing for a hash. Before protocol
+version 16 no key paid for it.
+
 ## Key Lifecycle
 
 ### Creation

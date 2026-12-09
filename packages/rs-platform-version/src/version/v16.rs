@@ -645,7 +645,31 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       so it does not mine a larger withdrawal. This version does not wait for V24: a network
 ///       must have V24 active on Core before it activates protocol version 16.
 ///
-/// 20. **An identity request says which keys it wants**: an identity holds any number of keys,
+/// 20. **A unique key pays for the hash it is found by**: a key of a unique type (an
+///     ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S, ECDSA_P384,
+///     ML_DSA_65_ECDSA_P384 or ML_DSA_44 key) is found by a hash the node computes from the
+///     key's data, and from this version registering one pays for that hash, as registering a
+///     key of a type that is not unique does (note 5).
+///     - `insert_reference_to_unique_key` 1 (`DRIVE_VERSION_V11`) returns the `Sha256RipeMD160`
+///       operation, when the cost is estimated and when the key is written. Generation 0 built
+///       that operation and left it out of what it returned, so in protocol versions 1 to 15
+///       no unique key pays for its hash.
+///     - The price is that of the hashing rates the fee schedule already has, 6,000 credits
+///       and 5,000 for each 64 byte block of the key's data: 11,000 credits for an
+///       ECDSA_SECP256K1 key (16,000 for one registered uncompressed, 65 bytes), a BLS12_381,
+///       an SLH_DSA_SHA2_128S and an ECDSA_P384 key, 111,000 for an ML_DSA_44 key (1,312
+///       bytes), 161,000 for an ML_DSA_65 key (1,952 bytes) and 166,000 for an
+///       ML_DSA_65_ECDSA_P384 key (2,001 bytes). No fee number changes.
+///     - It is a processing fee of every transition that registers a unique key:
+///       `IdentityCreate`, `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool` and
+///       an `IdentityUpdate` that adds one. The storage fee of a key does not change.
+///     - Of the classical unique types, a transition of this version registers only the keys
+///       note 15 still allows (a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
+///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
+///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
+///       data) are charged to nobody, as before.
+///
+/// 21. **An identity request says which keys it wants**: an identity holds any number of keys,
 ///     and a key of this version is up to 2,001 bytes, so an answer holding every key can be
 ///     larger than a client accepts. From this version `getIdentity` and
 ///     `getIdentityByPublicKeyHash` accept request V1 and `getIdentityByNonUniquePublicKeyHash`
@@ -669,11 +693,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       identity, as a client that has not yet verified an answer of this version sends them.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
-        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 20)
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {

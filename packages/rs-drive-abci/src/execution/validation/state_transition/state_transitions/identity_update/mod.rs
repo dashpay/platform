@@ -4144,6 +4144,39 @@ mod tests {
             );
         }
 
+        /// An added ML_DSA_65 key is found by a hash the node computes from its 1,952 bytes,
+        /// and the update that adds it pays for that hash: 161,000 credits of processing more
+        /// than with the method that writes a unique key's reference set back to its
+        /// generation 0, which built the hash operation and left it out of what it returned.
+        /// Storage costs the same.
+        #[tokio::test]
+        async fn should_charge_an_update_for_hashing_the_ml_dsa_65_key_it_adds() {
+            let platform_version = PlatformVersion::latest();
+            let mut generation_0 = platform_version.clone();
+            generation_0
+                .drive
+                .methods
+                .identity
+                .keys
+                .insert_key_hash_identity_reference
+                .insert_reference_to_unique_key = 0;
+
+            let mut fees = vec![];
+            for version in [&generation_0, platform_version] {
+                let platform = new_platform(version);
+                let owner = owner(&platform, KeyType::ML_DSA_65, version);
+                let transition = update_adding_an_ml_dsa_65_key(&owner, ADDED_KEY_SEED).await;
+                let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                    process_block(&platform, &transition, version)
+                else {
+                    panic!("expected the update to be executed");
+                };
+                fees.push(fee_result);
+            }
+            assert_eq!(fees[1].processing_fee, fees[0].processing_fee + 161_000);
+            assert_eq!(fees[1].storage_fee, fees[0].storage_fee);
+        }
+
         /// An identity whose master key is an ML_DSA_65 key signs its transitions with it: the
         /// signature is 3,309 bytes over the transition's signable bytes.
         #[tokio::test]

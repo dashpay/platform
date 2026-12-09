@@ -63,7 +63,11 @@ use crate::version::drive_versions::{
 ///   ML_DSA_65_HASH256 key, the key types of protocol v16 that are not unique. Generation 0
 ///   built the operation and left it out of what it returned, which cost nothing while the
 ///   data of every such key was its hash already.
-/// * **An identity with the keys a request selects** (protocol v16 note 20):
+/// * **A unique key pays for the hash it is found by** (protocol v16 note 20):
+///   `insert_reference_to_unique_key` 1 returns the same operation for a key of a unique
+///   type, whose hash is always computed from its data. Generation 0 built the operation and
+///   left it out of what it returned, so no unique key paid for its hash before protocol v16.
+/// * **An identity with the keys a request selects** (protocol v16 note 21):
 ///   `fetch_identity_with_keys` `Some(0)` and `prove_identity_with_keys` `Some(0)`, `None` in
 ///   every earlier table, read and prove an identity's balance and revision with the keys a
 ///   request names, or with one page of all its keys.
@@ -100,6 +104,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 insert_key_hash_identity_reference:
                     DriveIdentityKeyHashesToIdentityInsertMethodVersions {
                         insert_reference_to_non_unique_key: 1, // changed in v11: a key whose hash is computed from its data pays for the hash
+                        insert_reference_to_unique_key: 1, // changed in v11: a unique key pays for the hash computed from its data
                         ..DRIVE_VERSION_V10
                             .methods
                             .identity
