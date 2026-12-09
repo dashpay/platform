@@ -17,7 +17,7 @@ use crate::wallet::identity::network::key_exchange_signing_key;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::MASTER_KEY_INDEX;
 use crate::wallet::identity::network::{
-    identity_auth_derivation_path_for_type, SeedCryptoProvider,
+    identity_auth_derivation_path_for_type, ContactInfoPublishOutcome, SeedCryptoProvider,
 };
 #[cfg(feature = "shielded")]
 use crate::wallet::persister::NotDurable;
@@ -10283,13 +10283,26 @@ async fn should_publish_contact_info_with_the_next_key_the_signer_holds() {
     );
 }
 
+/// The privateData plaintext of a stored contactInfo document listing `accepted_accounts`.
+fn stored_contact_info(accepted_accounts: Vec<u32>) -> Vec<u8> {
+    encode_private_data(&ContactInfoPrivateData {
+        alias_name: Some("Bobby".to_string()),
+        note: None,
+        display_hidden: false,
+        accepted_accounts,
+    })
+}
+
 /// Alice, with Bob and Carol established (DIP-15 publishes contactInfo only from two
-/// contacts on), saves a note for Bob. With `stored_accepted_accounts` she already holds a
-/// contactInfo document for Bob listing those accounts. Returns the privateData the save
-/// sealed for publishing.
-async fn contact_info_saved_for_bob(
-    stored_accepted_accounts: Option<Vec<u32>>,
-) -> ContactInfoPrivateData {
+/// contacts on), saves a note for Bob. With `stored_plaintext` she already holds a
+/// contactInfo document for Bob whose privateData seals it. Returns the save's result and
+/// every privateData plaintext the save sealed for publishing.
+async fn save_contact_info_for_bob(
+    stored_plaintext: Option<Vec<u8>>,
+) -> (
+    Result<ContactInfoPublishOutcome, PlatformWalletError>,
+    Vec<Vec<u8>>,
+) {
     use dash_sdk::query_types::Documents;
 
     let alice = identity(ALICE_PHRASE, ALICE);
@@ -10328,7 +10341,7 @@ async fn contact_info_saved_for_bob(
         }
     }
     let mut stored = Documents::new();
-    if let Some(accepted_accounts) = stored_accepted_accounts {
+    if let Some(plaintext) = stored_plaintext {
         let root_path = identity_auth_derivation_path_for_type(
             Network::Testnet,
             key_wallet::bip32::KeyDerivationType::ECDSA,
@@ -10338,18 +10351,7 @@ async fn contact_info_saved_for_bob(
         .expect("the root path");
         let sealed = alice_crypto
             .inner
-            .contact_info_seal(
-                &root_path,
-                0,
-                &bob.id().to_buffer(),
-                &encode_private_data(&ContactInfoPrivateData {
-                    alias_name: Some("Bobby".to_string()),
-                    note: None,
-                    display_hidden: false,
-                    accepted_accounts,
-                }),
-                &[9u8; 16],
-            )
+            .contact_info_seal(&root_path, 0, &bob.id().to_buffer(), &plaintext, &[9u8; 16])
             .await
             .expect("the stored document seals");
         let doc_id = Identifier::from([0xD0; 32]);
@@ -10385,8 +10387,8 @@ async fn contact_info_saved_for_bob(
         .await
         .expect("the contactInfo read");
 
-    // The mock answers no broadcast, so the save ends in an error after sealing.
-    let _ = alice_wallet
+    // The mock answers no broadcast, so a save that seals ends in an error.
+    let result = alice_wallet
         .identity()
         .dashpay()
         .set_contact_info_with_external_signer(
@@ -10401,6 +10403,12 @@ async fn contact_info_saved_for_bob(
         .await;
 
     let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
+    (result, sealed)
+}
+
+/// [`save_contact_info_for_bob`], returning the one privateData it sealed, decoded.
+async fn contact_info_saved_for_bob(stored_plaintext: Option<Vec<u8>>) -> ContactInfoPrivateData {
+    let (_, sealed) = save_contact_info_for_bob(stored_plaintext).await;
     assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
     decode_private_data(&sealed[0]).expect("the sealed payload decodes")
 }
@@ -10409,7 +10417,7 @@ async fn contact_info_saved_for_bob(
 /// keeps the accounts that document accepted (#5657).
 #[tokio::test]
 async fn should_keep_stored_accepted_accounts_when_updating_contact_info() {
-    let saved = contact_info_saved_for_bob(Some(vec![3, 7])).await;
+    let saved = contact_info_saved_for_bob(Some(stored_contact_info(vec![3, 7]))).await;
 
     assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
     assert_eq!(saved.note.as_deref(), Some("met at the conference"));
@@ -10423,6 +10431,46 @@ async fn should_write_no_accepted_accounts_on_a_new_contact_info() {
 
     assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
     assert!(saved.accepted_accounts.is_empty());
+}
+
+/// A stored contactInfo document accepting no accounts is replaced by one accepting none.
+#[tokio::test]
+async fn should_keep_an_empty_stored_contact_info_accepted_accounts_list_empty() {
+    let saved = contact_info_saved_for_bob(Some(stored_contact_info(vec![]))).await;
+
+    assert_eq!(saved.note.as_deref(), Some("met at the conference"));
+    assert!(saved.accepted_accounts.is_empty());
+}
+
+/// A stored contactInfo document whose privateData this codec cannot read (another major
+/// version) is replaced as before, accepting no accounts, rather than blocking the save.
+#[tokio::test]
+async fn should_replace_a_contact_info_whose_private_data_does_not_decode() {
+    let mut unreadable = (1u32 << 16).to_le_bytes().to_vec();
+    unreadable.resize(32, 0);
+    assert!(decode_private_data(&unreadable).is_err());
+
+    let saved = contact_info_saved_for_bob(Some(unreadable)).await;
+
+    assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+    assert!(saved.accepted_accounts.is_empty());
+}
+
+/// When the kept accounts would take the replacement past the contract's privateData cap,
+/// the save refuses with the size error and seals nothing, rather than dropping them.
+#[tokio::test]
+async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private_data_cap() {
+    let (result, sealed) = save_contact_info_for_bob(Some(stored_contact_info(vec![1; 500]))).await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("exceed the contract's 2048-byte cap")
+        ),
+        "{result:?}"
+    );
+    assert!(sealed.is_empty(), "nothing sealed");
 }
 
 #[tokio::test]
