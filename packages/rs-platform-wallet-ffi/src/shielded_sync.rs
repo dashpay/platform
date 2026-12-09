@@ -229,7 +229,8 @@ pub unsafe extern "C" fn platform_wallet_manager_local_shielded_balance_snapshot
 
 /// Start the shielded sync manager in the background. After a stop whose
 /// drain timed out, passes bail while the timed-out pass still runs; the latch
-/// clears on its own once that pass releases the sync slot.
+/// clears on its own once that pass releases the sync slot. A start during a
+/// tree rebuild takes effect when the rebuild ends.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_start(
     handle: Handle,
@@ -880,10 +881,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_ordinary_accounts(
 /// cursors so the next sync rescans the whole pool. Notes, spent status
 /// and wallet registrations are kept, so the host keeps its own rows.
 ///
-/// Background shielded sync is paused for the reset and restarted if it
-/// was running; on success the host needs no follow-up call. The rescan
-/// downloads and trial-decrypts the entire pool. Concurrent rebuilds run one
-/// at a time, so a second caller also waits for the first to finish.
+/// Background shielded sync is paused for the reset and then left as the host
+/// last asked: a start or stop requested meanwhile wins, and otherwise a loop
+/// that was running restarts. On success the host needs no follow-up call.
+/// The rescan downloads and trial-decrypts the entire pool. Concurrent
+/// rebuilds run one at a time, so a second caller also waits for the first to
+/// finish.
 ///
 /// Returns `ErrorShutdownIncomplete` if an in-flight pass did not drain
 /// (nothing was reset; retry once sync is idle). If an earlier stop's drain
@@ -894,9 +897,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_ordinary_accounts(
 /// operation prevents the reset. Retry when that operation finishes.
 ///
 /// Returns `ErrorWalletOperation` if no shielded coordinator is configured,
-/// or the reset fails, or the restart task dies after a successful reset. A
-/// reset whose post-commit durability checkpoint failed or was busy has taken
-/// effect; a retry just resets again.
+/// or the reset fails, or background sync does not restart after a successful
+/// reset. A reset whose post-commit durability checkpoint failed or was busy
+/// has taken effect; a retry just resets again.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_rebuild_tree(
     handle: Handle,

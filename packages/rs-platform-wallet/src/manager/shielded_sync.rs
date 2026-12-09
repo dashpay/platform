@@ -33,7 +33,7 @@ use tokio::sync::RwLock;
 use tokio::task::JoinError;
 use tokio_util::sync::CancellationToken;
 
-use dash_async::ThreadRegistry;
+use dash_async::{StartOutcome, ThreadRegistry};
 
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
@@ -124,16 +124,43 @@ impl ShieldedSyncPassSummary {
 }
 
 /// Typed outcome of the blocking-pool task behind
-/// [`ShieldedSyncManager::restart_off_worker_unless_stopped_since`].
-fn restart_outcome(joined: Result<(), JoinError>) -> Result<(), PlatformWalletError> {
-    joined.map_err(|join_err| {
-        let cause = if join_err.is_panic() {
-            "the restart task panicked"
-        } else {
-            "the restart task was cancelled"
-        };
-        PlatformWalletError::ShieldedSyncRestartFailed(cause.to_string())
-    })
+/// [`ShieldedSyncManager::resume_off_worker_after_pause`].
+fn restart_outcome(
+    joined: Result<Result<(), PlatformWalletError>, JoinError>,
+) -> Result<(), PlatformWalletError> {
+    joined
+        .map_err(|join_err| {
+            let cause = if join_err.is_panic() {
+                "the restart task panicked"
+            } else {
+                "the restart task was cancelled"
+            };
+            PlatformWalletError::ShieldedSyncRestartFailed(cause.to_string())
+        })
+        .and_then(std::convert::identity)
+}
+
+/// The host's last [`start`](ShieldedSyncManager::start) or stop request,
+/// numbered so a pause can tell whether one arrived meanwhile.
+#[derive(Debug, Default)]
+struct HostIntent {
+    seq: u64,
+    run: bool,
+}
+
+impl HostIntent {
+    fn record(&mut self, run: bool) {
+        self.seq = self.seq.wrapping_add(1);
+        self.run = run;
+    }
+}
+
+/// Loop state when a pausing operation began, taken by
+/// [`ShieldedSyncManager::pause_point`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PausePoint {
+    pub(crate) seq: u64,
+    pub(crate) was_running: bool,
 }
 
 /// Periodic shielded sync coordinator.
@@ -181,11 +208,11 @@ pub struct ShieldedSyncManager {
     /// [`stop`](Self::stop) does not provide.
     sync: SyncLoop,
 
-    /// Count of stop requests ([`stop`](Self::stop), [`quiesce`](Self::quiesce),
-    /// Clear). A pausing operation restarts the loop only if this is unchanged,
-    /// so a stop issued meanwhile wins. The lock also spans that check and the
-    /// restart, so no stop can slip between them.
-    stop_intents: Mutex<u64>,
+    /// The host's last request: [`start`](Self::start), or a stop
+    /// ([`stop`](Self::stop), [`quiesce`](Self::quiesce), Clear). Each request
+    /// is recorded and carried out under this lock, and a pausing operation
+    /// snapshots and resumes under it, so the last request always wins.
+    host_intent: Mutex<HostIntent>,
     /// Parent of the cancellation token every pass runs under. The
     /// manager owns it rather than reusing the loop's registry token so a
     /// pass dispatched directly from a host thread (`sync_now(true)`,
@@ -194,6 +221,9 @@ pub struct ShieldedSyncManager {
     /// the stop are not born cancelled. Held only for a handful of
     /// instructions, never across an `.await`.
     pass_cancel: std::sync::Mutex<CancellationToken>,
+    /// Test seam: the next loop start fails as a refused OS thread spawn would.
+    #[cfg(test)]
+    pub(crate) fail_next_spawn: std::sync::atomic::AtomicBool,
 }
 
 impl ShieldedSyncManager {
@@ -210,8 +240,10 @@ impl ShieldedSyncManager {
                 registry,
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
-            stop_intents: Mutex::new(0),
+            host_intent: Mutex::new(HostIntent::default()),
             pass_cancel: std::sync::Mutex::new(CancellationToken::new()),
+            #[cfg(test)]
+            fail_next_spawn: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -268,7 +300,12 @@ impl ShieldedSyncManager {
     ///
     /// Does not consult the admission gate before starting the loop. A timed-out
     /// drain that latched admission is cleared once its pass releases the slot.
+    ///
+    /// A start that arrives while a tree rebuild holds the loop stopped takes
+    /// effect when the rebuild ends.
     pub fn start(self: Arc<Self>) {
+        let mut intent = self.lock_host_intent();
+        intent.record(true);
         // The registry owns the whole lifecycle under one slot lock: it
         // refuses the start if teardown has latched `closing` OR a
         // `clear_shielded` holds this key's clearing latch (so no fresh pass
@@ -280,7 +317,18 @@ impl ShieldedSyncManager {
         // clears it if the wedged pass has since drained; otherwise the
         // loop re-checks after each pass, so admission resumes the moment
         // the pass is gone without the host having to stop again.
-        start_sync_loop(self, None, "shielded");
+        self.start_loop();
+    }
+
+    fn start_loop(self: &Arc<Self>) -> StartOutcome {
+        #[cfg(test)]
+        if self
+            .fail_next_spawn
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return StartOutcome::SpawnFailed(std::io::Error::other("forced spawn failure"));
+        }
+        start_sync_loop(Arc::clone(self), None, "shielded")
     }
 
     /// Stop the background sync loop and cancel the in-flight pass, if
@@ -297,7 +345,8 @@ impl ShieldedSyncManager {
     /// unregister, and rebind — use [`quiesce`](Self::quiesce), which
     /// calls this first and then waits for that release.
     pub fn stop(&self) {
-        self.record_stop_intent();
+        let mut intent = self.lock_host_intent();
+        intent.record(false);
         self.cancel_loop();
     }
 
@@ -315,57 +364,75 @@ impl ShieldedSyncManager {
         self.sync.cancel_loop();
     }
 
-    fn lock_stop_intents(&self) -> MutexGuard<'_, u64> {
-        self.stop_intents
+    /// Lock order: `host_intent`, then the pass-cancel lock, the gate's
+    /// bookkeeping and the registry. Nothing takes them the other way round.
+    /// A [`start`](Self::start) holds it while the registry reaps a prior loop
+    /// thread, up to the registry's reap backstop (1 s by default).
+    fn lock_host_intent(&self) -> MutexGuard<'_, HostIntent> {
+        self.host_intent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Record that the host wants background sync stopped, so a pausing
-    /// operation in flight does not restart it.
-    fn record_stop_intent(&self) {
-        let mut intents = self.lock_stop_intents();
-        *intents = intents.wrapping_add(1);
+    /// Snapshot for [`resume_after_pause`](Self::resume_after_pause), atomic
+    /// with host requests.
+    pub(crate) fn pause_point(&self) -> PausePoint {
+        let intent = self.lock_host_intent();
+        PausePoint {
+            seq: intent.seq,
+            was_running: self.is_running(),
+        }
     }
 
-    /// Current stop-request count, for [`restart_unless_stopped_since`](Self::restart_unless_stopped_since).
-    pub(crate) fn stop_intents(&self) -> u64 {
-        *self.lock_stop_intents()
-    }
-
-    /// [`start`](Self::start) the loop unless a stop was requested after
-    /// `stop_intents` was read, or the gate is stuck closed: a loop started
-    /// then would report running while every pass bails. Blocks briefly like
-    /// `start`.
+    /// Leave the loop as the host last asked since `point`, or else as it was
+    /// at `point`. Restoring skips a loop whose gate is stuck closed, since
+    /// every pass would bail; a host start runs as [`start`](Self::start)
+    /// does. Blocks briefly like `start`.
     ///
-    /// Lock order: `stop_intents`, then the gate's bookkeeping. Nothing takes
-    /// them the other way round. A latching drain that begins after the check
-    /// cancels the loop this starts.
-    pub(crate) fn restart_unless_stopped_since(self: &Arc<Self>, stop_intents: u64) {
-        let intents = self.lock_stop_intents();
-        if *intents != stop_intents {
-            return;
+    /// Returns [`PlatformWalletError::ShieldedSyncRestartFailed`] when the
+    /// loop's thread could not be spawned. A start refused by a Clear or
+    /// shutdown in progress is not an error: either stops the loop anyway.
+    pub(crate) fn resume_after_pause(
+        self: &Arc<Self>,
+        point: PausePoint,
+    ) -> Result<(), PlatformWalletError> {
+        let intent = self.lock_host_intent();
+        if intent.seq == point.seq {
+            if !point.was_running {
+                return Ok(());
+            }
+            if self.sync.admission_stuck_closed() {
+                tracing::warn!(
+                    "shielded sync gate is latched or sealed; leaving the background loop stopped"
+                );
+                return Ok(());
+            }
+        } else if !intent.run {
+            return Ok(());
         }
-        if self.sync.admission_stuck_closed() {
-            tracing::warn!(
-                "shielded sync gate is latched or sealed; leaving the background loop stopped"
-            );
-            return;
+        match self.start_loop() {
+            StartOutcome::SpawnFailed(spawn_err) => {
+                Err(PlatformWalletError::ShieldedSyncRestartFailed(format!(
+                    "the sync thread could not be spawned: {spawn_err}"
+                )))
+            }
+            StartOutcome::Started
+            | StartOutcome::AlreadyRunning
+            | StartOutcome::Clearing
+            | StartOutcome::Closing => Ok(()),
         }
-        Arc::clone(self).start();
     }
 
-    /// [`restart_unless_stopped_since`](Self::restart_unless_stopped_since) on
-    /// the blocking pool, because `start` can spin for the registry's reap
-    /// backstop and must not occupy an async worker.
-    pub(crate) async fn restart_off_worker_unless_stopped_since(
+    /// [`resume_after_pause`](Self::resume_after_pause) on the blocking pool,
+    /// because a start can spin for the registry's reap backstop and must not
+    /// occupy an async worker.
+    pub(crate) async fn resume_off_worker_after_pause(
         self: &Arc<Self>,
-        stop_intents: u64,
+        point: PausePoint,
     ) -> Result<(), PlatformWalletError> {
         let this = Arc::clone(self);
-        let restart =
-            tokio::task::spawn_blocking(move || this.restart_unless_stopped_since(stop_intents));
-        restart_outcome(restart.await)
+        let resume = tokio::task::spawn_blocking(move || this.resume_after_pause(point));
+        restart_outcome(resume.await)
     }
 
     /// Cancel the background loop **and wait for any in-flight sync pass
@@ -444,6 +511,20 @@ impl ShieldedSyncManager {
         self.sync
             .drain_releasing(|| self.cancel_loop(), budget)
             .await
+    }
+
+    /// Whether a host start or stop is being carried out right now.
+    #[cfg(test)]
+    pub(crate) fn host_request_in_flight(&self) -> bool {
+        self.host_intent.try_lock().is_err()
+    }
+
+    /// Hold the pass-cancel lock, so a [`stop`](Self::stop) blocks halfway.
+    #[cfg(test)]
+    pub(crate) fn lock_pass_cancel(&self) -> MutexGuard<'_, CancellationToken> {
+        self.pass_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Occupy the pass slot as a wedged pass would, until the permit drops.
@@ -708,7 +789,10 @@ mod restart_outcome_tests {
 
     #[tokio::test]
     async fn should_report_a_typed_error_when_the_restart_task_panics() {
-        let joined = tokio::task::spawn_blocking(|| panic!("restart")).await;
+        let joined = tokio::task::spawn_blocking(|| -> Result<(), PlatformWalletError> {
+            panic!("restart")
+        })
+        .await;
 
         let outcome = restart_outcome(joined);
 
@@ -723,7 +807,7 @@ mod restart_outcome_tests {
 
     #[tokio::test]
     async fn should_report_a_typed_error_when_the_restart_task_is_cancelled() {
-        let task = tokio::spawn(std::future::pending::<()>());
+        let task = tokio::spawn(std::future::pending::<Result<(), PlatformWalletError>>());
         task.abort();
 
         let outcome = restart_outcome(task.await);
@@ -739,7 +823,7 @@ mod restart_outcome_tests {
 
     #[tokio::test]
     async fn should_report_success_when_the_restart_task_completes() {
-        let joined = tokio::task::spawn_blocking(|| {}).await;
+        let joined = tokio::task::spawn_blocking(|| Ok(())).await;
 
         assert!(restart_outcome(joined).is_ok());
     }

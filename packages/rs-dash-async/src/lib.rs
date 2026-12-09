@@ -16,7 +16,7 @@ pub mod single_flight;
 pub use block_on::{block_on, AsyncError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registry::{
-    ClearingGuard, RegistryKey, ShutdownReport, ThreadRegistry, WorkerConfig, WorkerStatus,
-    DEFAULT_JOIN_BUDGET, DEFAULT_REAP_BACKSTOP,
+    ClearingGuard, RegistryKey, ShutdownReport, StartOutcome, ThreadRegistry, WorkerConfig,
+    WorkerStatus, DEFAULT_JOIN_BUDGET, DEFAULT_REAP_BACKSTOP,
 };
 pub use single_flight::SingleFlight;
