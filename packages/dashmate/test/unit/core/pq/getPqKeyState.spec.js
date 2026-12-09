@@ -677,6 +677,36 @@ describe('getPqKeyState', () => {
       expect(keyState.handoverAllowed).to.be.true();
     });
 
+    // The owner's first registration with a lattice owner key clears the
+    // registered operator keys it does not name again, or is refused for
+    // leaving out the BLS24-509 key once BLS24-509 signing is active, so a
+    // registered BLS24-509 key has to be proven in the handover
+    it('should not be allowed without the seed of a BLS24-509 key the chain names', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: { hasSecret: true, hasSeed: false, identifier: PUBLIC_KEY },
+        chain: chainNaming({ operator: KEY_ID, operatorBls24: PUBLIC_KEY }),
+        node: coreHolding(KEY_ID, KEY_ID),
+        operatorBls24Held: true,
+      });
+
+      expect(keyState.operatorBls24.state).to.equal(PQ_KEY_STATE.DONE);
+      expect(keyState.handoverAllowed).to.be.false();
+    });
+
+    it('should not be allowed without the seed of a stored BLS24-509 key while the chain names another', () => {
+      const keyState = stateOf({
+        operator: storedKey(KEY_ID),
+        operatorBls24: { hasSecret: true, hasSeed: false, identifier: PUBLIC_KEY },
+        chain: chainNaming({ operatorBls24: OTHER_PUBLIC_KEY }),
+        node: coreHolding(KEY_ID),
+        operatorBls24Held: true,
+      });
+
+      expect(keyState.operatorBls24.state).to.equal(PQ_KEY_STATE.MISMATCH);
+      expect(keyState.handoverAllowed).to.be.false();
+    });
+
     it('should not be allowed while a key is still to be made', () => {
       const keyState = stateOf({
         operator: storedKey(KEY_ID), node: coreHolding(KEY_ID),

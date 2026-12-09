@@ -64,11 +64,15 @@ export const PQ_KEY_STATE = {
  * @property {boolean} handoverAllowed - the stored keys may be handed over to
  *   be registered: both are stored and identified, the chain is known, the
  *   lattice key's seed is stored to prove it, and Core holds both, unless the
- *   chain already names them both. A BLS24-509 key stored without its seed
- *   (`operatorBls24.canMakeProof` false) does not prevent it: no proof can be
- *   made for that key, so the caller has the seed given, replaces the key
- *   while it is registered nowhere, or hands over the lattice key alone and
- *   warns that the masternode then has no BLS24-509 key
+ *   chain already names them both. While the chain names no BLS24-509 key, one
+ *   stored without its seed (`operatorBls24.canMakeProof` false) does not
+ *   prevent it: no proof can be made for that key, so the caller has the seed
+ *   given, replaces the key, or hands over the lattice key alone and warns
+ *   that the masternode then has no BLS24-509 key. Once the chain names a
+ *   BLS24-509 key, its seed is required too: the owner's first registration
+ *   with a lattice owner key clears the registered operator keys it does not
+ *   name again, and once BLS24-509 signing is active it is refused without
+ *   them
  * @property {boolean} operatorCanRegister - the operator, rather than the
  *   owner, can still register the keys: the chain is known to name neither,
  *   and the operator may set them only while it does
@@ -251,8 +255,10 @@ export default function getPqKeyState({
     operatorBls24,
     restartRequired: canRestart && isStoredKeyNotHeld,
     // The handover carries the proof of the lattice key, which only its seed
-    // makes
-    handoverAllowed: canBeHandedOver && (isRegistered || isHeld) && operator.canMakeProof,
+    // makes, and that of a BLS24-509 key the chain names, which the owner's
+    // first lattice registration would otherwise drop
+    handoverAllowed: canBeHandedOver && (isRegistered || isHeld) && operator.canMakeProof
+      && (chain === null || chain.operatorBls24PublicKey === null || operatorBls24.canMakeProof),
     operatorCanRegister: isChainKnown
       && chain.operatorKeyId === null
       && chain.operatorBls24PublicKey === null,
