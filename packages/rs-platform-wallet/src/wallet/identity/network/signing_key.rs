@@ -1110,7 +1110,7 @@ pub(super) mod tests {
             key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
             key(3, SecurityLevel::CRITICAL),
         ]);
-        let chosen = SigningRequirement::contract_update()
+        let chosen = SigningRequirement::contract_update(PlatformVersion::latest())
             .select(&identity, &KeyFilter(|_| true))
             .unwrap();
         assert_eq!(
@@ -1118,6 +1118,81 @@ pub(super) mod tests {
             Some(3),
             "Platform refuses a contract-bound key outside a batch, and an unlimited key is \
              taken before a budgeted one"
+        );
+    }
+
+    #[test]
+    fn should_not_sign_a_contract_transition_with_a_key_with_limits() {
+        use super::super::key_selection::tests::{identity as identity_of, key};
+        use crate::util::now_ms;
+
+        let latest = PlatformVersion::latest();
+        let far_future = now_ms() + 1_000_000;
+        let budgeted = || key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None);
+        let expiring = || key(2, SecurityLevel::HIGH).with_limits(None, Some(far_future));
+        let pick = |keys: Vec<IdentityPublicKey>,
+                    requirement: SigningRequirement<'static>,
+                    ids: &[u32]| {
+            requirement
+                .select(&identity_of(keys), &available(ids))
+                .map(|key| key.map(|key| key.id()))
+        };
+        assert_eq!(
+            pick(
+                vec![budgeted()],
+                SigningRequirement::contract_update(latest),
+                &[1]
+            )
+            .unwrap(),
+            None,
+            "Platform refuses a contract update signed by a key with a budget"
+        );
+        assert_eq!(
+            pick(
+                vec![budgeted(), expiring()],
+                SigningRequirement::contract_create(latest),
+                &[1, 2]
+            )
+            .unwrap(),
+            None,
+            "Platform refuses a contract create signed by a key with a budget or an expiry"
+        );
+        assert_eq!(
+            pick(
+                vec![budgeted(), key(3, SecurityLevel::CRITICAL)],
+                SigningRequirement::contract_update(latest),
+                &[1, 3]
+            )
+            .unwrap(),
+            Some(3)
+        );
+        let error = pick(
+            vec![budgeted(), key(3, SecurityLevel::CRITICAL)],
+            SigningRequirement::contract_update(latest),
+            &[1],
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("Signing key 3 is unavailable"),
+            "the unlimited key is the only one that can sign, so its absence is the error: \
+             {error}"
+        );
+    }
+
+    #[test]
+    fn should_sign_a_contract_transition_with_a_key_with_limits_before_protocol_version_15() {
+        use super::super::key_selection::tests::{identity as identity_of, key};
+
+        let identity = identity_of(vec![
+            key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None)
+        ]);
+        let chosen = SigningRequirement::contract_update(PlatformVersion::get(14).unwrap())
+            .select(&identity, &KeyFilter(|_| true))
+            .unwrap();
+        assert_eq!(
+            chosen.map(|key| key.id()),
+            Some(1),
+            "protocol version 14 accepts a key with limits on a contract transition"
         );
     }
 
@@ -1139,22 +1214,34 @@ pub(super) mod tests {
             ]
         };
         assert_eq!(
-            pick(layout(), SigningRequirement::contract_create()),
+            pick(
+                layout(),
+                SigningRequirement::contract_create(PlatformVersion::latest())
+            ),
             Some(2),
             "consensus accepts a HIGH key for a contract create"
         );
         assert_eq!(
-            pick(layout(), SigningRequirement::contract_update()),
+            pick(
+                layout(),
+                SigningRequirement::contract_update(PlatformVersion::latest())
+            ),
             Some(1)
         );
         let without_critical = || vec![key(0, SecurityLevel::MASTER), key(2, SecurityLevel::HIGH)];
         assert_eq!(
-            pick(without_critical(), SigningRequirement::contract_update()),
+            pick(
+                without_critical(),
+                SigningRequirement::contract_update(PlatformVersion::latest())
+            ),
             None,
             "a contract update requires a CRITICAL key"
         );
         assert_eq!(
-            pick(without_critical(), SigningRequirement::contract_create()),
+            pick(
+                without_critical(),
+                SigningRequirement::contract_create(PlatformVersion::latest())
+            ),
             Some(2)
         );
     }
@@ -1939,6 +2026,72 @@ pub(super) mod tests {
                     if security_levels == &[SecurityLevel::CRITICAL, SecurityLevel::HIGH]
             ),
             "a contract create accepts HIGH or stronger: {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_no_usable_contract_key_when_every_eligible_key_has_limits() {
+        use super::super::key_selection::tests::{identity as identity_of, key};
+
+        let identity = identity_of(vec![
+            key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None)
+        ]);
+        let identity_id = identity.id();
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        let wallet = wallet_with_identity_on(sdk, identity).await;
+        let error = wallet
+            .identity()
+            .update_data_contract_with_signer(
+                &identity_id,
+                &Identifier::from([0x0C; 32]),
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &KeyFilter(|_| true),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no key with a budget or an expiry can sign"),
+            "explain why the limited key was excluded: {error}"
+        );
+        assert_no_usable_key(error, identity_id, SecurityLevel::CRITICAL);
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &identity_id,
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &KeyFilter(|_| true),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::NoUsableSigningKey { identity_id: id, .. }
+                    if *id == identity_id
+            ),
+            "Platform refuses a contract create signed by a key with a budget: {error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("no key with a budget or an expiry can sign"),
+            "explain why the limited key was excluded: {error}"
         );
     }
 

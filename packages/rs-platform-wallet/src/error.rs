@@ -118,7 +118,8 @@ pub enum PlatformWalletError {
 
     /// No key of the identity can sign `transition`: none has one of `purposes`, one of
     /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
-    /// its contract bounds.
+    /// its contract bounds. A contract create or update also excludes a key with a budget or an
+    /// expiry from protocol version 15.
     /// It stays so until an identity update adds such a key. A key that qualifies but that the
     /// signer cannot use is the signer-unavailable error instead.
     #[error(

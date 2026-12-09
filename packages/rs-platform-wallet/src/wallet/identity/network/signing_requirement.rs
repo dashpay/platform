@@ -18,6 +18,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
+use dpp::version::PlatformVersion;
 
 use super::key_selection::{
     check_expiry_and_signer, check_signing_key_eligibility, has_eligible_key_where,
@@ -38,7 +39,7 @@ use crate::error::PlatformWalletError;
 /// transfer or withdrawal, which takes any of [`PLATFORM_SIGNING_KEY_TYPES`]; among the keys
 /// of one purpose it takes them in [`usable_signing_key`](super::usable_signing_key)'s order.
 /// [`check`](Self::check) accepts any key type Platform verifies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SigningRequirement<'a> {
     /// The purposes consensus accepts, in the order the automatic choice takes them.
     purposes: Vec<Purpose>,
@@ -205,25 +206,28 @@ impl<'a> SigningRequirement<'a> {
         )
     }
 
-    /// A data contract create: an AUTHENTICATION key at HIGH or CRITICAL without contract
-    /// bounds.
-    pub fn contract_create() -> Self {
+    /// A data contract create on a network at `platform_version`: an AUTHENTICATION key at
+    /// HIGH or CRITICAL without contract bounds and, from protocol version 15, without a
+    /// budget or an expiry ([`SigningScope::ContractCreateOrUpdate`]).
+    pub fn contract_create(platform_version: &'a PlatformVersion) -> Self {
         Self::new(
             vec![Purpose::AUTHENTICATION],
             vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
             &WALLET_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
+            SigningScope::ContractCreateOrUpdate { platform_version },
             Choice::PurposesInOrder,
         )
     }
 
-    /// A data contract update: a CRITICAL AUTHENTICATION key without contract bounds.
-    pub fn contract_update() -> Self {
+    /// A data contract update on a network at `platform_version`: a CRITICAL AUTHENTICATION
+    /// key without contract bounds and, from protocol version 15, without a budget or an
+    /// expiry ([`SigningScope::ContractCreateOrUpdate`]).
+    pub fn contract_update(platform_version: &'a PlatformVersion) -> Self {
         Self::new(
             vec![Purpose::AUTHENTICATION],
             vec![SecurityLevel::CRITICAL],
             &WALLET_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
+            SigningScope::ContractCreateOrUpdate { platform_version },
             Choice::PurposesInOrder,
         )
     }
@@ -651,7 +655,9 @@ mod tests {
             signature_public_key_id: 0,
             signature: Default::default(),
         };
-        let wallet = wallet_rule(&SigningRequirement::contract_create());
+        let wallet = wallet_rule(&SigningRequirement::contract_create(
+            PlatformVersion::latest(),
+        ));
         assert_eq!(wallet, consensus_rule(&v0));
         assert_eq!(wallet, consensus_rule(&v1));
     }
@@ -666,7 +672,9 @@ mod tests {
             signature: Default::default(),
         };
         assert_eq!(
-            wallet_rule(&SigningRequirement::contract_update()),
+            wallet_rule(&SigningRequirement::contract_update(
+                PlatformVersion::latest()
+            )),
             consensus_rule(&update)
         );
     }
@@ -999,7 +1007,7 @@ mod tests {
     #[test]
     fn should_refuse_no_eligible_key_naming_what_the_choice_takes() {
         let master_only = identity(vec![key(1, SecurityLevel::MASTER)]);
-        let refusal = SigningRequirement::contract_create()
+        let refusal = SigningRequirement::contract_create(PlatformVersion::latest())
             .select_or_refuse(
                 &master_only,
                 &available(&[1]),
