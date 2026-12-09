@@ -1026,9 +1026,9 @@ where
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         // DashPay contract v4 (v16 note 21): a profile publishes a post-quantum Platform
-        // address. The new property is last in position and the 21-byte one v3 has keeps its
-        // position under another name, so the profiles written under v1, v2 and v3 read back
-        // unchanged and none is rewritten; the upgrade replaces the contract without the
+        // address. The new property is last in position and every property v3 has keeps its
+        // name, its position and its size, so the profiles written under v1, v2 and v3 read
+        // back unchanged and none is rewritten; the upgrade replaces the contract without the
         // contract update checks and without storage flags, as the one to v3 did. At this
         // version a contract is written as its definitions, so the rewrite below finds this
         // one in the form a chain born at this version stores it in and leaves it.
@@ -2839,13 +2839,14 @@ mod tests {
 
     /// The v15→v16 boundary through the production dispatcher: DashPay v4 replaces v3
     /// without the contract update checks. A profile written under v3 with every payment
-    /// address is not rewritten and reads back under v4 with the same values, its Platform
-    /// address, one of the two types nothing credits from protocol version 16, under the name
-    /// v4 gives the property at that position. Its owner replaces it from then on by leaving
-    /// that address out, with a post-quantum one in its place.
+    /// address is not rewritten and reads back under v4 as it was written, its Platform
+    /// address, one of the two types nothing credits from protocol version 16, included.
+    /// From then on its owner can replace the profile keeping that address as it is, cannot
+    /// change it, can remove it and publish a post-quantum one, and cannot put it back.
     #[tokio::test]
     async fn should_upgrade_dashpay_on_transition_to_version_16_and_keep_a_v3_profile_readable_and_replaceable(
     ) {
+        const KEPT_RULE: &str = "platformPaymentAddressKept";
         use crate::execution::validation::state_transition::tests::setup_identity;
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
         use assert_matches::assert_matches;
@@ -2958,12 +2959,12 @@ mod tests {
             .expect("expected to set the document id");
         let mut core_address = vec![0u8];
         core_address.extend([3u8; 20]);
-        let mut legacy_platform_address = vec![1u8];
-        legacy_platform_address.extend([4u8; 20]);
+        let mut earlier_platform_address = vec![1u8];
+        earlier_platform_address.extend([4u8; 20]);
         document.set("corePaymentAddress", Value::Bytes(core_address));
         document.set(
             "platformPaymentAddress",
-            Value::Bytes(legacy_platform_address.clone()),
+            Value::Bytes(earlier_platform_address.clone()),
         );
         document.set("avatarUrl", "http://test.com/bob.jpg".into());
         assert!(document.get("shieldedAddress").is_some());
@@ -3054,8 +3055,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 "corePaymentAddressType",
-                "legacyPlatformPaymentAddressAbsent",
-                "platformPaymentAddressType"
+                "platformPaymentAddressKept",
+                "postQuantumPlatformPaymentAddressType"
             ],
             "the stored DashPay v4 keeps the profile's three rules"
         );
@@ -3070,25 +3071,17 @@ mod tests {
             "the stored profile properties are the ones DashPay v4 loads with"
         );
 
-        // The profile is the document it was, its Platform address under the legacy name
+        // The profile is the document it was
         let stored_under_v4 = stored_profiles(&dashpay_v4, platform_version_16);
-        assert_eq!(stored_under_v4.len(), 1, "the profile survives the upgrade");
-        let stored_under_v4 = stored_under_v4
-            .into_iter()
-            .next()
-            .expect("expected the profile");
-        let mut expected_properties = stored_under_v3.properties().clone();
-        let legacy_value = expected_properties
-            .remove("platformPaymentAddress")
-            .expect("expected the v3 profile to hold a Platform address");
-        assert_eq!(legacy_value, Value::Bytes(legacy_platform_address));
-        expected_properties.insert("legacyPlatformPaymentAddress".to_string(), legacy_value);
-        assert_eq!(stored_under_v4.properties(), &expected_properties);
-        assert_eq!(stored_under_v4.id(), stored_under_v3.id());
-        assert_eq!(stored_under_v4.owner_id(), stored_under_v3.owner_id());
-        assert_eq!(stored_under_v4.revision(), stored_under_v3.revision());
-        assert_eq!(stored_under_v4.created_at(), stored_under_v3.created_at());
-        assert_eq!(stored_under_v4.updated_at(), stored_under_v3.updated_at());
+        assert_eq!(
+            stored_under_v4,
+            vec![stored_under_v3.clone()],
+            "v4 must read the v3 profile back unchanged"
+        );
+        assert_eq!(
+            stored_under_v3.get("platformPaymentAddress"),
+            Some(&Value::Bytes(earlier_platform_address.clone()))
+        );
 
         // From here the chain is at 16
         let mut platform_state_16 = PlatformState::clone(&platform_state);
@@ -3106,65 +3099,113 @@ mod tests {
                 None,
             )
         };
+        let only_profile = || {
+            let mut profiles = stored_profiles(&dashpay_v4, platform_version_16);
+            assert_eq!(profiles.len(), 1, "expected one stored profile");
+            profiles.remove(0)
+        };
+        let refused_by_the_kept_rule = |result: StateTransitionExecutionResult| {
+            assert_matches!(
+                result,
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::DocumentPropertyConstraintViolatedError(e)
+                    ),
+                    ..
+                } if e.constraint() == KEPT_RULE
+            );
+        };
 
-        // A replace that sends the profile back as it was read is refused, and paid for
-        let mut as_read = stored_under_v4.clone();
-        as_read.increment_revision().expect("expected a revision");
-        as_read.set("displayName", "Bob".into());
-        let result = process(
-            replace(as_read, 3)
+        // A replace that sends the profile back as it was read, with another name, is
+        // applied: the address it carries is the one stored
+        let mut renamed = only_profile();
+        renamed.increment_revision().expect("expected a revision");
+        renamed.set("displayName", "Bob".into());
+        assert_matches!(
+            process(
+                replace(renamed, 3)
+                    .await
+                    .expect("expect to create documents batch transition"),
+                &platform_state_16,
+                platform_version_16,
+            ),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let after_rename = only_profile();
+        assert_eq!(after_rename.revision(), Some(2));
+        assert_eq!(
+            after_rename.get("platformPaymentAddress"),
+            Some(&Value::Bytes(earlier_platform_address.clone()))
+        );
+        assert_eq!(after_rename.get("displayName"), Some(&"Bob".into()));
+
+        // One that changes the address, to another of the same type, is refused and paid for
+        let mut another_address = vec![1u8];
+        another_address.extend([5u8; 20]);
+        let mut changed = after_rename.clone();
+        changed.increment_revision().expect("expected a revision");
+        changed.set("platformPaymentAddress", Value::Bytes(another_address));
+        refused_by_the_kept_rule(process(
+            replace(changed, 4)
                 .await
                 .expect("expect to create documents batch transition"),
             &platform_state_16,
             platform_version_16,
-        );
-        assert_matches!(
-            result,
-            StateTransitionExecutionResult::PaidConsensusError {
-                error: ConsensusError::BasicError(
-                    BasicError::DocumentPropertyConstraintViolatedError(e)
-                ),
-                ..
-            } if e.constraint() == "legacyPlatformPaymentAddressAbsent"
-        );
+        ));
         assert_eq!(
-            stored_profiles(&dashpay_v4, platform_version_16),
-            vec![stored_under_v4.clone()],
+            only_profile(),
+            after_rename,
             "a refused replace leaves the profile as it was"
         );
 
-        // One that leaves the address out, with a post-quantum one in its place, is applied
+        // One that leaves the address out, with a post-quantum one beside the others, is
+        // applied
         let post_quantum_address = Value::Bytes(PlatformAddress::P2pqkh([8; 32]).to_bytes());
-        let mut replaced = stored_under_v4.clone();
-        replaced.increment_revision().expect("expected a revision");
-        replaced.set("displayName", "Bob".into());
-        replaced
-            .remove("legacyPlatformPaymentAddress")
-            .expect("expected the profile to hold the legacy address");
-        replaced.set("platformPaymentAddress", post_quantum_address.clone());
-        let result = process(
-            replace(replaced, 4)
+        let mut moved = after_rename.clone();
+        moved.increment_revision().expect("expected a revision");
+        moved
+            .remove("platformPaymentAddress")
+            .expect("expected the profile to hold the address");
+        moved.set(
+            "postQuantumPlatformPaymentAddress",
+            post_quantum_address.clone(),
+        );
+        assert_matches!(
+            process(
+                replace(moved, 5)
+                    .await
+                    .expect("expect to create documents batch transition"),
+                &platform_state_16,
+                platform_version_16,
+            ),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let after_move = only_profile();
+        let mut expected_properties = after_rename.properties().clone();
+        expected_properties.remove("platformPaymentAddress");
+        expected_properties.insert(
+            "postQuantumPlatformPaymentAddress".to_string(),
+            post_quantum_address,
+        );
+        assert_eq!(after_move.properties(), &expected_properties);
+        assert_eq!(after_move.id(), stored_under_v3.id());
+        assert_eq!(after_move.revision(), Some(3));
+
+        // And the address it removed cannot be put back
+        let mut put_back = after_move.clone();
+        put_back.increment_revision().expect("expected a revision");
+        put_back.set(
+            "platformPaymentAddress",
+            Value::Bytes(earlier_platform_address),
+        );
+        refused_by_the_kept_rule(process(
+            replace(put_back, 6)
                 .await
                 .expect("expect to create documents batch transition"),
             &platform_state_16,
             platform_version_16,
-        );
-        assert_matches!(
-            result,
-            StateTransitionExecutionResult::SuccessfulExecution { .. }
-        );
-        let after_replace = stored_profiles(&dashpay_v4, platform_version_16);
-        assert_eq!(after_replace.len(), 1);
-        let after_replace = after_replace
-            .into_iter()
-            .next()
-            .expect("expected the profile");
-        expected_properties.remove("legacyPlatformPaymentAddress");
-        expected_properties.insert("platformPaymentAddress".to_string(), post_quantum_address);
-        expected_properties.insert("displayName".to_string(), "Bob".into());
-        assert_eq!(after_replace.properties(), &expected_properties);
-        assert_eq!(after_replace.id(), stored_under_v3.id());
-        assert_eq!(after_replace.revision(), Some(2));
+        ));
+        assert_eq!(only_profile(), after_move);
     }
 
     // test_transition_to_version_9 removed: requires prior state from versions 4-8

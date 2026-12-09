@@ -67,12 +67,12 @@
         "description": "Core chain address in storage form (type byte 0x00 P2PKH / 0x01 P2SH followed by the 20-byte HASH160, i.e. RIPEMD160 of SHA256, of the public key or redeem script) for public payments. The corePaymentAddressType rule holds the type byte; clients render the address as Base58Check for the network they are on. Payments to it are publicly linkable to this profile.",
         "position": 5
       },
-      "legacyPlatformPaymentAddress": {
+      "platformPaymentAddress": {
         "type": "array",
         "byteArray": true,
         "minItems": 21,
         "maxItems": 21,
-        "description": "Read only: the P2PKH / P2SH Platform address a profile published before protocol version 16. It can no longer be paid, and no create or replace may carry it.",
+        "description": "The P2PKH / P2SH Platform address (type byte 0x00 / 0x01, then the 20-byte HASH160) a profile published before protocol version 16. It can no longer be paid. The platformPaymentAddressKept rule lets a replace keep it as stored or leave it out, and nothing else.",
         "position": 6
       },
       "shieldedAddress": {
@@ -83,12 +83,12 @@
         "description": "Raw Orchard receiving address: 11-byte diversifier followed by 32-byte diversified transmission key. Clients validate before payment; wallets should use a dedicated tip account.",
         "position": 7
       },
-      "platformPaymentAddress": {
+      "postQuantumPlatformPaymentAddress": {
         "type": "array",
         "byteArray": true,
         "minItems": 33,
         "maxItems": 33,
-        "description": "Post-quantum Platform address in storage form (type byte 0x02 P2PQKH / 0x03 P2PQSH, then the 32-byte hash) for public payments. The platformPaymentAddressType rule holds the type byte.",
+        "description": "Post-quantum Platform address in storage form (type byte 0x02 P2PQKH / 0x03 P2PQSH, then the 32-byte hash) for public payments. The postQuantumPlatformPaymentAddressType rule holds the type byte.",
         "position": 8
       }
     },
@@ -100,11 +100,16 @@
     },
     "propertyConstraints": {
       "corePaymentAddressType": { "in": [{ "byteAt": ["corePaymentAddress", 0] }, [0, 1]] },
-      "legacyPlatformPaymentAddressAbsent": { "absent": "legacyPlatformPaymentAddress" },
-      "platformPaymentAddressType": {
+      "platformPaymentAddressKept": {
+        "anyOf": [
+          { "absent": "platformPaymentAddress" },
+          { "startsWith": ["platformPaymentAddress", "$old.platformPaymentAddress"] }
+        ]
+      },
+      "postQuantumPlatformPaymentAddressType": {
         "ifThen": [
-          { "present": "platformPaymentAddress" },
-          { "in": [{ "byteAt": ["platformPaymentAddress", 0] }, [2, 3]] }
+          { "present": "postQuantumPlatformPaymentAddress" },
+          { "in": [{ "byteAt": ["postQuantumPlatformPaymentAddress", 0] }, [2, 3]] }
         ]
       }
     },

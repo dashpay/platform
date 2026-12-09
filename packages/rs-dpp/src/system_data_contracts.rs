@@ -1785,7 +1785,7 @@ mod dashpay_tests {
         DocumentTypeV0Getters, DocumentTypeV2Getters,
     };
     use crate::data_contract::document_type::property_constraints::{
-        ConstraintExpression, PropertyConstraint,
+        AffixPosition, BytesOperand, ConstraintExpression, PropertyConstraint,
     };
     use crate::data_contract::document_type::{
         ByteArrayPropertySizes, DistinctFrom, DocumentPropertyReferenceTarget,
@@ -1906,10 +1906,15 @@ mod dashpay_tests {
     /// A stored document holds its properties in the order of their positions, without their
     /// names, an optional one led by a presence byte. So what an older DashPay stored reads
     /// back under the latest when every property of the older, in that order, is stored the
-    /// same way by the property the latest has at its place, whatever either names it, and the
-    /// latest only adds optional properties after them.
+    /// same way by the property the latest has at its place, and the latest only adds optional
+    /// properties after them.
+    ///
+    /// The property keeps its name too. A client reads and writes a document by the names of
+    /// the contract it was built with, which may be a later DashPay than the one of the
+    /// network it talks to: a property renamed in place would have such a client read a value
+    /// the older network still takes under a name that network does not have.
     #[test]
-    fn should_store_every_older_dashpay_property_as_it_was_stored() {
+    fn should_store_every_older_dashpay_property_as_it_was_stored_under_its_name() {
         let latest = dashpay();
         for protocol_version in [13, 14, 15] {
             let older = load_system_data_contract(
@@ -1927,6 +1932,11 @@ mod dashpay_tests {
                         .next()
                         .unwrap_or_else(|| panic!("the latest DashPay keeps {type_name}.{name}"));
                     assert_eq!(
+                        latest_name, name,
+                        "{type_name}.{name} of protocol version {protocol_version} must keep \
+                         its name and its place"
+                    );
+                    assert_eq!(
                         (
                             older_property.property_type.stored_encoding(),
                             older_property.required,
@@ -1937,8 +1947,8 @@ mod dashpay_tests {
                             latest_property.required,
                             latest_property.transient,
                         ),
-                        "{type_name}.{latest_name} must be stored as DashPay at protocol version \
-                         {protocol_version} stored {type_name}.{name}"
+                        "{type_name}.{name} must be stored as DashPay at protocol version \
+                         {protocol_version} stored it"
                     );
                 }
                 for (latest_name, latest_property) in latest_properties {
@@ -2104,12 +2114,14 @@ mod dashpay_tests {
 
     /// The profile's three rules. The Core address starts with its DIP-33 type byte, 0x00
     /// (P2PKH) or 0x01 (P2SH); a profile without it reads its first byte as 0, so the rule
-    /// holds. The Platform address starts with 0x02 (P2PQKH) or 0x03 (P2PQSH), the two types a
-    /// state transition credits from protocol version 16; a byte left out reads as 0, which is
-    /// neither, so the rule tests for the property first. And the address of the two earlier
-    /// types is not written.
+    /// holds. The post-quantum Platform address starts with 0x02 (P2PQKH) or 0x03 (P2PQSH),
+    /// the two types a state transition credits from protocol version 16; a byte left out
+    /// reads as 0, which is neither, so the rule tests for the property first. And the
+    /// Platform address of the two earlier types is left out or is the 21 bytes the stored
+    /// profile holds: of two arrays of one fixed size, one starts with the other when they are
+    /// the same bytes, and a create has no stored profile to start with.
     #[test]
-    fn should_hold_each_profile_payment_address_to_its_type_byte() {
+    fn should_hold_each_profile_payment_address_to_its_rule() {
         let contract = dashpay();
         let profile = document_type(&contract, "profile");
         let rules = profile.property_constraints();
@@ -2127,28 +2139,33 @@ mod dashpay_tests {
             Some(&type_byte_in("corePaymentAddress", [0, 1]))
         );
         assert_eq!(
-            rules.get("platformPaymentAddressType"),
+            rules.get("postQuantumPlatformPaymentAddressType"),
             Some(&PropertyConstraint::IfThen {
                 condition: Box::new(PropertyConstraint::Present(
-                    "platformPaymentAddress".to_string()
+                    "postQuantumPlatformPaymentAddress".to_string()
                 )),
-                then: Box::new(type_byte_in("platformPaymentAddress", [2, 3])),
+                then: Box::new(type_byte_in("postQuantumPlatformPaymentAddress", [2, 3])),
                 otherwise: None,
             })
         );
         assert_eq!(
-            rules.get("legacyPlatformPaymentAddressAbsent"),
-            Some(&PropertyConstraint::Absent(
-                "legacyPlatformPaymentAddress".to_string()
-            ))
+            rules.get("platformPaymentAddressKept"),
+            Some(&PropertyConstraint::AnyOf(vec![
+                PropertyConstraint::Absent("platformPaymentAddress".to_string()),
+                PropertyConstraint::BytesAffix {
+                    position: AffixPosition::Start,
+                    bytes: BytesOperand::Property("platformPaymentAddress".to_string()),
+                    affix: BytesOperand::Property("$old.platformPaymentAddress".to_string()),
+                },
+            ]))
         );
     }
 
-    /// The Platform address of a profile is the storage form of a post-quantum address: 33
-    /// bytes, where the one of the two earlier types, which keeps its place in a stored
-    /// profile, is 21.
+    /// The post-quantum Platform address of a profile is the storage form of one: 33 bytes,
+    /// in a property of its own after every property DashPay v3 has. The address of the two
+    /// earlier types keeps its name, its place and its 21 bytes.
     #[test]
-    fn should_size_the_profile_platform_address_as_a_post_quantum_address() {
+    fn should_size_the_post_quantum_platform_address_of_a_profile() {
         let contract = dashpay();
         let profile = document_type(&contract, "profile");
         let fixed = |size| {
@@ -2158,17 +2175,17 @@ mod dashpay_tests {
             })
         };
         let names = profile.properties().keys().collect::<Vec<_>>();
-        assert_eq!(names[6], "legacyPlatformPaymentAddress");
+        assert_eq!(names[6], "platformPaymentAddress");
         assert_eq!(
             names.last().copied(),
-            Some(&"platformPaymentAddress".to_string())
-        );
-        assert_eq!(
-            profile.properties()["legacyPlatformPaymentAddress"].property_type,
-            fixed(21)
+            Some(&"postQuantumPlatformPaymentAddress".to_string())
         );
         assert_eq!(
             profile.properties()["platformPaymentAddress"].property_type,
+            fixed(21)
+        );
+        assert_eq!(
+            profile.properties()["postQuantumPlatformPaymentAddress"].property_type,
             fixed(33)
         );
         for address in [
@@ -2179,9 +2196,10 @@ mod dashpay_tests {
         }
     }
 
-    /// A profile stored under DashPay v3 with every payment address reads back under v4 with
-    /// the same values, its Platform address under the name v4 gives the property at that
-    /// position, and a v4 profile with the post-quantum address reads back as written.
+    /// A profile stored under DashPay v3 with every payment address reads back under v4 as
+    /// it was written, name for name: a client built with v4 reads the profiles of a network
+    /// that is still at v3, its Platform address included. A v4 profile with the post-quantum
+    /// address reads back under v4 as written.
     #[test]
     fn should_read_a_profile_stored_before_the_post_quantum_address_existed() {
         let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
@@ -2189,59 +2207,49 @@ mod dashpay_tests {
             .expect("DashPay v3");
         let v4 = dashpay();
 
-        let mut legacy_address = vec![1u8];
-        legacy_address.extend([9u8; 20]);
-        let shared = BTreeMap::from([
+        let mut earlier_address = vec![1u8];
+        earlier_address.extend([9u8; 20]);
+        let properties = BTreeMap::from([
             ("displayName".to_string(), Value::Text("Bob".to_string())),
             ("corePaymentAddress".to_string(), Value::Bytes(vec![0; 21])),
+            (
+                "platformPaymentAddress".to_string(),
+                Value::Bytes(earlier_address),
+            ),
             ("shieldedAddress".to_string(), Value::Bytes(vec![5; 43])),
         ]);
-        let mut under_v3 = shared.clone();
-        under_v3.insert(
-            "platformPaymentAddress".to_string(),
-            Value::Bytes(legacy_address.clone()),
-        );
-        let stored_under_v3 = DocumentV0 {
+        let stored = DocumentV0 {
             id: Identifier::from([4; 32]),
             owner_id: Identifier::from([5; 32]),
-            properties: under_v3,
+            properties,
             revision: Some(1),
             created_at: Some(1_000),
             updated_at: Some(2_000),
             ..Default::default()
         };
-        let bytes = stored_under_v3
+        let under_v3 = stored
             .serialize(document_type(&v3, "profile"), &v3, protocol_version_15)
             .expect("the profile serializes under v3");
 
         let read = Document::from_bytes(
-            &bytes,
+            &under_v3,
             document_type(&v4, "profile"),
             PlatformVersion::latest(),
         )
         .expect("a v3 profile reads under v4");
-        let mut expected = shared.clone();
-        expected.insert(
-            "legacyPlatformPaymentAddress".to_string(),
-            Value::Bytes(legacy_address),
-        );
-        assert_eq!(read.properties(), &expected);
-        assert_eq!(read.id(), stored_under_v3.id);
-        assert_eq!(read.owner_id(), stored_under_v3.owner_id);
-        assert_eq!(read.revision(), stored_under_v3.revision);
-        assert_eq!(read.created_at(), stored_under_v3.created_at);
-        assert_eq!(read.updated_at(), stored_under_v3.updated_at);
+        assert_eq!(read.properties(), &stored.properties);
+        assert_eq!(read.id(), stored.id);
+        assert_eq!(read.owner_id(), stored.owner_id);
+        assert_eq!(read.revision(), stored.revision);
+        assert_eq!(read.created_at(), stored.created_at);
+        assert_eq!(read.updated_at(), stored.updated_at);
 
-        let mut under_v4 = shared;
-        under_v4.insert(
-            "platformPaymentAddress".to_string(),
+        let mut with_post_quantum_address = stored.clone();
+        with_post_quantum_address.properties.insert(
+            "postQuantumPlatformPaymentAddress".to_string(),
             Value::Bytes(PlatformAddress::P2pqkh([7; 32]).to_bytes()),
         );
-        let stored_under_v4 = DocumentV0 {
-            properties: under_v4,
-            ..stored_under_v3
-        };
-        let bytes = stored_under_v4
+        let bytes = with_post_quantum_address
             .serialize(
                 document_type(&v4, "profile"),
                 &v4,
@@ -2254,7 +2262,7 @@ mod dashpay_tests {
             PlatformVersion::latest(),
         )
         .expect("a v4 profile reads back");
-        assert_eq!(read.properties(), &stored_under_v4.properties);
+        assert_eq!(read.properties(), &with_post_quantum_address.properties);
     }
 }
 

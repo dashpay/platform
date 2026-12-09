@@ -19,7 +19,7 @@
 //! The contact request checks are judged at the latest protocol version, whose
 //! DashPay keeps them. The profile checks are judged at protocol version 15, the
 //! last whose DashPay is v3: from 16, DashPay v4 gives a profile a post-quantum
-//! Platform address (`dashpay_v4`).
+//! Platform address and takes no new one of the two earlier types (`dashpay_v4`).
 
 use super::*;
 

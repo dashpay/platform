@@ -668,22 +668,23 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     the upgrade to 15 wrote v3: without the contract update checks and without storage
 ///     flags. Only `profile` changes. Since note 13 the Platform address a v3 profile
 ///     publishes, a `P2pkh` or a `P2sh` one, can no longer be paid.
-///     - `platformPaymentAddress` is a new property of 33 bytes, last in position: the storage
-///       form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address (note 12). The
-///       `platformPaymentAddressType` rule holds the type byte to 2 or 3 when the profile
-///       carries the property; any other is `DocumentPropertyConstraintViolatedError` (10422),
-///       paid, and a value that is not 33 bytes is refused by the property's schema.
-///     - The property v3 names `platformPaymentAddress` keeps its position and its 21 bytes
-///       under the name `legacyPlatformPaymentAddress`. A document is stored by the positions
-///       of its properties, so a profile stored before this version reads back as it was
-///       written, the address under the new name, and nothing stored is rewritten. The
-///       `legacyPlatformPaymentAddressAbsent` rule refuses a create or a replace that carries
-///       it (10422): a stored one stays until its profile is next replaced, and that replace
-///       leaves it out.
+///     - `postQuantumPlatformPaymentAddress` is a new property of 33 bytes, last in position:
+///       the storage form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address
+///       (note 12). The `postQuantumPlatformPaymentAddressType` rule holds the type byte to 2
+///       or 3 when the profile carries the property; any other is
+///       `DocumentPropertyConstraintViolatedError` (10422), paid, and a value that is not 33
+///       bytes is refused by the property's schema.
+///     - `platformPaymentAddress` keeps its name, its position and its 21 bytes, so a profile
+///       stored before this version reads back as it was written and nothing stored is
+///       rewritten. The `platformPaymentAddressKept` rule takes the place of v3's
+///       `platformPaymentAddressType`: a replace carries the address the stored profile
+///       holds, byte for byte, or none. A create that carries one, and a replace that adds
+///       or changes one, is refused (10422). An address already published stays until its
+///       owner removes it.
 ///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
 ///       them. The contract has no data trigger, as from protocol version 15.
-///     - No fee number changes. Stored as its definitions the contract takes 3,769 bytes where
-///       v3 would take 3,535.
+///     - No fee number changes. The rule reads the stored profile a replace has fetched
+///       already, so it adds no state read.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)

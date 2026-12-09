@@ -8,9 +8,9 @@ mod token;
 ///
 /// The Core address is a DIP-33 one (0x00 P2PKH / 0x01 P2SH). Up to DashPay v3
 /// (protocol version 15) the Platform address is one too, in 21 bytes. From
-/// DashPay v4 (protocol version 16) it is a post-quantum one in 33 bytes (0x02
-/// P2PQKH / 0x03 P2PQSH), and the generator also fills the 21-byte property v4
-/// keeps for the profiles stored before it, which no write may carry.
+/// DashPay v4 (protocol version 16) a profile publishes a post-quantum one in a
+/// property of its own, 33 bytes (0x02 P2PQKH / 0x03 P2PQSH), and the 21-byte
+/// property, which the generator fills too, is one no create may carry.
 pub(crate) fn set_valid_profile_payment_addresses(
     document: &mut dpp::document::Document,
     profile: dpp::data_contract::document_type::DocumentTypeRef,
@@ -19,12 +19,15 @@ pub(crate) fn set_valid_profile_payment_addresses(
         document.set("corePaymentAddress", vec![0u8; 21].into());
         if profile
             .properties()
-            .contains_key("legacyPlatformPaymentAddress")
+            .contains_key("postQuantumPlatformPaymentAddress")
         {
-            document.remove("legacyPlatformPaymentAddress");
-            let mut platform_payment_address = vec![2u8];
-            platform_payment_address.extend([0u8; 32]);
-            document.set("platformPaymentAddress", platform_payment_address.into());
+            document.remove("platformPaymentAddress");
+            let mut post_quantum_address = vec![2u8];
+            post_quantum_address.extend([0u8; 32]);
+            document.set(
+                "postQuantumPlatformPaymentAddress",
+                post_quantum_address.into(),
+            );
         } else {
             let mut platform_payment_address = vec![1u8];
             platform_payment_address.extend([0u8; 20]);
