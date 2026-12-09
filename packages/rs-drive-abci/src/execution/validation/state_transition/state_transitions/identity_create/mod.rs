@@ -374,8 +374,9 @@ mod tests {
             PlatformVersion::latest().protocol_version,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            3976780,
-            99807914220,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4298780,
+            99807592220,
         )
         .await;
     }
@@ -1709,8 +1710,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }
@@ -2695,8 +2697,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }

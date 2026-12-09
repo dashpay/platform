@@ -99,7 +99,7 @@ const DEPOSIT_NUM_ACTIONS: usize = 2;
 /// What a batch carrying a token transition against a shielded pool needs: nodes refuse it
 /// before protocol version 14. The SDK's broadcast gate does not know these batches, so the
 /// wallet states the requirement itself before it proves anything.
-fn token_pool_batch_requirement() -> ProtocolRequirement {
+pub(super) fn token_pool_batch_requirement() -> ProtocolRequirement {
     ProtocolRequirement {
         protocol_version: TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
         method: "broadcast_state_transition",
@@ -130,16 +130,18 @@ impl TokenPoolDepositor {
     }
 }
 
-/// The credits consensus asks an identity to hold before it runs a batch of one token pool
-/// deposit (`BatchTransition::validate_estimated_fee_with_shielded_compute`): the flat
-/// minimum of one sub-transition plus the compute fee of its bundle. The executed fee is
-/// metered and comes out higher, so this refuses only what Platform would refuse.
-fn deposit_credit_floor(
+/// The credits consensus asks an identity to hold before it runs a batch of one token
+/// transition carrying a bundle of `num_actions` actions
+/// (`BatchTransition::validate_estimated_fee_with_shielded_compute`): the flat minimum of one
+/// sub-transition plus the compute fee of the bundle. The executed fee is metered and comes
+/// out higher, so this refuses only what Platform would refuse.
+pub(super) fn token_pool_batch_credit_floor(
+    num_actions: usize,
     platform_version: &PlatformVersion,
 ) -> Result<Credits, PlatformWalletError> {
-    let compute_fee = compute_shielded_verification_fee(DEPOSIT_NUM_ACTIONS, platform_version)
-        .map_err(|e| {
-            PlatformWalletError::ShieldedBuildError(format!("compute token deposit fee: {e}"))
+    let compute_fee =
+        compute_shielded_verification_fee(num_actions, platform_version).map_err(|e| {
+            PlatformWalletError::ShieldedBuildError(format!("compute token pool batch fee: {e}"))
         })?;
     Ok(platform_version
         .fee_version
@@ -270,6 +272,17 @@ fn pending_deposits(
             pending.landed.insert(nonce);
         }
     }
+    pending.covered_through = scan_covered_through(conn, token_id)?;
+    Ok(pending)
+}
+
+/// The height up to which the scan of `token_id`'s pool holds every note of the pool, each
+/// with the nullifier its action revealed; `None` while it has not reached the highest note
+/// count a page proved.
+pub(super) fn scan_covered_through(
+    conn: &Connection,
+    token_id: Identifier,
+) -> Result<Option<u64>, PlatformWalletError> {
     let scan = conn
         .query_row(
             "SELECT s.scanned_height, s.pool_note_count, \
@@ -285,15 +298,15 @@ fn pending_deposits(
             },
         )
         .optional()
-        .map_err(storage("read deposit scan"))?;
+        .map_err(storage("read pool scan"))?;
     // Both figures only rise, and a page proves its count at its height: with every leaf up
     // to the highest count kept, the leaves hold the pool as it stood at the highest height.
-    if let Some((Some(height), Some(count), leaves)) = scan {
-        if leaves >= count {
-            pending.covered_through = Some(from_sql_u64(height, "scan height")?);
+    match scan {
+        Some((Some(height), Some(count), leaves)) if leaves >= count => {
+            Ok(Some(from_sql_u64(height, "scan height")?))
         }
+        _ => Ok(None),
     }
-    Ok(pending)
 }
 
 /// Write a built deposit down before it is broadcast.
@@ -498,7 +511,8 @@ where
         .with_token_pool_conn(|conn| insert_watch(conn, depositor.wallet_id, &watch))?;
     let nonce = settle_pending_deposits(sdk, store, depositor).await?;
 
-    let required = deposit_credit_floor(sdk.version())?.saturating_add(principal);
+    let required = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, sdk.version())?
+        .saturating_add(principal);
     // A failed read keeps its typed SDK cause; no balance at all is its own refusal.
     let available = IdentityBalance::fetch(sdk, depositor.identity_id)
         .await?
@@ -931,4 +945,4 @@ where
 
 #[cfg(test)]
 #[path = "token_pool_identity_tests.rs"]
-mod tests;
+pub(super) mod tests;

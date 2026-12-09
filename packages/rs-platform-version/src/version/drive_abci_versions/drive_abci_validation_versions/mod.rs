@@ -26,6 +26,11 @@ pub struct DriveAbciValidationVersions {
     /// Refuses, unpaid, a state transition a paused or switched-off emergency switch gates.
     /// `None` (not active) before protocol version 16.
     pub validate_emergency_switches: OptionalFeatureVersion,
+    /// Refuses, unpaid, a withdrawal that reserves more than the Core-anchored limit's floor
+    /// while Platform holds fewer total credits than
+    /// `SystemLimits::large_withdrawal_min_total_credits`. `None` (not active) before protocol
+    /// version 16.
+    pub validate_large_withdrawal_total_credits: OptionalFeatureVersion,
     /// How many SHA-256 blocks a hash of a number of bytes is charged for
     /// (`sha256_block_count` in drive-abci): 0 narrows the length to 16 bits before dividing
     /// it by the block size, which counts every length up to 65,535 bytes right and wraps

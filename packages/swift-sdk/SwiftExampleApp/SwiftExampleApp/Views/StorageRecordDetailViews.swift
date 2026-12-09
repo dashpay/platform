@@ -597,6 +597,10 @@ struct DashpayContactRequestStorageDetailView: View {
                 FieldRow(label: "Recipient Key Index", value: "\(record.recipientKeyIndex)")
                 FieldRow(label: "Account Reference", value: "\(record.accountReference)")
                 FieldRow(
+                    label: "Outbound Account Built From",
+                    value: record.externalAccountReference.map { "\($0)" } ?? "—"
+                )
+                FieldRow(
                     label: "Core Height Created At",
                     value: "\(record.coreHeightCreatedAt)"
                 )

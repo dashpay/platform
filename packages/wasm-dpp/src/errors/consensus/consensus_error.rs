@@ -215,6 +215,7 @@ use dpp::consensus::state::emergency_switch::emergency_switch_flip_unchanged_err
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use dpp::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
 };
@@ -875,6 +876,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::EmergencySwitchAlreadyOffError(e) => {
             generic_consensus_error!(EmergencySwitchAlreadyOffError, e).into()
+        }
+        StateError::LargeWithdrawalTotalCreditsTooLowError(e) => {
+            generic_consensus_error!(LargeWithdrawalTotalCreditsTooLowError, e).into()
         }
     }
 }

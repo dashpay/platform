@@ -36,6 +36,7 @@ mod tests {
     use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
     use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
     use dpp::state_transition::{StateTransition, StateTransitionType};
+    use dpp::system_data_contracts::load_system_data_contract;
     use dpp::tests::json_document::json_document_to_created_contract;
     use dpp::tokens::token_event::TokenEvent;
     use dpp::util::strings::convert_to_homograph_safe_chars;
@@ -676,10 +677,10 @@ mod tests {
     ///
     /// * the block that locks 16 in, and every block of that epoch, still runs 15, and none
     ///   of what 16 adds is in state;
-    /// * the first block of the next epoch runs 16. It adds the token order escrow trees, the
-    ///   emergency switches, the tree of the public keys stored for platform addresses and
-    ///   the token market contract, and rewrites every stored contract to its typed
-    ///   definitions. Beside that it writes only what the first block of any epoch writes:
+    /// * the first block of the next epoch runs 16. It adds the emergency switches and the tree
+    ///   of the public keys stored for platform addresses, and rewrites every stored contract
+    ///   to its typed definitions. The token marketplace's escrow trees and its contract come
+    ///   with protocol version 17, so 16 adds neither. Beside that it writes only what the first block of any epoch writes:
     ///   every identity, key, document, address balance, token balance and vote is held as
     ///   it was;
     /// * a node restarted after the lock-in block, whose first candidate of the activation
@@ -916,10 +917,11 @@ mod tests {
             let drive = &outcome.abci_app.platform.drive;
             let after = state_by_hash(drive, version_16);
 
-            // What the first block of 16 adds, and nothing else beside it
+            // What the first block of 16 adds, and nothing else beside it: no escrow tree of
+            // the token marketplace, which starts with protocol version 17
             assert_eq!(
                 keys_added("tokens", &before.tokens, &after.tokens),
-                BTreeSet::from([vec![TOKEN_ORDER_ESCROW_KEY]])
+                BTreeSet::new()
             );
             assert_eq!(
                 keys_added(
@@ -927,7 +929,7 @@ mod tests {
                     &before.prefunded_balances,
                     &after.prefunded_balances
                 ),
-                BTreeSet::from([vec![PREFUNDED_BALANCES_FOR_TOKEN_ORDERS]])
+                BTreeSet::new()
             );
             assert_eq!(
                 keys_added("votes", &before.votes, &after.votes),
@@ -947,15 +949,20 @@ mod tests {
                 .is_empty());
 
             // Every contract is rewritten to its definitions, the contract it was, and the
-            // documents under it are untouched
+            // documents under it are untouched. No contract is added: the token market
+            // contract comes with protocol version 17. One contract is replaced: DashPay is
+            // its v4 from this version (v16 note 22), so the version it is stored with (key 2)
+            // changes with it, and its documents do not
+            let dashpay_id = SystemDataContract::Dashpay.id().to_vec();
+            let dashpay_v4 = load_system_data_contract(SystemDataContract::Dashpay, version_16)
+                .expect("expected to load DashPay v4");
+            assert_eq!(contracts_before[&dashpay_id].version(), 3);
+            assert_eq!(dashpay_v4.version(), 4);
             assert_eq!(
                 after.contracts.keys().collect::<BTreeSet<_>>(),
-                before
-                    .contracts
-                    .keys()
-                    .chain([&token_market_id])
-                    .collect::<BTreeSet<_>>()
+                before.contracts.keys().collect::<BTreeSet<_>>()
             );
+            assert!(!after.contracts.contains_key(&token_market_id));
             for (id, parts_before) in &before.contracts {
                 let parts_after = &after.contracts[id];
                 assert_eq!(
@@ -970,8 +977,15 @@ mod tests {
                 );
                 // Everything else under the contract: its documents (key 1) and its version
                 // (key 2)
+                let replaced = *id == dashpay_id;
                 for (key, hash) in parts_before {
-                    if key.as_slice() != [0] {
+                    if replaced && key.as_slice() == [2] {
+                        assert_ne!(
+                            parts_after.get(key),
+                            Some(hash),
+                            "the version DashPay is stored with must change"
+                        );
+                    } else if key.as_slice() != [0] {
                         assert_eq!(
                             parts_after.get(key),
                             Some(hash),
@@ -993,12 +1007,36 @@ mod tests {
                     .expect("expected to fetch the contract")
                     .expect("expected the contract");
                 assert!(rewritten.contract.is_held_as_definitions());
-                assert!(rewritten
-                    .contract
-                    .declares_the_same_as(&contracts_before[id], version_16));
+                let expected = if replaced {
+                    &dashpay_v4
+                } else {
+                    &contracts_before[id]
+                };
+                assert!(
+                    rewritten
+                        .contract
+                        .declares_the_same_as(expected, version_16),
+                    "contract {}",
+                    hex::encode(id)
+                );
+                assert_eq!(rewritten.contract.version(), expected.version());
+                // The version stored beside the contract (key 2), which a version query
+                // answers with, is the one of the contract stored
+                assert_eq!(
+                    drive
+                        .fetch_contract_version(
+                            id.as_slice().try_into().expect("expected a contract id"),
+                            None,
+                            version_16,
+                        )
+                        .expect("expected to read the contract's version"),
+                    Some(expected.version()),
+                    "contract {}",
+                    hex::encode(id)
+                );
             }
 
-            // The root trees the block wrote to: the five the upgrade to 16 writes to, and
+            // The root trees the block wrote to: the three the upgrade to 16 writes to, and
             // the three the first block of any epoch writes to (the epoch's pools, the
             // balances its fees are paid out to, and the signals for the next version). No
             // identity, key, document of another contract, withdrawal or shielded note
@@ -1017,8 +1055,6 @@ mod tests {
                 changed,
                 BTreeSet::from([
                     RootTree::DataContractDocuments as u8,
-                    RootTree::Tokens as u8,
-                    RootTree::PreFundedSpecializedBalances as u8,
                     RootTree::Votes as u8,
                     RootTree::AddressBalances as u8,
                     RootTree::Pools as u8,
