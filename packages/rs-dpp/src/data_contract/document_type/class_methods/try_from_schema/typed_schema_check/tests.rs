@@ -3574,9 +3574,10 @@ fn owner_replaces() -> JsonValue {
     json!({ "roles": "$owner", "actions": ["replace"] })
 }
 
-/// The protocol version 16 reads neither `permissions` nor the writer `$actorId`: generation 1
-/// of the schema check refuses the keyword, and a reference naming the actor is refused
-/// wherever it may name `$ownerId`. A definition is refused as the schema it writes back to.
+/// Generation 1 of the schema check, and this module's check of that generation, read neither
+/// `permissions` nor the writer `$actorId`: the keyword is refused, and a reference naming the
+/// actor is refused wherever it may name `$ownerId`. A definition is refused as the schema it
+/// writes back to.
 #[test]
 fn should_refuse_permissions_and_the_actor_where_the_version_reads_neither() {
     let mut cases = vec![(
