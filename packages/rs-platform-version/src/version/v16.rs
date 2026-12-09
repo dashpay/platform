@@ -885,10 +885,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
 ///       checks a replace on a document type with permissions against the owner and the price
 ///       of the proved document, refuses a document older than the revision a transfer, a price
-///       update or a purchase gave it, or still listed at it after a transfer or a purchase, and
-///       reports every write there but a create as the affected state: the proof does not say
-///       which identity signed it. Generations 0 and 1 apply the same rules to a proof whose
-///       producer writes in the owner's name.
+///       update or a purchase gave it, checks the document a replace, a price update, a transfer
+///       and a purchase there leave at that revision, unlisted after a transfer or a purchase and
+///       its `$editorId` included, and reports every write there but a create as the affected
+///       state: the proof does not say which identity signed it. Generations 0 and 1 apply the
+///       same rules to a proof whose producer writes in the owner's name.
 ///     - The batch `transform_into_action` 3, `contract_moderation_gate` `Some(1)`, create and
 ///       replace structure validations 3 and 1, and create, replace, delete, erase, transfer,
 ///       price update and purchase state validations 4, 3, 2, `Some(1)`, 1, 1 and 1
