@@ -17,7 +17,7 @@ export default function readAutoUpdateConfigs(homeDir) {
   // Only a format that persisted enrollment can opt in. Some older migrations
   // move files, so even probing enrollment must avoid the config repository.
   if (semver.valid(snapshot?.configFormatVersion) === null
-    || semver.lt(snapshot.configFormatVersion, '5.2.0-dev.1')) {
+    || semver.lt(snapshot.configFormatVersion, '5.2.0-dev.3')) {
     return { configs: [] };
   }
   const { configs, projectId } = snapshot;

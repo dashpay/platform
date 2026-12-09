@@ -37,6 +37,7 @@ use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo};
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_scan_state::IdentityScanStateEntry;
 use crate::changeset::wallet_accounting::apply_wallet_accounting;
+use crate::wallet::platform_addresses::P2pqkhAddressEntry;
 use crate::wallet::platform_wallet::WalletId;
 
 use dpp::balances::credits::Credits;
@@ -1036,19 +1037,27 @@ impl IdentityEntry {
     }
 }
 
-/// DIP-9 derivation coordinates for an identity key.
+/// The wallet slot `(identity_index, key_index)` of an identity key.
 ///
-/// Paired with `wallet_id` on [`IdentityKeyEntry`], this is
-/// everything a client needs to reproduce the signing private key
-/// from the wallet's mnemonic at the DIP-9 identity authentication
-/// path — platform-wallet itself never carries or persists the key
-/// bytes.
+/// Paired with `wallet_id` on [`IdentityKeyEntry`] and the key's own type and
+/// data, this is what a client needs to derive a candidate private key from
+/// the wallet's mnemonic and check it against the key. It is a slot to check,
+/// not a promise of recovery: only a candidate the check accepts is the key's
+/// private key (an identity update can stamp the slot on an ECDSA key the
+/// wallet did not derive, which the check then refuses). The slot does not
+/// name the derivation: the key type does (DIP-9's ECDSA identity path for an
+/// ECDSA key, the hardened tree for a post-quantum one), so a client derives
+/// by the key's type through the typed, checked derive
+/// (`derive_identity_key_from_seed_for_key`, over FFI
+/// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`) with the
+/// key's data as the expected data, never on the ECDSA path whatever the
+/// type. platform-wallet itself never carries or persists the key bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeyDerivationIndices {
-    /// DIP-9 identity index (hardened).
+    /// Identity index (hardened).
     pub identity_index: u32,
-    /// DIP-9 key index within the identity (hardened).
+    /// Key index within the identity (hardened).
     pub key_index: u32,
 }
 
@@ -1064,11 +1073,11 @@ pub type KeyDerivationBreadcrumb = ([u8; 32], u32, u32);
 /// `ManagedIdentity::add_keys` consumes and `discovery::breadcrumb_decisions`
 /// produces.
 ///
-/// Discovery derives a candidate scalar, validates it against the on-chain
-/// key, and emits a breadcrumb (the DIP-9 coordinates) only when it matches.
-/// The scalar itself is never carried out — the client derives the key on
-/// demand from the Keychain seed at the breadcrumb path. A `None`
-/// `breadcrumb` gives no coordinates (see
+/// Discovery and loading derive a candidate private key of each key's type,
+/// validate it against the on-chain key, and emit a breadcrumb (the slot)
+/// only when it matches. The candidate itself is never carried out: the
+/// client derives the key on demand from the Keychain seed at the
+/// breadcrumb. A `None` `breadcrumb` gives no coordinates (see
 /// [`IdentityKeyEntry::derivation_indices`]).
 pub struct KeyWithBreadcrumb {
     /// The DPP public-key record.
@@ -1080,12 +1089,14 @@ pub struct KeyWithBreadcrumb {
 /// A single identity-key entry in an [`IdentityKeysChangeSet`].
 ///
 /// Carries the DPP public-key record and a breadcrumb pointing at the wallet
-/// derivation that produced it. No private material crosses here: the client
-/// derives the key on demand from the Keychain seed at the breadcrumb path
-/// (`m/9'/coin'/5'/0'/ECDSA'/identity_index'/key_index'`). When
-/// `derivation_indices` is `None`, the entry supplies no new coordinates;
-/// an update preserves any breadcrumb the persister already holds (see the
-/// field).
+/// slot that produced it. No private material crosses here: the client
+/// derives the key on demand from the Keychain seed at the breadcrumb, by the
+/// key's type (see [`IdentityKeyDerivationIndices`]): DIP-9's ECDSA path
+/// `m/9'/coin'/5'/0'/0'/identity_index'/key_index'` for an ECDSA key, the
+/// hardened tree's `m/9'/coin'/5'/0'/key_type'/identity_index'/key_index'`
+/// for a post-quantum one. When `derivation_indices` is `None`, the entry
+/// supplies no new coordinates; an update preserves any breadcrumb the
+/// persister already holds (see the field).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeyEntry {
@@ -1104,8 +1115,16 @@ pub struct IdentityKeyEntry {
     /// either, and an update to a held row keeps the `wallet_id` the row
     /// already holds, as it keeps the breadcrumb.
     pub wallet_id: Option<[u8; 32]>,
-    /// DIP-9 `(identity_index, key_index)` pair the client needs to
-    /// re-derive the private key.
+    /// `(identity_index, key_index)` slot the client needs to re-derive the
+    /// private key, by the key's type, with the key's data as the expected
+    /// data of the typed derive (see [`IdentityKeyDerivationIndices`]).
+    ///
+    /// An ECDSA key gets its slot from the flow that added it (registration,
+    /// an identity update) by its type alone, as before post-quantum keys; a
+    /// post-quantum key gets one only where Rust derived the key of its type
+    /// at the slot and found it is the key (discovery, loading). A client
+    /// must still check what it derives against the key's data: the ECDSA
+    /// slots a flow stamps are not checked against the key's bytes.
     ///
     /// `None` gives no coordinates: for a row the persister does not hold
     /// yet it means "view-only, no private key recoverable", but for an
@@ -1114,7 +1133,11 @@ pub struct IdentityKeyEntry {
     /// holds. A refresh emits such entries for keys a wallet derived, so a
     /// persister that replaced the held breadcrumb with `None` would lose
     /// the key's signing recovery. The SQLite writer, the Swift and the
-    /// Kotlin persisters all keep it, and changeset merges do the same.
+    /// Kotlin persisters all keep it. A changeset merge
+    /// ([`IdentityKeysChangeSet`]) keeps an earlier entry's breadcrumb only
+    /// for the same key (same public key hash, type and data) in the same
+    /// wallet scope (the later entry names the same wallet or none): a row
+    /// id whose key was replaced does not carry the old key's coordinates.
     pub derivation_indices: Option<IdentityKeyDerivationIndices>,
 }
 
@@ -1513,23 +1536,6 @@ impl Merge for ContactChangeSet {
 // Platform Addresses
 // ---------------------------------------------------------------------------
 
-/// Changes to the Platform address store.
-///
-/// A map from [`PlatformAddress`] (P2PKH or P2SH) to the full
-/// [`AddressFunds`] snapshot (balance in credits + anti-replay nonce).
-/// Last-write-wins on merge.
-///
-/// Addresses are never removed — they are deterministically derived
-/// from the HD seed. A drained address simply has balance 0 (nonce
-/// preserved so subsequent top-ups don't replay).
-///
-/// Also carries the incremental-sync watermark (`sync_height` /
-/// `sync_timestamp`). Without it the provider would start fresh after
-/// every restart and force a full rescan instead of a delta catch-up.
-/// The live watermark is shared across the merged provider for a
-/// network and may therefore be repeated across wallet-scoped
-/// persistence callbacks; persisters should treat it as one checkpoint
-/// per network, not one checkpoint per wallet.
 /// One updated platform payment address inside a
 /// [`PlatformAddressChangeSet`]. Carries full routing context —
 /// wallet id + DIP-17 account index + derivation index + P2PKH — so
@@ -1549,6 +1555,38 @@ pub struct PlatformAddressBalanceEntry {
     pub funds: AddressFunds,
 }
 
+/// Changes to a wallet's platform address state: balance rows of its
+/// `P2pkh` addresses, rows of its `P2pqkh` addresses, and its sync cursor.
+///
+/// Addresses are never removed: they are derived from the HD seed. A
+/// drained address has balance 0.
+///
+/// The sync cursor (`sync_height`, `sync_timestamp`,
+/// `last_known_recent_block`) is what lets a restarted wallet catch up
+/// from where it was, without a full scan. It is the wallet's own: every
+/// wallet has its own provider, and its passes move only its cursor. A
+/// persister keeps one cursor per wallet id, with that wallet's balance
+/// rows; one cursor shared by the wallets of a network would let one
+/// wallet's pass move another's past changes it has not fetched.
+///
+/// # What a store does with the cursor
+///
+/// Each part is an update of its own: a part that is `Some` replaces the
+/// stored one, also when it is lower or zero, and a part that is `None`
+/// leaves it. Only a changeset with all three `None` carries no cursor.
+/// A store does not keep the larger of what it holds and what arrives.
+///
+/// Changesets reach a store in the order they were written, each on top
+/// of the rows and the cursor the ones before it left. The wallet writes
+/// them in that order. A host that hands a store an older changeset again
+/// puts an older cursor over a newer one: its lower height only has the
+/// next pass fetch more, but its timestamp replaces a newer zero, and the
+/// scan that zero asked for is not made.
+///
+/// The wallet's own writes carry the whole cursor, with a height above
+/// zero, or none of it. That is also all the FFI persister can hand a
+/// host: its callback takes three numbers, a missing part as zero, and is
+/// not called when all three are zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {
@@ -1558,14 +1596,30 @@ pub struct PlatformAddressChangeSet {
     /// consumers either apply each entry independently or merge
     /// append-only.
     pub addresses: Vec<PlatformAddressBalanceEntry>,
-    /// Highest block height covered by the last sync, across all
-    /// accounts. `None` means "no change".
+    /// `P2pqkh` addresses the wallet derived, and new proven states of
+    /// ones it holds. An entry without funds records the address alone.
+    /// Kept apart from `addresses`, whose entries hold a 20 byte hash and
+    /// an index of the account's BIP32 pool.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub p2pqkh_addresses: Vec<P2pqkhAddressEntry>,
+    /// The height the next sync pass catches up from. `None` means "no
+    /// change" of this part.
+    ///
+    /// This and the two fields below are the sync cursor, one fact in
+    /// three parts. A sync pass writes all three or none, each as the SDK
+    /// returned it, zeros included, and a store keeps what it is given
+    /// (see the type's docs). The cursor of a later pass can be lower:
+    /// that only has the next pass fetch more than it needs. A cursor a
+    /// store kept ahead of the balance rows written with it skips the
+    /// changes in between.
     pub sync_height: Option<u64>,
-    /// Latest timestamp covered by the last sync, across all accounts.
-    /// `None` means "no change".
+    /// The block time of the pass's last tree scan or catch-up, in Unix
+    /// seconds, and `Some(0)` when the next pass has to scan the tree
+    /// again: the scan left an address unresolved. `None` means "no
+    /// change".
     pub sync_timestamp: Option<u64>,
-    /// Last block height with recent address changes (compaction marker).
-    /// `None` means "no change".
+    /// Last block height with recent address changes (compaction marker),
+    /// and `Some(0)` when the pass saw none. `None` means "no change".
     pub last_known_recent_block: Option<u64>,
 }
 
@@ -1576,25 +1630,27 @@ impl Merge for PlatformAddressChangeSet {
         // diff covers a different point in time); paying the cost of
         // hashing/sorting to dedup here isn't worthwhile.
         self.addresses.extend(other.addresses);
-        // Monotonic-max merge — a later sync can only advance the
-        // watermark, never roll it back. `None` means "no update in
-        // this changeset".
-        if let Some(h) = other.sync_height {
-            self.sync_height = Some(self.sync_height.map_or(h, |existing| existing.max(h)));
+        // Append-only too: a later entry of an address is its later state,
+        // and an entry without funds changes none.
+        self.p2pqkh_addresses.extend(other.p2pqkh_addresses);
+        // The later cursor stands, part by part: `other` is the later
+        // changeset, and a part it carries replaces this one's, also when
+        // it is lower or zero. `None` means "no update in this
+        // changeset". See `sync_height` for why the larger is not kept.
+        if other.sync_height.is_some() {
+            self.sync_height = other.sync_height;
         }
-        if let Some(t) = other.sync_timestamp {
-            self.sync_timestamp = Some(self.sync_timestamp.map_or(t, |existing| existing.max(t)));
+        if other.sync_timestamp.is_some() {
+            self.sync_timestamp = other.sync_timestamp;
         }
-        if let Some(r) = other.last_known_recent_block {
-            self.last_known_recent_block = Some(
-                self.last_known_recent_block
-                    .map_or(r, |existing| existing.max(r)),
-            );
+        if other.last_known_recent_block.is_some() {
+            self.last_known_recent_block = other.last_known_recent_block;
         }
     }
 
     fn is_empty(&self) -> bool {
         self.addresses.is_empty()
+            && self.p2pqkh_addresses.is_empty()
             && self.sync_height.is_none()
             && self.sync_timestamp.is_none()
             && self.last_known_recent_block.is_none()
@@ -3397,6 +3453,37 @@ mod tests {
         assert_eq!(a.addresses[0], entry(0, addr1, funds(100, 1)));
         assert_eq!(a.addresses[1], entry(0, addr1, funds(200, 2)));
         assert_eq!(a.addresses[2], entry(1, addr2, funds(50, 3)));
+    }
+
+    /// The sync cursor of the later changeset stands, part by part, also when a part is
+    /// lower than the earlier one or zero: a zero timestamp says a scan is owed, and a
+    /// store that merged it away would never write it. A part the later changeset does not
+    /// carry keeps the earlier one.
+    #[test]
+    fn should_let_the_later_sync_cursor_stand_part_by_part() {
+        let cursor = |height, timestamp, recent_block| PlatformAddressChangeSet {
+            sync_height: height,
+            sync_timestamp: timestamp,
+            last_known_recent_block: recent_block,
+            ..Default::default()
+        };
+        let parts = |changeset: &PlatformAddressChangeSet| {
+            (
+                changeset.sync_height,
+                changeset.sync_timestamp,
+                changeset.last_known_recent_block,
+            )
+        };
+
+        let mut merged = cursor(Some(1101), Some(1_700_000_100), Some(1100));
+        merged.merge(cursor(Some(1001), Some(0), Some(0)));
+        assert_eq!(parts(&merged), (Some(1001), Some(0), Some(0)));
+
+        merged.merge(cursor(None, Some(1_700_000_200), None));
+        assert_eq!(parts(&merged), (Some(1001), Some(1_700_000_200), Some(0)));
+
+        merged.merge(PlatformAddressChangeSet::default());
+        assert_eq!(parts(&merged), (Some(1001), Some(1_700_000_200), Some(0)));
     }
 
     #[test]

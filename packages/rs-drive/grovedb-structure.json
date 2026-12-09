@@ -822,7 +822,7 @@
             "kinds": [
               "BigSumTree"
             ],
-            "since": 16,
+            "since": 17,
             "presence": "always",
             "source": "packages/rs-drive/src/drive/tokens/paths.rs",
             "book": "data-model/token-marketplace.md",
@@ -843,7 +843,7 @@
                 "kinds": [
                   "SumTree"
                 ],
-                "since": 16,
+                "since": 17,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/tokens/paths.rs",
                 "description": "The escrowed listings of one token; created with its first listing.",
@@ -864,7 +864,7 @@
                       "SumItem"
                     ],
                     "value": "token amount",
-                    "since": 16,
+                    "since": 17,
                     "presence": "lazy",
                     "source": "packages/rs-drive/src/drive/tokens/paths.rs",
                     "description": "What one open listing still holds.",
@@ -2074,7 +2074,7 @@
             "kinds": [
               "SumTree"
             ],
-            "since": 16,
+            "since": 17,
             "presence": "always",
             "source": "packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs",
             "book": "data-model/token-marketplace.md",
@@ -2096,7 +2096,7 @@
                   "SumItem"
                 ],
                 "value": "credits",
-                "since": 16,
+                "since": 17,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs",
                 "description": "What one open offer still holds.",
@@ -2868,6 +2868,46 @@
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
                 "description": "One address: its nonce and its balance.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "address_balances.public_keys",
+            "key": {
+              "type": "fixed",
+              "hex": "6b",
+              "label": "AddressPublicKeys",
+              "constant": "ADDRESS_PUBLIC_KEYS",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+            "description": "Public keys stored for post-quantum addresses, so that a later witness of the address can leave its key out. A key is written once, when a witness asks for it, and never rewritten or removed.",
+            "children": [
+              {
+                "id": "address_balances.public_keys.address",
+                "key": {
+                  "type": "dynamic",
+                  "name": "address",
+                  "matcher": {
+                    "type": "any"
+                  },
+                  "encoding": "raw",
+                  "description": "The serialized Platform address"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "the key type as one byte, then the public key",
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+                "description": "One address: the public key it is the hash of.",
                 "children": []
               }
             ]
@@ -6345,6 +6385,15 @@
     ]
   },
   "layer_shapes": {
+    "address_balances": {
+      "origin": "genesis@16",
+      "tree": {
+        "hex": "63",
+        "right": {
+          "hex": "6b"
+        }
+      }
+    },
     "contract_groups": {
       "origin": "genesis@16",
       "tree": {
@@ -6699,10 +6748,7 @@
       "tree": {
         "hex": "80",
         "left": {
-          "hex": "40",
-          "left": {
-            "hex": "20"
-          }
+          "hex": "40"
         },
         "right": {
           "hex": "c0"
@@ -6806,10 +6852,7 @@
             "hex": "20"
           },
           "right": {
-            "hex": "5c",
-            "right": {
-              "hex": "60"
-            }
+            "hex": "5c"
           }
         },
         "right": {

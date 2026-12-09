@@ -17,11 +17,11 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   whose key is one of the list's distinct elements;
 /// - `validate_document`, 2 rather than 1: a document is checked against its type's native
 ///   validator (the typed validation schema of `document_type::schema::validation_schema`)
-///   instead of the `jsonschema` crate. A document type whose schema has no validation schema
+///   instead of its schema as JSON Schema. A document type whose schema has no validation schema
 ///   has its documents refused, and so is a byte array written as a list holding a member
 ///   that is not a byte, which the document serializer cannot read;
 /// - `check_document_type_schema`, 1 rather than 0: a schema is checked at registration
-///   natively instead of against the document meta-schema through the `jsonschema` crate, and
+///   by rules written out in code instead of against the document meta-schema as JSON Schema, and
 ///   every new document type must have a validation schema;
 /// - `validate_update`, 2 rather than 1: an update of a contract is refused when an object of
 ///   a stored document type's schema, or of the stored `$defs`, names a key twice, as
@@ -80,11 +80,11 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   protocol version select.
 ///
 /// v6 remains unchanged for `PROTOCOL_VERSION_14`, whose parse refuses a byte array key and
-/// whose schemas and documents the `jsonschema` crate checks.
+/// whose schemas and documents are checked as JSON Schema.
 pub const CONTRACT_VERSIONS_V7: DPPContractVersions = DPPContractVersions {
     methods: DataContractMethodVersions {
-        // changed: the document type's native validator checks the schema in place of the
-        // `jsonschema` crate: uniqueItems treats signed zeros as one value, and a
+        // changed: the document type's native validator checks the document in place of
+        // its schema as JSON Schema: uniqueItems treats signed zeros as one value, and a
         // format:regex value is checked for syntax rather than compilation
         validate_document: 2,
         // changed: a contract's schemas hold a bounded number of patterns of bounded size

@@ -116,7 +116,9 @@ pub struct DocumentTypeClassMethodVersions {
     pub create_document_types_from_document_schemas: FeatureVersion,
     /// Builds a document type from its typed definition
     /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
-    /// its schema alone.
+    /// its schema alone. 0 (protocol version 16) builds through `try_from_schema` 4 and refuses
+    /// a definition declaring `permissions`; 1 builds through `try_from_schema` 5, which reads
+    /// them. A table selecting one selects the schema generation it builds through.
     pub try_from_definition: OptionalFeatureVersion,
     /// Builds the document types of a contract from their typed definitions
     /// (`DocumentType::create_document_types_from_definitions`), as
@@ -212,11 +214,17 @@ pub struct DocumentTypeSchemaVersions {
     /// (`DocumentQuery::required_protocol_version` in `dash-platform-queries`).
     pub document_type_schema: FeatureVersion,
     /// How full validation checks a document type's schema at registration. 0: against the
-    /// document meta-schema `document_type_schema` names, through the `jsonschema` crate,
-    /// which also compiles the schema. 1 (protocol version 15): with the rules of document
-    /// meta-schema v3 in Platform's own code, an index property name held to 255 bytes, and
-    /// the type required to have a typed validation schema, which its documents are checked
-    /// against natively (`validate_document` 2).
+    /// document meta-schema `document_type_schema` names, as the JSON Schema it is written
+    /// in, then against what compiling the schema as JSON Schema refuses (protocol versions 1
+    /// to 14 decided both through the `jsonschema` crate; Platform's own code decides the
+    /// same). 1 (protocol version 15): with the rules of document meta-schema v3 and those of
+    /// that version, an index property name held to 255 bytes, and the type required to have
+    /// a typed validation schema, which its documents are checked against
+    /// (`validate_document` 2). 3: the rules of 1, with `permissions`
+    /// among the keys of a document schema and `$actorId` naming the writer wherever a
+    /// reference may name `$ownerId`; every other rule keyed on this choice reads 3 as it
+    /// reads 1. No protocol version selects it yet. (2 was a generation no protocol version
+    /// selected; 0 now decides what it decided.)
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
@@ -228,7 +236,9 @@ pub struct DocumentTypeSchemaVersions {
     /// on an identifier property, a permanent or moderated document reference whose target
     /// the referring document names (`contractId` and `documentType` written
     /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
-    /// declaration wherever else a reference sits.
+    /// declaration wherever else a reference sits. 2 (no protocol version yet, only the mock
+    /// version exercising document permissions) is 1 plus `"$actorId"`, the identity that
+    /// signs the transition, read wherever 1 reads the writer as `"$ownerId"`.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the
@@ -310,6 +320,41 @@ pub struct DocumentTypeSchemaVersions {
     /// the shorthands: the schema is returned as sent, and every earlier
     /// meta-schema refuses both.
     pub expand_property_type_shorthands: OptionalFeatureVersion,
+    /// Reads a property whose `type` names the integer it is stored as: `u8`, `u16`, `u32`,
+    /// `u64`, `i8`, `i16`, `i32` or `i64`. The property is stored as the type named, whatever
+    /// the contract's `sizedIntegerTypes` says, its `minimum`, `maximum`, `enum` and `const`
+    /// lie inside that type, and a document's value is held to its range. `None` on versions
+    /// that predate the names: a document schema naming one is refused as naming no type, as
+    /// before, and an integer property is `"type": "integer"`, stored as the type its bounds
+    /// give. 0 (protocol version 16): the schema parser, the schema check of registration and
+    /// the builder of the document validator read the names, and still read `"type":
+    /// "integer"` as before, for the contracts a node keeps as JSON schemas. A typed
+    /// definition, which only this version carries, takes the name and no bare `"integer"`
+    /// outside `contains` (`DocumentTypeDefinition::try_from_schema`,
+    /// `DocumentPropertyType::try_from_definition`).
+    pub integer_type_names: OptionalFeatureVersion,
+    /// Parses the `when` of a document type's `permissions` rules
+    /// (`DocumentPermissions`): a `propertyConstraints` condition that may also compare
+    /// `$actorId`, the identity signing the transition, whose every read of a value the
+    /// document may leave out is guarded, and whose reads fit the actions the rule grants.
+    /// `None` on versions whose parser does not read `permissions`. Read by parser
+    /// generation 5.
+    pub parse_permission_condition: OptionalFeatureVersion,
+    /// The registration checks of document permissions: of each document type's
+    /// `permissions` against its own schema (run by parser generation 5 under full
+    /// validation), and of the rules and the contract's shared roles (`config.roles`)
+    /// against the contract's other document types, once all are parsed
+    /// (`create_document_types_from_document_schemas`). `None` on versions that parse no
+    /// permissions: the contract-wide check refuses nothing there, so the shipped
+    /// generation of `create_document_types_from_document_schemas` that calls it is inert.
+    /// The per-type check refuses a `None` instead: only parser generation 5 reaches it, and a
+    /// table selecting that parser selects this slot too.
+    pub validate_permissions: OptionalFeatureVersion,
+    /// Compiles a shared role of a contract (`config.roles`) into the target a permission
+    /// rule naming it reads (`compile_role`). `None` on versions that read no shared roles.
+    /// Read by parser generation 5, `validate_permissions` 0 and Drive ABCI's
+    /// `data_contract_reference_validation` 1.
+    pub compile_role: OptionalFeatureVersion,
     pub validate_max_depth: FeatureVersion,
     pub max_depth: u16,
     pub recursive_schema_validator_versions: RecursiveSchemaValidatorVersions,
@@ -340,7 +385,7 @@ mod tests {
                     .document_type_versions
                     .schema
                     .check_document_type_schema
-                    >= 1
+                    == 1
             })
             .collect();
         assert!(

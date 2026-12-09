@@ -809,23 +809,32 @@ where
         ensure_provider_resolves_contract(sdk, contract_id, false).await?;
     }
 
-    let identity_contract_nonce = sdk
-        .get_identity_contract_nonce(identity.id(), contract_id, true, settings)
-        .await?;
     let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-    let state_transition = ContractUserModerationTransition::try_from_identity_with_signer(
-        identity,
-        &signing_key_id,
-        contract_id,
-        action,
-        identity_contract_nonce,
-        user_fee_increase.unwrap_or_default(),
-        &signer,
-        sdk.version(),
-        None,
-    )
-    .await?;
-    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+    let signer = &signer;
+    let state_transition = sdk
+        .sign_with_identity_contract_nonce(
+            identity.id(),
+            contract_id,
+            settings,
+            |identity_contract_nonce| async move {
+                let state_transition =
+                    ContractUserModerationTransition::try_from_identity_with_signer(
+                        identity,
+                        &signing_key_id,
+                        contract_id,
+                        action,
+                        identity_contract_nonce,
+                        user_fee_increase.unwrap_or_default(),
+                        signer,
+                        sdk.version(),
+                        None,
+                    )
+                    .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            },
+        )
+        .await?;
 
     state_transition
         .broadcast_and_wait_for_affected_state(sdk, settings)
@@ -833,8 +842,10 @@ where
 }
 
 /// The first enabled CRITICAL authentication key without contract bounds (a bound key may
-/// only sign batches) that the signer can sign with.
-pub(super) fn signing_key_for_moderation<S: Signer<IdentityPublicKey>>(
+/// only sign batches) that the signer can sign with: the key a contract user moderation and a
+/// contract fee claim sign with when the caller names none. Public so that a caller that tries
+/// the next key when the signer cannot sign with this one chooses by the same rule.
+pub fn signing_key_for_moderation<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
     signer: &S,
 ) -> Result<KeyID, Error> {

@@ -463,7 +463,7 @@ parsedFlags: { format: 'json' },
       Object.assign(command, { homeDir, environment: { DASHMATE_HOME_DIR: homeDir.getPath() } });
       const file = homeDir.joinPath('config.json');
       const writePolicy = (mode) => fs.writeFileSync(file, JSON.stringify({
-        configFormatVersion: '5.2.0-dev.1',
+        configFormatVersion: '5.2.0-dev.3',
         configs: { testnet: { network: 'testnet', dashmate: { autoUpdate: { mode } } } },
       }));
       writePolicy('major');
@@ -513,9 +513,33 @@ parsedFlags: { format: 'json' },
       const file = homeDir.joinPath('config.json');
       fs.writeFileSync(file, JSON.stringify(defaults));
       const { configFile } = container.resolve('configFileRepository').readAndMigrate();
-      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.1');
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.3');
       expect(configFile.getAllConfigs().map((config) => config.get('dashmate.autoUpdate.mode')))
         .to.deep.equal(Object.keys(defaults.configs).map(() => 'off'));
+    } finally {
+      homeDir.remove();
+    }
+  });
+
+  it('should seed configs a 5.2.0-dev.2 build wrote and keep a mode already chosen', async () => {
+    const homeDir = HomeDir.createTemp();
+    try {
+      const container = await createDIContainer({ DASHMATE_HOME_DIR: homeDir.getPath() });
+      const defaults = container.resolve('createConfigFile')().toObject();
+      // A development build stamps the newest migration key it carries, so a
+      // config written before enrollment existed never runs an earlier entry.
+      defaults.configFormatVersion = '5.2.0-dev.2';
+      const [chosen, ...unenrolled] = Object.keys(defaults.configs);
+      defaults.configs[chosen].dashmate.autoUpdate = { mode: 'patch' };
+      for (const name of unenrolled) {
+        delete defaults.configs[name].dashmate.autoUpdate;
+      }
+      fs.writeFileSync(homeDir.joinPath('config.json'), JSON.stringify(defaults));
+      const { configFile } = container.resolve('configFileRepository').readAndMigrate();
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.3');
+      expect(configFile.getConfig(chosen).get('dashmate.autoUpdate.mode')).to.equal('patch');
+      expect(unenrolled.map((name) => configFile.getConfig(name).get('dashmate.autoUpdate.mode')))
+        .to.deep.equal(unenrolled.map(() => 'off'));
     } finally {
       homeDir.remove();
     }

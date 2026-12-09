@@ -30,16 +30,16 @@ pub const TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
 /// version 14 and registered at genesis from that version on; below it the contract does not
 /// exist and lookups must report it absent.
 pub const MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
-/// The token marketplace starts with protocol version 16, the version that brings the
+/// The token marketplace starts with protocol version 17, the version that brings the
 /// transitions placing and filling its orders. From that version on its escrow trees and the
 /// token market system contract are created at genesis; below it the contract does not exist and
 /// lookups must report it absent. A tradeable token (`marketplaceRules.tradeMode` `Tradeable`,
 /// whose holders sell it to each other through escrowed listings and offers) is admitted from
 /// the same version: below it a token configuration or a configuration update that makes a token
-/// tradeable is refused without a fee. That covers protocol version 15, whose software decodes
-/// the mode: the stored form of the mode is not final until the order transitions ship, so no
-/// contract may store it before then.
-pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// tradeable is refused without a fee. That covers protocol versions 15 and 16, whose software
+/// decodes the mode: the stored form of the mode is not final until the order transitions ship,
+/// so no contract may store it before then.
+pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 17;
 /// The protocol version emergency switches exist from: the first at which an evonode's vote
 /// flipping one decodes, and at which a paused or switched-off feature is refused.
 pub const EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
@@ -81,8 +81,29 @@ pub const SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// software that predates the key type cannot decode one, so no identity holds such a key
 /// earlier.
 pub const ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ECDSA_P384 identity keys (key type 10, ECDSA on the NIST P-384 curve with SHA-384, FIPS
+/// 186-5) exist from protocol version 16: a transition that registers one is not active before
+/// it, as software that predates the key type cannot decode one, so no identity holds such a
+/// key earlier.
+pub const ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_65_ECDSA_P384 identity keys (key type 11, the ML-DSA-65 and ECDSA P-384 composite of
+/// RFC 10073, `id-MLDSA65-ECDSA-P384-SHA512`) exist from protocol version 16: a transition that
+/// registers one is not active before it, as software that predates the key type cannot decode
+/// one, so no identity holds such a key earlier.
+pub const ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_44 identity keys (key type 12, the ML-DSA-44 signature scheme of FIPS 204, the
+/// smaller parameter set beside ML-DSA-65) exist from protocol version 16: a transition that
+/// registers one is not active before it, as software that predates the key type cannot decode
+/// one, so no identity holds such a key earlier.
+pub const ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Contract create and update transitions carry a contract's document types as typed
 /// definitions (format version 3 of a contract) from protocol version 16, and their JSON
 /// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
 /// range is not active, as software that predates format version 3 cannot decode one.
 pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Post-quantum platform addresses exist from protocol version 16: the `P2pqkh` address type
+/// (the hash of a key type and a post-quantum public key) and the witnesses that spend from
+/// one. A transition that names such an address or carries such a witness is not active before
+/// it, as software that predates them cannot decode one, so no address of the type holds
+/// credits earlier.
+pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;

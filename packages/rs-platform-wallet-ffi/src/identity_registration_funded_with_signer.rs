@@ -13,22 +13,51 @@
 //!   state-transition signature. It reuses the existing
 //!   Keychain-resolver vtable so the credit-output private key never
 //!   crosses the FFI boundary as raw bytes — see
-//!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`].
+//!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`]. The registrations also
+//!   hand it to the wallet as the seed to check the accepted identity's
+//!   keys against: once Platform accepted, a key of a type not stamped with
+//!   a derivation breadcrumb by type alone (`ML_DSA_65` among them) takes
+//!   one when the wallet derives it from that seed at its slot. The seed is
+//!   read then, only when such a key was registered, and wiped after.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::AssetLockFunding;
+use platform_wallet::{AssetLockFunding, PlatformWalletError};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use zeroize::Zeroizing;
 
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::runtime::block_on_worker;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
+
+/// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
+/// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
+/// for a registration to check the keys of the identity Platform accepted
+/// (`IdentityKeySeedResolver`). A failure is reported by its result code only.
+///
+/// # Safety
+/// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
+/// as long as the registration may call this.
+unsafe fn resolve_registration_seed(
+    resolver_addr: usize,
+    wallet_id: &[u8; 32],
+) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+    resolve_seed_from_resolver(resolver_addr as *mut MnemonicResolverHandle, wallet_id).map_err(
+        |failure| {
+            PlatformWalletError::KeyDerivation(format!(
+                "mnemonic resolver failed ({:?})",
+                failure.code
+            ))
+        },
+    )
+}
 
 fn existing_asset_lock_funding(
     out_point: dashcore::OutPoint,
@@ -152,16 +181,21 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
                     network,
                 )
             };
+            // SAFETY: the same resolver, pinned alive for this call.
+            let key_seed =
+                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     AssetLockFunding::FromWalletBalance {
                         amount_duffs,
                         account_index,
+                        max_fee_duffs: None,
                     },
                     identity_index,
                     keys_map,
                     identity_signer,
                     &asset_lock_signer,
+                    Some(&key_seed),
                     None,
                 )
                 .await
@@ -201,6 +235,15 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// surface — the resolver then refuses invitation locks, so a shared voucher
 /// can never be silently consumed into an unrelated local identity. Only the
 /// invitation reclaim flow passes `true`.
+///
+/// Before this call relays a lock that has no finality proof (`Built`, or
+/// `Broadcast` after an attempt whose outcome was unknown), Rust checks the
+/// keys at the network's protocol version and the lock's recorded amount
+/// against what they need. A lock holding less is refused with
+/// `ErrorIdentityFundingBelowMinimum`, which means only that THIS call
+/// withheld a relay: the outpoint stays tracked (held, `LockHeld`), and an
+/// earlier send of the same lock may still confirm. A lock that already has
+/// its proof goes on without a relay and is never refused for its amount.
 ///
 /// # Safety
 /// - `out_point` must be a valid, non-null pointer to an
@@ -313,6 +356,9 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
                     network,
                 )
             };
+            // SAFETY: the same resolver, pinned alive for this call.
+            let key_seed =
+                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
@@ -320,6 +366,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
                     keys_map,
                     identity_signer,
                     &asset_lock_signer,
+                    Some(&key_seed),
                     None,
                 )
                 .await

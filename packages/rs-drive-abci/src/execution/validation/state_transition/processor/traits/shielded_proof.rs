@@ -466,7 +466,17 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                                 v0.unshielding_amount as i64,
                                 v0.actions.len(),
                                 platform_version.system_limits.min_withdrawal_amount,
-                                platform_version.system_limits.max_withdrawal_amount,
+                                // In-place change to a shipped generation, inert: the maximum
+                                // is read through `max_withdrawal_amount_with_core_fee`, whose
+                                // gate is `None` at every protocol version up to 15, where it
+                                // returns `system_limits.max_withdrawal_amount` whatever the
+                                // rate, the number read here before. From protocol version 16
+                                // it is that plus the withdrawal's Core fee: the limit applies
+                                // to the output.
+                                dpp::withdrawal::max_withdrawal_amount_with_core_fee(
+                                    v0.core_fee_per_byte,
+                                    platform_version,
+                                )?,
                                 false,
                                 ShieldedMinFeeKind::Withdrawal,
                             )
@@ -2208,8 +2218,18 @@ mod tests {
         use super::*;
         use dpp::consensus::ConsensusError;
 
-        /// A ShieldedWithdrawal transition (no actions) with the given gross amount.
+        /// A ShieldedWithdrawal transition (no actions) with the given gross amount, at a
+        /// Core fee rate of 0, which adds nothing to the largest withdrawal.
         fn shielded_withdrawal_with_amount(unshielding_amount: u64) -> StateTransition {
+            shielded_withdrawal_with_amount_at_rate(unshielding_amount, 0)
+        }
+
+        /// A ShieldedWithdrawal transition (no actions) with the given gross amount and Core
+        /// fee rate.
+        fn shielded_withdrawal_with_amount_at_rate(
+            unshielding_amount: u64,
+            core_fee_per_byte: u32,
+        ) -> StateTransition {
             StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(
                 ShieldedWithdrawalTransitionV0 {
                     actions: vec![],
@@ -2217,7 +2237,7 @@ mod tests {
                     anchor: [0u8; 32],
                     proof: vec![],
                     binding_signature: [0u8; 64],
-                    core_fee_per_byte: 0,
+                    core_fee_per_byte,
                     pooling: Default::default(),
                     output_script: Default::default(),
                 },
@@ -2332,6 +2352,52 @@ mod tests {
                 result.is_valid(),
                 "a withdrawal whose net equals max_withdrawal_amount must be accepted"
             );
+        }
+
+        /// Protocol version 16 applies the largest withdrawal after the Core fee: the net may
+        /// exceed `max_withdrawal_amount` by that fee and no more. Protocol version 15 holds
+        /// the net itself to its limit.
+        #[test]
+        fn should_admit_the_core_fee_above_the_largest_withdrawal_only_from_protocol_version_16() {
+            let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+            let latest = PlatformVersion::latest();
+            let core_fee_per_byte = 5;
+            let core_fee = dpp::withdrawal::core_fee_in_credits(core_fee_per_byte)
+                .expect("expected the Core fee");
+
+            for (platform_version, largest) in [
+                (
+                    latest,
+                    latest.system_limits.max_withdrawal_amount + core_fee,
+                ),
+                (version_15, version_15.system_limits.max_withdrawal_amount),
+            ] {
+                let min_fee = dpp::shielded::compute_shielded_withdrawal_fee(0, platform_version)
+                    .expect("fee computation should not overflow");
+                assert!(shielded_withdrawal_with_amount_at_rate(
+                    min_fee + largest,
+                    core_fee_per_byte
+                )
+                .validate_minimum_shielded_fee(platform_version)
+                .expect("should not error")
+                .is_valid());
+                let result = shielded_withdrawal_with_amount_at_rate(
+                    min_fee + largest + 1,
+                    core_fee_per_byte,
+                )
+                .validate_minimum_shielded_fee(platform_version)
+                .expect("should not error");
+                assert!(
+                    matches!(
+                        result.errors.first(),
+                        Some(ConsensusError::BasicError(
+                            BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(error)
+                        )) if error.max_amount() == largest
+                    ),
+                    "got {:?}",
+                    result.errors
+                );
+            }
         }
 
         #[test]

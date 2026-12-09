@@ -1,7 +1,7 @@
 use super::v11::DRIVE_ABCI_VALIDATION_VERSIONS_V11;
 use super::{
     DriveAbciStateTransitionValidationVersion, DriveAbciStateTransitionValidationVersions,
-    DriveAbciValidationVersions,
+    DriveAbciValidationConstants, DriveAbciValidationVersions,
 };
 
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
@@ -10,6 +10,11 @@ use super::{
 /// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
 ///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
 ///   in a block.
+/// - `validate_large_withdrawal_total_credits`, `Some(0)` rather than `None`: an identity, an
+///   address or a shielded withdrawal that reserves more than the floor of the Core-anchored
+///   limit (`core_credit_pool_unlock_limit_floor`) is refused without a fee, in check tx and in
+///   a block, while Platform holds fewer total credits than
+///   `large_withdrawal_min_total_credits`.
 /// - the masternode vote `transform_into_action`, 2 rather than 1: an evonode's flip of an
 ///   emergency switch is transformed, and held to the rules of a flip (the voter is an evonode
 ///   that is not banned, the switch exists and is not off, the flip changes, the change limit
@@ -19,6 +24,16 @@ use super::{
 ///   (a hash key, an ML_KEM_768 or an ML_KEM_1024 key) whose data the identity already holds
 ///   under another key id is refused with a fee (`DuplicatedIdentityPublicKeyStateError`,
 ///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
+/// - `validate_address_witnesses`, 1 rather than 0: a witness of a `P2pqkh` address that leaves
+///   the public key out is verified with the key stored for the address, which is read before
+///   the witnesses are verified. One for an address with no stored key, or naming another key
+///   type than the stored key's, is refused without a fee, as a witness that does not verify
+///   is. The signature schemes of `P2pqkh` witnesses are charged at their own verification
+///   fees, the hashing of a carried public key by its SHA-256 blocks, and each stored key
+///   read at `fetch_address_public_key_processing_cost`.
+/// - `shielded_unshield_address_storage_bytes`, 246 rather than 222: the flat allowance of an
+///   `Unshield` for the balance it writes covers a new `P2pqkh` address, whose key is 33
+///   bytes where the earlier address types have 21.
 /// - `sha256_block_count`, 1 rather than 0: a hash is charged for the whole SHA-256 blocks of
 ///   its full length, where version 0 narrowed the length to 16 bits first. The count is the
 ///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
@@ -42,6 +57,12 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),
+        validate_large_withdrawal_total_credits: Some(0),
+        validate_address_witnesses: 1,
+        event_constants: DriveAbciValidationConstants {
+            shielded_unshield_address_storage_bytes: 246,
+            ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.event_constants
+        },
         sha256_block_count: 1,
         ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
     };

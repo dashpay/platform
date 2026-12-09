@@ -146,6 +146,19 @@ unsafe fn write_json(
     Ok(())
 }
 
+/// [`write_json`] for the outcome of a claim that already paid out: a
+/// failure to write it is a handback failure.
+///
+/// # Safety
+/// `out_json` must be a valid, writable pointer.
+unsafe fn write_paid_json(
+    json: JsonValue,
+    out_json: *mut *mut c_char,
+) -> Result<(), PlatformWalletFFIResult> {
+    *out_json = paid_output_c_string(json.to_string(), "the claim JSON contained an interior NUL")?;
+    Ok(())
+}
+
 /// Pay out `pot` of `contract_id`, signed by `claimant_identity_id`, an
 /// identity this wallet holds, via the external `signer_handle`.
 ///
@@ -260,7 +273,7 @@ unsafe fn contract_fee_claim_inner(
     let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 

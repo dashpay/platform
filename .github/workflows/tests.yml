@@ -547,8 +547,9 @@ jobs:
       shielded-changed: true
       coverage: false
 
-  # The wasm32-only code of the browser SDK's quorum context providers. Runs
-  # alongside either Rust job above whenever a crate they build on changes.
+  # The wasm32-only code of the browser SDK's quorum context providers, and
+  # the wasm32 build of wasm-drive-verify. Runs alongside either Rust job above
+  # whenever a crate they build on changes.
   rs-wasm-tests:
     name: Rust wasm32 tests
     needs:
@@ -556,6 +557,7 @@ jobs:
     if: >-
       ${{ contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'rs-sdk-trusted-context-provider')
       || contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'wasm-sdk')
+      || contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'wasm-drive-verify')
       || needs.changes.outputs.rs-workflows-changed == 'true'
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch' }}

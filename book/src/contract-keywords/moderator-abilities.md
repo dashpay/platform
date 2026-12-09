@@ -53,8 +53,8 @@ The top-level properties of the type that only the contract's moderators write. 
       "position": 0,
       "refersTo": { "type": "deletableDocument", "documentType": "post" }
     },
-    "reason": { "type": "integer", "minimum": 0, "maximum": 8, "position": 1 },
-    "status": { "type": "integer", "minimum": 1, "maximum": 3, "position": 2 },
+    "reason": { "type": "u8", "minimum": 0, "maximum": 8, "position": 1 },
+    "status": { "type": "u8", "minimum": 1, "maximum": 3, "position": 2 },
     "resolution": { "type": "string", "maxLength": 200, "position": 3 }
   },
   "required": ["$createdAt", "postId", "reason"],

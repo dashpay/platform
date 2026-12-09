@@ -379,11 +379,22 @@ impl AddressesWithBalance {
     /// Once the minimum is reached, there's a 50% chance to stop or continue
     /// taking more (up to the maximum).
     ///
+    /// No further address is taken once `max_p2pqkh_inputs` of those taken are
+    /// `P2pqkh` addresses: the witness of each is several kilobytes, so the
+    /// transition spending from them has room for only so many
+    /// (`platform_addresses::max_p2pqkh_inputs_per_transition`). The first
+    /// address taken already reaches the minimum, so a cap of at least 1 only
+    /// drops optional extra inputs, and binds only once a `P2pqkh` address is
+    /// taken. A cap of 0 takes nothing. An input taken and then left out of
+    /// the transition goes back with
+    /// [`give_back_taken_input`](Self::give_back_taken_input).
+    ///
     /// Returns `Some(map)` where map contains `address -> (new_nonce, taken_amount)`,
     /// or `None` if total available funds < `range.start()`.
     pub fn take_random_amounts_with_range<R: Rng + ?Sized>(
         &mut self,
         range: &AmountRange,
+        max_p2pqkh_inputs: usize,
         rng: &mut R,
     ) -> Option<BTreeMap<PlatformAddress, (AddressNonce, Credits)>> {
         let range_min = *range.start();
@@ -420,6 +431,15 @@ impl AddressesWithBalance {
         loop {
             // If we've hit the absolute upper bound, we must stop.
             if taken_total >= global_max {
+                break;
+            }
+
+            // Another P2pqkh input might not fit the transition.
+            let p2pqkh_inputs = result
+                .keys()
+                .filter(|address| matches!(address, PlatformAddress::P2pqkh(_)))
+                .count();
+            if p2pqkh_inputs >= max_p2pqkh_inputs {
                 break;
             }
 
@@ -475,6 +495,17 @@ impl AddressesWithBalance {
         }
 
         Some(result)
+    }
+
+    /// Undoes taking `address` as an input this block: forgets its staged nonce and balance,
+    /// so it can be spent from again at its committed nonce and balance.
+    ///
+    /// [`take_random_amount_with_range`](Self::take_random_amount_with_range) and
+    /// [`take_random_amounts_with_range`](Self::take_random_amounts_with_range) take only an
+    /// address that is not staged, so this restores its state from before the take, as long as
+    /// nothing else has staged the address since.
+    pub fn give_back_taken_input(&mut self, address: &PlatformAddress) {
+        self.addresses_in_block_with_new_balance.remove(address);
     }
 
     /// Registers a new address with an initial balance in the staged map.
@@ -591,5 +622,51 @@ impl AddressesWithBalance {
         for (address, (nonce, balance)) in platform_states {
             self.set_address_state(address, nonce, balance);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    /// Ten addresses of `address_of` holding 10 credits each, and the most inputs any of 32
+    /// seeded draws of 1 to 100 credits takes from them with `max_p2pqkh_inputs`.
+    fn most_inputs_taken(address_of: fn(u8) -> PlatformAddress, max_p2pqkh_inputs: usize) -> usize {
+        let mut addresses = AddressesWithBalance::new();
+        for index in 0..10 {
+            addresses
+                .addresses_with_balance
+                .insert(address_of(index), (0, 10));
+        }
+        (0..32)
+            .map(|seed| {
+                addresses
+                    .clone()
+                    .take_random_amounts_with_range(
+                        &(1..=100),
+                        max_p2pqkh_inputs,
+                        &mut StdRng::seed_from_u64(seed),
+                    )
+                    .expect("expected inputs")
+                    .len()
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn should_take_no_more_p2pqkh_inputs_than_the_cap() {
+        let p2pqkh = |index| PlatformAddress::P2pqkh([index; 32]);
+        assert_eq!(most_inputs_taken(p2pqkh, 1), 1);
+        assert_eq!(most_inputs_taken(p2pqkh, 2), 2);
+        assert!(most_inputs_taken(p2pqkh, usize::MAX) > 2);
+    }
+
+    #[test]
+    fn should_not_cap_inputs_of_other_address_types() {
+        let p2pkh = |index| PlatformAddress::P2pkh([index; 20]);
+        assert!(most_inputs_taken(p2pkh, 1) > 1);
     }
 }

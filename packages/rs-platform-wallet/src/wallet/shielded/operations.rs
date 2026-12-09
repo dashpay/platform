@@ -49,7 +49,7 @@ use crate::broadcast_outcome::{
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
-use crate::wallet::identity::network::PaymentStarted;
+use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use sha2::{Digest, Sha256};
@@ -98,8 +98,9 @@ use dpp::shielded::builder::{
     build_shielded_transfer_transition, build_shielded_withdrawal_transition,
     build_token_purchase_from_shielded_pool_transition,
     build_token_shielded_transfer_with_shielded_fee_transition,
-    build_token_unshield_with_shielded_fee_transition, build_unshield_transition, OrchardProver,
-    ShieldedFeePayer, SpendableNote, TokenPoolSpender,
+    build_token_unshield_with_shielded_fee_transition, build_unshield_transition,
+    check_unshield_output_address, OrchardProver, ShieldedFeePayer, SpendableNote,
+    TokenPoolSpender,
 };
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -1970,6 +1971,19 @@ pub(super) async fn ensure_token_has_shielded_pool(
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
 ) -> Result<(), PlatformWalletError> {
+    fetch_shielded_pool_token_contract(sdk, data_contract_id, token_contract_position)
+        .await
+        .map(|_| ())
+}
+
+/// [`ensure_token_has_shielded_pool`], handing back the verified contract it read, which holds
+/// a token with a shielded pool at `token_contract_position`: for a caller that reads more of
+/// that token's configuration and should not fetch the contract twice.
+pub(super) async fn fetch_shielded_pool_token_contract(
+    sdk: &Arc<dash_sdk::Sdk>,
+    data_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+) -> Result<Arc<DataContract>, PlatformWalletError> {
     let token_id = Identifier::from(calculate_token_id(
         &data_contract_id.to_buffer(),
         token_contract_position,
@@ -1989,13 +2003,14 @@ pub(super) async fn ensure_token_has_shielded_pool(
                 "contract {data_contract_id} has no token at position {token_contract_position}"
             ))
         })?;
+    let contract = Arc::new(contract);
     if let Some(provider) = sdk.context_provider() {
-        provider.register_data_contract(Arc::new(contract));
+        provider.register_data_contract(Arc::clone(&contract));
     }
     if !has_shielded_pool {
         return Err(PlatformWalletError::TokenShieldedPoolDisabled { token_id });
     }
-    Ok(())
+    Ok(contract)
 }
 
 /// Whether a token pool transition signed at `platform_version` binds its token bundle to its
@@ -3710,6 +3725,10 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
 
     // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
     let platform_version = sdk.version();
+    // Before any note is reserved or any anchor read: an unshield to an address type this
+    // version does not have is not built (dpp says why), so say that rather than a later error.
+    check_unshield_output_address(to_address, platform_version)
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
     // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
     // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
     // for 1 would under-fee a single-note transition and the builder would reject it locally.
@@ -4481,6 +4500,13 @@ where
             "identity-create-from-shielded-pool requires at least one public key".to_string(),
         ));
     }
+    // The canonical record of the key set the transition commits to (the binding signature
+    // covers it), keyed by `KeyID`: checked here, before anything is reserved or proved, as the
+    // keys the admission check below judges are these, and the transition carries their
+    // in-creation halves. It is also the defensive fallback if the proof-verified identity comes
+    // back with an empty `public_keys()` map, the pattern register_from_addresses uses for its
+    // address-funded `put_*` stub.
+    let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
@@ -4503,16 +4529,6 @@ where
         "IdentityCreateFromShieldedPool"
     );
 
-    // Snapshot the submitted `IdentityPublicKey` halves keyed by their `KeyID` BEFORE the build
-    // consumes `public_keys`. This is the canonical record of the key set the transition commits to
-    // (the binding signature covers it), so it's the defensive fallback if the proof-verified
-    // identity comes back with an empty `public_keys()` map — same pattern register_from_addresses
-    // uses for its address-funded `put_*` stub.
-    let submitted_public_keys: BTreeMap<u32, IdentityPublicKey> = public_keys
-        .iter()
-        .map(|(key, _)| (key.id(), key.clone()))
-        .collect();
-
     // From here on an error before the create's record is saved releases the reservation taken
     // above; once it is saved, only a transition that never left the wallet does
     // (`settle_failed_spend`).
@@ -4524,6 +4540,12 @@ where
     let mut pending_entry = None;
     let mut derived_identity_id = None;
     let result = async {
+        // Platform's admission rules for the keys, at the protocol version the network proves
+        // now, checked before anything is proved, saved or sent: from protocol version 16 it
+        // refuses a lasting classical master key. A refusal, the version not being provable
+        // included, releases the reservation above and is marked as made before anything was
+        // dispatched.
+        refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
         let (spends, anchor, anchor_height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes, None)
                 .await?;
@@ -4670,6 +4692,36 @@ where
             Err(identity_create_failure(error, derived_identity_id))
         }
     }
+}
+
+/// The `IdentityPublicKey` halves of an identity create's keys from the shielded pool, keyed by
+/// key id, once each pair is shown to be one key: the in-creation half the transition carries is
+/// the same key as the `IdentityPublicKey` half Platform's admission rules are checked against
+/// (`IdentityPublicKey::from` the in-creation half equals it), and no key id is used twice, which
+/// a map keyed by id would hide. Refused otherwise as
+/// [`PlatformWalletError::InvalidIdentityData`], marked as made before anything was dispatched.
+fn submitted_identity_create_keys(
+    public_keys: &[(IdentityPublicKey, IdentityPublicKeyInCreation)],
+) -> Result<BTreeMap<u32, IdentityPublicKey>, PlatformWalletError> {
+    let mut submitted = BTreeMap::new();
+    for (key, in_creation) in public_keys {
+        if IdentityPublicKey::from(in_creation) != *key {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity key {} and the key the identity create would carry for it differ; \
+                 nothing was spent",
+                key.id()
+            ))
+            .before_dispatch());
+        }
+        if submitted.insert(key.id(), key.clone()).is_some() {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity key id {} is used twice; nothing was spent",
+                key.id()
+            ))
+            .before_dispatch());
+        }
+    }
+    Ok(submitted)
 }
 
 /// The error an identity create reports for `error`, what [`settle_failed_spend`] settled its
@@ -8381,8 +8433,8 @@ mod redrive_tests {
                 },
                 |_| {
                     broadcast.store(true, Ordering::SeqCst);
-                    let durable =
-                        FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    let durable = FileBackedShieldedStore::open_file_view(&path, 100)
+                        .expect("a second handle");
                     assert_eq!(
                         durable
                             .private_payment_journal(wallet_id)
@@ -9947,7 +9999,7 @@ mod redrive_tests {
             || {
                 // Nothing is dispatched before the record is on the file.
                 let durable =
-                    FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    FileBackedShieldedStore::open_file_view(&path, 100).expect("a second handle");
                 let saved = durable.pending_redrives(id).expect("the records");
                 assert_eq!(saved.len(), 1, "saved before the first dispatch");
                 assert_eq!(saved[0].st_bytes, signed);
@@ -10107,7 +10159,6 @@ mod redrive_tests {
             )
             .await;
             let failure = result.expect_err("the spend failed");
-            let store = Arc::clone(&spend.store);
             let settled = SpendPath::Shared
                 .settle(spend, wallet_id, id, failure)
                 .await;
@@ -11526,9 +11577,12 @@ mod redrive_tests {
         };
         assert!(failure.never_delivered);
         // The process exits before the failure settles: nothing runs, not even the
-        // reservation's drop, which would release the notes and their record.
+        // reservation's release of the notes and their record. Handed over, the
+        // guard drops without releasing them, and with it goes the last handle
+        // on the store, whose file the restart opens.
         drop(spend);
-        std::mem::forget(reservation);
+        reservation.hand_over();
+        drop(reservation);
         drop(store);
 
         let (mut restarted_sdk, restarted_handle) = pinned_v13_sdk();
@@ -11878,6 +11932,9 @@ mod reserve_shield_fee_tests {
 /// its row failed.
 #[cfg(test)]
 mod affected_state_result_tests;
+
+#[cfg(test)]
+mod identity_create_key_admission_tests;
 
 #[cfg(test)]
 mod record_activity_status_tests {
@@ -12871,6 +12928,43 @@ mod spend_plan_tests {
                 .build()
                 .expect("a mock SDK"),
         )
+    }
+
+    /// An unshield to an address type the SDK's protocol version does not have is refused
+    /// for that, before anything else: with no note to spend, the wallet still names the
+    /// address, not the missing notes, and reserves nothing.
+    #[tokio::test]
+    async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_selecting_notes()
+    {
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_version(PlatformVersion::get(15).expect("protocol version 15 exists"))
+                .build()
+                .expect("a mock SDK"),
+        );
+        let store = store_with(&[]).await;
+        let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).expect("keys");
+        let error = unshield_with_plan(
+            &sdk,
+            &store,
+            &RecordedAnchorCache::new(),
+            None,
+            WALLET_ID,
+            &keys,
+            0,
+            &PlatformAddress::P2pqkh([9; 32]),
+            NOTE,
+            &UnreachableProver,
+            None,
+        )
+        .await
+        .expect_err("protocol version 15 has no P2pqkh addresses");
+        assert!(
+            matches!(&error, PlatformWalletError::ShieldedBuildError(message)
+                if message.contains("protocol version 15 does not have")),
+            "{error:?}"
+        );
+        assert_eq!(unspent(&store).await, 0);
     }
 
     async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {

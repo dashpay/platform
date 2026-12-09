@@ -93,6 +93,7 @@ export default function getOverviewScopeFactory(
     const platform = {
       enabled: config.get('platform.enable'),
       tenderdash: null,
+      emergencySwitches: null,
     };
 
     if (masternodeEnabled) {
@@ -106,10 +107,11 @@ export default function getOverviewScopeFactory(
     }
 
     if (config.get('platform.enable')) {
-      const { drive, tenderdash } = await getPlatformScope(config);
+      const { drive, tenderdash, emergencySwitches } = await getPlatformScope(config);
 
       platform.drive = drive;
       platform.tenderdash = tenderdash;
+      platform.emergencySwitches = emergencySwitches ?? null;
     }
 
     const autoUpdate = getAutoUpdateStatus(config, homeDir);

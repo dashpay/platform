@@ -8,6 +8,7 @@ use crate::error::DAPIResult;
 use crate::logging::AccessLogLayer;
 use crate::metrics::MetricsLayer;
 use axum::http::{HeaderMap, Request, Response};
+use dapi_grpc::MAX_DAPI_RESPONSE_BYTES;
 use dapi_grpc::core::v0::core_server::CoreServer;
 use dapi_grpc::platform::v0::platform_server::PlatformServer;
 use dapi_grpc::tonic::Status;
@@ -41,7 +42,8 @@ const MAX_PLATFORM_DECODING_BYTES: usize = 128 * 1024; // 128 KiB
 const MAX_CORE_DECODING_BYTES: usize = 512 * 1024; // 512 KiB
 /// Largest response DAPI sends. With gzip on, tonic checks this against the
 /// compressed message, so the Drive client bounds the raw response to it too.
-pub(crate) const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024; // 32 MiB
+/// Shared with clients through `dapi-grpc`, which receive up to it.
+pub(crate) const MAX_RESPONSE_BYTES: usize = MAX_DAPI_RESPONSE_BYTES;
 
 /// Platform service with the message limits and response compression DAPI serves it with.
 ///

@@ -6,6 +6,7 @@ import { MasternodeStateEnum } from '../../status/enums/masternodeState.js';
 import { ServiceStatusEnum } from '../../status/enums/serviceStatus.js';
 import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
 import printObject from '../../printers/printObject.js';
+import { emergencySwitchStatusRows } from '../../status/emergencySwitches.js';
 
 export function describeAutoUpdate({
   mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage, message,
@@ -138,6 +139,8 @@ export default class StatusCommand extends ConfigBaseCommand {
           plain['Platform Peers'] = platform.tenderdash.peers || 'n/a';
           plain['Platform Network'] = platform.tenderdash.network || 'n/a';
         }
+
+        Object.assign(plain, emergencySwitchStatusRows(platform.emergencySwitches));
       }
 
       plain['Auto-update'] = describeAutoUpdate(autoUpdate);

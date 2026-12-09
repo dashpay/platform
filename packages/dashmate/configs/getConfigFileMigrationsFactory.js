@@ -2026,11 +2026,47 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
       // Re-render the Tenderdash config: the template raises `max-tx-bytes` from
-      // 20480 to 65535, the state transition size of protocol version 16. Also seed
-      // `dashmate.autoUpdate` with the default opt-out mode for existing configs.
-      '5.2.0-dev.1': (configFile) => {
+      // 20480 to 65535, the state transition size of protocol version 16. No stored
+      // option changes. Every node needs the new value in place before protocol
+      // version 16 activates; until then Drive still refuses a transition over
+      // 20480 bytes, so the larger Tenderdash cap admits nothing new.
+      '5.2.0-dev.1': (configFile) => configFile,
+      // The bytes all pending transactions may take together (`maxTxsBytes`) go
+      // from 1 GiB to 100 MiB. 1 GiB was never reached: 5000 transactions of 20480
+      // bytes are 102.4 MB, so the transaction count was the mempool's byte budget
+      // too. At 65535 bytes, the largest state transition of protocol version 16,
+      // the count allows 327.7 MB, and the byte limit takes the budget back to what
+      // a mempool could hold before. Only the previous default is replaced: a value
+      // an operator chose stays.
+      //
+      // An entry of its own, after the one above: a config a development build
+      // already stamped `5.2.0-dev.1` has run that entry and would never run it
+      // again.
+      '5.2.0-dev.2': (configFile) => {
+        const previousDefaultMaxTxsBytes = 1073741824;
+        const maxTxsBytes = 104857600;
+
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const mempool = options.platform?.drive?.tenderdash?.mempool;
+
+            if (mempool?.maxTxsBytes === previousDefaultMaxTxsBytes) {
+              mempool.maxTxsBytes = maxTxsBytes;
+            }
+          });
+
+        return configFile;
+      },
+      // Seed `dashmate.autoUpdate` with the opt-out mode in every config that has
+      // none. An entry of its own, after the ones above: a config a development
+      // build already stamped `5.2.0-dev.2` would never run an earlier one. A mode
+      // already set is kept.
+      '5.2.0-dev.3': (configFile) => {
         Object.entries(configFile.configs).forEach(([name, options]) => {
-          configFile.configs[name] = { ...options, dashmate: { ...options.dashmate, autoUpdate: { mode: 'off' } } };
+          configFile.configs[name] = {
+            ...options,
+            dashmate: { ...options.dashmate, autoUpdate: options.dashmate?.autoUpdate ?? { mode: 'off' } },
+          };
         });
 
         return configFile;

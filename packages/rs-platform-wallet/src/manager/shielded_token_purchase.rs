@@ -185,7 +185,7 @@ impl ShieldedTokenPurchaser {
     /// shielded pool, as a note to `account`'s default address
     /// ([`PlatformWallet::shielded_token_shield_from_identity`]), then request
     /// a shielded sync when one has something to find
-    /// ([`shield_needs_shielded_sync`]). Returns the identity's token balance
+    /// ([`deposit_needs_shielded_sync`]). Returns the identity's token balance
     /// the result proof shows.
     ///
     /// The operation watches the token's pool itself, once it has verified
@@ -218,7 +218,101 @@ impl ShieldedTokenPurchaser {
                 prover,
             )
             .await;
-        if shield_needs_shielded_sync(&result) {
+        if deposit_needs_shielded_sync(&result) {
+            request_shielded_sync(&self.sync);
+        }
+        result
+    }
+
+    /// Buy `token_count` of the token at `token_contract_position` of
+    /// `data_contract_id` for `identity_id`'s credits, straight into the
+    /// token's shielded pool as a note to `account`'s default address
+    /// ([`PlatformWallet::shielded_token_purchase_to_pool_from_identity`]),
+    /// then request a shielded sync when one has something to find
+    /// ([`deposit_needs_shielded_sync`]). `total_agreed_price` is the most
+    /// the buyer agrees to pay, passed on as given.
+    ///
+    /// The operation watches the token's pool itself, once it has verified
+    /// the token has one, so the sync finds the note.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn purchase_to_pool_from_identity<S, P>(
+        &self,
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        token_count: TokenAmount,
+        total_agreed_price: Credits,
+        signer: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let result = self
+            .wallet
+            .shielded_token_purchase_to_pool_from_identity(
+                &self.coordinator,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                token_count,
+                total_agreed_price,
+                signer,
+                prover,
+            )
+            .await;
+        if deposit_needs_shielded_sync(&result) {
+            request_shielded_sync(&self.sync);
+        }
+        result
+    }
+
+    /// Mint `amount` of the token at `token_contract_position` of
+    /// `data_contract_id`, signed and paid for by `identity_id`, straight
+    /// into the token's shielded pool as a note to `account`'s default
+    /// address
+    /// ([`PlatformWallet::shielded_token_mint_to_pool_from_identity`]), then
+    /// request a shielded sync when one has something to find
+    /// ([`deposit_needs_shielded_sync`]). `public_note` is passed on as
+    /// given.
+    ///
+    /// The operation watches the token's pool itself, once it has verified
+    /// the token has one and that the identity may mint into it, so the sync
+    /// finds the note.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mint_to_pool_from_identity<S, P>(
+        &self,
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        public_note: Option<String>,
+        signer: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let result = self
+            .wallet
+            .shielded_token_mint_to_pool_from_identity(
+                &self.coordinator,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                amount,
+                public_note,
+                signer,
+                prover,
+            )
+            .await;
+        if deposit_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }
         result
@@ -355,12 +449,13 @@ fn spend_needs_shielded_sync(
     )
 }
 
-/// Whether a token shield from an identity that ended as `result` leaves a
-/// shielded sync something to do: it was accepted or is unconfirmed, so its
-/// note may be in the pool, or it was refused because an earlier shield is
-/// unsettled ([`PlatformWalletError::ShieldedIdentityDebitPending`]), which
-/// only a scan of the pool settles. Any other refusal needs none.
-fn shield_needs_shielded_sync(result: &Result<TokenAmount, PlatformWalletError>) -> bool {
+/// Whether a deposit an identity signed into a token's pool (a shield, a
+/// purchase into the pool) that ended as `result` leaves a shielded sync
+/// something to do: it was accepted or is unconfirmed, so its note may be in
+/// the pool, or it was refused because an earlier deposit is unsettled
+/// ([`PlatformWalletError::ShieldedIdentityDebitPending`]), which only a scan
+/// of the pool settles. Any other refusal needs none.
+fn deposit_needs_shielded_sync<T>(result: &Result<T, PlatformWalletError>) -> bool {
     matches!(
         result,
         Ok(_)
@@ -447,14 +542,16 @@ mod tests {
     /// anything was sent requests none.
     #[test]
     fn should_request_a_sync_for_a_shield_a_scan_can_settle() {
-        assert!(shield_needs_shielded_sync(&Ok(7)));
-        assert!(shield_needs_shielded_sync(&Err(
+        assert!(deposit_needs_shielded_sync(&Ok(7)));
+        // A purchase into the pool returns nothing and is judged the same.
+        assert!(deposit_needs_shielded_sync(&Ok(())));
+        assert!(deposit_needs_shielded_sync::<()>(&Err(
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "token shield from identity",
                 reason: "the result wait timed out".to_string(),
             }
         )));
-        assert!(shield_needs_shielded_sync(&Err(
+        assert!(deposit_needs_shielded_sync::<()>(&Err(
             PlatformWalletError::ShieldedIdentityDebitPending {
                 identity_id: [3; 32],
             }
@@ -467,7 +564,7 @@ mod tests {
             PlatformWalletError::IdentityNotFound(Identifier::from([2; 32])),
         ] {
             assert!(
-                !shield_needs_shielded_sync(&Err(refused)),
+                !deposit_needs_shielded_sync::<()>(&Err(refused)),
                 "a refusal before sending needs no sync"
             );
         }

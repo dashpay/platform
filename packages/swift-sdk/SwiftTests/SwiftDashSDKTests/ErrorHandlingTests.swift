@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1111,6 +1111,58 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// An asset lock whose fee is above the approved ceiling keeps its own
+    /// code, and the typed case carries the fee the build would pay and the
+    /// ceiling from the JSON detail.
+    func testShouldReportAnAssetLockFeeAboveTheCeilingWithBothFees() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING
+        )
+        XCTAssertEqual(code, .errorAssetLockFeeAboveCeiling)
+        XCTAssertEqual(code.rawValue, 94)
+        guard case .assetLockFeeAboveCeiling(let feeDuffs, let maxFeeDuffs, _) =
+            PlatformWalletError(code: code, message: #"{"feeDuffs":37400,"maxFeeDuffs":22600}"#) else {
+            return XCTFail("lost typed asset-lock fee-above-ceiling error")
+        }
+        XCTAssertEqual(feeDuffs, 37_400)
+        XCTAssertEqual(maxFeeDuffs, 22_600)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// An asset-lock identity registration below its keys' minimum keeps its
+    /// own code (100), and the typed case carries the amount asked for and the
+    /// minimum from the JSON detail, with Rust's class, and shows the minimum.
+    func testShouldReportAnIdentityFundingBelowTheMinimumWithBothAmounts() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_FUNDING_BELOW_MINIMUM
+        )
+        XCTAssertEqual(code, .errorIdentityFundingBelowMinimum)
+        XCTAssertEqual(code.rawValue, 100)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"fundingDuffs":250000,"minimumDuffs":434954}"#,
+            payment: notSent
+        )
+        guard case .identityFundingBelowMinimum(let fundingDuffs, let minimumDuffs, _) = error else {
+            return XCTFail("lost typed identity funding-below-minimum error, got \(error)")
+        }
+        XCTAssertEqual(fundingDuffs, 250_000)
+        XCTAssertEqual(minimumDuffs, 434_954)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(
+            error.errorDescription,
+            "The new identity's keys need an asset lock of at least 434954 duffs; "
+                + "250000 duffs were asked for."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
     /// A network on a protocol version this SDK has no tables for keeps its
     /// own code and typed case, apart from a generic shielded build error, so
     /// a host can ask for an app update.
@@ -1374,10 +1426,83 @@ final class ErrorHandlingTests: XCTestCase {
             ),
             KeychainSignerCompletionErrorCode.signingKeyUnavailable
         )
+        // A stored private key Rust found is not the key's (or not of its
+        // type's size) is unusable too, so key selection skips the key.
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(
+                for: .storedPrivateKeyUnusable(keyType: 0, message: "not the key's private key")
+            ),
+            KeychainSignerCompletionErrorCode.signingKeyUnavailable
+        )
         XCTAssertEqual(
             keychainSignerCompletionErrorCode(for: .ffiSignFailed(message: "boom")),
             KeychainSignerCompletionErrorCode.generic
         )
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(for: .unsupportedKeyType(keyType: 1)),
+            KeychainSignerCompletionErrorCode.generic
+        )
+    }
+
+    /// `dash_sdk_sign_with_identity_private_key` reports a stored private key
+    /// that is not the key's (or not of its type's size) as `NotFound` and a
+    /// failed signature as `CryptoError`. `IdentityPrivateKeySigner.sign`
+    /// throws either through `SDKError.fromDashSDKError`; the first is a key
+    /// this signer cannot use and completes as `SigningKeyUnavailable`, the
+    /// second is a generic signing failure, not a missing key.
+    func testShouldMapAStoredKeyThatIsNotTheKeysToUnusableAndAFailedSignatureToGeneric() {
+        let mlDsa65 = KeyType.mlDsa65.rawValue
+
+        let notTheKeys = identityKeySignResult(
+            keyType: mlDsa65,
+            ffiCode: DashSDKErrorCode(rawValue: 7), // NotFound
+            "No private key of the ML_DSA_65 key"
+        )
+        guard case .failure(let unusable) = notTheKeys,
+            case .storedPrivateKeyUnusable(let refusedKeyType, let message) = unusable
+        else {
+            return XCTFail("expected storedPrivateKeyUnusable for NotFound, got \(notTheKeys)")
+        }
+        XCTAssertEqual(refusedKeyType, mlDsa65)
+        XCTAssertEqual(message, "No private key of the ML_DSA_65 key")
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(for: unusable),
+            KeychainSignerCompletionErrorCode.signingKeyUnavailable
+        )
+
+        let failedSignature = identityKeySignResult(
+            keyType: mlDsa65,
+            ffiCode: DashSDKErrorCode(rawValue: 6), // CryptoError
+            "Failed to sign for the ML_DSA_65 key"
+        )
+        guard case .failure(let failure) = failedSignature, case .ffiSignFailed = failure else {
+            return XCTFail("expected ffiSignFailed for CryptoError, got \(failedSignature)")
+        }
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(for: failure),
+            KeychainSignerCompletionErrorCode.generic
+        )
+    }
+
+    /// `KeychainSigner.identityKeySignResult` for a sign call that fails with
+    /// the rs-sdk-ffi error `ffiCode`, converted as
+    /// `IdentityPrivateKeySigner.sign` converts it.
+    private func identityKeySignResult(
+        keyType: UInt8,
+        ffiCode: DashSDKErrorCode,
+        _ rendered: String
+    ) -> Result<Data, KeychainSigner.Error> {
+        let message = strdup(rendered)
+        defer { free(message) }
+        let error = SDKError.fromDashSDKError(
+            DashSDKError(
+                code: ffiCode,
+                message: message,
+                consensus_code: 0,
+                consensus_kind: ConsensusErrorKindNone
+            )
+        )
+        return KeychainSigner.identityKeySignResult(keyType: keyType) { throw error }
     }
 
     // MARK: - ErrorCategory Tests

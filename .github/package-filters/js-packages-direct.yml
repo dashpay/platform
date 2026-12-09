@@ -72,3 +72,6 @@ dashmate:
 
 '@dashevo/evo-sdk':
   - packages/js-evo-sdk/**
+
+wasm-drive-verify:
+  - packages/wasm-drive-verify/**
