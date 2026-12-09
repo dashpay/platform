@@ -49,6 +49,12 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
             mnemonics[walletId] = nil
         }
 
+        // The resolver reads the passphrase after the mnemonic. These
+        // wallets have none, and the base read would go to the Keychain.
+        override func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+            nil
+        }
+
         // `hasMnemonic` (the `canSign` preflight) delegates here.
         override func mnemonicAvailability(for walletId: Data) -> MnemonicAvailability {
             lock.lock()
