@@ -443,8 +443,10 @@ diagnostics count mismatched rows and withheld outputs per contact using a
 wallet-scoped contact tag.
 
 **Known limitation.** This exclusion lasts only while the stale row survives.
-Persisting the first address issued under the new key at that index overwrites
-the row. On the next load, if no pool holds the old address, `fallback_account`
+The load derives the contact pool through its highest stored index, so the next
+payment to that contact persists the whole pool and overwrites every stale row
+within the derivation budget. On the next load, if no funds account derives the
+old address within the bounded search, `fallback_account`
 places its coin in the first funds account and the loader reports
 `UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
 sign for. The contact-account lifecycle writer work tracks this overwrite.

@@ -95,8 +95,9 @@ index in that contact pool fails validation, as does a typed row whose key
 does not produce its script. If no funds account derives the stale address
 within the bounded search, the loader reports its unspent outputs as
 `StaleContactUtxo` and excludes them from the balance while the stale row
-survives. Persisting the first new-key address issued at that index overwrites
-the row. On the next load, `fallback_account`
+survives. The load derives the contact pool through its highest stored index,
+so the next payment to that contact persists the whole pool and overwrites
+every stale row within the derivation budget. On the next load, `fallback_account`
 places the old coin in the first funds account and the loader reports
 `UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
 sign for. [Pool restore rules and known limitation](SCHEMA.md#core_address_pool)
