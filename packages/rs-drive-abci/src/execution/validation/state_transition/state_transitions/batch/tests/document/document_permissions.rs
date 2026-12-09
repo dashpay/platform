@@ -12,12 +12,16 @@
 use super::*;
 
 mod document_permissions_tests {
+    use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
     use super::super::reference_test_setup::{
         assert_successful, create_document, process_and_commit,
     };
     use super::*;
+    use crate::execution::check_tx::CheckTxLevel;
+    use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::PlatformState;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
+    use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::config::moderation::ContractModerationReason;
@@ -375,6 +379,32 @@ mod document_permissions_tests {
             process(&self.platform, &self.platform_state, &transition)
         }
 
+        /// Signs `build`'s transition as `who`, naming it the signer, at its next nonce.
+        async fn sign<'s, F, Fut>(&'s mut self, who: Who, build: F) -> StateTransition
+        where
+            F: FnOnce(
+                &'s DataContract,
+                &'s IdentityPublicKey,
+                u64,
+                &'s SimpleSigner,
+                StateTransitionCreationOptions,
+            ) -> Fut,
+            Fut: std::future::Future<Output = StateTransition>,
+        {
+            let member = match who {
+                Who::ContractOwner => &mut self.contract_owner,
+                Who::Author => &mut self.author,
+                Who::Editor => &mut self.editor,
+                Who::Stranger => &mut self.stranger,
+            };
+            let nonce = member.next_nonce();
+            let options = StateTransitionCreationOptions {
+                signer_identity_id: Some(member.id),
+                ..Default::default()
+            };
+            build(&self.contract, &member.key, nonce, &member.signer, options).await
+        }
+
         /// `who` replaces `document` with `changes` set, at its next revision.
         async fn replace(
             &mut self,
@@ -459,10 +489,23 @@ mod document_permissions_tests {
             document: &Document,
             price: Credits,
         ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .update_price_transition(who, type_name, document, price)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn update_price_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransition {
             let mut priced = document.clone();
             priced.increment_revision().expect("revision increments");
             let type_name = type_name.to_string();
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_update_price_transition_from_document(
@@ -556,6 +599,75 @@ mod document_permissions_tests {
                 },
             )
             .await
+        }
+
+        /// The error codes of check tx's first check of `transition`, and the fee it estimates,
+        /// the reservations included, less the gas it reports wanted: the bounds it reserves.
+        fn check_tx(&self, transition: &StateTransition) -> (Vec<u32>, Option<(Credits, Credits)>) {
+            let raw = transition
+                .serialize_to_bytes()
+                .expect("expected the transition to serialize");
+            let state = self.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &self.platform.drive,
+                state: &state,
+                config: &self.platform.config,
+                core_rpc: &self.platform.core_rpc,
+            };
+            let result = self
+                .platform
+                .check_tx(
+                    &raw,
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    PlatformVersion::latest(),
+                )
+                .expect("expected to check the transaction");
+            let codes = result.errors.iter().map(|error| error.code()).collect();
+            let fees = result.data.and_then(|checked| {
+                checked.fee_result.map(|fee| {
+                    let required = fee.total_base_fee();
+                    (required, required - checked.gas_wanted)
+                })
+            });
+            (codes, fees)
+        }
+
+        /// Sets `who`'s balance to `credits`.
+        fn set_balance(&mut self, who: Who, credits: Credits) {
+            let platform_version = PlatformVersion::latest();
+            let id = self.member(who).id.to_buffer();
+            let balance = self
+                .platform
+                .drive
+                .fetch_identity_balance(id, None, platform_version)
+                .expect("expected to fetch the balance")
+                .expect("expected a balance");
+            if balance > credits {
+                self.platform
+                    .drive
+                    .remove_from_identity_balance(
+                        id,
+                        balance - credits,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to lower the balance");
+            } else if credits > balance {
+                self.platform
+                    .drive
+                    .add_to_identity_balance(
+                        id,
+                        credits - balance,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to raise the balance");
+            }
         }
 
         /// Puts `who` on the contract's banlist.
@@ -1197,5 +1309,81 @@ mod document_permissions_tests {
                 .owner_id(),
             setup.author.id
         );
+    }
+
+    /// Check tx validates no state of an unsponsored price update, so the role lookup the
+    /// block's decision makes is not in its estimate: check tx reserves an allowance for the
+    /// one leaf of `@editors`, which `editorsBroker` names. An editor holding the estimate but
+    /// not the allowance stays out of the mempool; one holding both is admitted, and the block,
+    /// which bills the lookup, charges no more than was reserved. A type without permissions
+    /// reserves nothing.
+    #[tokio::test]
+    async fn should_reserve_the_role_reads_of_a_decision_when_admitting_a_price_update() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+
+        let repricing = setup
+            .update_price_transition(Who::Editor, "badge", &badge, 700)
+            .await;
+        let (errors, fees) = setup.check_tx(&repricing);
+        assert_eq!(errors, Vec::<u32>::new());
+        let (required, bounds) = fees.expect("expected an estimated fee");
+        assert_eq!(bounds, allowance, "one allowance for the leaf of @editors");
+
+        setup.set_balance(Who::Editor, required - bounds);
+        assert_eq!(
+            setup.check_tx(&repricing).0,
+            vec![IDENTITY_INSUFFICIENT_BALANCE],
+            "the estimate alone does not admit the price update"
+        );
+        setup.set_balance(Who::Editor, required);
+        assert_eq!(setup.check_tx(&repricing).0, Vec::<u32>::new());
+
+        let result = process(&setup.platform, &setup.platform_state, &repricing);
+        let charged = match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                fee_result.total_base_fee()
+            }
+            other => panic!("expected the editor's price update, got {other:?}"),
+        };
+        assert!(
+            charged <= required,
+            "the block charges {charged}, more than the {required} reserved"
+        );
+
+        let (plain, result) = setup
+            .create(Who::Author, "plain", &[("text", "a".into())])
+            .await;
+        assert_successful(&result, "anyone creates a plain document");
+        let mut replaced = plain.clone();
+        replaced.set("text", "b".into());
+        replaced.increment_revision().expect("revision increments");
+        let replacing = setup
+            .sign(
+                Who::Author,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_replacement_transition_from_document(
+                        replaced,
+                        contract.document_type_for_name("plain").expect("the type"),
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the replace transition")
+                },
+            )
+            .await;
+        let (errors, fees) = setup.check_tx(&replacing);
+        assert_eq!(errors, Vec::<u32>::new());
+        assert_eq!(fees.expect("expected an estimated fee").1, 0);
     }
 }

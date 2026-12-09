@@ -21,6 +21,9 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // Check tx reserves, for an erase it does not validate the state of, the work its refunds cause
 // for other identities, which the block's state validation bills.
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_erase_transition_action::erase_refund_recipient_reservation;
+// And what the block's permission decisions may bill it: the role leaves they read for the
+// actor and the totals their rules' conditions read (protocol version 16).
+pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;
 // Moderator field changes and restores judge the document's `propertyConstraints`, with
 // the totals after the replace or insertion respectively.
 pub(in crate::execution::validation::state_transition) use transformer::v0::property_constraint_aggregates::{
