@@ -24,6 +24,7 @@ use super::*;
 mod commit_reveal_lookup_tests {
     use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
     use super::*;
+    use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
     use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -139,6 +140,20 @@ mod commit_reveal_lookup_tests {
             platform_version: &'static PlatformVersion,
             change: impl FnOnce(&mut serde_json::Value),
         ) -> Self {
+            Self::new_at_owned_by(platform_version, None, change)
+        }
+
+        /// [`Self::new_with`], the contract owned by `owner`, when named.
+        fn new_owned_by(owner: Who, change: impl FnOnce(&mut serde_json::Value)) -> Self {
+            Self::new_at_owned_by(PlatformVersion::latest(), Some(owner), change)
+        }
+
+        /// [`Self::new_at`], the contract owned by `owner`, when named.
+        fn new_at_owned_by(
+            platform_version: &'static PlatformVersion,
+            owner: Option<Who>,
+            change: impl FnOnce(&mut serde_json::Value),
+        ) -> Self {
             let mut platform = TestPlatformBuilder::new()
                 .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
@@ -162,6 +177,15 @@ mod commit_reveal_lookup_tests {
             // run on the fixture too
             let mut contract_json =
                 json_document_to_json_value(CONTRACT_PATH).expect("expected the contract json");
+            if let Some(owner) = owner {
+                let owner = match owner {
+                    Who::Alice => &alice,
+                    Who::Mallory => &mallory,
+                    Who::Carol => &carol,
+                };
+                contract_json["ownerId"] =
+                    serde_json::json!(owner.identity.id().to_string(Encoding::Base58));
+            }
             change(&mut contract_json);
             let contract = DataContract::from_json(contract_json, true, platform_version)
                 .expect("expected to parse the contract");
@@ -516,6 +540,12 @@ mod commit_reveal_lookup_tests {
             let writer = self.writer(who);
             let nonce = writer.next_nonce;
             writer.next_nonce += 1;
+            // Signed by the writer, the document's owner or an identity a type's permissions
+            // let delete it
+            let options = StateTransitionCreationOptions {
+                signer_identity_id: Some(writer.identity.id()),
+                ..Default::default()
+            };
             let transition = BatchTransition::new_document_deletion_transition_from_document(
                 document.clone(),
                 document_type,
@@ -525,7 +555,7 @@ mod commit_reveal_lookup_tests {
                 None,
                 &writer.signer,
                 platform_version,
-                None,
+                Some(options),
             )
             .await
             .expect("expected the delete transition");
@@ -5239,5 +5269,173 @@ mod commit_reveal_lookup_tests {
             budget + competitor_hashes + allowance,
             "admitted {admitted}, gas wanted {gas_wanted}"
         );
+    }
+
+    /// The name registration with a commitment, on types with `permissions`, the contract
+    /// Carol's: anyone commits and registers, the commitment and `chooseFirst` deciding which
+    /// registration wins, an owner deletes its own, and a registrar Carol enrols removes anyone's
+    /// name. The writer positions of the commitment name the actor.
+    fn permissioned_name_registration_fixture() -> CommitRevealFixture {
+        use dpp::tests::fixtures::document_permissions::{
+            find_by_identity, membership_type, versioned_role, with_actor_as_writer,
+        };
+        CommitRevealFixture::new_owned_by(Who::Carol, |contract| {
+            add_name_registration(contract, true);
+            contract["config"] = serde_json::json!({
+                "$formatVersion": "3",
+                "roles": { "registrar": versioned_role(find_by_identity("registrar")) }
+            });
+            let schemas = &mut contract["documentSchemas"];
+            schemas["registrar"] = membership_type(
+                serde_json::json!({}),
+                serde_json::json!({
+                    "ownerEnrols": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+                }),
+            );
+            schemas["namePreorder"]["permissions"] = serde_json::json!({
+                "anyoneCommits": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+            });
+            let name = &mut schemas["name"];
+            name["canBeDeleted"] = serde_json::json!(true);
+            with_actor_as_writer(&mut name["creatorRefersTo"]);
+            name["permissions"] = serde_json::json!({
+                "anyoneRegisters": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] },
+                "ownerTransfers": { "roles": "$owner", "actions": ["transfer"] },
+                "registrarRemoves": { "roles": "@registrar", "actions": ["delete"] }
+            });
+        })
+    }
+
+    /// `anyoneRegisters` permits the reveal, and the commitment still refuses it: no preorder
+    /// of the name by the revealing identity.
+    #[tokio::test]
+    async fn should_refuse_a_permitted_reveal_without_a_commitment() {
+        let mut fixture = permissioned_name_registration_fixture();
+        assert_no_name_commitment(reveal_name(&mut fixture, Who::Alice, REVEAL_HEIGHT).await);
+    }
+
+    /// A reveal in the block of its preorder is refused by the commitment's
+    /// `minimumAgeBlocks`, and the preorder stays.
+    #[tokio::test]
+    async fn should_refuse_a_permitted_reveal_in_the_block_of_its_commitment() {
+        let mut fixture = permissioned_name_registration_fixture();
+        let alice = fixture.id(Who::Alice);
+        let preorder = preorder_name(
+            &mut fixture,
+            Who::Alice,
+            owner_name_hash(alice),
+            COMMIT_HEIGHT,
+        )
+        .await;
+        let result = reveal_name(&mut fixture, Who::Alice, COMMIT_HEIGHT).await;
+        assert_matches!(
+            result,
+            PaidConsensusError {
+                error: ConsensusError::StateError(
+                    StateError::ReferencedDocumentRequirementNotMetError(_)
+                ),
+                ..
+            },
+            "the commitment is too young"
+        );
+        assert!(fixture.document_exists("namePreorder", preorder.id()));
+    }
+
+    /// A reveal whose commitment comes after another identity's valid one loses `chooseFirst`
+    /// though `anyoneRegisters` permits it; the first committer's reveal wins and consumes its
+    /// commitment, checked against `validWhen` hashing the actor.
+    #[tokio::test]
+    async fn should_let_the_first_commitment_win_and_consume_it_on_a_permission_type() {
+        let mut fixture = permissioned_name_registration_fixture();
+        let (alice, mallory) = (fixture.id(Who::Alice), fixture.id(Who::Mallory));
+        let first = preorder_name(
+            &mut fixture,
+            Who::Alice,
+            owner_name_hash(alice),
+            COMMIT_HEIGHT,
+        )
+        .await;
+        let second = preorder_name(
+            &mut fixture,
+            Who::Mallory,
+            owner_name_hash(mallory),
+            COMMIT_HEIGHT + 1,
+        )
+        .await;
+
+        assert_preceded(
+            reveal_name(&mut fixture, Who::Mallory, COMMIT_HEIGHT + 2).await,
+            &second,
+            &first,
+        );
+        assert_matches!(
+            reveal_name(&mut fixture, Who::Alice, COMMIT_HEIGHT + 2).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. },
+            "the first commitment wins"
+        );
+        assert!(
+            !fixture.document_exists("namePreorder", first.id()),
+            "the winning reveal consumes its commitment"
+        );
+    }
+
+    /// A registrar removes another identity's name; an identity holding no registrar
+    /// membership may not, and the name stays.
+    #[tokio::test]
+    async fn should_let_a_registrar_remove_another_identitys_name() {
+        let mut fixture = permissioned_name_registration_fixture();
+        let (alice, carol) = (fixture.id(Who::Alice), fixture.id(Who::Carol));
+        preorder_name(
+            &mut fixture,
+            Who::Alice,
+            owner_name_hash(alice),
+            COMMIT_HEIGHT,
+        )
+        .await;
+        let (name, result) = fixture
+            .create(Who::Alice, "name", &name_values(), &[], REVEAL_HEIGHT)
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        let result = fixture
+            .delete(Who::Mallory, "name", &name, REVEAL_HEIGHT + 1)
+            .await;
+        assert_matches!(
+            result,
+            PaidConsensusError {
+                error: ConsensusError::StateError(StateError::DocumentActionNotPermittedError(_)),
+                ..
+            },
+            "Mallory is no registrar"
+        );
+        assert!(fixture.document_exists("name", name.id()));
+
+        let (_, result) = fixture
+            .create(
+                Who::Carol,
+                "registrar",
+                &[("identityId", Value::Identifier(carol.to_buffer()))],
+                &[],
+                REVEAL_HEIGHT + 1,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture
+            .delete(Who::Carol, "name", &name, REVEAL_HEIGHT + 2)
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. },
+            "registrarRemoves"
+        );
+        assert!(!fixture.document_exists("name", name.id()));
     }
 }
