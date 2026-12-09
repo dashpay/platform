@@ -29,7 +29,9 @@ use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::{platform_value, Value};
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
+use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use drive::query::{OrderClause, WhereClause, WhereOperator};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -361,13 +363,13 @@ fn replacement_document(
     // contract given; only its message is replaced here, before anything is
     // signed, with what to do instead. Every other verdict is left to
     // Platform, as before.
-    let validation = dashpay_contract.validate_document_properties(
+    let verdict = local_verdict(dashpay_contract.validate_document_properties(
         PROFILE_DOCUMENT_TYPE,
         Value::from(properties.clone()),
         &DocumentSystemValues::default(),
         platform_version,
-    )?;
-    if validation.errors.iter().any(is_too_few_properties) {
+    ))?;
+    if verdict.is_some_and(|verdict| verdict.errors.iter().any(is_too_few_properties)) {
         return Err(Error::Generic(
             "this update would remove the profile's last field, and a profile needs at least \
              one; set another field in the same update"
@@ -381,6 +383,22 @@ fn replacement_document(
         properties,
         Some(revision),
     ))
+}
+
+/// dpp's verdict on a document, `None` where it gives none: at protocol
+/// versions 1 to 14 a build of dpp without the schema checks of those
+/// versions, as this SDK builds it
+/// (`dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION`), refuses the check as not
+/// supported. The update then goes on as built, and the verdict is left to
+/// Platform with every other.
+fn local_verdict(
+    checked: Result<SimpleConsensusValidationResult, ProtocolError>,
+) -> Result<Option<SimpleConsensusValidationResult>, Error> {
+    match checked {
+        Ok(verdict) => Ok(Some(verdict)),
+        Err(ProtocolError::NotSupported(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Whether `error` is the schema's `minProperties` bound refusing a document
@@ -674,8 +692,8 @@ mod tests {
     /// its own where the contract requires a property: the document would be
     /// left without one. Removing it while setting another field is fine.
     /// Checked on both protocol versions whose DashPay profile has payment
-    /// addresses: 14 reports the bound through the JSON Schema validator and
-    /// the latest through the native one.
+    /// addresses: 14 reports the bound through the schema checks of protocol
+    /// versions 1 to 14 and the latest through the native one.
     #[test]
     fn should_refuse_an_update_that_removes_the_last_profile_field() {
         for platform_version in [
@@ -714,6 +732,25 @@ mod tests {
             assert_eq!(replaced.properties().len(), 1);
             assert_eq!(text(replaced.properties(), "displayName"), Some("Alice"));
         }
+    }
+
+    /// Where dpp gives no verdict on a document (protocol versions 1 to 14,
+    /// in the build of dpp the SDK ships with), an update is not held up: it
+    /// has no local verdict and is left to Platform. Any other error of the
+    /// check still stops it.
+    #[test]
+    fn should_leave_an_update_to_platform_where_dpp_gives_no_verdict() {
+        let unjudged = local_verdict(Err(ProtocolError::NotSupported("not built in".to_string())));
+        assert!(matches!(unjudged, Ok(None)), "{unjudged:?}");
+
+        let judged = local_verdict(Ok(SimpleConsensusValidationResult::new()));
+        assert!(
+            matches!(judged, Ok(Some(ref verdict)) if verdict.is_valid()),
+            "{judged:?}"
+        );
+
+        let failed = local_verdict(Err(ProtocolError::Generic("another error".to_string())));
+        assert!(matches!(failed, Err(Error::Protocol(_))), "{failed:?}");
     }
 
     /// The refusal is the contract's verdict, not the SDK's: under a profile

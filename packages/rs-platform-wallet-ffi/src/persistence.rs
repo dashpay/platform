@@ -9933,7 +9933,8 @@ mod tests {
         let wallet = create(&manager);
         assert_eq!(wallet.wallet_id(), wallet_id);
 
-        let held = |id: Identifier| {
+        // Each identity at an index of its own: a wallet holds one identity at an index.
+        let held = |id: Identifier, identity_index: u32| {
             runtime().block_on(async {
                 let mut wm = wallet.wallet_manager().write().await;
                 let identities = &mut wm
@@ -9948,7 +9949,7 @@ mod tests {
                             balance: 0,
                             revision: 0,
                         }),
-                        0,
+                        identity_index,
                         wallet.wallet_id(),
                         wallet.persister(),
                     )
@@ -9960,8 +9961,11 @@ mod tests {
                     .private_payments_unrestored()
             })
         };
-        assert!(held(marked), "the identity the kept record names is held");
-        assert!(!held(other), "an identity no kept record names is not");
+        assert!(
+            held(marked, 0),
+            "the identity the kept record names is held"
+        );
+        assert!(!held(other, 1), "an identity no kept record names is not");
     }
 
     #[test]

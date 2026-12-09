@@ -429,6 +429,40 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
+    /// The amount, in duffs, the tracked lock at `out_point` was built to lock, when resuming it
+    /// would relay its Core transaction with no finality proof: its row still needs a send
+    /// ([`Self::status_needing_a_send`], `Built` or `Broadcast`, the rows
+    /// [`Self::resume_asset_lock`] sends from), and its record does not already prove the
+    /// transaction final (the local probe the resume starts with, which never waits). Whether an
+    /// earlier attempt sent it does not matter: a `Broadcast` row records an attempt, not a
+    /// delivery, and the resume relays it again. `None` when the record proves the lock final,
+    /// so the resume completes from that proof without a send, and for a lock that holds its
+    /// proof, is consumed or is not tracked.
+    ///
+    /// For a funded flow that must hold a lock to an amount before this resume relays it:
+    /// identity registration refuses such a lock below what its keys need.
+    pub(crate) async fn amount_of_a_lock_a_resume_would_send(
+        &self,
+        out_point: &OutPoint,
+    ) -> Option<u64> {
+        self.status_needing_a_send(out_point).await?;
+        let amount = {
+            let wm = self.wallet_manager.read().await;
+            wm.get_wallet_info(&self.wallet_id)
+                .and_then(|info| info.tracked_asset_locks.get(out_point))
+                .map(|lock| lock.amount)
+        }?;
+        // One local record check, never a wait: the probe the resume itself starts with.
+        if self
+            .wait_for_proof(out_point, Some(Duration::ZERO))
+            .await
+            .is_ok()
+        {
+            return None;
+        }
+        Some(amount)
+    }
+
     /// Refuses a catch-up's resume of the tracked lock at `out_point` that would broadcast its
     /// Core transaction for a payment Platform may refuse at the protocol version the network
     /// runs. A catch-up runs unasked, with no request naming the addresses the payment credits,
@@ -740,10 +774,14 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletNotFound(..)
         | E::AccountNotFound(..)
         | E::WalletRemovedBeforeSend(..)
+        | E::WalletRemovedBeforeKeysStored(..)
+        | E::IdentityKeysNeedNewerSdkVersion { .. }
+        | E::IdentityFundingBelowMinimum { .. }
         | E::PreparedPaymentAddressTaken(..)
         | E::WalletAlreadyExists(..)
         | E::IdentityAlreadyExists(..)
         | E::IdentityNotFound(..)
+        | E::NoUsableSigningKey { .. }
         | E::IdentityBalanceUnavailable(..)
         | E::NoPrimaryIdentity
         | E::InvalidIdentityData(..)
@@ -840,6 +878,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedIdentityDebitPending { .. }
         | E::ShieldedTipPending
         | E::ShieldedBalanceBusy
+        | E::PlatformAddressStateBusy
         | E::ShieldedTipRecipientMismatch { .. }
         | E::ShieldedRecoveryCorrupted { .. }
         | E::ShieldedRecoveryKeysRequired { .. }
@@ -858,6 +897,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedProtocolVersionMismatch { .. }
         | E::TokenShieldedPoolDisabled { .. }
         | E::TokenConfigurationUnavailable { .. }
+        | E::TokenMintToPoolNotPermitted { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress
@@ -1427,6 +1467,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     identity_index: actual_identity_index,
                     status,
                     identity_recipient: recorded_identity,
+                    built_here_for_no_wallet_drain,
                     ..
                 } = self
                     .tracked_resume_metadata(&out_point)
@@ -1459,14 +1500,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // reconstructed from the chain (another wallet of the same
                 // seed) has none. So the lock must also carry the recipient
                 // this wallet recorded when it built it, which a
-                // reconstructed row never has. Both are read together: a row
-                // swept and reconstructed in between has neither, and is
-                // refused.
-                let shielded_remainder = authorized_shielded_remainder_to_addresses(
+                // reconstructed row never has. Both are read with the role,
+                // from one snapshot of the row.
+                let shielded_remainder = admits_shielded_remainder(
                     actual_funding_type,
+                    built_here_for_no_wallet_drain,
                     funding_type,
                     authority,
-                ) && self.built_here_for_no_wallet_drain(&out_point).await;
+                );
                 if !invitation_reclaim && !shielded_remainder {
                     validate_existing_asset_lock_role(
                         out_point,
@@ -1503,11 +1544,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ) {
                         return Ok(());
                     }
-                    // The drain check above read this row; a row replaced
-                    // since is admitted only while it still has the role.
+                    // A row swept and reconstructed since the check above
+                    // keeps its role but loses the provenance, so both are
+                    // checked again on the row claimed.
                     if shielded_remainder
-                        && authorized_shielded_remainder_to_addresses(
+                        && admits_shielded_remainder(
                             current.funding_type,
+                            current.built_here_for_no_wallet_drain,
                             funding_type,
                             authority,
                         )
@@ -1598,6 +1641,25 @@ fn authorized_shielded_remainder_to_addresses(
     authority == ExistingLockAuthority::ShieldedRemainderToAddresses
         && actual_funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
         && expected_funding_type == AssetLockFundingType::AssetLockAddressTopUp
+}
+
+/// Whether a tracked lock may fund a Platform-address top-up as a shielded
+/// lock's remainder: the pair [`authorized_shielded_remainder_to_addresses`]
+/// unlocks, on a lock this wallet built for no wallet drain
+/// ([`TrackedResumeMetadata::built_here_for_no_wallet_drain`]). The same
+/// predicate decides on the row read first and on the row the resume claims.
+fn admits_shielded_remainder(
+    actual_funding_type: AssetLockFundingType,
+    built_here_for_no_wallet_drain: bool,
+    expected_funding_type: AssetLockFundingType,
+    authority: ExistingLockAuthority,
+) -> bool {
+    built_here_for_no_wallet_drain
+        && authorized_shielded_remainder_to_addresses(
+            actual_funding_type,
+            expected_funding_type,
+            authority,
+        )
 }
 
 /// The two dedicated invitation-reclaim destinations. Explicit authority is
@@ -2003,6 +2065,7 @@ mod tests {
             status,
             identity_recipient,
             shielded_recipient: None,
+            built_here_for_no_wallet_drain: false,
         };
         let unbound = AssetLockFundingType::IdentityTopUpNotBound;
 
@@ -2149,6 +2212,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A shielded lock's remainder funds addresses only while its row shows
+    /// this wallet built it for no wallet drain. A row swept and rebuilt from
+    /// the chain keeps the role but has no recorded recipient, and a drain's
+    /// lock carries its operation id: both are refused, on the row read
+    /// first and on the row a resume claims alike.
+    #[test]
+    fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drain() {
+        use crate::changeset::ShieldedRecipientRaw;
+        use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+
+        let lock = |shielded_recipient: Option<ShieldedRecipientRaw>, operation_id| {
+            TrackedResumeMetadata::of(&TrackedAssetLock {
+                operation_id,
+                shielded_recipient,
+                identity_recipient: None,
+                out_point: OutPoint::null(),
+                transaction: dashcore::Transaction {
+                    version: 3,
+                    lock_time: 0,
+                    input: vec![],
+                    output: vec![],
+                    special_transaction_payload: None,
+                },
+                account_index: 0,
+                funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                identity_index: 0,
+                amount: 100_000,
+                status: AssetLockStatus::Broadcast,
+                proof: None,
+            })
+        };
+        let admits = |row: &TrackedResumeMetadata| {
+            admits_shielded_remainder(
+                row.funding_type,
+                row.built_here_for_no_wallet_drain,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                ExistingLockAuthority::ShieldedRemainderToAddresses,
+            )
+        };
+
+        let recipient = Some([0x33; 43]);
+        assert!(admits(&lock(recipient, None)), "built here, for no drain");
+        assert!(
+            !admits(&lock(None, None)),
+            "rebuilt from the chain: the role stays, the provenance is gone"
+        );
+        assert!(
+            !admits(&lock(recipient, Some([0x44; 16]))),
+            "a wallet drain's lock is settled only by the drain"
+        );
+        assert!(
+            !admits_shielded_remainder(
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                true,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                ExistingLockAuthority::RoleMatch,
+            ),
+            "never without the authority"
+        );
     }
 
     #[test]
@@ -2347,6 +2471,84 @@ mod tests {
                 .and_then(|info| info.tracked_asset_locks.get(&self.out_point))
                 .map(|lock| lock.status.clone())
                 .expect("the lock stays tracked")
+        }
+    }
+
+    /// A resume relays a lock's Core transaction with no finality proof from a `Built` or a
+    /// `Broadcast` row whose record does not already prove the transaction final, whether or not
+    /// an earlier attempt sent it, so then its recorded amount is given; a lock holding a proof,
+    /// consumed or recovered gives none, and neither does a `Built` or `Broadcast` row whose
+    /// record holds the InstantSend lock.
+    #[tokio::test]
+    async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unproven() {
+        use key_wallet::account::AccountType;
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::managed_account::transaction_record::TransactionDirection;
+        use key_wallet::transaction_checking::{TransactionContext, TransactionType};
+
+        for (status, expected) in [
+            (AssetLockStatus::Built, Some(1_000_000)),
+            (AssetLockStatus::Broadcast, Some(1_000_000)),
+            (AssetLockStatus::InstantSendLocked, None),
+            (AssetLockStatus::ChainLocked, None),
+            (AssetLockStatus::RecoveredFromChain, None),
+            (AssetLockStatus::Consumed, None),
+        ] {
+            let ctx = TrackedLockContext::new(
+                dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"),
+                status.clone(),
+            )
+            .await;
+            assert_eq!(
+                ctx.manager
+                    .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
+                    .await,
+                expected,
+                "{status:?}"
+            );
+        }
+
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let ctx = instant_reconciliation_context().await;
+            {
+                let record = TransactionRecord::new(
+                    ctx.transaction.clone(),
+                    AccountType::Standard {
+                        index: ChildIndex::ZERO,
+                        standard_account_type: StandardAccountType::BIP44Account,
+                    },
+                    TransactionContext::InstantSend(dashcore::InstantLock::default()),
+                    TransactionType::Standard,
+                    TransactionDirection::Outgoing,
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                );
+                let mut wm = ctx.wallet_manager.write().await;
+                let info = wm
+                    .get_wallet_info_mut(&ctx.wallet_id)
+                    .expect("wallet must remain registered");
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&ChildIndex::ZERO)
+                    .expect("funded fixture has BIP44 account 0")
+                    .transactions_mut()
+                    .insert(ctx.out_point.txid, record);
+                let lock = info
+                    .tracked_asset_locks
+                    .get_mut(&ctx.out_point)
+                    .expect("the lock is tracked");
+                lock.status = status.clone();
+                lock.proof = None;
+            }
+            assert_eq!(
+                ctx.manager
+                    .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
+                    .await,
+                None,
+                "{status:?}: the record proves the lock final, so the resume sends nothing"
+            );
         }
     }
 

@@ -3,6 +3,7 @@ use dpp::balances::total_single_token_balance::TotalSingleTokenBalance;
 use dpp::bincode::config::standard;
 use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
+use dpp::data_contract::full_validation_is_built_in;
 use dpp::data_contract::group::Group;
 use dpp::group::group_action::GroupAction;
 use dpp::tokens::contract_info::TokenContractInfo;
@@ -217,9 +218,20 @@ impl MockResponse for DataContract {
     where
         Self: Sized,
     {
-        DataContract::versioned_deserialize_untrusted(buf, true, sdk.version())
-            .expect("decode data")
+        decode_mocked_contract(sdk, buf)
     }
+}
+
+/// A contract a test mocked, decoded from the bytes [`MockResponse::mock_serialize`] wrote:
+/// checked wherever this build of dpp makes the check, and decoded as written where it does
+/// not (protocol versions 1 to 14 in a build without the schema checks of those versions).
+fn decode_mocked_contract(sdk: &MockDashPlatformSdk, buf: &[u8]) -> DataContract {
+    DataContract::versioned_deserialize_untrusted(
+        buf,
+        full_validation_is_built_in(sdk.version()),
+        sdk.version(),
+    )
+    .expect("decode data")
 }
 
 // FIXME: Seems that DataContract doesn't implement PlatformVersionedDecode + PlatformVersionEncode,
@@ -233,11 +245,7 @@ impl MockResponse for (DataContract, Vec<u8>) {
     where
         Self: Sized,
     {
-        (
-            DataContract::versioned_deserialize_untrusted(buf, true, sdk.version())
-                .expect("decode data"),
-            buf.to_vec(),
-        )
+        (decode_mocked_contract(sdk, buf), buf.to_vec())
     }
 }
 

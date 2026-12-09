@@ -1145,15 +1145,29 @@ pub async fn test_platform_wallet_manager_with<P>(
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
 {
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-
-    let sdk = Arc::new(
+    test_platform_wallet_manager_on(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
             .build()
             .expect("mock sdk"),
-    );
+        persister,
+    )
+    .await
+}
+
+/// [`test_platform_wallet_manager_with`] on a caller-built SDK, for tests whose behaviour
+/// depends on the protocol version the SDK builds at.
+pub async fn test_platform_wallet_manager_on<P>(
+    sdk: dash_sdk::Sdk,
+    persister: Arc<P>,
+) -> (Arc<crate::PlatformWalletManager<P>>, WalletId)
+where
+    P: crate::changeset::PlatformWalletPersistence + 'static,
+{
+    use key_wallet::mnemonic::Mnemonic;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    let sdk = Arc::new(sdk);
     let event_handler: Arc<dyn crate::events::PlatformEventHandler> =
         Arc::new(NoopTestEventHandler);
     let manager = Arc::new(crate::PlatformWalletManager::new(
@@ -1375,7 +1389,7 @@ pub(crate) fn platform_address_wallet_in(
         persister.clone(),
         wallet_generation(&wallet_manager, &wallet_id),
     ));
-    PlatformAddressWallet::new(sdk, wallet_manager, wallet_id, asset_locks, persister)
+    PlatformAddressWallet::new_unbound(sdk, wallet_manager, wallet_id, asset_locks, persister)
 }
 
 /// An unpinned testnet mock SDK still at its starting protocol version (14), as an SDK is

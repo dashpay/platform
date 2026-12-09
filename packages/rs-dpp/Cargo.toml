@@ -59,9 +59,6 @@ getrandom = { version = "0.2", features = ["js"] }
 hex = { version = "0.4" }
 integer-encoding = { version = "4.0.0" }
 itertools = { version = "0.15" }
-jsonschema = { git = "https://github.com/dashpay/jsonschema-rs", rev = "aacc1ab5140daac30eb65d376852f01f5381979d", default-features = false, features = [
-  "draft202012",
-], optional = true }
 lazy_static = { version = "1.4" }
 # Consensus-critical exact pin: DistributionFunction::evaluate (protocol 14+) pins the output
 # bits of libm::{log, exp, pow} in a golden test. Feature unification via num-traits/fpe may
@@ -113,6 +110,12 @@ tracing = { version = "0.1.41" }
 grovedb-commitment-tree = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The JSON Schema validator protocol versions 1 to 14 checked schemas and documents with. No
+# build of the library links it: the tests run a check through it and through Platform's own
+# code, and require the same outcome (src/validation/crate_reference).
+jsonschema = { git = "https://github.com/dashpay/jsonschema-rs", rev = "aacc1ab5140daac30eb65d376852f01f5381979d", default-features = false, features = [
+  "draft202012",
+] }
 secp256k1 = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 pretty_assertions = { version = "1.4.1" }
@@ -121,6 +124,9 @@ dpp = { path = ".", default-features = false, features = [
   "token-reward-explanations",
 ] }
 assert_matches = "1.5.0"
+platform-version = { path = "../rs-platform-version", features = [
+  "mock-versions",
+] }
 once_cell = "1.7"
 env_logger = { version = "0.11.8" }
 log = { version = "0.4.27" }
@@ -170,6 +176,7 @@ all_features = [
   "bls-signatures",
   "cbor",
   "validation",
+  "legacy-schema-validation",
   "identity-hashing",
   "identity-serialization",
   "ciborium",
@@ -209,6 +216,7 @@ all_features_without_client = [
   "extended-document",
   "cbor",
   "validation",
+  "legacy-schema-validation",
   "identity-hashing",
   "identity-serialization",
   "ciborium",
@@ -233,6 +241,7 @@ abci = [
   "state-transitions",
   "state-transition-validation",
   "validation",
+  "legacy-schema-validation",
   "random-public-keys",
   "identity-serialization",
   "vote-serialization",
@@ -244,24 +253,25 @@ abci = [
 ]
 cbor = ["ciborium"]
 validation = [
-  "json-schema-validation",
+  "platform-value-json",
+  "dep:json-schema-compatibility-validator",
   "validation-schema",
   "value-conversion",
   "ed25519-dalek",
 ]
+# The schema checks of protocol versions 1 to 14, which held a document type's schema and its
+# documents to JSON Schema: what a node needs to decide and to replay the blocks of those
+# versions. A build with `validation` and without this one, as a client's is, gives no verdict
+# at those versions: building a contract under full validation and validating a document each
+# return `ProtocolError::NotSupported`. A system contract still loads, without full validation.
+legacy-schema-validation = ["validation"]
 # TODO: Tring to remove regexp
 create-contested-document = []
 json-conversion = ["value-conversion", "platform-value/json", "json-object"]
 platform-value-json = ["platform-value/json", "json-conversion"]
 platform-value-cbor = ["platform-value/cbor"]
-json-schema-validation = [
-  "jsonschema",
-  "platform-value-json",
-  "dep:json-schema-compatibility-validator",
-]
-# The typed validation schema of a document type and its native validator, apart from the
-# JSON Schema validator they mirror, whose URL, number comparison, fraction and time crates
-# they share
+# The typed validation schema of a document type and its native validator, with the URL, number
+# comparison, fraction and time crates the checks of a schema and of a document read
 validation-schema = [
   "platform-value-json",
   "dep:url",

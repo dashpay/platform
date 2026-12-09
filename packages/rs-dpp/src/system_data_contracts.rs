@@ -98,7 +98,9 @@ impl ConfigurationForSystemContract for SystemDataContract {
     }
 }
 
-/// Builds a system contract from its source, with full validation, under its published id.
+/// Builds a system contract from its source, under its published id, with full validation
+/// except where this build refuses that as not supported
+/// (`DataContractFactory::create_own_with_id`): a node's build refuses it nowhere.
 ///
 /// The contract is parsed under the published id rather than one derived from the owner and
 /// a nonce and renamed afterwards: the document types remember the contract id they belong
@@ -120,7 +122,7 @@ fn create_data_contract(
         .source(platform_version)
         .map_err(|e| ProtocolError::Generic(e.to_string()))?;
 
-    let mut data_contract = factory.create_with_id(
+    let mut data_contract = factory.create_own_with_id(
         Identifier::from(id_bytes),
         Identifier::from(owner_id_bytes),
         0,
@@ -141,7 +143,11 @@ fn create_data_contract(
 /// schemas. From protocol version 16 a contract is stored as its typed definitions alone
 /// (`contract_storage_serialization_version` 3), in the form it is held in, so the contract
 /// is rebuilt here from the definitions its schemas read as, as a node reads it back from
-/// state. A system contract registered at genesis or by a protocol upgrade is then stored as
+/// state. The schemas of a system contract's source say `"type": "integer"`, which every
+/// protocol version below 16 reads, and a definition names the type an integer property is
+/// stored as: the names are those of the types the source's bounds and the contract's
+/// `sizedIntegerTypes` give ([`DataContract::naming_integer_types`]), the ones the first block
+/// of protocol version 16 writes for the same contract already in state. A system contract registered at genesis or by a protocol upgrade is then stored as
 /// one registered by a transition is, a chain born at a version stores it as a chain upgraded
 /// to that version does, and applying it again compares definitions with the definitions in
 /// state. A schema of a system contract that reads as no definition is an error of the
@@ -158,9 +164,13 @@ fn held_as_a_node_stores_it(
         // A contract is stored with its schemas
         0..=2 => Ok(contract),
         3 => {
+            // The sources serve every protocol version, and say `"type": "integer"` as the
+            // ones before protocol version 16 read it: a definition names the type each
+            // integer property is stored as
+            let named = contract.naming_integer_types(platform_version)?;
             let definitions =
                 DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-                    &contract,
+                    &named,
                     platform_version,
                 )?;
             DataContract::try_from_platform_versioned(

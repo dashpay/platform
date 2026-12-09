@@ -302,9 +302,13 @@ fn corpus_contracts() -> Vec<(String, DataContract)> {
                 Encoding::Base64,
             )
             .expect("expected base64 contract bytes");
+            // With each integer property naming the type it is stored as, which the corpus,
+            // registered before protocol version 16, left to its bounds
             let contract =
                 DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
-                    .expect("expected a corpus contract to load");
+                    .expect("expected a corpus contract to load")
+                    .naming_integer_types(platform_version)
+                    .expect("expected a corpus contract to name its integer types");
             (format!("{network} {id}"), contract)
         })
         .collect()
@@ -399,7 +403,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                             "pattern": "^[a-z]+$",
                             "position": 0,
                         },
-                        "score": { "type": "integer", "minimum": 0, "maximum": 100, "position": 1 },
+                        "score": { "type": "u8", "minimum": 0, "maximum": 100, "position": 1 },
                         "avatar": identifier(2),
                         "tags": {
                             "type": "array",
@@ -414,7 +418,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                             "type": "object",
                             "properties": {
                                 "a": { "type": "string", "maxLength": 5, "position": 0 },
-                                "b": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 },
+                                "b": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 },
                                 "inner": {
                                     "type": "object",
                                     "properties": {
@@ -462,7 +466,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                             "position": 9,
                         },
                         "level": {
-                            "type": "integer",
+                            "type": "u8",
                             "enum": [1, 2, 3],
                             "position": 10,
                         },
@@ -504,11 +508,11 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "type": "object",
                     "properties": {
                         "inner": { "$ref": "#/$defs/code", "position": 0 },
-                        "count": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 },
+                        "count": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 },
                     },
                     "additionalProperties": false,
                 },
-                "unused": { "type": "integer", "minimum": 0, "maximum": 5 },
+                "unused": { "type": "u8", "minimum": 0, "maximum": 5 },
             })),
         },
         WrittenContract {
@@ -539,13 +543,13 @@ fn written_contracts() -> Vec<WrittenContract> {
                             "position": 2,
                         },
                         "recipientKeyId": {
-                            "type": "integer",
+                            "type": "u32",
                             "minimum": 0,
                             "maximum": 4294967295_u64,
                             "position": 3,
                         },
                         "senderKeyId": {
-                            "type": "integer",
+                            "type": "u32",
                             "minimum": 0,
                             "maximum": 4294967295_u64,
                             "position": 4,
@@ -553,7 +557,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                         "other": identifier(5),
                         "rival": rival,
                         "thirdKeyId": {
-                            "type": "integer",
+                            "type": "u32",
                             "minimum": 0,
                             "maximum": 4294967295_u64,
                             "position": 7,
@@ -615,8 +619,8 @@ fn written_contracts() -> Vec<WrittenContract> {
                         },
                     ],
                     "properties": {
-                        "day": { "type": "integer", "minimum": 0, "maximum": 100000, "position": 0 },
-                        "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                        "day": { "type": "u32", "minimum": 0, "maximum": 100000, "position": 0 },
+                        "amount": { "type": "u16", "minimum": 0, "maximum": 1000, "position": 1 },
                         "slug": {
                             "type": "string",
                             "maxLength": 63,
@@ -635,8 +639,8 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "type": "object",
                     "documentsSummable": "amount",
                     "properties": {
-                        "day": { "type": "integer", "minimum": 0, "maximum": 100000, "position": 0 },
-                        "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                        "day": { "type": "u32", "minimum": 0, "maximum": 100000, "position": 0 },
+                        "amount": { "type": "u16", "minimum": 0, "maximum": 1000, "position": 1 },
                     },
                     "required": ["day", "amount"],
                     "additionalProperties": false,
@@ -650,8 +654,8 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "documentsAverageable": "amount",
                     "rangeAverageable": true,
                     "properties": {
-                        "day": { "type": "integer", "minimum": 0, "maximum": 100000, "position": 0 },
-                        "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                        "day": { "type": "u32", "minimum": 0, "maximum": 100000, "position": 0 },
+                        "amount": { "type": "u16", "minimum": 0, "maximum": 1000, "position": 1 },
                     },
                     "required": ["day", "amount"],
                     "additionalProperties": false,
@@ -661,8 +665,8 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "documentsAverageable": "amount",
                     "rangeAverageable": true,
                     "properties": {
-                        "day": { "type": "integer", "minimum": 0, "maximum": 100000, "position": 0 },
-                        "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                        "day": { "type": "u32", "minimum": 0, "maximum": 100000, "position": 0 },
+                        "amount": { "type": "u16", "minimum": 0, "maximum": 1000, "position": 1 },
                     },
                     "required": ["day", "amount"],
                     "additionalProperties": false,
@@ -671,8 +675,8 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "type": "object",
                     "documentsAverageable": "amount",
                     "properties": {
-                        "day": { "type": "integer", "minimum": 0, "maximum": 100000, "position": 0 },
-                        "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                        "day": { "type": "u32", "minimum": 0, "maximum": 100000, "position": 0 },
+                        "amount": { "type": "u16", "minimum": 0, "maximum": 1000, "position": 1 },
                     },
                     "required": ["day", "amount"],
                     "additionalProperties": false,
@@ -746,7 +750,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "properties": {
                         "text": { "type": "string", "maxLength": 50, "position": 0 },
                         "deleted": { "type": "boolean", "position": 1 },
-                        "price": { "type": "integer", "minimum": 0, "position": 2 },
+                        "price": { "type": "u64", "minimum": 0, "position": 2 },
                         "locked": { "type": "boolean", "position": 3 },
                         "draft": { "type": "string", "maxLength": 10, "position": 4 },
                         "scratch": { "type": "string", "maxLength": 10, "position": 5 },
@@ -887,7 +891,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "retractedWhen": { "lessThanOrEqual": ["strikes", 5] },
                     "properties": {
                         "text": { "type": "string", "maxLength": 50, "position": 0 },
-                        "strikes": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 },
+                        "strikes": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 },
                     },
                     "additionalProperties": false,
                 },
@@ -914,7 +918,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                         "text": { "type": "string", "maxLength": 50, "position": 0 },
                         "choice": { "type": "string", "const": "yes", "maxLength": 3, "position": 1 },
                         "even": {
-                            "type": "integer",
+                            "type": "u8",
                             "minimum": 0,
                             "maximum": 100,
                             "multipleOf": 2,
@@ -1288,6 +1292,9 @@ fn document_type_keyword_values() -> Vec<(&'static str, Vec<JsonValue>)> {
         ("maxProperties", vec![json!(50), json!(100)]),
         ("dependentRequired", vec![json!({ "<p0>": ["<p1>"] })]),
         ("$comment", vec![json!("a comment")]),
+        // No protocol version these changes are judged at builds a document type declaring
+        // `permissions`, so none is added
+        ("permissions", vec![]),
     ]
 }
 
@@ -2620,6 +2627,13 @@ fn rules_no_pair_needs() -> BTreeMap<String, &'static str> {
     ] {
         rules.insert(format!("document type `entryPayload`: {case}"), PARSED);
     }
+    for case in ["add", "remove", "replace"] {
+        rules.insert(
+            format!("document type `permissions`: {case}"),
+            "no protocol version these changes are judged at builds a document type declaring \
+             `permissions`",
+        );
+    }
     rules.insert(
         "property `byteArray`: replace".to_string(),
         "the keyword takes one value, `true`",
@@ -2850,7 +2864,7 @@ fn should_read_a_map_of_names_whatever_its_order() {
             "type": "object",
             "propertyConstraints": rules,
             "properties": {
-                "price": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 0 },
+                "price": { "type": "u16", "minimum": 0, "maximum": 1000, "position": 0 },
                 "text": { "type": "string", "maxLength": 50, "position": 1 },
             },
             "additionalProperties": false,

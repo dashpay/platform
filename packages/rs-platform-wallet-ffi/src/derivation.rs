@@ -5,8 +5,11 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::str::FromStr;
 
+use dpp::identity::KeyType;
 use key_wallet::bip32::{DerivationPath, ExtendedPrivKey, KeyDerivationType};
-use platform_wallet::wallet::identity::network::identity_auth_derivation_path_for_type;
+use platform_wallet::wallet::identity::network::{
+    identity_auth_derivation_path_for_type, identity_key_derivation_path,
+};
 use platform_wallet::{
     first_receive_address_for_mnemonic, parse_mnemonic_any_language, wallet_id_for_mnemonic,
 };
@@ -130,6 +133,55 @@ pub unsafe extern "C" fn platform_wallet_identity_authentication_path(
         PlatformWalletFFIResultCode::ErrorInvalidParameter,
         e.to_string()
     )));
+    let c_path = unwrap_result_or_return!(CString::new(path.to_string()));
+    *out_path = c_path.into_raw();
+    PlatformWalletFFIResult::ok()
+}
+
+/// Returns the derivation path of the identity key of `key_type` at
+/// `(identity_index, key_index)` on `network`, as the wallet derives that key
+/// type: DIP-9's ECDSA identity authentication path for `ECDSA_SECP256K1`,
+/// `ECDSA_HASH160` and `EDDSA_25519_HASH160` (`m/9'/5'/5'/0'/0'/3'/0'` on
+/// mainnet, the path [`platform_wallet_identity_authentication_path`] gives),
+/// the hardened tree's path with the key type's number at the key type level
+/// for a post-quantum, ML-KEM or composite type (`m/9'/5'/5'/0'/5'/3'/0'` for
+/// an ML_DSA_65 key), and the P-384 tree's path for an `ECDSA_P384` key
+/// (`m/9'/5'/5'/0'/10'/3'/0'`). A host keeps it as a key's derivation
+/// breadcrumb, and signs at it with
+/// `dash_sdk_sign_with_identity_key_at_path_with_resolver` for the types
+/// `dash_sdk_resolver_signs_identity_key_type` accepts.
+///
+/// A `key_type` that is no key type, or one the wallet does not derive (BLS,
+/// a script hash), and an index at `2^31` or above, fail with
+/// `ErrorInvalidParameter`. On success the caller owns `*out_path` and must
+/// free it via [`crate::xpub_render::platform_wallet_free_string`]; on failure
+/// `*out_path` is null.
+///
+/// # Safety
+/// `out_path` must point to writable memory for one `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_identity_key_derivation_path(
+    network: FFINetwork,
+    key_type: u8,
+    identity_index: u32,
+    key_index: u32,
+    out_path: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_path);
+    *out_path = ptr::null_mut();
+
+    let invalid = |message: String| {
+        PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorInvalidParameter, message)
+    };
+    let key_type =
+        unwrap_result_or_return!(KeyType::try_from(key_type).map_err(|e| invalid(e.to_string())));
+    let path = unwrap_result_or_return!(identity_key_derivation_path(
+        network.into(),
+        key_type,
+        identity_index,
+        key_index
+    )
+    .map_err(|e| invalid(e.to_string())));
     let c_path = unwrap_result_or_return!(CString::new(path.to_string()));
     *out_path = c_path.into_raw();
     PlatformWalletFFIResult::ok()
@@ -274,6 +326,109 @@ mod tests {
 
         let r = unsafe {
             platform_wallet_identity_authentication_path(FFINetwork::Mainnet, 0, 0, ptr::null_mut())
+        };
+        assert_eq!(r.code, ErrorNullPointer);
+    }
+
+    /// The key type's path: the ECDSA identity path for both ECDSA forms (the
+    /// one `platform_wallet_identity_authentication_path` gives), the hardened
+    /// tree's path with the key type's number for a post-quantum, ML-KEM or
+    /// composite type, the P-384 tree's path for ECDSA_P384. A type the wallet
+    /// does not derive (BLS, a script hash), a byte that is no key type and an
+    /// index out of the hardened range have none.
+    #[test]
+    fn should_format_each_derived_key_types_path() {
+        let path = |network, key_type, identity_index, key_index| {
+            out_string(|out| unsafe {
+                platform_wallet_identity_key_derivation_path(
+                    network,
+                    key_type,
+                    identity_index,
+                    key_index,
+                    out,
+                )
+            })
+            .map(Option::unwrap)
+        };
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160] {
+            assert_eq!(
+                path(FFINetwork::Mainnet, key_type as u8, 3, 0).as_deref(),
+                Ok("m/9'/5'/5'/0'/0'/3'/0'"),
+                "{key_type}"
+            );
+            let ecdsa = out_string(|out| unsafe {
+                platform_wallet_identity_authentication_path(FFINetwork::Testnet, 1, 2, out)
+            })
+            .map(Option::unwrap);
+            assert_eq!(
+                path(FFINetwork::Testnet, key_type as u8, 1, 2),
+                ecdsa,
+                "{key_type}"
+            );
+        }
+        assert_eq!(
+            path(FFINetwork::Mainnet, KeyType::ML_DSA_65 as u8, 3, 0).as_deref(),
+            Ok("m/9'/5'/5'/0'/5'/3'/0'")
+        );
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::SLH_DSA_SHA2_128S as u8, 1, 2).as_deref(),
+            Ok("m/9'/1'/5'/0'/8'/1'/2'")
+        );
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::ML_DSA_65_HASH256 as u8, 0, 7).as_deref(),
+            Ok("m/9'/1'/5'/0'/9'/0'/7'")
+        );
+        assert_eq!(
+            path(FFINetwork::Mainnet, KeyType::ML_KEM_768 as u8, 0, 4).as_deref(),
+            Ok("m/9'/5'/5'/0'/6'/0'/4'")
+        );
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::ML_KEM_1024 as u8, 1, 5).as_deref(),
+            Ok("m/9'/1'/5'/0'/7'/1'/5'")
+        );
+        // In the P-384 tree, at the same path shape.
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::ECDSA_P384 as u8, 1, 2).as_deref(),
+            Ok("m/9'/1'/5'/0'/10'/1'/2'")
+        );
+        assert_eq!(
+            path(
+                FFINetwork::Mainnet,
+                KeyType::ML_DSA_65_ECDSA_P384 as u8,
+                0,
+                0
+            )
+            .as_deref(),
+            Ok("m/9'/5'/5'/0'/11'/0'/0'")
+        );
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::ML_DSA_44 as u8, 1, 2).as_deref(),
+            Ok("m/9'/1'/5'/0'/12'/1'/2'")
+        );
+        for key_type in [
+            KeyType::BLS12_381 as u8,
+            KeyType::BIP13_SCRIPT_HASH as u8,
+            0xFF,
+        ] {
+            assert_eq!(
+                path(FFINetwork::Mainnet, key_type, 0, 0),
+                Err(ErrorInvalidParameter),
+                "{key_type}"
+            );
+        }
+        assert_eq!(
+            path(FFINetwork::Mainnet, KeyType::ML_DSA_65 as u8, 1 << 31, 0),
+            Err(ErrorInvalidParameter)
+        );
+
+        let r = unsafe {
+            platform_wallet_identity_key_derivation_path(
+                FFINetwork::Mainnet,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+            )
         };
         assert_eq!(r.code, ErrorNullPointer);
     }

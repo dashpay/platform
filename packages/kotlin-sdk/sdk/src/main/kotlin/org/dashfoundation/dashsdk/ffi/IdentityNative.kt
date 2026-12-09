@@ -83,23 +83,18 @@ internal object IdentityNative {
     ): ByteArray
 
     /**
-     * Derive the full identity-registration key **set** for a single
-     * identity: keyId 0..[count] at the fixed [identityIndex]. Unlike
+     * Derive the ECDSA secp256k1 keypairs at key ids 0..[count] of the fixed
+     * [identityIndex] on the DIP-9 identity authentication path. Unlike
      * [previewRegistrationKeys] (which fixes the MASTER key slot and walks
      * the *identity* index for the discovery preview), this fixes the
-     * identity index and walks the *key* index — so it returns every
-     * keypair a freshly-created identity is built from.
+     * identity index and walks the *key* index.
      *
-     * [count] < 0 derives the canonical default set (4 keys: MASTER auth,
-     * CRITICAL auth, HIGH auth, TRANSFER/CRITICAL); the create-identity flow
-     * may request more (e.g. 6, appending the DashPay ENCRYPTION/DECRYPTION
-     * pair). Returns the same flat BLOB layout as [previewRegistrationKeys],
-     * decoded by
-     * [org.dashfoundation.dashsdk.identity.IdentityKeyPreview.decodeAll].
-     * The row carries only the derived ECDSA keypair — the per-key DPP role is
-     * stamped Kotlin-side by
-     * [org.dashfoundation.dashsdk.identity.RegistrationKeys] when the rich
-     * registration rows are built.
+     * Not the keys a new identity registers: those are Rust's decision for
+     * the network's protocol version, from [newIdentityKeys]. [count] < 0
+     * derives as many keys as the wallet's classical key set holds. Returns
+     * the same flat BLOB layout as [previewRegistrationKeys], decoded by
+     * [org.dashfoundation.dashsdk.identity.IdentityKeyPreview.decodeAll];
+     * each row carries only the derived ECDSA keypair, no role.
      *
      * @param resolverHandle `MnemonicResolverHandle`, needed for
      *   watch-only / external-signable wallets; ignored for resident-key
@@ -113,45 +108,134 @@ internal object IdentityNative {
     ): ByteArray
 
     /**
-     * Resolver-keyed single-slot identity private-key derive for the
-     * **persistence-callback** path.
+     * The keys the identity at [identityIndex] of the wallet registers, with
+     * their private keys. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityKeys`;
+     * descriptor `(JJI)[B`. Thin marshaler over
+     * `platform_wallet_new_identity_keys`: Rust decides the keys at the
+     * protocol version the network proves now (how many there are, and each
+     * key's type, purpose, security level and derivation path), reading the
+     * wallet's seed through [resolverHandle], and estimates the credits an
+     * asset lock funding exactly these keys must hold. Blocks on the network,
+     * so it is called off the main thread.
      *
-     * The identity-key persistence callback fires synchronously from
-     * inside a platform-wallet operation that holds the wallet-manager
-     * write lock, so any derive whose capability check re-locks the
-     * manager registry would deadlock. This variant routes through a
-     * **pure** Rust derive (`resolver → mnemonic → master → key`) that
-     * never touches the wallet-manager registry, so it is safe to call
-     * from the callback.
+     * Returns a flat BLOB (all integers big-endian), decoded by
+     * [org.dashfoundation.dashsdk.identity.NewIdentityKeySet.decode]:
+     * `u64 fundingMinimumCredits` (for these keys only, without the DashPay
+     * pair the host adds; [newIdentityFundingMinimum] gives the figure with
+     * it), `u32 count`, then per key `u32 keyId, u8 keyType, u8 purpose,
+     * u8 securityLevel`, a `u16` length and the public key, a `u16` length and
+     * the UTF-8 derivation path, a `u16` length and the private key. The blob
+     * carries the private keys: the caller zeroes it. The Rust copies are
+     * wiped before this returns.
      *
-     * The network + [walletId] are passed explicitly because the callback
-     * has no wallet handle; the resolver resolves the mnemonic keyed by
-     * [walletId].
-     *
-     * @param networkOrd FFINetwork ordinal: 0=Mainnet, 1=Testnet,
-     *   2=Devnet, 3=Regtest.
-     * @return the 32-byte private-key scalar.
+     * Throws [DashSDKException]: code 1 for a negative [identityIndex];
+     * otherwise the platform-wallet code offset by 1000 (3 for a null
+     * resolver handle, 98 for a wallet handle Rust does not know or a wallet
+     * removed or re-created while its keys were derived, 6 for a resolver
+     * failure or a call inside a runtime, 75 for keys the network admits that
+     * the SDK's pinned protocol version cannot build, 81 for a network
+     * protocol version this build has no tables for, 99 when the network's
+     * version could not be proved or the resolver gave another wallet's
+     * mnemonic). Each is marked as not sent.
      */
-    external fun deriveIdentityPrivateKeyWithResolver(
-        networkOrd: Int,
-        walletId: ByteArray,
+    external fun newIdentityKeys(
+        walletHandle: Long,
         resolverHandle: Long,
         identityIndex: Int,
-        keyIndex: Int,
     ): ByteArray
 
     /**
-     * Keypair variant of the resolver-keyed slot derive:
-     * `[privateKey(32), publicKey]`. The public half is required by
-     * IdentityUpdateTransition add-key rows.
+     * The credits an asset lock funding a new identity of the wallet must
+     * hold, for a screen to show before any key is derived. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityFundingMinimum`;
+     * descriptor `(JZ)J`. Thin marshaler over
+     * `platform_wallet_new_identity_funding_minimum`: Rust estimates it at the
+     * protocol version the network proves now, for the keys a new identity
+     * registers there and, with [includeDashpayKeys], the DashPay pair the
+     * host registers after them. Needs no seed. Blocks on the network, so it
+     * is called off the main thread.
+     *
+     * Returns the credits (divide by 1,000, rounding up, for duffs). Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000: 98 for
+     * a wallet handle Rust does not know, 6 for a call inside a runtime, 75
+     * for keys the SDK's pinned protocol version cannot build, 81 for a
+     * network protocol version this build has no tables for, and the SDK's
+     * code when the network's version could not be proved.
      */
-    external fun deriveIdentityKeyPairWithResolver(
+    external fun newIdentityFundingMinimum(
+        walletHandle: Long,
+        includeDashpayKeys: Boolean,
+    ): Long
+
+    /**
+     * Resolver-keyed derive of the identity key of [keyType] at
+     * ([identityIndex], [keyIndex]), as the wallet derives that key type:
+     * the ECDSA identity path for `ECDSA_SECP256K1`, `ECDSA_HASH160` and
+     * `EDDSA_25519_HASH160`, the hardened tree for the post-quantum, ML-KEM
+     * and composite types, the P-384 tree for `ECDSA_P384`. Bridges
+     * `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`.
+     *
+     * Safe from the **persistence callback**: that callback fires
+     * synchronously inside a platform-wallet operation that holds the
+     * wallet-manager write lock, so a derive whose capability check re-locks
+     * the manager registry would deadlock. This derive is pure (`resolver →
+     * mnemonic → seed → key`) and never touches the registry. The network and
+     * [walletId] are passed explicitly because the callback has no wallet
+     * handle; the resolver resolves the mnemonic keyed by [walletId].
+     *
+     * @param networkOrd FFINetwork ordinal: 0=Mainnet, 1=Testnet,
+     *   2=Devnet, 3=Regtest.
+     *
+     * With [expectedPublicKeyData] (the identity key's data) Rust returns the
+     * key only when it is that key; otherwise it throws [DashSDKException]
+     * with [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND]. `null` skips
+     * the check. A key type the wallet does not derive (BLS, a script hash)
+     * or a value that names no key type throws as an invalid parameter.
+     *
+     * @return `[privateKey, publicKeyData]`: the private key in the form dpp
+     *   takes it for the key's type (32 bytes for a secp256k1 scalar or an
+     *   ML-DSA or SLH-DSA seed, 48 for a P-384 scalar, 64 for an ML-KEM seed,
+     *   80 for the ML-DSA-65 + P-384 composite), and the key's data as an
+     *   identity holds it. The caller zeroes the private half; the native
+     *   copy is wiped before return.
+     */
+    external fun deriveIdentityKeyOfTypeWithResolver(
         networkOrd: Int,
         walletId: ByteArray,
         resolverHandle: Long,
+        keyType: Int,
         identityIndex: Int,
         keyIndex: Int,
+        expectedPublicKeyData: ByteArray?,
     ): Array<ByteArray>
+
+    /**
+     * Resolver-keyed sign for an identity key with the key the wallet
+     * derives at [derivationPath], the key's breadcrumb path. Bridges
+     * `dash_sdk_sign_with_identity_key_at_path_with_resolver`: Rust reads the
+     * slot from the path, refuses a path that is not [keyType]'s identity
+     * path, and signs only when the key it derives there is the key whose
+     * data is [publicKeyData]. Kotlin keeps no breadcrumb path today (it
+     * signs identity keys with the private key stored at persist time); this
+     * is the counterpart of `KeychainSigner.signIdentityKeyOnDemand` on iOS.
+     *
+     * @return the signature in the key type's scheme. Throws
+     *   [DashSDKException] with the platform-wallet code (offset by 1000):
+     *   [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND] when the wallet
+     *   derives no private key of this key at the path, invalid parameter
+     *   for a key type not signed this way or a path that does not parse,
+     *   signing key unavailable when no mnemonic is stored for [walletId].
+     */
+    external fun signWithIdentityKeyAtPathWithResolver(
+        resolverHandle: Long,
+        walletId: ByteArray,
+        networkOrd: Int,
+        keyType: Int,
+        derivationPath: String,
+        publicKeyData: ByteArray,
+        data: ByteArray,
+    ): ByteArray
 
     /**
      * DashPay Connect key derivation at the DIP-13 sub-feature paths
@@ -210,12 +294,18 @@ internal object IdentityNative {
      *
      * @param pubkeysBlob the rich key rows to register, encoded by
      *   [org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec.encode] — each
-     *   row carries its keyId, DPP role, and any contract bounds (built from
-     *   [org.dashfoundation.dashsdk.identity.RegistrationKeys]).
+     *   row carries its keyId, DPP role, and any contract bounds (the new
+     *   identity's own keys from [newIdentityKeys], then any rows
+     *   [org.dashfoundation.dashsdk.identity.RegistrationKeys] adds).
      * @param signerHandle identity-key `SignerHandle`.
      * @param coreSignerHandle `MnemonicResolverHandle` for the asset-lock
      *   credit-spend signature.
-     * @return the 32-byte identity id.
+     * @return the 32-byte identity id. Throws [DashSDKException] with the
+     *   platform-wallet code offset by 1000 on a failure; 100
+     *   (`ErrorIdentityFundingBelowMinimum`, not sent) when [amountDuffs] is
+     *   below Rust's estimate for the keys in [pubkeysBlob], refused before
+     *   any asset lock is built, its message the JSON
+     *   `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}`.
      */
     external fun registerIdentityWithFunding(
         walletHandle: Long,
@@ -252,6 +342,44 @@ internal object IdentityNative {
         pubkeysBlob: ByteArray,
         signerHandle: Long,
         inputsBlob: ByteArray,
+    ): ByteArray
+
+    /**
+     * Register a new identity funded by the wallet's Platform-payment
+     * (DIP-17) address balances, with Rust choosing the input addresses: the
+     * ID-08 create path of [registerIdentityFromAddresses] without the
+     * host's inputs. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_registerIdentityFromAddressesAuto`;
+     * descriptor `(JI[BJIJ)[B`. Thin marshaler over
+     * `platform_wallet_register_identity_with_signer_auto`: Rust selects the
+     * inputs among the platform addresses of [accountIndex], reading their
+     * balances from Platform, so the new identity is created holding
+     * [amountCredits] and the first input (the one that pays the fee) keeps
+     * at least the fee Rust estimates for the identity's keys. No change
+     * output; nonces are fetched Rust-side.
+     *
+     * @param pubkeysBlob the rich key rows to register (same layout as
+     *   [registerIdentityWithFunding], encoded by
+     *   [org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec.encode]).
+     * @param signerHandle used for **both** the identity-key and the
+     *   platform-address signing roles (the native `VTableSigner`
+     *   dispatches by key-type byte).
+     * @return the 32-byte identity id. Throws [DashSDKException]: code 1 for
+     *   a negative [identityIndex] or [accountIndex] or an [amountCredits]
+     *   that is not positive; otherwise the platform-wallet code offset by
+     *   1000, a selection that cannot be made being refused as not sent
+     *   before anything is signed (14 `ErrorNoSelectableInputs` when no
+     *   address of the account can be an input, the wallet's own codes when
+     *   no selection covers the amount with the fee left on the first input
+     *   or it needs more inputs than one transition takes).
+     */
+    external fun registerIdentityFromAddressesAuto(
+        walletHandle: Long,
+        identityIndex: Int,
+        pubkeysBlob: ByteArray,
+        signerHandle: Long,
+        accountIndex: Int,
+        amountCredits: Long,
     ): ByteArray
 
     /**

@@ -26,6 +26,7 @@ use crate::support::{
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use jni::JNIEnv;
+use platform_wallet_ffi::{dash_sdk_identity_private_key_match, IdentityPrivateKeyMatchFFI};
 use rs_sdk_ffi::{
     dash_sdk_identity_private_key_signs_key_type, dash_sdk_sign_with_identity_private_key,
     dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
@@ -296,6 +297,56 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_identity
         u8::try_from(key_type)
             .is_ok_and(|key_type| unsafe { dash_sdk_identity_private_key_signs_key_type(key_type) })
             as jboolean
+    })
+}
+
+/// Whether `private_key` is the private key of the identity key of the DPP `key_type` whose
+/// data is `public_key`, without signing anything: platform-wallet-ffi's
+/// `dash_sdk_identity_private_key_match`, the wallet's one rule, for every key type a private
+/// key can belong to (EdDSA, BLS, ML-KEM, `ECDSA_P384` and `ML_DSA_65_ECDSA_P384` included).
+/// Returns its discriminant:
+/// `0` matches, `1` does not match (another key's private key, or one of the wrong size for the
+/// type), `2` cannot be checked (a script hash key, a byte that is no key type, a value outside
+/// a byte, an argument JNI cannot read, or any other failure; never a mismatch). Throws
+/// nothing. The private key is copied into a buffer zeroed as soon as the call returns; the
+/// caller zeroes its array.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_identityPrivateKeyMatch(
+    mut env: JNIEnv,
+    _class: JClass,
+    key_type: jint,
+    public_key: JByteArray,
+    private_key: JByteArray,
+    network: jint,
+) -> jint {
+    let cannot_check = IdentityPrivateKeyMatchFFI::CannotCheck as jint;
+    guard(&mut env, cannot_check, |env| {
+        let Ok(key_type) = u8::try_from(key_type) else {
+            return cannot_check;
+        };
+        // The public key first and the private key last, each read short-circuiting: after a
+        // failed read an exception may be pending, and CheckJNI aborts on any further JNI call.
+        let Ok(public_key) = env.convert_byte_array(&public_key) else {
+            let _ = env.exception_clear();
+            return cannot_check;
+        };
+        let Ok(private_key) = env.convert_byte_array(&private_key).map(Zeroizing::new) else {
+            let _ = env.exception_clear();
+            return cannot_check;
+        };
+        let matched = unsafe {
+            dash_sdk_identity_private_key_match(
+                key_type,
+                public_key.as_ptr(),
+                public_key.len(),
+                private_key.as_ptr(),
+                private_key.len(),
+                net_from_ord(network),
+            )
+        };
+        // Rust read the key in place and kept no copy; zero this one now.
+        drop(private_key);
+        matched as jint
     })
 }
 

@@ -24,7 +24,7 @@ mod tests;
 impl DataContract {
     /// Generation 1's checks ([`Self::validate_document_properties_v1_checks`]), with the
     /// document type's schema checked by its native validator
-    /// ([`DocumentSchemaValidator`]) in place of the `jsonschema` crate, which reaches the
+    /// ([`DocumentSchemaValidator`]) in place of the schema as JSON Schema, which reaches the
     /// same verdicts but for one rule of its own: in a `uniqueItems` list, `0.0` and `-0.0`
     /// are one value however long the list. Once the schema check passes, a byte array or
     /// identifier the document serializer cannot read as bytes, a list holding a member that
@@ -32,7 +32,7 @@ impl DataContract {
     /// does not tell an integer's type. A transient property, dropped before the document is
     /// written, is left to the schema check. A document type whose schema has no validation
     /// schema has its documents refused (`InvalidContractStructure`) before any other check:
-    /// the `jsonschema` crate checks no document at this generation.
+    /// no document is held to a schema as JSON Schema at this generation.
     ///
     /// Every value is held to `max_field_value_size` bytes: `max_field_value_size` of the
     /// system limits for this generation, whatever the document type, and the size of the

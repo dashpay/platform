@@ -23,11 +23,14 @@ impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
     /// Platform is proven to hold for each as of the last proof the wallet has for it.
     ///
-    /// The wallet learns what a `P2pqkh` address holds from the proofs of its own
-    /// transitions (a transfer or a funding that touches the address).
-    /// [`sync_balances`](Self::sync_balances) does not cover these addresses, so a payment
-    /// from elsewhere is not seen here until the wallet next spends from or funds the
-    /// address.
+    /// The wallet learns what a `P2pqkh` address holds from its balance sync
+    /// ([`sync_balances`](Self::sync_balances)), which covers the addresses listed here,
+    /// and from the proofs of its own transitions (a transfer or a funding that touches the
+    /// address). A payment from elsewhere shows after the next sync pass.
+    ///
+    /// The nonce of a state a sync pass wrote is not a proven one: a pass that follows
+    /// balance changes learns balances only, and keeps the nonce it started from. A spend
+    /// asks Platform for the nonce.
     pub fn p2pqkh_addresses(&self) -> Vec<P2pqkhAddressRecord> {
         self.p2pqkh_book().records().collect()
     }
@@ -49,8 +52,8 @@ impl PlatformAddressWallet {
         self.p2pqkh_book().contains(address)
     }
 
-    /// The `P2pqkh` addresses whose proven state the wallet holds and the store does not: a
-    /// write of it failed. The wallet writes their rows again with its next write of proven
+    /// The `P2pqkh` addresses whose proven state, or whose used marker, the wallet holds and
+    /// the store does not: a write of it failed. The wallet writes their rows again with its next write of proven
     /// states, and [`refresh_p2pqkh_addresses`](Self::refresh_p2pqkh_addresses) writes the
     /// rows of the addresses it is given. Until one of them succeeds, a restart shows what
     /// the store held before.
@@ -72,9 +75,12 @@ impl PlatformAddressWallet {
     /// ([`p2pqkh_addresses_awaiting_storage`](Self::p2pqkh_addresses_awaiting_storage) names
     /// them while the wallet runs), one a transition of another part of the wallet paid
     /// without telling the address book, one it handed out and expects a payment at, or the
-    /// addresses of a wallet after a reset. Until the balance sync covers `P2pqkh` addresses
-    /// this is the only way a balance the wallet's own transitions did not record reaches
-    /// the book.
+    /// addresses of a wallet after a reset. The balance sync
+    /// ([`sync_balances`](Self::sync_balances)) covers these addresses too, and asks a node
+    /// for less: a scan asks for the parts of the address tree the wallet's addresses lie
+    /// in, each a part of at least `min_privacy_count` addresses where the tree has one
+    /// that large, and so shows a node which parts interest the wallet, not which
+    /// addresses. This is for a host that does not want to wait for its next pass.
     ///
     /// The wallet never calls this itself. It names exactly the addresses passed, and no
     /// others, to the node it asks: that node learns that they belong together. The answer
@@ -95,6 +101,9 @@ impl PlatformAddressWallet {
     ///   address this wallet holds. Nothing is asked of the network then.
     /// - The SDK's error when a lookup fails. What earlier lookups of the call returned
     ///   stays recorded.
+    /// - [`PlatformWalletError::WalletNotFound`] when the wallet was removed, or is being
+    ///   removed, by the time an answer arrived. Nothing of that answer was recorded or
+    ///   stored.
     /// - [`PlatformWalletError::Persistence`] when an answer was recorded in the wallet but
     ///   could not be stored. The wallet holds it until it restarts; call again once the
     ///   store takes writes.
@@ -125,17 +134,21 @@ impl PlatformAddressWallet {
                 .collect();
             let (address_infos, metadata) =
                 AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), batch, None).await?;
-            // Their rows are written whatever the answer changes in the book. Marked only
-            // now that there is an answer: a lookup that fails records nothing, and leaves
-            // no address reported as awaiting storage.
-            self.await_storage_of(looked_up);
+            // Their rows are written whatever the answer changes in the book. The
+            // reconciliation marks them, once it knows the wallet is still registered: a
+            // lookup that fails, or a wallet that is gone, records nothing and leaves no
+            // address reported as awaiting storage.
+            // A wallet removed while the lookup was on its way recorded and
+            // stored nothing: that is not a store that failed.
             let (changeset, persisted) = self
-                .reconcile_address_infos_with_persistence(
+                .try_reconcile_address_infos(
                     &address_infos,
                     metadata.height,
                     "refresh of P2PQKH addresses",
+                    &looked_up,
                 )
-                .await;
+                .await
+                .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             recorded.merge(changeset);
             stored &= persisted;
         }
@@ -281,9 +294,13 @@ impl PlatformAddressWallet {
                 .collect(),
             ..Default::default()
         };
-        self.persister
-            .store_durably(changeset.into())
+        // For the wallet that is registered under the id now, and no other: the lock is
+        // held from the check through the store (`PlatformAddressWallet::is_registered`).
+        let wm = self.wallet_manager.read().await;
+        self.store_registered(&wm, |persister| persister.store_durably(changeset.into()))
+            .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
             .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+        drop(wm);
 
         let mut book = self.p2pqkh_book_mut();
         for record in &records {

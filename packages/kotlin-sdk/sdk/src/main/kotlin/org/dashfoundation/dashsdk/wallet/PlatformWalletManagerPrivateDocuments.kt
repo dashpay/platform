@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.PrivateDocumentCreateNative
 
 // Creating an entry of any private document type (protocol version 15). Port of the
@@ -187,21 +188,24 @@ suspend fun PlatformWalletManager.createPrivateDocumentEntry(
     )) {
         require(id.size == 32) { "$name must be exactly 32 bytes, got ${id.size}" }
     }
-    PrivateDocumentEntryCreated.fromBytes(
-        mapNativeErrors {
-            PrivateDocumentCreateNative.createEntry(
-                managerHandle,
-                walletId,
-                mnemonicResolverHandle,
-                account,
-                contractId,
-                documentTypeName,
-                senderIdentityId,
-                recipientIdentityId,
-                recipientKeyId,
-                auth.ffiValue,
-                propertiesJson,
-            )
-        },
-    )
+    val created = mapNativeErrors {
+        PrivateDocumentCreateNative.createEntry(
+            managerHandle,
+            walletId,
+            mnemonicResolverHandle,
+            account,
+            contractId,
+            documentTypeName,
+            senderIdentityId,
+            recipientIdentityId,
+            recipientKeyId,
+            auth.ffiValue,
+            propertiesJson,
+        )
+    }
+    // The entry was already created: a result Kotlin cannot read carries
+    // Rust's handback class.
+    readingPaidOutput("the created private document entry") {
+        PrivateDocumentEntryCreated.fromBytes(created)
+    }
 }

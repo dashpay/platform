@@ -1,5 +1,6 @@
 use super::abilities::CanBeDeleted;
 use super::nested::{Nested, MAX_DEFINITION_DEPTH};
+use super::permissions::PermissionAction;
 use super::property::Property;
 use super::property::{Literal, ValueType, ValueTypes};
 use super::rule::{Expression, Rule};
@@ -81,7 +82,7 @@ fn schema() -> Value {
                 }
             },
             "weight": {
-                "type": "integer",
+                "type": "i8",
                 "minimum": -5,
                 "maximum": 5,
                 "position": 3
@@ -370,7 +371,7 @@ fn should_refuse_a_rule_that_is_not_one_condition() {
     ] {
         let error = refusal(platform_value!({
             "type": "object",
-            "properties": { "a": { "type": "integer", "position": 0 } },
+            "properties": { "a": { "type": "i64", "position": 0 } },
             "propertyConstraints": { "rule": rule.clone() },
             "additionalProperties": false
         }));
@@ -949,7 +950,7 @@ fn should_keep_a_whole_number_a_rule_writes_as_a_float() {
     // A number with a fraction is no integer, there as elsewhere, and neither is a whole number
     // past the 128 bits a rule reads an integer in
     for operand in [3.5, 1e300] {
-        let mut schema = with_property(platform_value!({ "type": "integer", "position": 0 }));
+        let mut schema = with_property(platform_value!({ "type": "i64", "position": 0 }));
         schema
             .set_value(
                 "propertyConstraints",
@@ -1154,7 +1155,7 @@ fn should_say_where_a_value_does_not_read() {
         "{error}"
     );
 
-    schema = with_property(platform_value!({ "type": "integer", "position": 0 }));
+    schema = with_property(platform_value!({ "type": "i64", "position": 0 }));
     schema
         .set_value(
             "indices",
@@ -1179,6 +1180,141 @@ fn should_say_where_a_value_does_not_read() {
         error.contains("the definition `label`") && error.contains("at `refersTo.inList`"),
         "{error}"
     );
+}
+
+/// A document type that grants its actions by `permissions`: one rule naming one subject, one
+/// naming several with a condition, in the order the author wrote them.
+fn permission_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "body": { "type": "string", "maxLength": 256, "position": 0 }
+        },
+        "required": ["body"],
+        "additionalProperties": false,
+        "permissions": {
+            "ownerEdits": { "roles": "$owner", "actions": ["replace", "delete"], "fields": ["body"] },
+            "membersPost": {
+                "roles": ["@member", "$contractOwner"],
+                "actions": ["create"],
+                "fields": ["*"],
+                "when": { "equal": ["$actorId", "$ownerId"] }
+            }
+        }
+    })
+}
+
+/// `permissions` is a keyword of the grammar: a schema declaring it reads as a definition,
+/// writes back as it was written, rules in their order, and goes through its bytes unchanged.
+#[test]
+fn should_read_and_write_back_the_permissions_a_type_declares() {
+    let platform_version = PlatformVersion::latest();
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&permission_schema(), platform_version)
+            .expect("expected the permissions to read");
+    let DocumentTypeDefinition::V0(definition_v0) = &definition;
+    let rules = definition_v0.permissions.as_ref().expect("permissions");
+    let owner_edits = rules.get("ownerEdits").expect("ownerEdits");
+    // One subject stays one, a list stays a list
+    assert_eq!(owner_edits.roles, OneOrMany::One("$owner".to_string()));
+    assert_eq!(
+        owner_edits.actions,
+        [PermissionAction::Replace, PermissionAction::Delete]
+    );
+    assert_eq!(owner_edits.when, None);
+    let members_post = rules.get("membersPost").expect("membersPost");
+    assert_eq!(
+        members_post.roles,
+        OneOrMany::Many(vec!["@member".to_string(), "$contractOwner".to_string()])
+    );
+    assert!(matches!(members_post.when, Some(Rule::Equal(..))));
+    let written = definition
+        .to_schema(platform_version)
+        .expect("expected it to write");
+    let expected: Value = permission_schema()
+        .try_to_validating_json()
+        .expect("expected the schema to convert")
+        .into();
+    assert_eq!(sorted_keywords(&written), sorted_keywords(&expected));
+    let rule_names: Vec<String> = written
+        .get_value("permissions")
+        .expect("permissions")
+        .as_map()
+        .expect("a map")
+        .iter()
+        .map(|(name, _)| name.as_text().expect("a name").to_string())
+        .collect();
+    assert_eq!(rule_names, ["ownerEdits", "membersPost"]);
+    let bytes = definition.serialize_to_bytes().expect("serializes");
+    assert_eq!(
+        DocumentTypeDefinition::deserialize_from_bytes_untrusted_exact(&bytes)
+            .expect("deserializes"),
+        definition
+    );
+}
+
+/// The grammar holds a rule to its shape: both `roles` and `actions`, an action by one of the
+/// names a rule may grant, and no keyword a rule does not have. What the subjects and fields
+/// mean is registration's.
+#[test]
+fn should_refuse_a_permission_rule_of_another_shape() {
+    for (what, rule) in [
+        ("no actions", platform_value!({ "roles": "$owner" })),
+        ("no roles", platform_value!({ "actions": ["delete"] })),
+        (
+            "an action by another name",
+            platform_value!({ "roles": "$owner", "actions": ["edit"] }),
+        ),
+        (
+            "a keyword a rule does not have",
+            platform_value!({ "roles": "$owner", "actions": ["delete"], "subjects": [] }),
+        ),
+        (
+            "a condition that is not one",
+            platform_value!({ "roles": "$owner", "actions": ["delete"], "when": [] }),
+        ),
+    ] {
+        let mut schema = permission_schema();
+        schema
+            .set_value("permissions", platform_value!({ "rule": rule }))
+            .expect("sets");
+        let error = refusal(schema);
+        // Refused inside the rule, not as a keyword the grammar does not have
+        assert!(error.contains("at `permissions.rule"), "{what}: {error}");
+    }
+}
+
+/// A rule's actions are the compiled actions, in their order and spelling: a name the grammar
+/// reads is one registration compiles, and the two orders agree.
+#[test]
+fn should_name_and_order_the_actions_as_the_compiled_rules_do() {
+    use crate::data_contract::document_type::permissions::DocumentAction;
+    // Exhaustive both ways: an action added to one side and not the other does not compile
+    let compiled = |action: PermissionAction| match action {
+        PermissionAction::Create => DocumentAction::Create,
+        PermissionAction::Replace => DocumentAction::Replace,
+        PermissionAction::Delete => DocumentAction::Delete,
+        PermissionAction::Erase => DocumentAction::Erase,
+        PermissionAction::Transfer => DocumentAction::Transfer,
+        PermissionAction::UpdatePrice => DocumentAction::UpdatePrice,
+        PermissionAction::Purchase => DocumentAction::Purchase,
+    };
+    let read = |action: DocumentAction| match action {
+        DocumentAction::Create => PermissionAction::Create,
+        DocumentAction::Replace => PermissionAction::Replace,
+        DocumentAction::Delete => PermissionAction::Delete,
+        DocumentAction::Erase => PermissionAction::Erase,
+        DocumentAction::Transfer => PermissionAction::Transfer,
+        DocumentAction::UpdatePrice => PermissionAction::UpdatePrice,
+        DocumentAction::Purchase => PermissionAction::Purchase,
+    };
+    for (position, action) in DocumentAction::ALL.into_iter().enumerate() {
+        let grammar = read(action);
+        assert_eq!(compiled(grammar), action);
+        assert_eq!(grammar.name(), action.wire_name());
+        // The grammar's encoding position is the compiled order's
+        assert_eq!(grammar as usize, position, "{action}");
+    }
 }
 
 /// A code (`creationRestrictionMode` here) reads from a source that holds integers signed, as a
@@ -1360,4 +1496,26 @@ fn should_answer_whether_the_definitions_of_a_contract_write_as_writing_them_doe
             }
         }
     });
+}
+
+/// A bound written with a fraction or an exponent is the whole number it is only where a
+/// float holds that number exactly. Past two to the 53rd power a float holds only some whole
+/// numbers, so `9223372036854775807.0` is read as one more than was written: it is no whole
+/// number of any type, and the bound is written as the integer it is.
+#[test]
+fn should_read_a_bound_with_a_fraction_as_a_whole_number_only_where_a_float_holds_it_exactly() {
+    let number = |text: &str| -> serde_json::Number {
+        serde_json::from_str(text).expect("expected a number")
+    };
+    assert!(ValueType::U8.holds_whole_number(&number("5.0")));
+    assert!(ValueType::I64.holds_whole_number(&number("9007199254740992.0")));
+    assert!(ValueType::I64.holds_whole_number(&number("-9007199254740992.0")));
+    // Written as an integer, the largest value of each type is read exactly
+    assert!(ValueType::I64.holds_whole_number(&number("9223372036854775807")));
+    assert!(ValueType::U64.holds_whole_number(&number("18446744073709551615")));
+    // Written with a fraction, it is another number than the one written
+    assert!(!ValueType::I64.holds_whole_number(&number("9223372036854775807.0")));
+    assert!(!ValueType::U64.holds_whole_number(&number("18446744073709551615.0")));
+    assert!(!ValueType::I64.holds_whole_number(&number("9007199254740994.0")));
+    assert!(!ValueType::U8.holds_whole_number(&number("5.5")));
 }

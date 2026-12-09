@@ -59,6 +59,15 @@
 //!   does not know: a `contains`, and the schema of a system property such as `$createdAt`.
 //! * A `contains` inside a `contains`, or a list inside a list of literals, nested deeper than
 //!   [`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH).
+//! * `"type": "integer"` for a value the document type stores: a property, a member of an
+//!   object, an element of a typed array. A definition names the integer type the value is
+//!   stored as (`u8` to `i64`), where a schema of protocol version 15 and below said
+//!   `integer` and left the type to its bounds and to the contract's `sizedIntegerTypes`.
+//!   The schema parser still reads such a schema, for the contracts a node keeps as JSON
+//!   schemas; the reader here refuses it, saying the type to name, and
+//!   [`DataContract::naming_integer_types`](crate::data_contract::DataContract::naming_integer_types)
+//!   rewrites a contract written before into one that names them. Inside a `contains`, which
+//!   stores nothing, `integer` is read as it is.
 //!
 //! A protocol version before 15 also admitted what the document meta-schemas admitted and
 //! registration no longer does (a `contains` of `true`); such a schema is read by the parser of
@@ -97,9 +106,12 @@
 //!   definitions must say the version it is available from, and below that version a node must
 //!   refuse it as a node built before the keyword existed does: as bytes that do not decode, and
 //!   as a keyword the grammar does not have. Nodes of both builds run side by side until the
-//!   version is in force and must give the same bytes the same answer. Every keyword here is
-//!   available from that first version, so nothing checks this yet; decoding takes no version
-//!   today, and the first keyword added has to bring that check with it.
+//!   version is in force and must give the same bytes the same answer. Every keyword here but
+//!   `permissions` is available from that first version. `permissions` is available from the
+//!   tables that select `try_from_definition` 1: generation 0, which protocol version 16
+//!   selects, refuses a definition declaring it on every read, as a keyword it does not read.
+//!   Decoding takes no version today: a node decodes `permissions` whichever version is in
+//!   force, and the generation building the definition decides whether it is admitted.
 //! * **A group holds at most 64 optional keywords**, the bits of its mask.
 //!
 //! The form still carries a generation, the variant of [`DocumentTypeDefinition`], for what
@@ -127,6 +139,8 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::held_definition::record_definitions_written_back;
 #[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::property::{integer_type_bounds_gave, integer_type_names};
+#[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::DocumentType;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::errors::DataContractError;
@@ -151,6 +165,8 @@ use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use v0::property::Property;
+#[cfg(feature = "json-conversion")]
+use v0::property::{ValueType, ValueTypes};
 use v0::support::{OrderedMap, SortedMap};
 pub use v0::DocumentTypeDefinitionV0;
 #[cfg(feature = "json-conversion")]
@@ -568,10 +584,81 @@ fn written_back<T: Serialize>(
     }
 }
 
+/// Refuses `properties`, read from a schema, where a value that is stored says `"type":
+/// "integer"`: a property, a member of an object or an element of a typed array, at any
+/// depth. From protocol version 16 such a value names the integer type it is stored as, and
+/// `integer`, which names none, is written only inside a `contains`, which stores nothing.
+/// The refusal says where the first one is and what to name it: the type its bounds gave it
+/// before.
+#[cfg(feature = "json-conversion")]
+fn ensure_integer_types_named<'p>(
+    what: &str,
+    properties: impl Iterator<Item = (&'p str, &'p Property)>,
+) -> Result<(), ProtocolError> {
+    for (name, property) in properties {
+        let Some((mut path, unnamed)) = first_unnamed_integer(property) else {
+            continue;
+        };
+        path.push(name);
+        path.reverse();
+        let before = match integer_type_bounds_gave(unnamed) {
+            Some(ValueType::I64) => "`i64`".to_string(),
+            Some(integer_type) => format!(
+                "`{}` in a contract that sets `sizedIntegerTypes` and as `i64` in one that \
+                 does not",
+                integer_type.name()
+            ),
+            None => "`i64` in a contract that does not set `sizedIntegerTypes`".to_string(),
+        };
+        return Err(shape_error(
+            what,
+            format!(
+                "`{}` declares `\"type\": \"integer\"`, which names no type a value is stored \
+                 as. From protocol version 16 a property names its integer type, one of {}. \
+                 Before, this one was stored as {before}; \
+                 `DataContract::naming_integer_types` names the types of a contract written \
+                 before",
+                path.join("."),
+                integer_type_names()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The first value `property` stores that says `"type": "integer"`, itself included, with
+/// the keywords and names that lead to it from `property`, the last first. A `contains` is
+/// not searched. Recursive, one level per object or array of a definition, which nests
+/// within its bound.
+#[cfg(feature = "json-conversion")]
+fn first_unnamed_integer(property: &Property) -> Option<(Vec<&str>, &Property)> {
+    if property.value_type == Some(ValueTypes::One(ValueType::Integer)) {
+        return Some((Vec::new(), property));
+    }
+    for (name, member) in property
+        .properties
+        .iter()
+        .flat_map(|members| members.iter())
+    {
+        if let Some((mut path, unnamed)) = first_unnamed_integer(&member.0) {
+            path.extend([name, "properties"]);
+            return Some((path, unnamed));
+        }
+    }
+    let (mut path, unnamed) = first_unnamed_integer(&property.items.as_ref()?.0)?;
+    path.push("items");
+    Some((path, unnamed))
+}
+
 #[cfg(feature = "json-conversion")]
 impl DocumentTypeDefinition {
     /// The definition of the document type `schema` declares, a document schema as a contract
     /// holds it: without `$schema` and without the contract's `$defs`.
+    ///
+    /// An integer property names the type it is stored as (`"type": "u16"`): a schema that
+    /// says `"type": "integer"` for a value its document type stores, as a schema of protocol
+    /// version 15 and below does, is refused, with the type to name. Inside a `contains`,
+    /// which stores nothing, `integer` stays any whole number.
     ///
     /// The property type shorthands `platform_version` reads (`"type": "identifier"`,
     /// `"type": "bytes"` with a `size`) are written out in the definition as the byte arrays
@@ -600,6 +687,7 @@ impl DocumentTypeDefinition {
         let definition = DocumentTypeDefinitionV0::deserialize(&json)
             .map_err(|error| shape_error(what, error))?;
         written_back(what, &definition, &json)?;
+        ensure_integer_types_named(what, definition.properties.iter())?;
         Ok(DocumentTypeDefinition::V0(definition))
     }
 
@@ -666,6 +754,10 @@ impl SchemaDefinitions {
                 let property =
                     Property::deserialize(&json).map_err(|error| shape_error(&what, error))?;
                 written_back(&what, &property, &json)?;
+                ensure_integer_types_named(
+                    "the contract's `$defs`",
+                    std::iter::once((name.as_str(), &property)),
+                )?;
                 Ok((name.clone(), property))
             })
             .collect::<Result<BTreeMap<_, _>, ProtocolError>>()

@@ -21,6 +21,7 @@
 #[cfg(all(test, feature = "validation"))]
 mod tests;
 mod v0;
+mod v1;
 
 pub(in crate::data_contract::document_type::class_methods) use v0::refusal_of_the_contract;
 #[cfg(feature = "validation")]
@@ -29,6 +30,8 @@ pub(in crate::data_contract::document_type::class_methods) use v0::{
 };
 
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
+use crate::data_contract::document_type::class_methods::validate_permissions::validate_declared_roles;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -71,6 +74,49 @@ impl DocumentType {
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        // A type built on its own holds the roles its contract declares to the limits judged
+        // before any role is compiled, as the build of a contract does once for all its types.
+        // Versioned on `validate_permissions`, `None` wherever no parser reads permissions
+        if full_validation {
+            validate_declared_roles(data_contact_config, platform_version)?;
+        }
+        Self::try_from_definition_in_contract(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            name,
+            definition,
+            schema_definitions,
+            token_configurations,
+            data_contact_config,
+            &mut RoleCompilations::default(),
+            full_validation,
+            contested_patterns,
+            validation_operations,
+            platform_version,
+        )
+    }
+
+    /// [`Self::try_from_definition`] for a document type built with the others of its
+    /// contract: `roles` holds the shared roles the build has compiled, which a generation
+    /// reading permissions (1) takes a role from, compiling it only where no type before named
+    /// it. Generation 0 reads no role.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_in_contract(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        definition: &DocumentTypeDefinition,
+        schema_definitions: Option<&SchemaDefinitions>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        roles: &mut RoleCompilations,
+        full_validation: bool,
+        contested_patterns: ContestedPatterns,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         #[cfg(not(feature = "validation"))]
         if full_validation {
             return Err(ProtocolError::NotSupported(
@@ -107,9 +153,24 @@ impl DocumentType {
                 validation_operations,
                 platform_version,
             ),
+            Some(1) => Self::try_from_definition_v1(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                definition,
+                schema_definitions,
+                token_configurations,
+                data_contact_config,
+                roles,
+                full_validation,
+                contested_patterns,
+                validation_operations,
+                platform_version,
+            ),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentType::try_from_definition".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
             None => Err(ProtocolError::NotSupported(format!(
