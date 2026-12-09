@@ -184,6 +184,70 @@ enum WriteKind {
     Replace,
     Create,
     ContestedCreate,
+    /// No write: a leaf of a shared role a permission decision resolves for the actor. A role
+    /// computes no key and consumes nothing, and its leaf names no kind: registration admitted
+    /// the type it finds by the type's own kind, so the found document is not held to one here.
+    RoleLeaf,
+}
+
+/// What the role leaves of one permission decision read and keep: each foreign contract and each
+/// document fetched by id is read and billed once, whichever leaves name it.
+#[derive(Default)]
+pub(crate) struct RoleLeafReads {
+    referenced_contracts: BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
+    fetched_documents: FetchedDocuments,
+}
+
+/// Whether `actor_id` holds the role leaf `reference_target`, a reference in the grammar
+/// `ownerRefersTo` takes naming the actor, for the document of `document_type` (of `contract`)
+/// whose properties are `acted_on` and whose owner is `owner_id`: the document the leaf finds
+/// for `referenced_id` (the actor, or the id a property of the acted-on document holds) exists
+/// and meets the leaf's `where`, `"$actorId"` reading the actor. A reference that does not hold
+/// is not held, whatever error it would refuse a write with; a Drive failure is an `Err`.
+/// Every read is billed to `execution_context`, and kept in `reads` for the decision's other
+/// leaves. `role_name` names the role in nothing but the refusal discarded here.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn role_leaf_holds(
+    contract: &DataContract,
+    document_type: DocumentTypeRef<'_>,
+    acted_on: &BTreeMap<String, Value>,
+    owner_id: Identifier,
+    actor_id: Identifier,
+    acted_on_system: &DocumentSystemValues,
+    reference_target: &DocumentPropertyReferenceTarget,
+    referenced_id: [u8; 32],
+    role_name: &str,
+    reads: &mut RoleLeafReads,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    let held = validate_reference_v2(
+        contract,
+        document_type,
+        acted_on,
+        owner_id,
+        actor_id,
+        acted_on_system,
+        reference_target,
+        referenced_id,
+        None,
+        role_name,
+        None,
+        &mut reads.referenced_contracts,
+        &mut reads.fetched_documents,
+        platform,
+        block_info,
+        WriteKind::RoleLeaf,
+        &mut Vec::new(),
+        None,
+        transaction,
+        execution_context,
+        platform_version,
+    )?;
+    Ok(held.is_valid())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1399,7 +1463,9 @@ fn validate_reference_target_v2(
                 effective_contract_id,
                 document_type_name,
                 path,
-            ) {
+            )
+            .filter(|_| write_kind != WriteKind::RoleLeaf)
+            {
                 return Ok(SimpleConsensusValidationResult::new_with_error(error));
             }
 

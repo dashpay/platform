@@ -4,11 +4,14 @@ pub mod v0;
 pub mod v1;
 pub mod v2;
 
+pub(crate) use v2::RoleLeafReads;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
-use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
+use dpp::data_contract::document_type::{DocumentPropertyReferenceTarget, DocumentTypeRef};
+use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::platform_value::Value;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -274,5 +277,58 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
                 received: version,
             })),
         }
+    }
+}
+
+/// Whether `actor_id` holds the role leaf `reference_target`, resolved by the document reference
+/// validation generation `platform_version` selects (`document_reference_validation`): only
+/// generation 2, which reads the actor, resolves a role.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn role_leaf_holds(
+    contract: &DataContract,
+    document_type: DocumentTypeRef<'_>,
+    acted_on: &BTreeMap<String, Value>,
+    owner_id: Identifier,
+    actor_id: Identifier,
+    acted_on_system: &DocumentSystemValues,
+    reference_target: &DocumentPropertyReferenceTarget,
+    referenced_id: [u8; 32],
+    role_name: &str,
+    reads: &mut RoleLeafReads,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .document_reference_validation
+    {
+        2 => v2::role_leaf_holds(
+            contract,
+            document_type,
+            acted_on,
+            owner_id,
+            actor_id,
+            acted_on_system,
+            reference_target,
+            referenced_id,
+            role_name,
+            reads,
+            platform,
+            block_info,
+            transaction,
+            execution_context,
+            platform_version,
+        ),
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "role_leaf_holds".to_string(),
+            known_versions: vec![2],
+            received: version,
+        })),
     }
 }
