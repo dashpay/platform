@@ -4,6 +4,8 @@ pub mod erase;
 pub mod purchase;
 pub mod replace;
 pub mod set_price;
+#[cfg(all(test, feature = "mocks"))]
+mod signer_tests;
 pub mod transfer;
 
 pub use create::{DocumentCreateResult, DocumentCreateTransitionBuilder};

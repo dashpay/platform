@@ -109,7 +109,7 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
 
 /// Construct and sign once; dispatch is chosen by the calling API.
 #[allow(clippy::too_many_arguments)]
-async fn prepare_price_update_state_transition<S: Signer<IdentityPublicKey>>(
+pub(crate) async fn prepare_price_update_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     price: Credits,
     sdk: &Sdk,
@@ -127,11 +127,15 @@ async fn prepare_price_update_state_transition<S: Signer<IdentityPublicKey>>(
         creation_options.validate_base_carries_action_fee_agreement(sdk.version())?;
     }
 
-    let (owner_id, contract_id) = (document.owner_id(), document_type.data_contract_id());
     let put_settings = settings.unwrap_or_default();
+    let signer_id = put_settings
+        .state_transition_creation_options
+        .unwrap_or_default()
+        .batch_owner_id(document.owner_id());
+    let contract_id = document_type.data_contract_id();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
     sdk.sign_with_identity_contract_nonce(
-        owner_id,
+        signer_id,
         contract_id,
         settings,
         |new_identity_contract_nonce| async move {
