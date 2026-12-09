@@ -6,6 +6,7 @@
 
 mod asset_action;
 mod judge;
+pub(crate) mod permission_reservation;
 mod refusal_before_reads;
 mod resolver;
 

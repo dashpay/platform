@@ -71,6 +71,9 @@ use super::{
 ///   permissions the type's rules decide the action first, reading roles and totals billed
 ///   to the transition, a delete and a first erase whoever owns the document; a permitted
 ///   replace keeps the document's listing unless the signer may reprice it.
+/// - the batch `permission_reservation`, `Some(0)` rather than `None`: check tx reserves, for a
+///   document action on a type with permissions whose state it does not validate, an
+///   allowance for each role leaf and total the decision may read.
 /// - the batch transfer, price update and purchase state validations, 1 rather than 0: on a
 ///   document type with permissions the type's rules decide the action first, as they decide
 ///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
@@ -103,6 +106,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 document_transfer_transition_state_validation: 1, // permissions decide a transfer
                 document_update_price_transition_state_validation: 1, // permissions decide a price update
                 document_purchase_transition_state_validation: 1, // permissions decide a purchase
+                permission_reservation: Some(0), // check tx reserves the permission reads
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .batch_state_transition
