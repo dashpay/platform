@@ -66,6 +66,10 @@ use dpp::{
     prelude::{DataContract, Identifier, IdentityPublicKey, Revision},
     util::deserializer::ProtocolVersion,
 };
+pub use drive::drive::identity::key::selection::{
+    ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityLookup, IdentityWithKeys,
+    SelectedIdentityKeys,
+};
 use drive::grovedb::query_result_type::Path;
 use drive::grovedb::Element;
 // IndexMap is exposed to the public API

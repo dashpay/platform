@@ -1,0 +1,669 @@
+//! Verification of the identity requests that say which keys they want: `getIdentity` and
+//! `getIdentityByPublicKeyHash` V1, `getIdentityByNonUniquePublicKeyHash` V2, and the page of
+//! all keys of `getIdentityKeys` V1.
+//!
+//! Each is answered with one proof of the identity's revision and the selected keys, with the
+//! balance for the three identity requests. The proof is verified against the query the
+//! request describes, so an answer cannot hold fewer keys than the request selects, and a page
+//! of all keys that is full names the key the next page starts after.
+
+use crate::error::MapGroveDbError;
+use crate::types::IdentityWithKeys;
+use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
+use crate::{ContextProvider, Error, FromProof};
+use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_request::Version as NonUniqueRequestVersion;
+use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_response::get_identity_by_non_unique_public_key_hash_response_v2::Result as NonUniqueV2Result;
+use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_response::Version as NonUniqueResponseVersion;
+use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::Version as UniqueRequestVersion;
+use dapi_grpc::platform::v0::get_identity_keys_request::Version as KeysRequestVersion;
+use dapi_grpc::platform::v0::get_identity_request::Version as IdentityRequestVersion;
+use dapi_grpc::platform::v0::identity_key_selection::Selection;
+use dapi_grpc::platform::v0::key_request_type::Request as KeyRequest;
+use dapi_grpc::platform::v0::{
+    GetIdentityByNonUniquePublicKeyHashRequest, GetIdentityByNonUniquePublicKeyHashResponse,
+    GetIdentityByPublicKeyHashRequest, GetIdentityByPublicKeyHashResponse, GetIdentityKeysRequest,
+    GetIdentityKeysResponse, GetIdentityRequest, GetIdentityResponse,
+    IdentityKeySelection as RequestedKeySelection, KeyRequestType, Proof, ResponseMetadata,
+};
+use dapi_grpc::platform::VersionedGrpcResponse;
+use dpp::dashcore::Network;
+use dpp::identity::{Identity, IdentityV0, Purpose, SecurityLevel};
+use dpp::version::PlatformVersion;
+use drive::drive::identity::key::selection::{
+    ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityLookup,
+    SelectedIdentityKeys,
+};
+use drive::drive::Drive;
+
+fn request_error(error: impl ToString) -> Error {
+    Error::RequestError {
+        error: error.to_string(),
+    }
+}
+
+/// The keys a request selects. A request that names no selection asks for the first page of
+/// all keys, as the node reads it.
+pub(crate) fn key_selection_from_request(
+    keys: Option<&RequestedKeySelection>,
+    platform_version: &PlatformVersion,
+) -> Result<IdentityKeySelection, Error> {
+    let Some(Selection::SelectedKeys(selected)) = keys.and_then(|keys| keys.selection.as_ref())
+    else {
+        return Ok(IdentityKeySelection::first_page());
+    };
+    let purpose = |purpose: i32| {
+        Purpose::try_from(purpose)
+            .map_err(|_| request_error(format!("purpose {purpose} not recognized")))
+    };
+    let last_of_kinds = selected
+        .last_of_kinds
+        .iter()
+        .map(|kind| {
+            let security_level = kind
+                .security_level
+                .map(|security_level| {
+                    u8::try_from(security_level)
+                        .ok()
+                        .and_then(|security_level| SecurityLevel::try_from(security_level).ok())
+                        .ok_or_else(|| {
+                            request_error(format!("security level {security_level} not recognized"))
+                        })
+                })
+                .transpose()?;
+            IdentityKeyKind::try_from_purpose_and_security_level(
+                purpose(kind.purpose)?,
+                security_level,
+            )
+            .map_err(request_error)
+        })
+        .collect::<Result<_, Error>>()?;
+    let current_contract_bound = selected
+        .current_contract_bound
+        .iter()
+        .map(|bound| {
+            Ok(ContractBoundKeyKind {
+                contract_id: bound
+                    .contract_id
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| request_error("contract_id must be 32 bytes long"))?,
+                document_type_name: bound.document_type_name.clone(),
+                purpose: purpose(bound.purpose)?,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    let selection = IdentityKeySelection::Selected(SelectedIdentityKeys {
+        key_ids: selected.key_ids.iter().copied().collect(),
+        last_of_kinds,
+        current_contract_bound,
+    });
+    selection
+        .validate(platform_version)
+        .map_err(request_error)?;
+    Ok(selection)
+}
+
+/// What one of the requests of this module asks for, read off its wire form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IdentityWithKeysQuery {
+    lookup: IdentityLookup,
+    selection: IdentityKeySelection,
+    with_balance: bool,
+}
+
+impl IdentityWithKeysQuery {
+    /// The query of a `getIdentity` request, or `None` for a version that is answered with
+    /// the whole identity.
+    pub(crate) fn from_identity_request(
+        request: &GetIdentityRequest,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<Self>, Error> {
+        let IdentityRequestVersion::V1(v1) = request.version.as_ref().ok_or(Error::EmptyVersion)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            lookup: IdentityLookup::Id(
+                v1.id
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| request_error("id must be 32 bytes long"))?,
+            ),
+            selection: key_selection_from_request(v1.keys.as_ref(), platform_version)?,
+            with_balance: true,
+        }))
+    }
+
+    /// The query of a `getIdentityByPublicKeyHash` request, or `None` for a version that is
+    /// answered with the whole identity.
+    pub(crate) fn from_unique_public_key_hash_request(
+        request: &GetIdentityByPublicKeyHashRequest,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<Self>, Error> {
+        let UniqueRequestVersion::V1(v1) = request.version.as_ref().ok_or(Error::EmptyVersion)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            lookup: IdentityLookup::UniquePublicKeyHash(
+                v1.public_key_hash
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| request_error("Invalid public key hash length"))?,
+            ),
+            selection: key_selection_from_request(v1.keys.as_ref(), platform_version)?,
+            with_balance: true,
+        }))
+    }
+
+    /// The query of a `getIdentityByNonUniquePublicKeyHash` request, or `None` for a version
+    /// that is answered with the whole identity.
+    pub(crate) fn from_non_unique_public_key_hash_request(
+        request: &GetIdentityByNonUniquePublicKeyHashRequest,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<Self>, Error> {
+        let NonUniqueRequestVersion::V2(v2) =
+            request.version.as_ref().ok_or(Error::EmptyVersion)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            lookup: IdentityLookup::NonUniquePublicKeyHash {
+                public_key_hash: v2
+                    .public_key_hash
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| request_error("Invalid public key hash length"))?,
+                after: v2
+                    .start_after
+                    .as_ref()
+                    .map(|after| {
+                        after
+                            .as_slice()
+                            .try_into()
+                            .map_err(|_| request_error("Invalid start_after length"))
+                    })
+                    .transpose()?,
+            },
+            selection: key_selection_from_request(v2.keys.as_ref(), platform_version)?,
+            with_balance: true,
+        }))
+    }
+
+    /// The query of a `getIdentityKeys` request for a page of all keys, or `None` for any
+    /// other request for keys. The node answers such a page only when the request sets no
+    /// limit and no offset, so one that sets either is refused here as it is there.
+    pub(crate) fn from_keys_request(
+        request: &GetIdentityKeysRequest,
+    ) -> Result<Option<Self>, Error> {
+        let KeysRequestVersion::V1(v1) = request.version.as_ref().ok_or(Error::EmptyVersion)?
+        else {
+            return Ok(None);
+        };
+        let asks_for_all_keys = matches!(
+            v1.request_type,
+            Some(KeyRequestType {
+                request: Some(KeyRequest::AllKeys(_))
+            })
+        );
+        if !asks_for_all_keys {
+            return if v1.start_after_key_id.is_some() {
+                Err(request_error(
+                    "only a request for all keys can name a key to start after",
+                ))
+            } else {
+                Ok(None)
+            };
+        }
+        if v1.limit.is_some() || v1.offset.is_some() {
+            return Err(request_error(
+                "a request for all keys sets no limit or offset: it names the key to start after",
+            ));
+        }
+        Ok(Some(Self {
+            lookup: IdentityLookup::Id(
+                v1.identity_id
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| request_error("identity_id must be 32 bytes long"))?,
+            ),
+            selection: IdentityKeySelection::AllKeys {
+                start_after: v1.start_after_key_id,
+            },
+            with_balance: false,
+        }))
+    }
+
+    /// Verifies the proof of an answer to this query, and its signature.
+    pub(crate) fn verify(
+        &self,
+        proof: &Proof,
+        metadata: &ResponseMetadata,
+        platform_version: &PlatformVersion,
+        provider: &dyn ContextProvider,
+    ) -> Result<Option<IdentityWithKeys>, Error> {
+        let (root_hash, identity) = Drive::verify_identity_with_keys(
+            supported_grovedb_proof_bytes(proof)?,
+            &self.lookup,
+            &self.selection,
+            self.with_balance,
+            platform_version,
+        )
+        .map_drive_error(proof, metadata)?;
+        verify_tenderdash_proof(proof, metadata, &root_hash, provider)?;
+        Ok(identity)
+    }
+
+    /// The whole identity an answer holds, which it does when the request asked for the first
+    /// page of all keys and the page is not full. Any other answer holds a part of the
+    /// identity's keys and is refused, so that a part is never read as an identity.
+    ///
+    /// Call it only on an answer whose proof and signature verified: the refusal is
+    /// [`Error::UnusableVerifiedResult`], which says that every honest node proves the same.
+    pub(crate) fn whole_identity(&self, answer: IdentityWithKeys) -> Result<Identity, Error> {
+        let IdentityWithKeys {
+            id,
+            balance: Some(balance),
+            revision,
+            public_keys,
+            next_start_after: None,
+        } = answer
+        else {
+            return Err(Error::UnusableVerifiedResult {
+                reason: "the answer holds one page of the identity's keys: read it as an identity with keys, and the next pages after it".to_string(),
+            });
+        };
+        if self.selection != IdentityKeySelection::first_page() {
+            return Err(Error::UnusableVerifiedResult {
+                reason: "the answer holds the keys the request selected, not every key of the identity: read it as an identity with keys".to_string(),
+            });
+        }
+        Ok(IdentityV0 {
+            id,
+            public_keys,
+            balance,
+            revision,
+        }
+        .into())
+    }
+}
+
+/// The proof and metadata of a V2 answer to `getIdentityByNonUniquePublicKeyHash`.
+pub(crate) fn non_unique_v2_proof(
+    response: &GetIdentityByNonUniquePublicKeyHashResponse,
+) -> Result<(&Proof, &ResponseMetadata), Error> {
+    let Some(NonUniqueResponseVersion::V2(v2)) = &response.version else {
+        // The request version chooses the proof shape, and the answer must come in it.
+        return Err(Error::ResponseDecodeError {
+            error: "non-unique identity response version does not match request version"
+                .to_string(),
+        });
+    };
+    let Some(NonUniqueV2Result::Proof(proof)) = &v2.result else {
+        return Err(Error::NoProofInResult);
+    };
+    Ok((
+        proof,
+        v2.metadata.as_ref().ok_or(Error::EmptyResponseMetadata)?,
+    ))
+}
+
+const WHOLE_IDENTITY_REQUEST: &str =
+    "this request version is answered with the whole identity: read it as an identity";
+
+impl FromProof<GetIdentityRequest> for IdentityWithKeys {
+    type Request = GetIdentityRequest;
+    type Response = GetIdentityResponse;
+
+    fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+        provider: &'a dyn ContextProvider,
+    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
+    where
+        Self: Sized + 'a,
+    {
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+        let query = IdentityWithKeysQuery::from_identity_request(&request, platform_version)?
+            .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))?;
+        let proof = response.proof().or(Err(Error::NoProofInResult))?;
+        let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        let identity = query.verify(proof, metadata, platform_version, provider)?;
+        Ok((identity, metadata.clone(), proof.clone()))
+    }
+}
+
+impl FromProof<GetIdentityByPublicKeyHashRequest> for IdentityWithKeys {
+    type Request = GetIdentityByPublicKeyHashRequest;
+    type Response = GetIdentityByPublicKeyHashResponse;
+
+    fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+        provider: &'a dyn ContextProvider,
+    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
+    where
+        Self: Sized + 'a,
+    {
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+        let query =
+            IdentityWithKeysQuery::from_unique_public_key_hash_request(&request, platform_version)?
+                .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))?;
+        let proof = response.proof().or(Err(Error::NoProofInResult))?;
+        let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        let identity = query.verify(proof, metadata, platform_version, provider)?;
+        Ok((identity, metadata.clone(), proof.clone()))
+    }
+}
+
+impl FromProof<GetIdentityByNonUniquePublicKeyHashRequest> for IdentityWithKeys {
+    type Request = GetIdentityByNonUniquePublicKeyHashRequest;
+    type Response = GetIdentityByNonUniquePublicKeyHashResponse;
+
+    fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+        provider: &'a dyn ContextProvider,
+    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
+    where
+        Self: Sized + 'a,
+    {
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+        let query = IdentityWithKeysQuery::from_non_unique_public_key_hash_request(
+            &request,
+            platform_version,
+        )?
+        .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))?;
+        let (proof, metadata) = non_unique_v2_proof(&response)?;
+        let identity = query.verify(proof, metadata, platform_version, provider)?;
+        Ok((identity, metadata.clone(), proof.clone()))
+    }
+}
+
+/// A page of all keys of an identity, with the revision the page was read at. The balance is
+/// not part of the answer.
+impl FromProof<GetIdentityKeysRequest> for IdentityWithKeys {
+    type Request = GetIdentityKeysRequest;
+    type Response = GetIdentityKeysResponse;
+
+    fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+        provider: &'a dyn ContextProvider,
+    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
+    where
+        Self: Sized + 'a,
+    {
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+        let query = IdentityWithKeysQuery::from_keys_request(&request)?.ok_or_else(|| {
+            request_error(
+                "only a V1 request for all keys is answered with a page of keys and the identity's revision",
+            )
+        })?;
+        let proof = response.proof().or(Err(Error::NoProofInResult))?;
+        let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        let identity = query.verify(proof, metadata, platform_version, provider)?;
+        Ok((identity, metadata.clone(), proof.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dapi_grpc::platform::v0::get_identity_keys_request::GetIdentityKeysRequestV1;
+    use dapi_grpc::platform::v0::get_identity_request::{
+        GetIdentityRequestV0, GetIdentityRequestV1,
+    };
+    use dapi_grpc::platform::v0::identity_key_selection::{
+        CurrentContractBoundKey, LastKeyOfKind, SelectedKeys,
+    };
+    use dapi_grpc::platform::v0::{AllKeys, KeyPurpose, SpecificKeys};
+    use dpp::identifier::Identifier;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn selected(selected: SelectedKeys) -> Option<RequestedKeySelection> {
+        Some(RequestedKeySelection {
+            selection: Some(Selection::SelectedKeys(selected)),
+        })
+    }
+
+    fn identity_request(keys: Option<RequestedKeySelection>) -> GetIdentityRequest {
+        GetIdentityRequestV1 {
+            id: vec![7; 32],
+            prove: true,
+            keys,
+        }
+        .into()
+    }
+
+    fn answer(next_start_after: Option<u32>) -> IdentityWithKeys {
+        IdentityWithKeys {
+            id: Identifier::new([7; 32]),
+            balance: Some(10),
+            revision: 3,
+            public_keys: BTreeMap::new(),
+            next_start_after,
+        }
+    }
+
+    #[test]
+    fn should_read_a_request_without_a_selection_as_the_first_page_of_all_keys() {
+        let platform_version = PlatformVersion::latest();
+        let query =
+            IdentityWithKeysQuery::from_identity_request(&identity_request(None), platform_version)
+                .expect("expected the request to be read")
+                .expect("expected a query");
+        assert_eq!(query.selection, IdentityKeySelection::first_page());
+        assert_eq!(query.lookup, IdentityLookup::Id([7; 32]));
+        assert!(query.with_balance);
+    }
+
+    #[test]
+    fn should_read_no_query_from_a_request_answered_with_the_whole_identity() {
+        let request: GetIdentityRequest = GetIdentityRequestV0 {
+            id: vec![7; 32],
+            prove: true,
+        }
+        .into();
+        assert_eq!(
+            IdentityWithKeysQuery::from_identity_request(&request, PlatformVersion::latest())
+                .expect("expected the request to be read"),
+            None
+        );
+    }
+
+    #[test]
+    fn should_read_the_keys_a_request_names_once_each() {
+        let platform_version = PlatformVersion::latest();
+        let request = identity_request(selected(SelectedKeys {
+            key_ids: vec![4, 4, 9],
+            last_of_kinds: vec![
+                LastKeyOfKind {
+                    purpose: KeyPurpose::Authentication as i32,
+                    security_level: Some(0),
+                },
+                LastKeyOfKind {
+                    purpose: KeyPurpose::Transfer as i32,
+                    security_level: None,
+                },
+            ],
+            current_contract_bound: vec![CurrentContractBoundKey {
+                contract_id: vec![1; 32],
+                document_type_name: Some("contactRequest".to_string()),
+                purpose: KeyPurpose::Encryption as i32,
+            }],
+        }));
+        let query = IdentityWithKeysQuery::from_identity_request(&request, platform_version)
+            .expect("expected the request to be read")
+            .expect("expected a query");
+        assert_eq!(
+            query.selection,
+            IdentityKeySelection::Selected(SelectedIdentityKeys {
+                key_ids: BTreeSet::from([4, 9]),
+                last_of_kinds: BTreeSet::from([
+                    IdentityKeyKind::Authentication(SecurityLevel::MASTER),
+                    IdentityKeyKind::Transfer,
+                ]),
+                current_contract_bound: BTreeSet::from([ContractBoundKeyKind {
+                    contract_id: [1; 32],
+                    document_type_name: Some("contactRequest".to_string()),
+                    purpose: Purpose::ENCRYPTION,
+                }]),
+            })
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_selection_the_node_refuses() {
+        let platform_version = PlatformVersion::latest();
+        let refused = |keys: SelectedKeys| {
+            IdentityWithKeysQuery::from_identity_request(
+                &identity_request(selected(keys)),
+                platform_version,
+            )
+            .expect_err("expected the request to be refused")
+        };
+        let kinds = |last_of_kinds| SelectedKeys {
+            key_ids: vec![],
+            last_of_kinds,
+            current_contract_bound: vec![],
+        };
+        for error in [
+            refused(SelectedKeys {
+                key_ids: (0..=100).collect(),
+                last_of_kinds: vec![],
+                current_contract_bound: vec![],
+            }),
+            refused(kinds(vec![LastKeyOfKind {
+                purpose: KeyPurpose::Authentication as i32,
+                security_level: None,
+            }])),
+            refused(kinds(vec![LastKeyOfKind {
+                purpose: KeyPurpose::Voting as i32,
+                security_level: Some(1),
+            }])),
+            refused(kinds(vec![LastKeyOfKind {
+                purpose: KeyPurpose::Decryption as i32,
+                security_level: None,
+            }])),
+            refused(SelectedKeys {
+                key_ids: vec![],
+                last_of_kinds: vec![],
+                current_contract_bound: vec![CurrentContractBoundKey {
+                    contract_id: vec![1; 31],
+                    document_type_name: None,
+                    purpose: KeyPurpose::Encryption as i32,
+                }],
+            }),
+        ] {
+            assert!(matches!(error, Error::RequestError { .. }), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn should_read_a_page_that_is_not_full_as_the_whole_identity_and_no_other_answer() {
+        let platform_version = PlatformVersion::latest();
+        let first_page =
+            IdentityWithKeysQuery::from_identity_request(&identity_request(None), platform_version)
+                .expect("expected the request to be read")
+                .expect("expected a query");
+        let whole = first_page
+            .whole_identity(answer(None))
+            .expect("expected a whole identity");
+        assert_eq!(
+            whole,
+            Identity::from(IdentityV0 {
+                id: Identifier::new([7; 32]),
+                public_keys: BTreeMap::new(),
+                balance: 10,
+                revision: 3,
+            })
+        );
+
+        // A full page may be followed by more keys.
+        let page = first_page
+            .whole_identity(answer(Some(99)))
+            .expect_err("a full page is not a whole identity");
+        assert!(
+            matches!(page, Error::UnusableVerifiedResult { .. }),
+            "{page:?}"
+        );
+
+        // Keys named one by one are not every key, however few the identity holds.
+        let named = IdentityWithKeysQuery::from_identity_request(
+            &identity_request(selected(SelectedKeys {
+                key_ids: vec![0],
+                last_of_kinds: vec![],
+                current_contract_bound: vec![],
+            })),
+            platform_version,
+        )
+        .expect("expected the request to be read")
+        .expect("expected a query");
+        let part = named
+            .whole_identity(answer(None))
+            .expect_err("selected keys are not a whole identity");
+        assert!(
+            matches!(part, Error::UnusableVerifiedResult { .. }),
+            "{part:?}"
+        );
+    }
+
+    #[test]
+    fn should_read_a_page_of_all_keys_from_a_keys_request_and_nothing_else() {
+        let keys_request = |request, limit, start_after_key_id| -> GetIdentityKeysRequest {
+            GetIdentityKeysRequestV1 {
+                identity_id: vec![7; 32],
+                request_type: Some(KeyRequestType {
+                    request: Some(request),
+                }),
+                limit,
+                offset: None,
+                prove: true,
+                start_after_key_id,
+            }
+            .into()
+        };
+        let page = IdentityWithKeysQuery::from_keys_request(&keys_request(
+            KeyRequest::AllKeys(AllKeys {}),
+            None,
+            Some(99),
+        ))
+        .expect("expected the request to be read")
+        .expect("expected a query");
+        assert_eq!(
+            page.selection,
+            IdentityKeySelection::AllKeys {
+                start_after: Some(99)
+            }
+        );
+        assert!(!page.with_balance);
+
+        let specific = KeyRequest::SpecificKeys(SpecificKeys { key_ids: vec![1] });
+        assert_eq!(
+            IdentityWithKeysQuery::from_keys_request(&keys_request(specific.clone(), None, None))
+                .expect("expected the request to be read"),
+            None
+        );
+        IdentityWithKeysQuery::from_keys_request(&keys_request(specific, None, Some(0)))
+            .expect_err("only a request for all keys has a cursor");
+        IdentityWithKeysQuery::from_keys_request(&keys_request(
+            KeyRequest::AllKeys(AllKeys {}),
+            Some(10),
+            None,
+        ))
+        .expect_err("a page of all keys has the protocol's size");
+    }
+}

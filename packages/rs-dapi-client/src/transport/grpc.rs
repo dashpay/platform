@@ -435,6 +435,13 @@ const STREAMING_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LARGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned. V1 is answered with
+        // the keys the request selects, at most 100, where V0 is answered with every key:
+        // an answer to V0 can pass tonic's default of 4 MiB, which refuses it.
+        Some(platform_proto::get_identity_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityRequest,
     platform_proto::GetIdentityResponse,
     PlatformGrpcClient,
@@ -687,6 +694,11 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::get_identity_by_public_key_hash_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_by_public_key_hash_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityByPublicKeyHashRequest,
     platform_proto::GetIdentityByPublicKeyHashResponse,
     PlatformGrpcClient,
@@ -771,6 +783,11 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::get_identity_keys_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_keys_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityKeysRequest,
     platform_proto::GetIdentityKeysResponse,
     PlatformGrpcClient,
@@ -1215,6 +1232,8 @@ impl_transport_request_grpc!(
     needs_protocol_version: |request| match &request.version {
         // A node before protocol 14 refuses V1 with UNKNOWN, which gets it banned.
         Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_0),
+        // A node before protocol 16 refuses V2 the same way.
+        Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V2(_)) => Some(PROTOCOL_VERSION_OF_5_2),
         Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V0(_)) | None => None,
     };
     platform_proto::GetIdentityByNonUniquePublicKeyHashRequest,

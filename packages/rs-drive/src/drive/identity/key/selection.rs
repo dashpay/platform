@@ -264,6 +264,17 @@ pub struct IdentityWithKeys {
     pub next_start_after: Option<KeyID>,
 }
 
+impl IdentityWithKeys {
+    /// The keys in the order the identity stores them in, which is the order a page of all
+    /// keys is read in: by the encoding of the key id, which is the id's own order below 128
+    /// only.
+    pub fn public_keys_in_storage_order(&self) -> Vec<&IdentityPublicKey> {
+        let mut keys: Vec<_> = self.public_keys.iter().collect();
+        keys.sort_by_key(|(id, _)| id.encode_var_vec());
+        keys.into_iter().map(|(_, key)| key).collect()
+    }
+}
+
 /// One row of a query result: the path of an element, its key, and the element when it exists.
 pub(crate) type IdentityWithKeysRow = (Vec<Vec<u8>>, Vec<u8>, Option<Element>);
 
