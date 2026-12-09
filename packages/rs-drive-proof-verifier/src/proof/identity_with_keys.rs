@@ -8,7 +8,7 @@
 //! of all keys that is full names the key the next page starts after.
 
 use crate::error::MapGroveDbError;
-use crate::types::IdentityWithKeys;
+use crate::types::{IdentityKeysPage, IdentityWithKeys};
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error, FromProof};
 use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_request::Version as NonUniqueRequestVersion;
@@ -17,7 +17,9 @@ use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_response
 use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::Version as UniqueRequestVersion;
 use dapi_grpc::platform::v0::get_identity_keys_request::Version as KeysRequestVersion;
 use dapi_grpc::platform::v0::get_identity_request::Version as IdentityRequestVersion;
-use dapi_grpc::platform::v0::identity_key_selection::Selection;
+use dapi_grpc::platform::v0::identity_key_selection::{
+    AllKeys, CurrentContractBoundKey, LastKeyOfKind, SelectedKeys, Selection,
+};
 use dapi_grpc::platform::v0::key_request_type::Request as KeyRequest;
 use dapi_grpc::platform::v0::{
     GetIdentityByNonUniquePublicKeyHashRequest, GetIdentityByNonUniquePublicKeyHashResponse,
@@ -101,6 +103,50 @@ pub(crate) fn key_selection_from_request(
         .validate(platform_version)
         .map_err(request_error)?;
     Ok(selection)
+}
+
+/// The wire form of the keys a request for an identity selects.
+///
+/// A page of all keys after a key has no wire form here: the identity requests answer with
+/// the first page, and `getIdentityKeys` V1 reads the pages after it.
+pub fn key_selection_to_request(
+    selection: &IdentityKeySelection,
+) -> Result<RequestedKeySelection, Error> {
+    let selection = match selection {
+        IdentityKeySelection::AllKeys { start_after: None } => Selection::AllKeys(AllKeys {}),
+        IdentityKeySelection::AllKeys {
+            start_after: Some(_),
+        } => {
+            return Err(request_error(
+                "an identity request is answered with the first page of all keys: read the pages after it with a request for the identity's keys",
+            ))
+        }
+        IdentityKeySelection::Selected(selected) => Selection::SelectedKeys(SelectedKeys {
+            key_ids: selected.key_ids.iter().copied().collect(),
+            last_of_kinds: selected
+                .last_of_kinds
+                .iter()
+                .map(|kind| LastKeyOfKind {
+                    purpose: kind.purpose() as i32,
+                    security_level: kind
+                        .security_level()
+                        .map(|security_level| security_level as u32),
+                })
+                .collect(),
+            current_contract_bound: selected
+                .current_contract_bound
+                .iter()
+                .map(|bound| CurrentContractBoundKey {
+                    contract_id: bound.contract_id.to_vec(),
+                    document_type_name: bound.document_type_name.clone(),
+                    purpose: bound.purpose as i32,
+                })
+                .collect(),
+        }),
+    };
+    Ok(RequestedKeySelection {
+        selection: Some(selection),
+    })
 }
 
 /// What one of the requests of this module asks for, read off its wire form.
@@ -389,9 +435,8 @@ impl FromProof<GetIdentityByNonUniquePublicKeyHashRequest> for IdentityWithKeys 
     }
 }
 
-/// A page of all keys of an identity, with the revision the page was read at. The balance is
-/// not part of the answer.
-impl FromProof<GetIdentityKeysRequest> for IdentityWithKeys {
+/// A page of all keys of an identity, with the revision the page was read at.
+impl FromProof<GetIdentityKeysRequest> for IdentityKeysPage {
     type Request = GetIdentityKeysRequest;
     type Response = GetIdentityKeysResponse;
 
@@ -414,8 +459,10 @@ impl FromProof<GetIdentityKeysRequest> for IdentityWithKeys {
         })?;
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
-        let identity = query.verify(proof, metadata, platform_version, provider)?;
-        Ok((identity, metadata.clone(), proof.clone()))
+        let page = query
+            .verify(proof, metadata, platform_version, provider)?
+            .map(IdentityKeysPage::from);
+        Ok((page, metadata.clone(), proof.clone()))
     }
 }
 
@@ -426,10 +473,7 @@ mod tests {
     use dapi_grpc::platform::v0::get_identity_request::{
         GetIdentityRequestV0, GetIdentityRequestV1,
     };
-    use dapi_grpc::platform::v0::identity_key_selection::{
-        CurrentContractBoundKey, LastKeyOfKind, SelectedKeys,
-    };
-    use dapi_grpc::platform::v0::{AllKeys, KeyPurpose, SpecificKeys};
+    use dapi_grpc::platform::v0::{AllKeys as AllKeysRequest, KeyPurpose, SpecificKeys};
     use dpp::identifier::Identifier;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -637,7 +681,7 @@ mod tests {
             .into()
         };
         let page = IdentityWithKeysQuery::from_keys_request(&keys_request(
-            KeyRequest::AllKeys(AllKeys {}),
+            KeyRequest::AllKeys(AllKeysRequest {}),
             None,
             Some(99),
         ))
@@ -660,10 +704,47 @@ mod tests {
         IdentityWithKeysQuery::from_keys_request(&keys_request(specific, None, Some(0)))
             .expect_err("only a request for all keys has a cursor");
         IdentityWithKeysQuery::from_keys_request(&keys_request(
-            KeyRequest::AllKeys(AllKeys {}),
+            KeyRequest::AllKeys(AllKeysRequest {}),
             Some(10),
             None,
         ))
         .expect_err("a page of all keys has the protocol's size");
+    }
+
+    #[test]
+    fn should_read_back_the_selection_a_request_was_written_from() {
+        let platform_version = PlatformVersion::latest();
+        let selections = [
+            IdentityKeySelection::first_page(),
+            IdentityKeySelection::Selected(SelectedIdentityKeys::default()),
+            IdentityKeySelection::Selected(SelectedIdentityKeys {
+                key_ids: BTreeSet::from([0, 300]),
+                last_of_kinds: IdentityKeyKind::every().into_iter().collect(),
+                current_contract_bound: BTreeSet::from([
+                    ContractBoundKeyKind {
+                        contract_id: [9; 32],
+                        document_type_name: None,
+                        purpose: Purpose::DECRYPTION,
+                    },
+                    ContractBoundKeyKind {
+                        contract_id: [9; 32],
+                        document_type_name: Some("contactRequest".to_string()),
+                        purpose: Purpose::ENCRYPTION,
+                    },
+                ]),
+            }),
+        ];
+        for selection in selections {
+            let written = key_selection_to_request(&selection).expect("expected a wire form");
+            assert_eq!(
+                key_selection_from_request(Some(&written), platform_version)
+                    .expect("expected the request to be read"),
+                selection
+            );
+        }
+        key_selection_to_request(&IdentityKeySelection::AllKeys {
+            start_after: Some(4),
+        })
+        .expect_err("a page after a key is read with the keys request");
     }
 }

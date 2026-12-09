@@ -290,6 +290,9 @@ impl QueryStrategy {
                             }
                         }
                     }
+                    get_identity_by_public_key_hash_response::Version::V1(_) => {
+                        panic!("a V0 request is answered with a V0 response")
+                    }
                 }
             }
         }

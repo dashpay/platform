@@ -25,6 +25,7 @@ use dpp::{
     block::extended_epoch_info::ExtendedEpochInfo, document::Document, platform_value::Identifier,
     prelude::Identity,
 };
+use drive_proof_verifier::types::{IdentityKeysPage, IdentityWithKeys};
 use drive_proof_verifier::FromProof;
 use rs_dapi_client::{transport::TransportRequest, DapiRequest, RequestSettings};
 use rs_dapi_client::{ExecutionError, ExecutionResponse, InnerInto, IntoInner};
@@ -32,6 +33,7 @@ use std::fmt::Debug;
 
 use super::identities_contract_keys_query::asks_about_no_identity;
 use super::types::identity::IdentityRequest;
+use super::types::identity_with_keys::fetch_whole_identity;
 use super::DocumentQuery;
 
 /// Trait implemented by objects that can be fetched from Platform.
@@ -329,9 +331,39 @@ pub(super) fn check_before_sending<R, O: FromProof<R>>(
     })
 }
 
+/// Fetch a whole identity.
+///
+/// On a network that runs protocol version 16 the identity is read page by page and put
+/// together here, so that an identity of any number of keys can be read; see
+/// [`fetch_whole_identity`]. To read some of an identity's keys only, fetch an
+/// [`IdentityWithKeys`].
+#[async_trait::async_trait]
 impl Fetch for Identity {
     type Query = IdentityRequest;
     type Request = IdentityRequest;
+
+    // Every other fetch method lands here.
+    async fn fetch_with_metadata_and_proof<Q: Query<<Self as Fetch>::Query>>(
+        sdk: &Sdk,
+        query: Q,
+        request_settings: Option<RequestSettings>,
+    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error> {
+        fetch_whole_identity(sdk, query, request_settings).await
+    }
+}
+
+/// Fetch an identity's balance and revision with the keys an
+/// [`IdentityWithKeysQuery`](super::types::identity_with_keys::IdentityWithKeysQuery) selects.
+impl Fetch for IdentityWithKeys {
+    type Query = IdentityRequest;
+    type Request = IdentityRequest;
+}
+
+/// Fetch one page of all keys of an identity with an
+/// [`IdentityKeysPageQuery`](super::types::identity_with_keys::IdentityKeysPageQuery).
+impl Fetch for IdentityKeysPage {
+    type Query = platform_proto::GetIdentityKeysRequest;
+    type Request = platform_proto::GetIdentityKeysRequest;
 }
 
 impl Fetch for dpp::prelude::DataContract {
