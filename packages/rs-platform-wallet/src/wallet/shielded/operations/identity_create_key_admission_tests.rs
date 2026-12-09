@@ -328,3 +328,47 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
         "nothing was reserved"
     );
 }
+
+/// A create the wallet's creation key policy refuses (a MASTER key alone, which the network
+/// would take) is refused before anything is reserved or proved, as made before anything was
+/// dispatched, and its note stays free to spend.
+#[tokio::test]
+async fn should_refuse_a_create_the_key_policy_refuses_before_anything_is_reserved() {
+    let sdk = sdk_at_the_latest_protocol_version().await;
+    let store = store_with_a_note();
+    let master = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+
+    let refused = create_with_pairs(
+        &sdk,
+        &store,
+        vec![(master.clone(), IdentityPublicKeyInCreation::from(&master))],
+    )
+    .await
+    .expect_err("CRITICAL and HIGH are required");
+
+    assert!(
+        matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::IdentityCreationKeys(
+                crate::IdentityCreationKeysError::MissingAuthenticationKey {
+                    security_level: SecurityLevel::CRITICAL
+                }
+            )
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        store
+            .read()
+            .await
+            .get_unspent_notes(ID)
+            .expect("notes")
+            .len(),
+        1,
+        "nothing was reserved"
+    );
+}

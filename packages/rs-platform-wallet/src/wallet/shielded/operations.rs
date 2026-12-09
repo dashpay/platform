@@ -4510,6 +4510,8 @@ where
     // back with an empty `public_keys()` map, the pattern register_from_addresses uses for its
     // address-funded `put_*` stub.
     let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
+    // The wallet's creation key policy, local, before any note is reserved.
+    refuse_keys_outside_policy(&submitted_public_keys, &CreationKeyPolicy::default())?;
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
@@ -4547,8 +4549,7 @@ where
         // now, checked before anything is proved, saved or sent: from protocol version 16 it
         // refuses a lasting classical master key. A refusal, the version not being provable
         // included, releases the reservation above and is marked as made before anything was
-        // dispatched. The wallet's creation key policy is checked first, the same way.
-        refuse_keys_outside_policy(&submitted_public_keys, &CreationKeyPolicy::default())?;
+        // dispatched.
         refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
         let (spends, anchor, anchor_height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes, None)

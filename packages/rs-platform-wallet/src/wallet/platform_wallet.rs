@@ -21,9 +21,9 @@ use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, IdentityFundingInputs,
-    NoStoredKeyAddressSigner, TopUpScope,
+    identity_create_size_for_inputs, identity_funding_fee_for_inputs, refuse_keys_outside_policy,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, CreationKeyPolicy,
+    IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -993,6 +993,9 @@ impl PlatformWallet {
                 let user_fee_increase = settings
                     .and_then(|settings| settings.user_fee_increase)
                     .unwrap_or(0);
+                // The wallet's creation key policy first: local, so keys it refuses are refused
+                // before the network is asked or any input is selected.
+                refuse_keys_outside_policy(identity.public_keys(), &CreationKeyPolicy::default())?;
                 let network_version =
                     refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values())
                         .await?;

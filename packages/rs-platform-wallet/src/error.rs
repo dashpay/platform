@@ -1329,9 +1329,11 @@ pub enum PlatformWalletError {
 
     /// The keys of a new identity break the wallet's creation key policy
     /// ([`CreationKeyPolicy`](crate::CreationKeyPolicy)): a required authentication level
-    /// missing, a disabled key, or a key expiring too soon. Refused before anything is funded
-    /// or sent; the host registers other keys.
-    #[error("The new identity's keys were refused, and nothing was sent: {0}")]
+    /// missing, a disabled key, or a key expiring too soon. Refused before the registration is
+    /// submitted: for a new registration before anything is funded, for an asset lock already
+    /// built or resumed with the lock held (its payment class says which); the host registers
+    /// other keys.
+    #[error("The new identity's keys were refused before the registration was submitted: {0}")]
     IdentityCreationKeys(#[from] IdentityCreationKeysError),
 
     /// An asset-lock-funded identity registration would lock less than its keys need: the

@@ -1425,6 +1425,25 @@ async fn should_refuse_a_missing_required_key_before_address_funding_or_a_claim(
     assert!(missing_high(&error), "{error:?}");
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 
+    // With the inputs left to the wallet, before the network is asked for its version.
+    let error = wallet
+        .register_from_addresses(
+            &identity,
+            crate::IdentityFundingInputs::Auto {
+                account_index: 0,
+                amount: 1_000_000,
+            },
+            None,
+            0,
+            &KeylessSigner,
+            &KeylessSigner,
+            None,
+        )
+        .await
+        .expect_err("HIGH is required");
+    assert!(missing_high(&error), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+
     let invitation = crate::wallet::identity::crypto::ParsedInvitation {
         voucher_key: dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&[1; 32])
             .expect("test key"),
