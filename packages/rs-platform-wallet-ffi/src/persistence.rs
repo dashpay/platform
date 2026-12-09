@@ -11877,7 +11877,7 @@ mod tests {
             0
         }
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let received_tx = spend_of(&[outside(1)], vec![pay(5_000, &foreign_address(2))]);
