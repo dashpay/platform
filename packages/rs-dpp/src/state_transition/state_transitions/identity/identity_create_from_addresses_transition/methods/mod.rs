@@ -50,15 +50,12 @@ impl IdentityCreateFromAddressesTransitionMethodsV0 for IdentityCreateFromAddres
         user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
     ) -> Result<StateTransition, ProtocolError> {
-        let version = platform_version
+        match platform_version
             .dpp
             .state_transition_conversion_versions
-            .inputs_to_identity_create_from_addresses_transition_with_signer;
-        if version == 1 {
-            IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
-        }
-        match version {
-            0 | 1 => Ok(IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
+            .inputs_to_identity_create_from_addresses_transition_with_signer
+        {
+            0 => Ok(IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
                 identity,
                 inputs,
                 output,
@@ -69,6 +66,22 @@ impl IdentityCreateFromAddressesTransitionMethodsV0 for IdentityCreateFromAddres
                 platform_version,
             )
             .await?),
+            1 => {
+                IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
+                Ok(
+                    IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
+                        identity,
+                        inputs,
+                        output,
+                        fee_strategy,
+                        identity_public_key_signer,
+                        address_signer,
+                        user_fee_increase,
+                        platform_version,
+                    )
+                    .await?,
+                )
+            }
             v => Err(ProtocolError::UnknownVersionError(format!(
                 "Unknown IdentityCreateFromAddressesTransition version for try_from_inputs_with_signer {v}"
             ))),

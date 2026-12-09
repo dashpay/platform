@@ -37,15 +37,12 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransition {
         user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
     ) -> Result<StateTransition, ProtocolError> {
-        let version = platform_version
+        match platform_version
             .dpp
             .state_transition_conversion_versions
-            .identity_to_identity_create_transition_with_signer;
-        if version == 1 {
-            IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
-        }
-        match version {
-            0 | 1 => Ok(
+            .identity_to_identity_create_transition_with_signer
+        {
+            0 => Ok(
                 IdentityCreateTransitionV0::try_from_identity_with_signer_and_private_key(
                     identity,
                     asset_lock_proof,
@@ -57,6 +54,21 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransition {
                 )
                 .await?,
             ),
+            1 => {
+                IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
+                Ok(
+                    IdentityCreateTransitionV0::try_from_identity_with_signer_and_private_key(
+                        identity,
+                        asset_lock_proof,
+                        asset_lock_proof_private_key,
+                        signer,
+                        bls,
+                        user_fee_increase,
+                        platform_version,
+                    )
+                    .await?,
+                )
+            }
             v => Err(ProtocolError::UnknownVersionError(format!(
                 "Unknown IdentityCreateTransition version for try_from_identity_with_signer_and_private_key {v}"
             ))),
@@ -79,15 +91,12 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransition {
         IS: Signer<IdentityPublicKey>,
         AS: ::key_wallet::signer::Signer,
     {
-        let version = platform_version
+        match platform_version
             .dpp
             .state_transition_conversion_versions
-            .identity_to_identity_create_transition_with_signer;
-        if version == 1 {
-            IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
-        }
-        match version {
-            0 | 1 => Ok(IdentityCreateTransitionV0::try_from_identity_with_signers(
+            .identity_to_identity_create_transition_with_signer
+        {
+            0 => Ok(IdentityCreateTransitionV0::try_from_identity_with_signers(
                 identity,
                 asset_lock_proof,
                 asset_lock_proof_path,
@@ -98,6 +107,20 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransition {
                 platform_version,
             )
             .await?),
+            1 => {
+                IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
+                Ok(IdentityCreateTransitionV0::try_from_identity_with_signers(
+                    identity,
+                    asset_lock_proof,
+                    asset_lock_proof_path,
+                    identity_signer,
+                    asset_lock_signer,
+                    bls,
+                    user_fee_increase,
+                    platform_version,
+                )
+                .await?)
+            }
             v => Err(ProtocolError::UnknownVersionError(format!(
                 "Unknown IdentityCreateTransition version for try_from_identity_with_signers {v}"
             ))),
