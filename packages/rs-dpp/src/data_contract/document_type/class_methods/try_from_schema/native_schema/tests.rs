@@ -8906,6 +8906,61 @@ fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
     }
 }
 
+/// Whether a rule of `propertyConstraints` or `deleteConstraints` may read `$actorId` is a
+/// constant of the generation of the native check, as for a reference: generation 1 refuses
+/// it, generation 3 admits it, and neither admits it through `$old.`, which no stored version
+/// holds.
+#[test]
+fn should_admit_the_actor_in_a_rule_as_a_constant_of_the_check_generation() {
+    use crate::data_contract::document_type::DocumentType;
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let reading = |keyword: &str, read: &str| {
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "a": { "type": "string", "maxLength": 20, "position": 0 }
+            },
+            "additionalProperties": false
+        });
+        schema[keyword] = json!({ "rule": { "notEqual": [read, "$ownerId"] } });
+        schema
+    };
+    let root = |schema: JsonValue, platform_version: &PlatformVersion| {
+        DocumentType::enrich_with_base_schema(Value::from(schema), None, platform_version)
+            .expect("expected the schema to enrich")
+    };
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
+    for platform_version in [&previous, latest] {
+        let protocol_version = platform_version.protocol_version;
+        for keyword in ["propertyConstraints", "deleteConstraints"] {
+            let actor = root(reading(keyword, "$actorId"), platform_version);
+            let stored_actor = root(reading(keyword, "$old.$actorId"), platform_version);
+            assert!(
+                super::check_document_type_schema(&actor, platform_version).is_err(),
+                "protocol version {protocol_version}: generation 1 refuses the actor in {keyword}"
+            );
+            assert!(
+                super::check_document_type_schema_admitting_permissions(&actor, platform_version)
+                    .is_ok(),
+                "protocol version {protocol_version}: generation 3 admits the actor in {keyword}"
+            );
+            for check in [
+                super::check_document_type_schema(&stored_actor, platform_version),
+                super::check_document_type_schema_admitting_permissions(
+                    &stored_actor,
+                    platform_version,
+                ),
+            ] {
+                assert!(
+                    check.is_err(),
+                    "protocol version {protocol_version}: no generation admits $old.$actorId"
+                );
+            }
+        }
+    }
+}
+
 /// A version whose references read the actor (`apply_property_reference` 2) checks schemas
 /// with the generation of the native check admitting it (3), and only such a version selects
 /// that generation: every protocol version and mock pairs the two.

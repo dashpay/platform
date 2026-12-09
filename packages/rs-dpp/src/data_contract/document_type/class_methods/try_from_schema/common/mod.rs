@@ -33,6 +33,7 @@ use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
 };
 use crate::data_contract::document_type::index_level::IndexLevel;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::array::TypedArrayProperty;
 use crate::data_contract::document_type::property::DocumentProperty;
@@ -5044,6 +5045,7 @@ fn parse_replace_condition(
         true,
         false,
         &condition_error,
+        platform_version,
     )
     .map_err(consensus_or_protocol_data_contract_error)?;
     if !condition.aggregate_reads().is_empty() {
@@ -5152,6 +5154,15 @@ pub(super) fn apply_retracted_when(
         full_validation,
         platform_version,
     )?;
+    // The condition says what a retracted document holds, whoever writes it, so it reads no
+    // actor. Only `parse_property_constraints` 2 reads the actor, so this refuses nothing under
+    // an earlier generation
+    if condition.reads_actor() {
+        return Err(structure_error(format!(
+            "document type \"{name}\" {keyword} reads {ACTOR_ID}: it says what a retracted \
+             document holds, whoever writes it"
+        )));
+    }
     document_type.retracted_when = Some(condition);
     Ok(())
 }

@@ -68,10 +68,14 @@ impl DocumentReplaceTransitionActionStructureValidationV0 for DocumentReplaceTra
                 .values()
                 .filter(|rule| !rule.reads_referenced()),
         );
+        // The writer is the owner and signs the replace (the batch transformer refuses a
+        // replace by anyone else), and a rule reads it as `$actorId` from
+        // `parse_property_constraints` 2 (protocol version 16) only: inert for every earlier
+        // version this generation serves
         let system = DocumentSystemValues {
             aggregates: Some(self.property_constraint_aggregates().clone()),
             consensus: true,
-            ..self.condition_system_values(owner_id, stored)
+            ..self.condition_system_values(owner_id, owner_id, stored)
         };
         let result = data_contract
             .validate_document_properties(

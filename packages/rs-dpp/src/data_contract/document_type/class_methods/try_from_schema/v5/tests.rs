@@ -5,6 +5,7 @@
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters, PermissionFields, PermissionSubject,
 };
@@ -979,11 +980,226 @@ fn should_read_the_actor_as_an_identifier_only() {
     contract["documentSchemas"]["task"]["permissions"]["assigneeCloses"]["when"] =
         json!({ "lessThan": ["$actorId", 3] });
     refused(&contract, "$actorId");
-    // `$actorId` is no operand of a `propertyConstraints` rule
-    let mut contract = tasks();
-    contract["documentSchemas"]["task"]["propertyConstraints"] =
-        json!({ "assignedToActor": { "equal": ["$actorId", "assignee"] } });
-    refused(&contract, "/propertyConstraints/assignedToActor");
+}
+
+// ---- the actor in rules -------------------------------------------------------------------------
+
+/// A note anyone writes, naming whom it is for, with a shortcut owner: no permissions.
+fn note_type(extra: Value) -> Value {
+    let mut note = json!({
+        "type": "object",
+        "documentsMutable": true,
+        "canBeDeleted": true,
+        "properties": {
+            "recipient": { "type": "identifier", "position": 0 },
+            "text": { "type": "string", "maxLength": 100, "position": 1 }
+        },
+        "required": ["recipient", "text"],
+        "additionalProperties": false
+    });
+    if let (Some(note), Value::Object(extra)) = (note.as_object_mut(), extra) {
+        note.extend(extra);
+    }
+    note
+}
+
+/// The rules a document type reads the actor in: `propertyConstraints`, `deleteConstraints`
+/// and the `when` of an `immutable` entry.
+fn actor_rules() -> Value {
+    json!({
+        "propertyConstraints": {
+            "notForTheWriter": { "notEqual": ["recipient", "$actorId"] }
+        },
+        "deleteConstraints": {
+            "deletedByTheRecipientOrOwner": { "anyOf": [
+                { "equal": ["$actorId", "recipient"] },
+                { "in": ["$actorId", [base58(5), base58(6)]] }
+            ] }
+        },
+        "immutable": [
+            { "property": "text", "when": { "notEqual": ["$actorId", "$old.$ownerId"] } }
+        ]
+    })
+}
+
+/// A contract of a note type reading the actor in its rules, and team tasks whose permission
+/// type reads it too, without a config carrying roles when `tasks_too` is false.
+fn contract_with_actor_rules(tasks_too: bool) -> Value {
+    if tasks_too {
+        let mut contract = tasks();
+        contract["documentSchemas"]["note"] = note_type(actor_rules());
+        contract["documentSchemas"]["task"]["propertyConstraints"] = json!({
+            "closedByTheAssignee": { "anyOf": [
+                { "equal": ["state", { "const": "open" }] },
+                { "equal": ["$actorId", "assignee"] }
+            ] }
+        });
+        return contract;
+    }
+    json!({
+        "$formatVersion": "1",
+        "id": base58(7),
+        "ownerId": base58(8),
+        "version": 1,
+        "config": { "$formatVersion": "1" },
+        "documentSchemas": { "note": note_type(actor_rules()) },
+    })
+}
+
+/// From protocol version 16 `$actorId`, the identity signing the transition, is an identifier
+/// operand of `propertyConstraints`, `deleteConstraints` and `immutable` conditions, on a type
+/// with permissions and on one without, from a contract's schemas and from its definitions.
+#[test]
+fn should_admit_the_actor_in_rules_at_the_latest_protocol_version() {
+    for tasks_too in [false, true] {
+        let registered = accepted(&contract_with_actor_rules(tasks_too));
+        let built = built_from_definitions(&registered, true)
+            .expect("the contract builds from its definitions");
+        for contract in [&registered, &built] {
+            let note = contract
+                .document_type_for_name("note")
+                .expect("the note type");
+            assert!(note.property_constraints()["notForTheWriter"].reads_actor());
+            assert!(note.delete_constraints()["deletedByTheRecipientOrOwner"].reads_actor());
+            assert!(note.immutable_field_conditions()["text"].reads_actor());
+        }
+    }
+}
+
+/// A rule reading a document a reference points at is judged only on the writes that check
+/// the reference. One reading the actor too is judged on every write, a transfer's included,
+/// which checks no reference: on a transferable type it is refused, the refusal naming the
+/// actor.
+#[test]
+fn should_refuse_a_rule_reading_a_reference_and_the_actor_on_a_type_changing_hands() {
+    let mut contract = contract_with_actor_rules(false);
+    let note = &mut contract["documentSchemas"]["note"];
+    for keyword in ["deleteConstraints", "immutable"] {
+        note.as_object_mut().expect("an object").remove(keyword);
+    }
+    note["properties"]["replyTo"] = json!({
+        "type": "identifier",
+        "position": 2,
+        "refersTo": { "type": "deletableDocument", "documentType": "note" }
+    });
+    note["propertyConstraints"] = json!({
+        "repliesToTheSigner": {
+            "equal": [{ "referenced": ["replyTo", "$ownerId"] }, "$actorId"]
+        }
+    });
+    accepted(&contract);
+    contract["documentSchemas"]["note"]["transferable"] = json!(1);
+    refused(&contract, "and $actorId, the identity signing each write");
+}
+
+/// A table selecting the permission condition parse beside a rule parse that does not read the
+/// actor is mis-built: registering a permission condition under it is an internal error, never a
+/// refusal of the contract.
+#[test]
+fn should_report_a_permission_condition_parse_without_the_actor_as_a_misbuilt_table() {
+    let mut tables = PlatformVersion::latest().clone();
+    tables
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_property_constraints = Some(1);
+    let error = register_on(&tasks(), &tables).expect_err("the table is mis-built");
+    assert!(
+        matches!(error, ProtocolError::CorruptedCodeExecution(_)),
+        "expected an internal error, got {error}"
+    );
+}
+
+/// Consensus judges a rule reading the actor with the identity signing the write: one judged
+/// without it is a fault in the code building the write, an internal error, never a rule
+/// skipped. A client not given the actor skips it.
+#[test]
+fn should_report_an_actor_rule_without_the_actor_under_consensus_as_an_internal_error() {
+    use crate::data_contract::document_type::methods::DocumentTypeV0Methods;
+    use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+    let contract = accepted(&contract_with_actor_rules(false));
+    let note = contract
+        .document_type_for_name("note")
+        .expect("the note type");
+    let platform_version = PlatformVersion::latest();
+    let recipient = Identifier::from([5; 32]);
+    let data = platform_value::platform_value!({
+        "recipient": recipient,
+        "text": "hello",
+    });
+    let consensus = |actor_id: Option<Identifier>| DocumentSystemValues {
+        actor_id,
+        consensus: true,
+        ..DocumentSystemValues::owned_by(Identifier::from([8; 32]))
+    };
+    let judged = |system: &DocumentSystemValues| {
+        note.validate_property_constraints(&data, system, platform_version)
+    };
+    assert!(judged(&consensus(Some(Identifier::from([6; 32]))))
+        .expect("judged")
+        .is_valid());
+    assert!(!judged(&consensus(Some(recipient)))
+        .expect("judged")
+        .is_valid());
+    match judged(&consensus(None)) {
+        Err(ProtocolError::CorruptedCodeExecution(message)) => {
+            assert!(message.contains("$actorId"), "{message}")
+        }
+        other => panic!("expected an internal error, got {other:?}"),
+    }
+    match note.validate_delete_constraints(
+        Identifier::from([9; 32]),
+        &data,
+        &consensus(None),
+        platform_version,
+    ) {
+        Err(ProtocolError::CorruptedCodeExecution(message)) => {
+            assert!(message.contains("$actorId"), "{message}")
+        }
+        other => panic!("expected an internal error, got {other:?}"),
+    }
+    // A client, not given the actor, skips the rule
+    let client = DocumentSystemValues::owned_by(Identifier::from([8; 32]));
+    assert!(judged(&client).expect("judged").is_valid());
+}
+
+/// The actor is an identifier, the identity signing this transition: a rule reads it in an
+/// identifier comparison only, and never through `$old.`, since no stored version holds it.
+/// An indexOnly type, whose delete carries no signer a rule could read, reads it nowhere.
+#[test]
+fn should_refuse_the_actor_outside_an_identifier_comparison_or_on_an_index_only_type() {
+    for (rule, fragment) in [
+        (json!({ "lessThan": ["$actorId", 3] }), "$actorId"),
+        (
+            json!({ "equal": [{ "add": ["$actorId", 1] }, 3] }),
+            "$actorId",
+        ),
+        (
+            json!({ "equal": ["$old.$actorId", "recipient"] }),
+            "$old.$actorId",
+        ),
+    ] {
+        let mut contract = contract_with_actor_rules(false);
+        contract["documentSchemas"]["note"]["propertyConstraints"] = json!({ "rule": rule });
+        refused(&contract, fragment);
+    }
+    let mut contract = contract_with_actor_rules(false);
+    let note = &mut contract["documentSchemas"]["note"];
+    for keyword in ["deleteConstraints", "immutable"] {
+        note.as_object_mut().expect("an object").remove(keyword);
+    }
+    note["documentsMutable"] = json!(false);
+    note["indexOnly"] = json!(true);
+    note["properties"]["text"]["maxLength"] = json!(63);
+    note["indices"] = json!([
+        { "name": "byRecipient", "properties": [{ "recipient": "asc" }, { "text": "asc" }] }
+    ]);
+    let mut owned = contract.clone();
+    owned["documentSchemas"]["note"]["propertyConstraints"] =
+        json!({ "notForTheOwner": { "notEqual": ["recipient", "$ownerId"] } });
+    refused(&owned, "compares $ownerId");
+    refused(&contract, "compares $actorId");
 }
 
 // ---- roles ---------------------------------------------------------------------------------------
@@ -1954,6 +2170,40 @@ fn should_select_the_permission_generations_together() {
     );
 }
 
+/// A permission condition reads `$actorId` through the rule grammar its version selects, which
+/// reads it from `parse_property_constraints` 2, and a rule reading it registers only where the
+/// schema check admits it there (`check_document_type_schema` 3): a version selecting
+/// `parse_permission_condition` with an earlier rule parse would refuse every condition naming
+/// the actor, and one selecting the rule parse with an earlier check every rule naming it.
+#[test]
+fn should_select_the_rule_parse_reading_the_actor_beside_the_permission_condition() {
+    let mut reading = 0;
+    for platform_version in PLATFORM_VERSIONS.iter() {
+        let schema = &platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema;
+        let protocol_version = platform_version.protocol_version;
+        let reads_the_actor = schema.parse_property_constraints == Some(2);
+        reading += usize::from(reads_the_actor);
+        if schema.parse_permission_condition.is_some() {
+            assert!(
+                reads_the_actor,
+                "protocol version {protocol_version}: a permission condition reads the actor \
+                 through the rule parse"
+            );
+        }
+        if reads_the_actor {
+            assert_eq!(
+                schema.check_document_type_schema, 3,
+                "protocol version {protocol_version}: a rule reading the actor registers"
+            );
+        }
+    }
+    assert!(reading >= 1, "no version reads the actor in a rule");
+}
+
 /// A role is a reference expression the contract keeps: every declared role, named by a rule or
 /// not, is held to the limits of any, the operands of a list and the repeat of one included.
 #[test]
@@ -2055,12 +2305,12 @@ fn should_hold_the_totals_of_a_condition_to_the_types_they_count() {
     accepted(&indexed);
 }
 
-/// `$actorId` is an operand of a permission condition alone: at protocol versions 14 and 15,
-/// which shipped, and at 16, which reads it in a permission condition, a `propertyConstraints`
-/// rule naming it is refused as it was before permissions existed, and the parse those versions
-/// select reads it as no identifier, where it reads `$ownerId` as one.
+/// At protocol versions 14 and 15, which shipped, a `propertyConstraints` or
+/// `deleteConstraints` rule naming `$actorId` is refused as it was before the actor existed,
+/// and the parse those versions select reads it as no identifier, where it reads `$ownerId` as
+/// one. The latest version reads it as an identifier (`parse_property_constraints` 2).
 #[test]
-fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_versions_14_to_16() {
+fn should_keep_refusing_the_actor_in_rules_at_protocol_versions_14_and_15() {
     use crate::data_contract::document_type::property_constraints::{
         parse_property_constraint_condition, EqualityKind, PropertyConstraint,
     };
@@ -2079,20 +2329,28 @@ fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_versions_1
     let mut plain = contract.clone();
     plain["documentSchemas"]["task"]["propertyConstraints"] =
         json!({ "assignedToOwner": { "equal": ["$ownerId", "assignee"] } });
+    let mut deleting = contract.clone();
     contract["documentSchemas"]["task"]["propertyConstraints"] =
         json!({ "assignedToActor": { "equal": ["$actorId", "assignee"] } });
-    for protocol_version in [14, 15, 16] {
+    deleting["documentSchemas"]["task"]["deleteConstraints"] =
+        json!({ "deletedByTheAssignee": { "equal": ["$actorId", "assignee"] } });
+    for protocol_version in [14, 15] {
         let platform_version = PlatformVersion::get(protocol_version).expect("a shipped version");
         register_on(&plain, platform_version).unwrap_or_else(|error| {
             panic!("protocol version {protocol_version}: the owner registers: {error}")
         });
-        let refusal = register_on(&contract, platform_version)
-            .expect_err("$actorId is refused")
-            .to_string();
-        assert!(
-            refusal.contains("/propertyConstraints/assignedToActor/equal/0"),
-            "protocol version {protocol_version}: {refusal}"
-        );
+        for (contract, pointer) in [
+            (&contract, "/propertyConstraints/assignedToActor/equal/0"),
+            (&deleting, "/deleteConstraints/deletedByTheAssignee/equal/0"),
+        ] {
+            let refusal = register_on(contract, platform_version)
+                .expect_err("$actorId is refused")
+                .to_string();
+            assert!(
+                refusal.contains(pointer),
+                "protocol version {protocol_version}: {refusal}"
+            );
+        }
         // Handed the task's identifier property, the shipped parse compares the owner with it
         // as an identifier, and reads the actor as no property of the type
         let identifiers = |path: &str| (path == "assignee").then_some(EqualityKind::Identifier);
@@ -2116,6 +2374,19 @@ fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_versions_1
              {shipped:?}"
         );
     }
+    let identifiers = |path: &str| (path == "assignee").then_some(EqualityKind::Identifier);
+    let actor = platform_value::platform_value!({ "equal": ["$actorId", "assignee"] });
+    assert!(matches!(
+        parse_property_constraint_condition(
+            &actor,
+            "task",
+            &identifiers,
+            PlatformVersion::latest()
+        ),
+        Ok(PropertyConstraint::IdentifierCompareProperties { .. })
+    ));
+    register_on(&contract, PlatformVersion::latest()).expect("the latest version reads the actor");
+    register_on(&deleting, PlatformVersion::latest()).expect("the latest version reads the actor");
 }
 
 /// A raw schema declaring `permissions` is refused at protocol versions 14 and 15, which shipped,
