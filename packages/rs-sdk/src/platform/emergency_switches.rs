@@ -364,7 +364,9 @@ impl Sdk {
     /// type that is off stays stopped, and a paused one until its pause ends, by the block
     /// time of the read and the time passed since. Every such refusal reads again, so a
     /// switch flipped later, or a pause made longer, costs one more refused state
-    /// transition. What the refusal claims is not used: only the proved read is.
+    /// transition. So does a pause this SDK counts as ended before the nodes do: check tx
+    /// decides a pause at the time of the last block, which stands still while no block is
+    /// committed. What the refusal claims is not used: only the proved read is.
     ///
     /// The first state transition signed with a key of a stopped type is therefore still
     /// refused, in each run of a client that has not read the switches itself. The refusal
@@ -743,6 +745,8 @@ mod tests {
                         retries: Some(0),
                         ..Default::default()
                     },
+                    // The read is made after the wait's time limit, not inside it.
+                    wait_timeout: Some(std::time::Duration::from_secs(5)),
                     ..Default::default()
                 }),
             )

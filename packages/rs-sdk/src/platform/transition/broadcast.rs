@@ -623,11 +623,8 @@ impl WaitForOutcome for StateTransition {
                         .wrap_to_execution_result(&response)?
                         .inner;
 
-                let error = Error::from(state_transition_broadcast_error);
-                // A switch flipped after check tx took the transition refuses it in the
-                // block, so the refusal by the switch of a key type can arrive here too.
-                sdk.read_switches_after_refusal(&error).await;
-                return Err(error).wrap_to_execution_result(&response);
+                return Err(Error::from(state_transition_broadcast_error))
+                    .wrap_to_execution_result(&response);
             }
 
             let context_provider = sdk.context_provider().ok_or(ExecutionError {
@@ -688,29 +685,37 @@ impl WaitForOutcome for StateTransition {
 
         trace!(timeout = ?wait_timeout, "wait: starting retry mechanism");
 
-        match wait_timeout {
+        let result = match wait_timeout {
             Some(timeout) => {
                 trace!(?timeout, "wait: waiting with timeout");
-                tokio::time::timeout(timeout, future)
-                    .await
-                    .map_err(|e| {
+                match tokio::time::timeout(timeout, future).await {
+                    Ok(result) => result.into_inner(),
+                    Err(e) => {
                         warn!(?timeout, "wait: timeout reached");
-                        Error::TimeoutReached(
+                        Err(Error::TimeoutReached(
                             timeout,
                             format!("Timeout waiting for result of {} (tx id: {}) affecting object {}: {:?}",
                             self.name(),
                             self.transaction_id().map(hex::encode).unwrap_or("UNKNOWN".to_string()),
                             self.unique_identifiers().join(","),
                              e),
-                        )
-                    })?
-                    .into_inner()
+                        ))
+                    }
+                }
             }
             None => {
                 trace!("wait: waiting without timeout");
                 future.await.into_inner()
             }
+        };
+        // A switch flipped after check tx took the transition refuses it in the block, so
+        // the refusal by the switch of a key type can arrive here too. The read comes after
+        // the wait's own time limit, so it cannot turn a refusal that arrived in time into
+        // a timeout.
+        if let Err(error) = &result {
+            sdk.read_switches_after_refusal(error).await;
         }
+        result
     }
 }
 

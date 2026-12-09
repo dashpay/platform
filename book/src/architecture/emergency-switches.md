@@ -227,6 +227,9 @@ still sign, so the shared Rust client code steps past the stopped type:
   `Sdk::emergency_switch_snapshot()` gives the SDK the same knowledge.
 - From a read on, a key type that is off stays stopped, and a paused one until
   its pause ends, by the block time of the read and the time passed since.
+  Check tx decides a pause at the time of the last block, so while no block
+  is committed the SDK can count a pause as ended before the nodes do. A
+  transition sent then is refused once more.
   Every later refusal by the switch of a key type reads again.
 - The rules that pick a key take the stopped types from their caller:
   `update_signing_key` in `rs-sdk` (the key of an identity update, also used by
