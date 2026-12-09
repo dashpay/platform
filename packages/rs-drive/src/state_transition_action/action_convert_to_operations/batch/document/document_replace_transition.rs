@@ -75,13 +75,20 @@ impl DriveHighLevelBatchOperationConverter for DocumentReplaceTransitionAction {
                 // which document permissions let another identity replace. The owner keeps the
                 // document and keys its `$ownerId` index paths, its storage stays with whoever
                 // holds it, and the signer, `owner_id`, pays: its nonce is bumped and any token
-                // cost is its own. A replace by the owner carries no other owner and writes
-                // what generation 0 writes.
+                // cost is its own. A replace by the owner of a document whose storage it holds
+                // writes what generation 0 writes; on a type with permissions the storage stays
+                // with whoever holds it, where generation 0 handed it to the owner.
                 let data_contract_id = self.base().data_contract_id();
                 let document_type_name = self.base().document_type_name().clone();
                 let identity_contract_nonce = self.base().identity_contract_nonce();
                 let contract_fetch_info = self.base().data_contract_fetch_info();
-                let document_owner_id = self.stored_owner_id().unwrap_or(owner_id);
+                // Every replace protocol version 16 judges names the stored owner; one naming
+                // none was built by no validation, and is written in nobody's name
+                let document_owner_id = self.stored_owner_id().ok_or(Error::Drive(
+                    DriveError::CorruptedCodeExecution(
+                        "a replace of protocol version 16 names the stored document's owner",
+                    ),
+                ))?;
                 let storage_holder_id = self.storage_holder_id();
 
                 let document_replacement_token_cost_operations =
