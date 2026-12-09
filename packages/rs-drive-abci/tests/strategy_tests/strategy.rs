@@ -1169,9 +1169,6 @@ impl NetworkStrategy {
 
                             let signer_id = others[rng.gen_range(0..others.len())];
 
-                            //todo: fix this into a search key request for the following
-                            //let search_key_request = BTreeMap::from([(Purpose::AUTHENTICATION as u8, BTreeMap::from([(SecurityLevel::HIGH as u8, AllKeysOfKindRequest)]))]);
-
                             let random_new_document = document_type
                                 .random_document_with_rng(rng, platform_version)
                                 .unwrap();
