@@ -122,6 +122,7 @@ pub const DRIVE_VERSION_V10: DriveVersion = DriveVersion {
         verify: DRIVE_VERIFY_METHOD_VERSIONS_V4, // changed in v10: the yes/no and private document entries proof verifiers; a document that may be contested is verified
         state_transitions: DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V5, // changed in v10: a consume deletes what its lookup read
         platform_system: DrivePlatformSystemMethodVersions {
+            masternode_payout_policies: None,
             estimation_costs: DriveSystemEstimationCostsMethodVersions {
                 for_total_system_credits_update: 1, // changed in v10: `Misc` described with its subtrees
             },

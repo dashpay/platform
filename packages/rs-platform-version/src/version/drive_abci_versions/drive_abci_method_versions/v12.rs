@@ -1,6 +1,8 @@
 use super::v11::DRIVE_ABCI_METHOD_VERSIONS_V11;
 use super::{
-    DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciMethodVersions,
+    DriveAbciCoreBasedUpdatesMethodVersions, DriveAbciFeePoolOutwardsDistributionMethodVersions,
+    DriveAbciIdentityCreditWithdrawalMethodVersions,
+    DriveAbciMasternodeIdentitiesUpdatesMethodVersions, DriveAbciMethodVersions,
     DriveAbciVotingMethodVersions,
 };
 
@@ -18,6 +20,20 @@ use super::{
 ///   previous generation does otherwise. Queued and pooled withdrawals stay where they are and
 ///   resume when the pause ends.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMethodVersions {
+    core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
+        masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
+            create_owner_identity: 3,
+            update_masternode_identities: 2,
+            ..DRIVE_ABCI_METHOD_VERSIONS_V11
+                .core_based_updates
+                .masternode_updates
+        },
+        ..DRIVE_ABCI_METHOD_VERSIONS_V11.core_based_updates
+    },
+    fee_pool_outwards_distribution: DriveAbciFeePoolOutwardsDistributionMethodVersions {
+        add_epoch_pool_to_proposers_payout_operations: 2,
+        ..DRIVE_ABCI_METHOD_VERSIONS_V11.fee_pool_outwards_distribution
+    },
     voting: DriveAbciVotingMethodVersions {
         evaluate_emergency_switches: Some(0),
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.voting

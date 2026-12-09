@@ -16,24 +16,68 @@
 
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::page::DocumentsPage;
-use crate::platform::{Document, FetchMany, Identifier};
+use crate::platform::{DataContract, Document, Fetch, FetchMany, Identifier};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
+use dapi_grpc::platform::v0::ResponseMetadata;
+use dash_context_provider::ContextProvider;
+use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::dashcore::{Address, Network, ScriptBuf};
-use dpp::data_contract::DataContract;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::DocumentV0Getters;
 use dpp::fee::Credits;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::Value;
-use dpp::system_data_contracts::withdrawals_contract::v1::document_types::withdrawal;
+use dpp::system_data_contracts::withdrawals_contract::v3::document_types::withdrawal;
 use dpp::system_data_contracts::withdrawals_contract::{self, WithdrawalStatus};
 use dpp::version::ProtocolVersion;
+use dpp::withdrawal::payout_policy::decode_outputs;
 use drive::query::{OrderClause, WhereClause, WhereOperator};
 use drive_proof_verifier::types::Documents;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
+
+/// One Core output of a registered masternode payout withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredPayoutOutput {
+    /// The Core output script this recipient receives.
+    pub output_script: ScriptBuf,
+    /// The Core address of `output_script` on the SDK's network; `None` for a script that is
+    /// neither pay-to-public-key-hash nor pay-to-script-hash.
+    pub destination: Option<Address>,
+    /// Net payout to this script, in duffs.
+    pub amount_duffs: u64,
+}
+
+/// Typed multi-output breakdown of a registered masternode payout withdrawal (`kind == 1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredPayoutDetails {
+    /// SHA256d commitment to the enrolled payout policy signed into the withdrawal.
+    pub policy_commitment: [u8; 32],
+    /// Exact fixed Core transaction fee deducted from the gross withdrawal, in duffs.
+    pub core_fee_duffs: u32,
+    /// Ordered Core outputs paying the net duffs (`amount / 1000 - core_fee_duffs`).
+    pub outputs: Vec<RegisteredPayoutOutput>,
+}
+
+/// How an identity withdrawal pays out on Core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithdrawalPayout {
+    /// Legacy single-output withdrawal (`kind` absent): pays `output_script` less the flat Core
+    /// transaction fee.
+    SingleOutput {
+        /// The Core output script the withdrawal pays.
+        output_script: ScriptBuf,
+        /// The Core address of `output_script` on the SDK's network; `None` for a script that
+        /// is neither pay-to-public-key-hash nor pay-to-script-hash.
+        destination: Option<Address>,
+    },
+    /// Registered masternode payout withdrawal (`kind == 1`): pays the ordered frozen outputs
+    /// committed to by `policy_commitment` after deducting `core_fee_duffs`.
+    RegisteredPayout(RegisteredPayoutDetails),
+}
 
 /// One withdrawal of an identity to Core, as the withdrawals contract stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,15 +86,12 @@ pub struct IdentityWithdrawal {
     pub id: Identifier,
     /// The identity the credits were withdrawn from.
     pub owner_id: Identifier,
-    /// The credits withdrawn, before the Core transaction fee.
+    /// The gross credits withdrawn, before the Core transaction fee.
     pub amount: Credits,
     /// The Core fee rate the withdrawal offered, in duffs per byte.
     pub core_fee_per_byte: u32,
-    /// The Core output script the withdrawal pays.
-    pub output_script: ScriptBuf,
-    /// The Core address of `output_script` on the SDK's network; `None` for a script that is
-    /// neither pay-to-public-key-hash nor pay-to-script-hash.
-    pub destination: Option<Address>,
+    /// Payout destination(s): legacy single-output or registered multi-output breakdown.
+    pub payout: WithdrawalPayout,
     /// Where the withdrawal stands.
     pub status: WithdrawalStatus,
     /// The index of the asset unlock transaction that carries the withdrawal to Core, set
@@ -78,7 +119,33 @@ impl IdentityWithdrawal {
         )
     }
 
-    /// The withdrawal `document` stores, with its destination read on `network`.
+    /// Output script for a legacy single-output withdrawal; `None` for registered multi-output
+    /// payouts so callers do not display the full gross amount as paid to the first script.
+    pub fn single_output_script(&self) -> Option<&ScriptBuf> {
+        match &self.payout {
+            WithdrawalPayout::SingleOutput { output_script, .. } => Some(output_script),
+            WithdrawalPayout::RegisteredPayout(_) => None,
+        }
+    }
+
+    /// Destination address for a legacy single-output withdrawal; `None` for registered
+    /// multi-output payouts and non-address scripts.
+    pub fn single_destination(&self) -> Option<&Address> {
+        match &self.payout {
+            WithdrawalPayout::SingleOutput { destination, .. } => destination.as_ref(),
+            WithdrawalPayout::RegisteredPayout(_) => None,
+        }
+    }
+
+    /// Typed multi-output breakdown for a registered masternode payout withdrawal (`kind == 1`).
+    pub fn registered_payout(&self) -> Option<&RegisteredPayoutDetails> {
+        match &self.payout {
+            WithdrawalPayout::SingleOutput { .. } => None,
+            WithdrawalPayout::RegisteredPayout(details) => Some(details),
+        }
+    }
+
+    /// The withdrawal `document` stores, with its destination(s) read on `network`.
     pub fn try_from_document(document: &Document, network: Network) -> Result<Self, Error> {
         let id = document.id();
         let malformed = |what: &str| {
@@ -104,6 +171,7 @@ impl IdentityWithdrawal {
             .map_err(|e| malformed(&format!("has no valid status: {e}")))?;
         let status = WithdrawalStatus::try_from(status_code)
             .map_err(|_| malformed(&format!("has the unknown status {status_code}")))?;
+        let amount = read(withdrawal::properties::AMOUNT)?;
         let core_fee_per_byte = u32::try_from(read(withdrawal::properties::CORE_FEE_PER_BYTE)?)
             .map_err(|_| malformed("has a Core fee rate above u32"))?;
         let transaction_sign_height =
@@ -116,15 +184,86 @@ impl IdentityWithdrawal {
                 .get_bytes(withdrawal::properties::OUTPUT_SCRIPT)
                 .map_err(|e| malformed(&format!("has no valid output script: {e}")))?,
         );
-        let destination = Address::from_script(&output_script, network).ok();
+        let kind: Option<u8> = properties
+            .get_optional_integer(withdrawal::properties::KIND)
+            .map_err(|e| malformed(&format!("has an invalid kind: {e}")))?;
+
+        let payout = match kind {
+            None => {
+                if properties.contains_key(withdrawal::properties::POLICY_COMMITMENT)
+                    || properties.contains_key(withdrawal::properties::CORE_FEE)
+                    || properties.contains_key(withdrawal::properties::OUTPUTS)
+                {
+                    return Err(malformed(
+                        "carries registered payout fields without kind == 1",
+                    ));
+                }
+                let destination = Address::from_script(&output_script, network).ok();
+                WithdrawalPayout::SingleOutput {
+                    output_script,
+                    destination,
+                }
+            }
+            Some(withdrawal::REGISTERED_PAYOUT_KIND) => {
+                let commitment_bytes = properties
+                    .get_bytes(withdrawal::properties::POLICY_COMMITMENT)
+                    .map_err(|e| malformed(&format!("has no valid policyCommitment: {e}")))?;
+                let policy_commitment: [u8; 32] = commitment_bytes
+                    .try_into()
+                    .map_err(|_| malformed("has a policyCommitment that is not 32 bytes"))?;
+                let core_fee_duffs = u32::try_from(read(withdrawal::properties::CORE_FEE)?)
+                    .map_err(|_| malformed("has a coreFee above u32"))?;
+                if core_fee_duffs == 0 {
+                    return Err(malformed("has a zero coreFee"));
+                }
+                if !amount.is_multiple_of(CREDITS_PER_DUFF) {
+                    return Err(malformed(
+                        "has a registered payout amount that is not whole duffs",
+                    ));
+                }
+                let expected_net_duffs = (amount / CREDITS_PER_DUFF)
+                    .checked_sub(u64::from(core_fee_duffs))
+                    .filter(|net| *net > 0)
+                    .ok_or_else(|| malformed("has a coreFee that consumes its gross amount"))?;
+                let outputs_blob = properties
+                    .get_bytes(withdrawal::properties::OUTPUTS)
+                    .map_err(|e| malformed(&format!("has no valid outputs: {e}")))?;
+                let decoded_outputs = decode_outputs(&outputs_blob, expected_net_duffs)
+                    .map_err(|e| malformed(&format!("has invalid outputs: {e}")))?;
+                if decoded_outputs
+                    .first()
+                    .is_none_or(|first| first.script_pubkey != output_script)
+                {
+                    return Err(malformed(
+                        "has an outputScript that does not match its first registered output",
+                    ));
+                }
+                let outputs = decoded_outputs
+                    .into_iter()
+                    .map(|output| {
+                        let destination = Address::from_script(&output.script_pubkey, network).ok();
+                        RegisteredPayoutOutput {
+                            output_script: output.script_pubkey,
+                            destination,
+                            amount_duffs: output.value,
+                        }
+                    })
+                    .collect();
+                WithdrawalPayout::RegisteredPayout(RegisteredPayoutDetails {
+                    policy_commitment,
+                    core_fee_duffs,
+                    outputs,
+                })
+            }
+            Some(other) => return Err(malformed(&format!("has the unknown kind {other}"))),
+        };
 
         Ok(Self {
             id,
             owner_id: document.owner_id(),
-            amount: read(withdrawal::properties::AMOUNT)?,
+            amount,
             core_fee_per_byte,
-            destination,
-            output_script,
+            payout,
             status,
             transaction_index: read_optional(withdrawal::properties::TRANSACTION_INDEX)?,
             transaction_sign_height,
@@ -240,6 +379,21 @@ impl Sdk {
         .await
     }
 
+    /// Fetch a single withdrawal document by its deterministic `document_id` with proof metadata.
+    pub async fn fetch_identity_withdrawal_by_id_with_metadata(
+        &self,
+        document_id: Identifier,
+    ) -> Result<(Option<IdentityWithdrawal>, ResponseMetadata), Error> {
+        let contract = fetch_withdrawals_contract(self).await?;
+        let query = DocumentQuery::new(contract, withdrawal::NAME)?.with_document_id(&document_id);
+        let (document, metadata) = Document::fetch_with_metadata(self, query, None).await?;
+        let withdrawal = document
+            .as_ref()
+            .map(|doc| IdentityWithdrawal::try_from_document(doc, self.network))
+            .transpose()?;
+        Ok((withdrawal, metadata))
+    }
+
     /// One page of the withdrawals of `identity_id` and the block height it was proved at.
     async fn fetch_identity_withdrawals_page_with_height(
         &self,
@@ -251,15 +405,7 @@ impl Sdk {
             "listing an identity's withdrawals",
         )
         .await?;
-        let contract = self
-            .fetch_system_data_contract(withdrawals_contract::ID)
-            .await?
-            .ok_or_else(|| {
-                Error::MissingDependency(
-                    "withdrawals contract".to_string(),
-                    withdrawals_contract::ID.to_string(Encoding::Base58),
-                )
-            })?;
+        let contract = fetch_withdrawals_contract(self).await?;
         let (documents, metadata) = Document::fetch_many_with_metadata(
             self,
             identity_withdrawals_query(contract, identity_id, page)?,
@@ -271,6 +417,31 @@ impl Sdk {
             metadata.height,
         ))
     }
+}
+
+/// Resolves the withdrawals system contract at the SDK's current protocol version, refetching
+/// from Platform when a cached provider still holds an older contract version (for example v2
+/// cached across an upgrade to v3).
+async fn fetch_withdrawals_contract(sdk: &Sdk) -> Result<Arc<DataContract>, Error> {
+    let expected_version = u32::from(sdk.version().system_data_contracts.withdrawals);
+    if let Some(provider) = sdk.context_provider() {
+        if let Some(contract) =
+            provider.get_data_contract(&withdrawals_contract::ID, sdk.version())?
+        {
+            if contract.version() >= expected_version {
+                return Ok(contract);
+            }
+        }
+    }
+    DataContract::fetch(sdk, withdrawals_contract::ID)
+        .await?
+        .map(Arc::new)
+        .ok_or_else(|| {
+            Error::MissingDependency(
+                "withdrawals contract".to_string(),
+                withdrawals_contract::ID.to_string(Encoding::Base58),
+            )
+        })
 }
 
 /// Read the whole listing through `fetch_page`, which answers a page with the block height
@@ -315,11 +486,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dpp::dashcore::PubkeyHash;
+    use dpp::dashcore::{PubkeyHash, ScriptHash};
     use dpp::document::DocumentV0;
     use dpp::platform_value::platform_value;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::PlatformVersion;
+    use dpp::withdrawal::payout_policy::{encode_outputs, PayoutPolicy, PayoutPolicyEntry};
     use drive::query::DriveDocumentQuery;
     use std::cell::Cell;
     use std::future::{ready, Ready};
@@ -376,10 +548,11 @@ mod tests {
         assert_eq!(row.created_at, 1_700_000_000_000);
         assert_eq!(row.updated_at, 1_700_000_600_000);
         assert_eq!(
-            row.destination,
+            row.single_destination().cloned(),
             Some(Address::from_script(&script, Network::Testnet).expect("p2pkh"))
         );
-        assert_eq!(row.output_script, script);
+        assert_eq!(row.single_output_script(), Some(&script));
+        assert_eq!(row.registered_payout(), None);
         assert!(!row.is_final());
     }
 
@@ -465,7 +638,172 @@ mod tests {
 
         let row = IdentityWithdrawal::try_from_document(&document, Network::Testnet)
             .expect("a valid withdrawal document");
-        assert_eq!(row.destination, None);
+        assert_eq!(row.single_destination(), None);
+        assert_eq!(
+            row.single_output_script(),
+            Some(&ScriptBuf::from_bytes(vec![0x6a; 23]))
+        );
+    }
+
+    #[test]
+    fn should_decode_registered_payout_withdrawal_with_typed_multi_output_breakdown() {
+        let p2pkh = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x11; 20]));
+        let p2sh = ScriptBuf::new_p2sh(&ScriptHash::from_byte_array([0x22; 20]));
+        let policy = PayoutPolicy::new(vec![
+            PayoutPolicyEntry {
+                script: p2pkh.clone(),
+                share_bps: 6_000,
+            },
+            PayoutPolicyEntry {
+                script: p2sh.clone(),
+                share_bps: 4_000,
+            },
+        ])
+        .expect("valid policy");
+        let owner_id = Identifier::from([3; 32]);
+        let commitment = policy.commitment(&owner_id);
+        let gross_credits = 100_000_000u64; // 100,000 duffs
+        let rate = 2u32;
+        let calc = policy
+            .calculate_withdrawal(gross_credits, rate, PlatformVersion::latest())
+            .expect("valid calculation");
+        let net_duffs = gross_credits / CREDITS_PER_DUFF - u64::from(calc.core_fee_duffs);
+        let outputs_blob = encode_outputs(&calc.outputs, net_duffs).expect("encodes outputs");
+
+        let document = withdrawal_document(
+            9,
+            platform_value!({
+                "amount": gross_credits,
+                "coreFeePerByte": rate,
+                "pooling": 0u8,
+                "outputScript": Value::Bytes(p2pkh.to_bytes()),
+                "status": 1u8,
+                "transactionIndex": 77u64,
+                "kind": 1u8,
+                "policyCommitment": Value::Bytes(commitment.to_vec()),
+                "coreFee": calc.core_fee_duffs,
+                "outputs": Value::Bytes(outputs_blob),
+            }),
+        );
+
+        let row = IdentityWithdrawal::try_from_document(&document, Network::Testnet)
+            .expect("valid registered payout document");
+        assert_eq!(row.amount, gross_credits);
+        assert_eq!(row.core_fee_per_byte, rate);
+        assert_eq!(row.status, WithdrawalStatus::POOLED);
+        assert_eq!(row.transaction_index, Some(77));
+        assert_eq!(row.single_output_script(), None);
+        assert_eq!(row.single_destination(), None);
+        let details = row
+            .registered_payout()
+            .expect("registered payout breakdown");
+        assert_eq!(details.policy_commitment, commitment);
+        assert_eq!(details.core_fee_duffs, calc.core_fee_duffs);
+        assert_eq!(details.outputs.len(), 2);
+        assert_eq!(details.outputs[0].output_script, p2pkh);
+        assert_eq!(
+            details.outputs[0].destination,
+            Some(Address::from_script(&p2pkh, Network::Testnet).expect("p2pkh addr"))
+        );
+        assert_eq!(details.outputs[0].amount_duffs, calc.outputs[0].value);
+        assert_eq!(details.outputs[1].output_script, p2sh);
+        assert_eq!(
+            details.outputs[1].destination,
+            Some(Address::from_script(&p2sh, Network::Testnet).expect("p2sh addr"))
+        );
+        assert_eq!(details.outputs[1].amount_duffs, calc.outputs[1].value);
+        assert_eq!(
+            details.outputs.iter().map(|o| o.amount_duffs).sum::<u64>()
+                + u64::from(details.core_fee_duffs),
+            gross_credits / CREDITS_PER_DUFF
+        );
+    }
+
+    #[test]
+    fn should_reject_malformed_registered_payout_documents() {
+        let p2pkh = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x11; 20]));
+        let p2sh = ScriptBuf::new_p2sh(&ScriptHash::from_byte_array([0x22; 20]));
+        let policy = PayoutPolicy::new(vec![
+            PayoutPolicyEntry {
+                script: p2pkh.clone(),
+                share_bps: 6_000,
+            },
+            PayoutPolicyEntry {
+                script: p2sh.clone(),
+                share_bps: 4_000,
+            },
+        ])
+        .expect("valid policy");
+        let gross_credits = 100_000_000u64;
+        let calc = policy
+            .calculate_withdrawal(gross_credits, 1, PlatformVersion::latest())
+            .expect("valid calculation");
+        let net_duffs = gross_credits / CREDITS_PER_DUFF - u64::from(calc.core_fee_duffs);
+        let outputs_blob = encode_outputs(&calc.outputs, net_duffs).expect("encodes outputs");
+
+        // Unknown kind
+        let bad_kind = withdrawal_document(
+            10,
+            platform_value!({
+                "amount": gross_credits,
+                "coreFeePerByte": 1u32,
+                "pooling": 0u8,
+                "outputScript": Value::Bytes(p2pkh.to_bytes()),
+                "status": 0u8,
+                "kind": 2u8,
+            }),
+        );
+        assert!(IdentityWithdrawal::try_from_document(&bad_kind, Network::Testnet).is_err());
+
+        // Registered fields without kind
+        let stray_fields = withdrawal_document(
+            11,
+            platform_value!({
+                "amount": gross_credits,
+                "coreFeePerByte": 1u32,
+                "pooling": 0u8,
+                "outputScript": Value::Bytes(p2pkh.to_bytes()),
+                "status": 0u8,
+                "coreFee": calc.core_fee_duffs,
+            }),
+        );
+        assert!(IdentityWithdrawal::try_from_document(&stray_fields, Network::Testnet).is_err());
+
+        // Mismatched primary outputScript vs outputs[0]
+        let mismatched_primary = withdrawal_document(
+            12,
+            platform_value!({
+                "amount": gross_credits,
+                "coreFeePerByte": 1u32,
+                "pooling": 0u8,
+                "outputScript": Value::Bytes(p2sh.to_bytes()),
+                "status": 0u8,
+                "kind": 1u8,
+                "policyCommitment": Value::Bytes(vec![0xaa; 32]),
+                "coreFee": calc.core_fee_duffs,
+                "outputs": Value::Bytes(outputs_blob.clone()),
+            }),
+        );
+        assert!(
+            IdentityWithdrawal::try_from_document(&mismatched_primary, Network::Testnet).is_err()
+        );
+
+        // Wrong coreFee causing net sum mismatch in decode_outputs
+        let wrong_fee = withdrawal_document(
+            13,
+            platform_value!({
+                "amount": gross_credits,
+                "coreFeePerByte": 1u32,
+                "pooling": 0u8,
+                "outputScript": Value::Bytes(p2pkh.to_bytes()),
+                "status": 0u8,
+                "kind": 1u8,
+                "policyCommitment": Value::Bytes(vec![0xaa; 32]),
+                "coreFee": calc.core_fee_duffs + 1,
+                "outputs": Value::Bytes(outputs_blob),
+            }),
+        );
+        assert!(IdentityWithdrawal::try_from_document(&wrong_fee, Network::Testnet).is_err());
     }
 
     #[test]

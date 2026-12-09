@@ -1,3 +1,4 @@
+mod registered_payout;
 /// transformer
 pub mod transformer;
 /// v0

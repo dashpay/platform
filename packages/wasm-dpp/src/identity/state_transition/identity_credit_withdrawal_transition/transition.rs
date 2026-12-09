@@ -104,6 +104,11 @@ impl IdentityCreditWithdrawalTransitionWasm {
 
     #[wasm_bindgen(js_name=setPooling)]
     pub fn set_pooling(&mut self, pooling: u8) -> Result<(), JsError> {
+        if self.0.policy_commitment().is_some() {
+            return Err(JsError::new(
+                "registered withdrawals have no pooling option",
+            ));
+        }
         match pooling {
             0 => self.0.set_pooling(Pooling::Never),
             1 => self.0.set_pooling(Pooling::IfAvailable),
@@ -122,9 +127,15 @@ impl IdentityCreditWithdrawalTransitionWasm {
     }
 
     #[wasm_bindgen(js_name=setOutputScript)]
-    pub fn set_output_script(&mut self, output_script: Option<Vec<u8>>) {
+    pub fn set_output_script(&mut self, output_script: Option<Vec<u8>>) -> Result<(), JsError> {
+        if self.0.policy_commitment().is_some() {
+            return Err(JsError::new(
+                "registered withdrawals have a fixed payout policy",
+            ));
+        }
         self.0
             .set_output_script(output_script.map(CoreScript::from_bytes));
+        Ok(())
     }
 
     #[wasm_bindgen(js_name=getNonce)]
@@ -167,6 +178,7 @@ impl IdentityCreditWithdrawalTransitionWasm {
         let version = match self.0 {
             IdentityCreditWithdrawalTransition::V0(_) => "0",
             IdentityCreditWithdrawalTransition::V1(_) => "1",
+            IdentityCreditWithdrawalTransition::V2(_) => "2",
         };
 
         js_sys::Reflect::set(&js_object, &"$version".to_owned().into(), &version.into())?;
@@ -213,11 +225,24 @@ impl IdentityCreditWithdrawalTransitionWasm {
             &JsValue::from_f64(object.core_fee_per_byte as f64),
         )?;
 
-        js_sys::Reflect::set(
-            &js_object,
-            &"pooling".to_owned().into(),
-            &JsValue::from_f64((object.pooling as u8) as f64),
-        )?;
+        if let Some(commitment) = self.0.policy_commitment() {
+            js_sys::Reflect::set(
+                &js_object,
+                &"policyCommitment".into(),
+                &Buffer::from_bytes(commitment).into(),
+            )?;
+            js_sys::Reflect::set(
+                &js_object,
+                &"userFeeIncrease".into(),
+                &self.0.user_fee_increase().into(),
+            )?;
+        } else {
+            js_sys::Reflect::set(
+                &js_object,
+                &"pooling".to_owned().into(),
+                &JsValue::from_f64((object.pooling as u8) as f64),
+            )?;
+        }
 
         if let Some(output_script) = object.output_script {
             let output_script = Buffer::from_bytes(output_script.as_bytes());
@@ -261,6 +286,7 @@ impl IdentityCreditWithdrawalTransitionWasm {
         let version = match self.0 {
             IdentityCreditWithdrawalTransition::V0(_) => "0",
             IdentityCreditWithdrawalTransition::V1(_) => "1",
+            IdentityCreditWithdrawalTransition::V2(_) => "2",
         };
 
         js_sys::Reflect::set(&js_object, &"$version".to_owned().into(), &version.into())?;
@@ -309,11 +335,24 @@ impl IdentityCreditWithdrawalTransitionWasm {
             &JsValue::from_f64(object.core_fee_per_byte as f64),
         )?;
 
-        js_sys::Reflect::set(
-            &js_object,
-            &"pooling".to_owned().into(),
-            &JsValue::from_f64((object.pooling as u8) as f64),
-        )?;
+        if let Some(commitment) = self.0.policy_commitment() {
+            js_sys::Reflect::set(
+                &js_object,
+                &"policyCommitment".into(),
+                &string_encoding::encode(commitment, Encoding::Base64).into(),
+            )?;
+            js_sys::Reflect::set(
+                &js_object,
+                &"userFeeIncrease".into(),
+                &self.0.user_fee_increase().into(),
+            )?;
+        } else {
+            js_sys::Reflect::set(
+                &js_object,
+                &"pooling".to_owned().into(),
+                &JsValue::from_f64((object.pooling as u8) as f64),
+            )?;
+        }
 
         if let Some(output_script) = object.output_script {
             let output_script =

@@ -1,7 +1,8 @@
 //! Drive Initialization
 //!
-//! Version 5: version 4 plus the token marketplace escrow trees and the emergency switches
-//! branch of the votes tree (protocol version 16).
+//! Version 5: version 4 plus the token marketplace escrow trees, the emergency switches
+//! branch of the votes tree and the tree of the public keys stored for platform addresses
+//! (protocol version 16).
 
 use crate::drive::Drive;
 use crate::error::Error;
@@ -29,6 +30,13 @@ impl Drive {
         // and the flips trees, empty. Through the helper the upgrade to that version uses too,
         // so a chain born at it and one upgraded to it build the same `[Votes]` subtree.
         self.insert_emergency_switch_trees(transaction, platform_version)?;
+        self.insert_masternode_payout_policies_tree(transaction, platform_version)?;
+
+        // The tree of the public keys stored for platform addresses (protocol version 16),
+        // empty, beside the tree of the balances. Through the helper the upgrade to that
+        // version uses too, so a chain born at it and one upgraded to it build the same
+        // `[AddressBalances]` subtree.
+        self.insert_address_public_keys_tree(transaction, platform_version)?;
 
         Ok(())
     }

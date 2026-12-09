@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use crate::verify::with_proved_root_on_budget_exceeded;
+use crate::drive::masternode_payout_policies::withdrawal::registered_withdrawal_query;
+use dpp::data_contracts::withdrawals_contract::v3::document_types::withdrawal::{
+    properties as registered_withdrawal_properties, NAME as WITHDRAWAL_DOCUMENT_TYPE, REGISTERED_PAYOUT_KIND,
+};
 use crate::drive::balances::balance_path_vec;
 use grovedb::query_result_type::PathKeyOptionalElementTrio;
 use grovedb::PathQuery;
@@ -71,6 +75,7 @@ use dpp::state_transition::batch_transition::token_unfreeze_transition::v0::v0_m
 use dpp::state_transition::address_credit_withdrawal_transition::accessors::AddressCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
@@ -1503,6 +1508,46 @@ impl Drive {
                         revision: Some(revision),
                         not_found_public_keys: Default::default(),
                     }),
+                ))
+            }
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(
+                transition,
+            )) => {
+                let contract =
+                    load_system_data_contract(SystemDataContract::Withdrawals, platform_version)?;
+                let document_type = contract.document_type_for_name(WITHDRAWAL_DOCUMENT_TYPE)?;
+                let query = registered_withdrawal_query(transition);
+                let (root_hash, document) =
+                    query.verify_proof(false, proof, document_type, platform_version)?;
+                let id = Identifier::new(query.document_id);
+                let document = document.ok_or_else(|| {
+                    ProofError::IncorrectProof(format!(
+                        "proof did not contain registered withdrawal {id}"
+                    ))
+                })?;
+                let properties = document.properties();
+                let kind: u8 = properties.get_integer(registered_withdrawal_properties::KIND)?;
+                let amount: u64 =
+                    properties.get_integer(registered_withdrawal_properties::AMOUNT)?;
+                let rate: u32 =
+                    properties.get_integer(registered_withdrawal_properties::CORE_FEE_PER_BYTE)?;
+                let commitment =
+                    properties.get_bytes(registered_withdrawal_properties::POLICY_COMMITMENT)?;
+                if document.id() != id
+                    || document.owner_id() != transition.identity_id
+                    || kind != REGISTERED_PAYOUT_KIND
+                    || amount != transition.amount
+                    || rate != transition.core_fee_per_byte
+                    || commitment.as_slice() != transition.policy_commitment
+                {
+                    return Err(ProofError::IncorrectProof(format!(
+                        "registered withdrawal {id} does not match the signed request"
+                    ))
+                    .into());
+                }
+                Ok((
+                    root_hash,
+                    VerifiedDocuments(BTreeMap::from([(id, Some(document))])),
                 ))
             }
             StateTransition::IdentityCreditWithdrawal(identity_credit_withdrawal_transition) => {
@@ -3397,7 +3442,11 @@ impl Drive {
             // Balance/revision snapshots: values as of the proof's block,
             // not bindable to one specific top-up/withdrawal/transfer.
             StateTransition::IdentityTopUp(_) => false,
-            StateTransition::IdentityCreditWithdrawal(_) => false,
+            StateTransition::IdentityCreditWithdrawal(withdrawal) => match withdrawal {
+                IdentityCreditWithdrawalTransition::V0(_)
+                | IdentityCreditWithdrawalTransition::V1(_) => false,
+                IdentityCreditWithdrawalTransition::V2(_) => true,
+            },
             StateTransition::IdentityCreditTransfer(_) => false,
             // Binds the transition's revision and its exact key additions
             // and disabling timestamps.

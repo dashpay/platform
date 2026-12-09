@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::legacy_payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeListItem;
@@ -15,12 +16,18 @@ where
         masternode: &MasternodeListItem,
         platform_version: &PlatformVersion,
     ) -> Result<Identity, Error> {
-        let payout_address = masternode.state.payout_address.ok_or_else(|| {
-            Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
-                "masternode {} has no payout address",
-                masternode.pro_tx_hash
-            )))
-        })?;
+        // This generation grants TRANSFER authority using the payout hash alone.
+        let payout_address = masternode
+            .state
+            .payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash)
+            .ok_or_else(|| {
+                Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
+                    "masternode {} has no payout address",
+                    masternode.pro_tx_hash
+                )))
+            })?;
         let owner_address = masternode.state.owner_address.ok_or_else(|| {
             Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
                 "masternode {} has no owner address",

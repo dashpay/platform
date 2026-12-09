@@ -136,7 +136,12 @@ where
         }
 
         if previous_protocol_version < 16 && platform_version.protocol_version >= 16 {
-            self.transition_to_version_16(block_info, transaction, platform_version)?;
+            self.transition_to_version_16(
+                block_platform_state,
+                block_info,
+                transaction,
+                platform_version,
+            )?;
         }
 
         Ok(())
@@ -1015,10 +1020,12 @@ where
     }
 
     /// When transitioning to version 16 we add the token marketplace (v16 note 1): its escrow
-    /// trees and the token market contract, and the emergency switches branch of the votes
-    /// tree (v16 note 2).
+    /// trees and the token market contract, the emergency switches branch of the votes tree,
+    /// and the address keys and masternode payout policy trees. It also upgrades the
+    /// withdrawals contract and rewrites stored contracts as typed definitions.
     fn transition_to_version_16(
         &self,
+        block_platform_state: &PlatformState,
         block_info: &BlockInfo,
         transaction: &Transaction,
         platform_version: &PlatformVersion,
@@ -1037,6 +1044,15 @@ where
         // `[Votes]` subtree.
         self.drive
             .insert_emergency_switch_trees(Some(transaction), platform_version)?;
+        self.drive
+            .insert_masternode_payout_policies_tree(Some(transaction), platform_version)?;
+
+        // The tree of the public keys stored for platform addresses (v16 note 12), empty,
+        // beside the tree of the balances. The same helper builds it at genesis
+        // (`create_initial_state_structure_v5`), so both node populations build the same
+        // `[AddressBalances]` subtree.
+        self.drive
+            .insert_address_public_keys_tree(Some(transaction), platform_version)?;
 
         // Token market contract: the open listings and offers of the token marketplace, one
         // system contract id on every network from this version. Fresh chains register it at
@@ -1054,15 +1070,35 @@ where
             platform_version,
         )?;
 
+        // The new properties are trailing and optional, so queued withdrawals retain
+        // their original layout and can be read under the new system contract.
+        let withdrawals_contract =
+            load_system_data_contract(SystemDataContract::Withdrawals, platform_version)?;
+        self.drive.apply_contract(
+            &withdrawals_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
         // Contracts stored as typed definitions (v16 note 6): from this version a contract
         // registered or updated is stored as its definitions alone, and this rewrites every
         // contract already in state, each revision of a contract keeping its history
-        // included, to the same form. Last, so the contract applied above is rewritten too.
+        // included, to the same form. Last, so the contracts applied above are rewritten too.
         // A stored contract whose definitions would not give the contract its stored bytes
         // give is left as it is and read from its schemas as before, so nothing a stored
         // contract holds fails the block: an error here is one of reading or writing state.
         self.drive
             .rewrite_contracts_as_definitions(transaction, platform_version)?;
+
+        self.reconcile_owner_payouts_with_core(
+            block_platform_state,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
 
         Ok(())
     }
@@ -1071,6 +1107,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::block::block_info::BlockInfo;
@@ -1306,7 +1343,7 @@ mod tests {
                     revocation_reason: 0,
                     owner_address,
                     voting_address: [0x43; 20],
-                    payout_address: owner_address.map(|_| [0x44; 20]),
+                    payout_address: owner_address.map(|_| legacy_payout_address([0x44; 20])),
                     payouts: None,
                     pub_key_operator: vec![0x45; 48],
                     operator_payout_address: None,
@@ -4696,6 +4733,113 @@ mod tests {
         }
     }
 
+    /// The tree of the public keys stored for platform addresses exists from protocol version
+    /// 16 (v16 note 12). A chain born at 16 builds it at genesis and a chain upgraded to 16
+    /// builds it on the first block of that version, both through
+    /// `Drive::insert_address_public_keys_tree`, and the two must hold the same
+    /// `[AddressBalances]` subtree, down to the hash it authenticates to.
+    #[test]
+    fn test_genesis_v16_and_upgrade_to_v16_build_identical_address_public_keys_tree() {
+        use drive::drive::address_funds::queries::ADDRESS_PUBLIC_KEYS_U8;
+
+        let platform_version_16 = PlatformVersion::get(16).expect("expected v16");
+        let grove_version = &platform_version_16.drive.grove_version;
+        let root = RootTree::AddressBalances as u8;
+
+        let platform_a = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_b = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let stored_keys_tree =
+            |platform: &crate::platform_types::platform::Platform<
+                crate::rpc::core::MockCoreRPCLike,
+            >,
+             txn: drive::grovedb::TransactionArg| {
+                let root_path: [&[u8]; 1] = [&[root]];
+                platform
+                    .drive
+                    .grove
+                    .get(
+                        SubtreePath::from(&root_path[..]),
+                        &[ADDRESS_PUBLIC_KEYS_U8],
+                        txn,
+                        grove_version,
+                    )
+                    .value
+            };
+        // A genuine v15 genesis has no such tree, and a v16 genesis has it, empty.
+        assert!(stored_keys_tree(&platform_b, None).is_err());
+        assert!(stored_keys_tree(&platform_a, None)
+            .expect("expected the tree at a v16 genesis")
+            .is_any_tree());
+
+        // Through the dispatcher a block runs on the first block of a version, so the test
+        // fails if the ladder stops reaching the rung for 16.
+        let txn_b = platform_b.drive.grove.start_transaction();
+        platform_b
+            .perform_events_on_first_block_of_protocol_change(
+                &platform_b.state.load(),
+                &mut PlatformState::clone(&platform_b.state.load()),
+                &BlockInfo::default(),
+                &txn_b,
+                15,
+                platform_version_16,
+            )
+            .expect("upgrade: the protocol change from 15 to 16 should succeed");
+        assert!(stored_keys_tree(&platform_b, Some(&txn_b))
+            .expect("expected the tree after the upgrade")
+            .is_any_tree());
+
+        let diffs = collect_subtree_diffs(&platform_a, &platform_b, &txn_b, vec![vec![root]]);
+        assert!(
+            diffs.is_empty(),
+            "CONSENSUS FORK: the [AddressBalances] subtree differs between a fresh genesis-v16 \
+             node and an in-place-upgraded v16 node.\n{}",
+            diffs.join("\n"),
+        );
+
+        // The walk compares decoded keys and elements, which carry no Merk hash. The value
+        // hash of the root element commits to the Merk below it, and a raw proof of the
+        // element yields it. GroveDB proves only committed state, so the upgrade is committed
+        // first.
+        platform_b
+            .drive
+            .grove
+            .commit_transaction(txn_b)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        let subtree_hash = |platform: &crate::platform_types::platform::Platform<
+            crate::rpc::core::MockCoreRPCLike,
+        >| {
+            let query = drive::grovedb::PathQuery::new_single_key(vec![], vec![root]);
+            let proof = platform
+                .drive
+                .grove
+                .get_proved_path_query(&query, None, None, grove_version)
+                .unwrap()
+                .expect("expected to prove the root element");
+            let (_, proved) =
+                drive::grovedb::GroveDb::verify_query_raw(&proof, &query, grove_version)
+                    .expect("expected the proof of the root element to verify");
+            assert_eq!(proved.len(), 1, "expected the root element alone");
+            proved[0].proof
+        };
+        assert_eq!(
+            subtree_hash(&platform_a),
+            subtree_hash(&platform_b),
+            "CONSENSUS FORK: [AddressBalances] authenticates to a different hash on a fresh \
+             genesis-v16 node and an in-place-upgraded one"
+        );
+    }
+
     /// The token marketplace escrow trees are built by two paths that must coincide byte for
     /// byte: `Drive::create_initial_state_structure_v5` at a v16 genesis and
     /// `transition_to_version_16` on a chain upgraded from v15.
@@ -4913,6 +5057,56 @@ mod tests {
             .find_by_id(token_market_id, platform_version)
             .expect("expected the post-activation lookup to succeed")
             .is_some());
+    }
+
+    #[test]
+    fn should_activate_registered_payout_state_on_transition_to_version_16() {
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let version = PlatformVersion::latest();
+        let previous = PlatformVersion::get(15).unwrap();
+        let transaction = platform.drive.grove.start_transaction();
+        let contract_version = |platform_version| {
+            platform
+                .drive
+                .fetch_contract(
+                    SystemDataContract::Withdrawals.id().to_buffer(),
+                    None,
+                    None,
+                    Some(&transaction),
+                    platform_version,
+                )
+                .value
+                .unwrap()
+                .unwrap()
+                .contract
+                .version()
+        };
+
+        assert_eq!(contract_version(previous), 2);
+        platform
+            .transition_to_version_16(
+                &platform.state.load(),
+                &BlockInfo::default(),
+                &transaction,
+                version,
+            )
+            .unwrap();
+        assert_eq!(contract_version(version), 3);
+        assert_eq!(
+            platform
+                .drive
+                .fetch_masternode_payout_policy(
+                    &Identifier::new([7; 32]),
+                    Some(&transaction),
+                    version,
+                )
+                .unwrap(),
+            None
+        );
     }
 
     /// A node that read its contracts while protocol version 15 was active holds them in its

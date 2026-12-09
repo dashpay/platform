@@ -1,6 +1,7 @@
 /// Accessors for Masternode
 pub mod accessors;
 
+use super::payout_address::{legacy_payout_address, legacy_payout_hash};
 use dpp::bincode::{Decode, Encode};
 use dpp::dashcore_rpc::dashcore_rpc_json::{DMNState, MasternodeType};
 use dpp::dashcore_rpc::json::MasternodeListItem;
@@ -184,9 +185,11 @@ impl From<DMNState> for MasternodeStateV0 {
             revocation_reason,
             owner_address: stored_address(owner_address),
             voting_address,
-            payout_address: stored_address(payout_address),
+            payout_address: stored_address(payout_address.as_ref().and_then(legacy_payout_hash)),
             pub_key_operator,
-            operator_payout_address,
+            operator_payout_address: operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash),
             platform_node_id,
             platform_p2p_port,
             platform_http_port,
@@ -221,10 +224,10 @@ impl From<MasternodeStateV0> for DMNState {
             revocation_reason,
             owner_address: loaded_address(owner_address),
             voting_address,
-            payout_address: loaded_address(payout_address),
+            payout_address: loaded_address(payout_address).map(legacy_payout_address),
             payouts: None,
             pub_key_operator,
-            operator_payout_address,
+            operator_payout_address: operator_payout_address.map(legacy_payout_address),
             platform_node_id,
             legacy_platform_p2p_port: platform_p2p_port,
             legacy_platform_http_port: platform_http_port,
@@ -235,6 +238,7 @@ impl From<MasternodeStateV0> for DMNState {
 
 #[cfg(test)]
 mod tests {
+    use super::legacy_payout_address;
     use crate::platform_types::platform_state::platform_state_for_saving::v2::{
         deserialize_masternode_entry, serialize_masternode_entry,
     };
@@ -268,10 +272,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address,
                 voting_address: [0x33; 20],
-                payout_address,
+                payout_address: payout_address.map(legacy_payout_address),
                 payouts,
                 pub_key_operator: vec![0x34; 48],
-                operator_payout_address: Some([0x35; 20]),
+                operator_payout_address: Some(legacy_payout_address([0x35; 20])),
                 platform_node_id: is_evo.then_some([0x36; 20]),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: is_evo.then_some(26656),
@@ -284,7 +288,7 @@ mod tests {
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
         DMNPayout {
-            address: key_hash,
+            address: Some(legacy_payout_address(key_hash)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(key_hash)),
             reward,
         }

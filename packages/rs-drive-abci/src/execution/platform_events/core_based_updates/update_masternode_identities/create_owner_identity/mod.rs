@@ -1,6 +1,7 @@
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -9,6 +10,7 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeListItem;
 use dpp::identity::Identity;
 use dpp::version::PlatformVersion;
+use dpp::withdrawal::payout_policy::PayoutPolicy;
 
 impl<C> Platform<C>
 where
@@ -31,12 +33,12 @@ where
     ///
     /// # Returns
     ///
-    /// * Result<Option<Identity>, Error> - The owner identity, or `None` when the masternode
-    ///   has none (only version 2 returns `None`). Otherwise, returns an error.
-    pub(crate) fn create_owner_identity(
+    /// * The owner identity and any registered payout policy, or `None` when the
+    ///   masternode has no owner identity.
+    pub(super) fn create_owner_identity(
         masternode: &MasternodeListItem,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<Identity>, Error> {
+    ) -> Result<Option<(Identity, Option<PayoutPolicy>)>, Error> {
         match platform_version
             .drive_abci
             .methods
@@ -44,12 +46,17 @@ where
             .masternode_updates
             .create_owner_identity
         {
-            0 => Self::create_owner_identity_v0(masternode, platform_version).map(Some),
-            1 => Self::create_owner_identity_v1(masternode, platform_version).map(Some),
-            2 => Self::create_owner_identity_v2(masternode, platform_version),
+            0 => Self::create_owner_identity_v0(masternode, platform_version)
+                .map(|identity| Some((identity, None))),
+            1 => Self::create_owner_identity_v1(masternode, platform_version)
+                .map(|identity| Some((identity, None))),
+            2 => Self::create_owner_identity_v2(masternode, platform_version)
+                .map(|owner| owner.map(|identity| (identity, None))),
+            3 => Self::create_owner_identity_v3(masternode, platform_version)
+                .map(|owner| owner.map(|(identity, policy)| (identity, Some(policy)))),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "create_owner_identity".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -60,6 +67,7 @@ where
 mod tests {
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -99,7 +107,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address,
                 voting_address: [0x23; 20],
-                payout_address,
+                payout_address: payout_address.map(legacy_payout_address),
                 payouts,
                 pub_key_operator: vec![0x26; 48],
                 operator_payout_address: None,
@@ -115,7 +123,7 @@ mod tests {
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
         DMNPayout {
-            address: key_hash,
+            address: Some(legacy_payout_address(key_hash)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(key_hash)),
             reward,
         }
@@ -155,6 +163,7 @@ mod tests {
                 Platform::<MockCoreRPCLike>::create_owner_identity(&legacy, platform_version)
                     .expect("expected to create the owner identity")
                     .expect("a masternode with an owner and a payout address has an owner identity")
+                    .0
                     .public_keys()
                     .iter()
                     .map(|(key_id, key)| (*key_id, (key.purpose(), key.data().to_vec())))

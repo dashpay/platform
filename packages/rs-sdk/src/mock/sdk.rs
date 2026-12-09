@@ -340,6 +340,9 @@ impl MockDashPlatformSdk {
                 "GetMasternodeYesNoVoteRequest" => {
                     load_expectation::<proto::GetMasternodeYesNoVoteRequest>(&mut dapi, filename)?
                 }
+                "GetMasternodePayoutPolicyRequest" => load_expectation::<
+                    proto::GetMasternodePayoutPolicyRequest,
+                >(&mut dapi, filename)?,
                 "GetEmergencySwitchesRequest" => {
                     load_expectation::<proto::GetEmergencySwitchesRequest>(&mut dapi, filename)?
                 }
@@ -377,6 +380,9 @@ impl MockDashPlatformSdk {
                 }
                 "GetAddressesInfosRequest" => {
                     load_expectation::<proto::GetAddressesInfosRequest>(&mut dapi, filename)?
+                }
+                "GetAddressesPublicKeysRequest" => {
+                    load_expectation::<proto::GetAddressesPublicKeysRequest>(&mut dapi, filename)?
                 }
                 "GetIdentityKeysRequest" => {
                     load_expectation::<proto::GetIdentityKeysRequest>(&mut dapi, filename)?

@@ -20,6 +20,7 @@ mod tests {
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use dpp::data_contracts::SystemDataContract;
+    use dpp::identifier::Identifier;
     use dpp::version::PlatformVersion;
     use dpp::version::ProtocolVersion;
     use drive::config::DriveConfig;
@@ -42,6 +43,91 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
+
+    #[stack_size(4 * 1024 * 1024)]
+    #[test]
+    async fn should_enroll_all_masternode_owners_in_the_first_pv16_block_after_pv14() {
+        let current = PlatformVersion::get(14).unwrap();
+        let latest = PlatformVersion::latest();
+        let blocks_per_epoch = 60;
+        let strategy = NetworkStrategy {
+            total_hpmns: 50,
+            extra_normal_mns: 2,
+            upgrading_info: Some(UpgradingInfo {
+                current_protocol_version: current.protocol_version,
+                proposed_protocol_versions_with_weight: vec![(latest.protocol_version, 1)],
+                upgrade_three_quarters_life: 0.0,
+            }),
+            ..Default::default()
+        };
+        let config = PlatformConfig {
+            validator_set: ValidatorSetConfig {
+                quorum_size: 30,
+                ..Default::default()
+            },
+            execution: ExecutionConfig {
+                verify_sum_trees: true,
+                epoch_time_length_s: blocks_per_epoch,
+                ..Default::default()
+            },
+            block_spacing_ms: 1_000,
+            testing_configs: PlatformTestConfig {
+                store_platform_state: true,
+                ..PlatformTestConfig::default_minimal_verifications()
+            },
+            ..Default::default()
+        };
+        let mut platform = TestPlatformBuilder::new()
+            .with_config(config.clone())
+            .with_initial_protocol_version(current.protocol_version)
+            .build_with_mock_rpc();
+        let lock_in = run_chain_for_strategy(
+            &mut platform,
+            blocks_per_epoch + 1,
+            strategy.clone(),
+            config.clone(),
+            13,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        let before = committed_upgrade_state(lock_in.abci_app.platform);
+        assert_eq!(before.epoch_index, 1);
+        assert_eq!(before.current_protocol_version, current.protocol_version);
+        assert_eq!(before.next_epoch_protocol_version, latest.protocol_version);
+        let next = continuation_parameters(&lock_in, blocks_per_epoch);
+        let activated = continue_chain_for_strategy(
+            lock_in.abci_app,
+            next,
+            strategy,
+            config,
+            StrategyRandomness::SeedEntropy(18),
+        )
+        .await;
+        let platform = activated.abci_app.platform;
+        let after = committed_upgrade_state(platform);
+        assert_eq!(after.epoch_index, 2);
+        assert_eq!(after.current_protocol_version, latest.protocol_version);
+        let state = platform.state.load();
+        assert_eq!(state.full_masternode_list().len(), 52);
+        for (pro_tx_hash, masternode) in state.full_masternode_list() {
+            let owner = Identifier::from(pro_tx_hash.to_byte_array());
+            let policy = platform
+                .drive
+                .fetch_masternode_payout_policy(&owner, None, latest)
+                .unwrap()
+                .expect("every registered owner must be enrolled at activation");
+            let address = masternode
+                .state
+                .payout_address
+                .as_ref()
+                .expect("legacy payout");
+            assert_eq!(
+                policy.entries()[0].script,
+                address.payload().script_pubkey()
+            );
+        }
+    }
 
     #[stack_size(4 * 1024 * 1024)]
     #[test]

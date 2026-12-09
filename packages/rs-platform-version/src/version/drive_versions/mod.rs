@@ -167,6 +167,8 @@ pub struct DriveFeesMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DrivePlatformSystemMethodVersions {
+    /// Version of the authenticated masternode payout policy store.
+    pub masternode_payout_policies: OptionalFeatureVersion,
     pub estimation_costs: DriveSystemEstimationCostsMethodVersions,
     /// Reads the chain locked Core height at which Platform first saw a Core fork active.
     /// `None` (not active) before protocol version 15.

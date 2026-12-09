@@ -19,7 +19,7 @@ use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     platform_wallet_identity_withdrawals, platform_wallet_identity_withdrawals_free,
-    IdentityWithdrawalFFI,
+    IdentityWithdrawalFFI, IdentityWithdrawalOutputFFI,
 };
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -84,6 +84,56 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityWithdrawalsNa
     })
 }
 
+/// Version-2 variant of
+/// [`Java_org_dashfoundation_dashsdk_ffi_IdentityWithdrawalsNative_identityWithdrawals`]
+/// that appends the registered multi-output payout breakdown to each row.
+///
+/// BLOB layout, big-endian: identical per-row prefix to `identityWithdrawals`,
+/// followed immediately after `updatedAtMs` by:
+/// `u8 isRegisteredPayout [u8[32] policyCommitment, u32 coreFeeDuffs, u32 outputCount,
+/// (u8 hasDestination [str destination], u32 scriptLen u8[scriptLen] outputScript,
+/// u64 amountDuffs) * outputCount]`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityWithdrawalsNative_identityWithdrawalsV2(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_identity_id(env, &identity_id) else {
+            return ptr::null_mut();
+        };
+        let mut rows: *mut IdentityWithdrawalFFI = ptr::null_mut();
+        let mut count: usize = 0;
+        let result = unsafe {
+            platform_wallet_identity_withdrawals(
+                wallet_handle as Handle,
+                id.as_ptr(),
+                &mut rows,
+                &mut count,
+            )
+        };
+        let blob = if take_pwffi_error(env, result) {
+            None
+        } else if rows.is_null() || count == 0 {
+            Some(encode_rows_v2(&[]))
+        } else {
+            Some(encode_rows_v2(unsafe {
+                std::slice::from_raw_parts(rows, count)
+            }))
+        };
+        unsafe { platform_wallet_identity_withdrawals_free(rows, count) };
+        match blob {
+            Some(blob) => env
+                .byte_array_from_slice(&blob)
+                .map(|a| a.into_raw())
+                .unwrap_or(ptr::null_mut()),
+            None => ptr::null_mut(),
+        }
+    })
+}
+
 /// The 32-byte identity id, or `None` after throwing code 1.
 fn read_identity_id(env: &mut JNIEnv, value: &JByteArray) -> Option<[u8; 32]> {
     if value.is_null() {
@@ -131,41 +181,87 @@ unsafe fn c_bytes<'a>(value: *const c_char) -> &'a [u8] {
     }
 }
 
+/// Append the base fields of one `IdentityWithdrawalFFI` row (shared by v1 and v2 BLOBs).
+fn encode_row_base(out: &mut Vec<u8>, row: &IdentityWithdrawalFFI) {
+    out.extend_from_slice(&row.id);
+    out.extend_from_slice(&row.owner_id);
+    out.extend_from_slice(&row.amount.to_be_bytes());
+    out.extend_from_slice(&row.core_fee_per_byte.to_be_bytes());
+    out.push(row.status);
+    put_bytes(out, unsafe { c_bytes(row.status_label) });
+    out.push(u8::from(row.is_final));
+    if row.is_registered_payout || row.destination.is_null() {
+        out.push(0);
+    } else {
+        out.push(1);
+        put_bytes(out, unsafe { c_bytes(row.destination) });
+    }
+    let script =
+        if row.is_registered_payout || row.output_script.is_null() || row.output_script_len == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(row.output_script, row.output_script_len) }
+        };
+    put_bytes(out, script);
+    out.push(u8::from(row.has_transaction_index));
+    if row.has_transaction_index {
+        out.extend_from_slice(&row.transaction_index.to_be_bytes());
+    }
+    out.push(u8::from(row.has_transaction_sign_height));
+    if row.has_transaction_sign_height {
+        out.extend_from_slice(&row.transaction_sign_height.to_be_bytes());
+    }
+    out.extend_from_slice(&row.created_at_ms.to_be_bytes());
+    out.extend_from_slice(&row.updated_at_ms.to_be_bytes());
+}
+
 /// Copy `rows` into the BLOB [`Java_org_dashfoundation_dashsdk_ffi_IdentityWithdrawalsNative_identityWithdrawals`]
 /// documents, in the given order.
 fn encode_rows(rows: &[IdentityWithdrawalFFI]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + rows.len() * 160);
     out.extend_from_slice(&(rows.len() as u32).to_be_bytes());
     for row in rows {
-        out.extend_from_slice(&row.id);
-        out.extend_from_slice(&row.owner_id);
-        out.extend_from_slice(&row.amount.to_be_bytes());
-        out.extend_from_slice(&row.core_fee_per_byte.to_be_bytes());
-        out.push(row.status);
-        put_bytes(&mut out, unsafe { c_bytes(row.status_label) });
-        out.push(u8::from(row.is_final));
-        if row.destination.is_null() {
-            out.push(0);
-        } else {
-            out.push(1);
-            put_bytes(&mut out, unsafe { c_bytes(row.destination) });
+        encode_row_base(&mut out, row);
+    }
+    out
+}
+
+/// Copy `rows` into the v2 BLOB carrying registered multi-output payout
+/// breakdowns when `row.is_registered_payout` is set.
+fn encode_rows_v2(rows: &[IdentityWithdrawalFFI]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + rows.len() * 224);
+    out.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+    for row in rows {
+        encode_row_base(&mut out, row);
+        out.push(u8::from(row.is_registered_payout));
+        if row.is_registered_payout {
+            out.extend_from_slice(&row.policy_commitment);
+            out.extend_from_slice(&row.core_fee_duffs.to_be_bytes());
+            let outputs: &[IdentityWithdrawalOutputFFI] =
+                if row.outputs.is_null() || row.outputs_len == 0 {
+                    &[]
+                } else {
+                    unsafe { std::slice::from_raw_parts(row.outputs, row.outputs_len) }
+                };
+            out.extend_from_slice(&(outputs.len() as u32).to_be_bytes());
+            for output in outputs {
+                if output.destination.is_null() {
+                    out.push(0);
+                } else {
+                    out.push(1);
+                    put_bytes(&mut out, unsafe { c_bytes(output.destination) });
+                }
+                let script = if output.output_script.is_null() || output.output_script_len == 0 {
+                    &[][..]
+                } else {
+                    unsafe {
+                        std::slice::from_raw_parts(output.output_script, output.output_script_len)
+                    }
+                };
+                put_bytes(&mut out, script);
+                out.extend_from_slice(&output.amount_duffs.to_be_bytes());
+            }
         }
-        let script = if row.output_script.is_null() || row.output_script_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(row.output_script, row.output_script_len) }
-        };
-        put_bytes(&mut out, script);
-        out.push(u8::from(row.has_transaction_index));
-        if row.has_transaction_index {
-            out.extend_from_slice(&row.transaction_index.to_be_bytes());
-        }
-        out.push(u8::from(row.has_transaction_sign_height));
-        if row.has_transaction_sign_height {
-            out.extend_from_slice(&row.transaction_sign_height.to_be_bytes());
-        }
-        out.extend_from_slice(&row.created_at_ms.to_be_bytes());
-        out.extend_from_slice(&row.updated_at_ms.to_be_bytes());
     }
     out
 }
@@ -262,6 +358,11 @@ mod tests {
             transaction_sign_height: sign_height.unwrap_or_default(),
             created_at_ms: created,
             updated_at_ms: updated,
+            is_registered_payout: false,
+            policy_commitment: [0u8; 32],
+            core_fee_duffs: 0,
+            outputs: ptr::null(),
+            outputs_len: 0,
         }
     }
 
@@ -339,5 +440,155 @@ mod tests {
         // label (empty), isFinal, hasDestination, then the script length.
         let script_at = label_at + 4 + 1 + 1;
         assert_eq!(&blob[script_at..script_at + 4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn should_not_expose_single_destination_in_v1_and_should_encode_breakdown_in_v2() {
+        let pooled = CString::new("Pooled").expect("no NUL");
+        let addr_a = CString::new("yAlice").expect("no NUL");
+        let script_a = [0x76, 0xa9, 0x14, 0x11];
+        let script_b = [0xa9, 0x14, 0x22];
+        let outputs = [
+            IdentityWithdrawalOutputFFI {
+                destination: addr_a.as_ptr(),
+                output_script: script_a.as_ptr(),
+                output_script_len: script_a.len(),
+                amount_duffs: 59_733,
+            },
+            IdentityWithdrawalOutputFFI {
+                destination: ptr::null(),
+                output_script: script_b.as_ptr(),
+                output_script_len: script_b.len(),
+                amount_duffs: 39_823,
+            },
+        ];
+        // Even if a caller populates destination/output_script on a registered
+        // payout row, both v1 and v2 suppress the single-output slots so full G
+        // is never shown paid to one script.
+        let registered = IdentityWithdrawalFFI {
+            is_registered_payout: true,
+            policy_commitment: [0xcd; 32],
+            core_fee_duffs: 444,
+            outputs: outputs.as_ptr(),
+            outputs_len: outputs.len(),
+            ..row(
+                7,
+                100_000_000,
+                2,
+                1,
+                &pooled,
+                false,
+                Some(&addr_a),
+                &script_a,
+                Some(9),
+                Some(500),
+                1_700_000_000_000,
+                1_700_000_001_000,
+            )
+        };
+
+        let v1_blob = encode_rows(&[registered]);
+        let label_len = pooled.as_bytes().len();
+        let has_dest_at = 4 + 32 + 32 + 8 + 4 + 1 + 4 + label_len + 1;
+        assert_eq!(
+            v1_blob[has_dest_at], 0,
+            "v1 must suppress single destination"
+        );
+        assert_eq!(
+            &v1_blob[has_dest_at + 1..has_dest_at + 5],
+            &[0, 0, 0, 0],
+            "v1 must suppress single outputScript"
+        );
+
+        let registered_for_v2 = IdentityWithdrawalFFI {
+            is_registered_payout: true,
+            policy_commitment: [0xcd; 32],
+            core_fee_duffs: 444,
+            outputs: outputs.as_ptr(),
+            outputs_len: outputs.len(),
+            ..row(
+                7,
+                100_000_000,
+                2,
+                1,
+                &pooled,
+                false,
+                None,
+                &[],
+                Some(9),
+                Some(500),
+                1_700_000_000_000,
+                1_700_000_001_000,
+            )
+        };
+        let legacy_for_v2 = row(
+            8,
+            50_000,
+            1,
+            0,
+            &pooled,
+            false,
+            Some(&addr_a),
+            &script_a,
+            None,
+            None,
+            10,
+            20,
+        );
+        let v2_blob = encode_rows_v2(&[registered_for_v2, legacy_for_v2]);
+
+        // Parse v2_blob header + registered row breakdown to assert exact wire layout.
+        assert_eq!(&v2_blob[0..4], &2u32.to_be_bytes());
+        let mut cursor = 4 + 32 + 32 + 8 + 4 + 1 + 4 + label_len + 1;
+        assert_eq!(v2_blob[cursor], 0); // hasDestination = 0
+        cursor += 1;
+        assert_eq!(&v2_blob[cursor..cursor + 4], &0u32.to_be_bytes()); // scriptLen = 0
+        cursor += 4;
+        cursor += 1 + 8 + 1 + 4 + 8 + 8; // txIndex + signHeight + created + updated
+        assert_eq!(v2_blob[cursor], 1); // isRegisteredPayout = 1
+        cursor += 1;
+        assert_eq!(&v2_blob[cursor..cursor + 32], &[0xcd; 32]);
+        cursor += 32;
+        assert_eq!(&v2_blob[cursor..cursor + 4], &444u32.to_be_bytes());
+        cursor += 4;
+        assert_eq!(&v2_blob[cursor..cursor + 4], &2u32.to_be_bytes());
+        cursor += 4;
+        // Output 0
+        assert_eq!(v2_blob[cursor], 1); // hasDestination = 1
+        cursor += 1;
+        assert_eq!(
+            &v2_blob[cursor..cursor + 4],
+            &(addr_a.as_bytes().len() as u32).to_be_bytes()
+        );
+        cursor += 4;
+        assert_eq!(
+            &v2_blob[cursor..cursor + addr_a.as_bytes().len()],
+            addr_a.as_bytes()
+        );
+        cursor += addr_a.as_bytes().len();
+        assert_eq!(
+            &v2_blob[cursor..cursor + 4],
+            &(script_a.len() as u32).to_be_bytes()
+        );
+        cursor += 4;
+        assert_eq!(&v2_blob[cursor..cursor + script_a.len()], &script_a);
+        cursor += script_a.len();
+        assert_eq!(&v2_blob[cursor..cursor + 8], &59_733u64.to_be_bytes());
+        cursor += 8;
+        // Output 1
+        assert_eq!(v2_blob[cursor], 0); // hasDestination = 0
+        cursor += 1;
+        assert_eq!(
+            &v2_blob[cursor..cursor + 4],
+            &(script_b.len() as u32).to_be_bytes()
+        );
+        cursor += 4;
+        assert_eq!(&v2_blob[cursor..cursor + script_b.len()], &script_b);
+        cursor += script_b.len();
+        assert_eq!(&v2_blob[cursor..cursor + 8], &39_823u64.to_be_bytes());
+        cursor += 8;
+        // Second row ends with isRegisteredPayout = 0
+        assert_eq!(*v2_blob.last().expect("non-empty"), 0);
+        assert!(cursor < v2_blob.len());
     }
 }

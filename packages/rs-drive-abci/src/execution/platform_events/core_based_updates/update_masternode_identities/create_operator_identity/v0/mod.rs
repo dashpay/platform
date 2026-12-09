@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::legacy_payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeListItem;
@@ -18,9 +19,14 @@ where
         let operator_identifier =
             Self::get_operator_identifier_from_masternode_list_item(masternode, platform_version)?;
         let mut identity = Identity::create_basic_identity(operator_identifier, platform_version)?;
+        // The operator TRANSFER key keeps the original 20-byte payout hash.
         identity.add_public_keys(Self::get_operator_identity_keys(
             masternode.state.pub_key_operator.clone(),
-            masternode.state.operator_payout_address,
+            masternode
+                .state
+                .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash),
             masternode.state.platform_node_id,
             platform_version,
         )?);
@@ -31,6 +37,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -61,10 +68,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([0u8; 20]),
                 voting_address: [0u8; 20],
-                payout_address: Some([0u8; 20]),
+                payout_address: Some(legacy_payout_address([0u8; 20])),
                 payouts: None,
                 pub_key_operator: vec![1u8; 48],
-                operator_payout_address,
+                operator_payout_address: operator_payout_address.map(legacy_payout_address),
                 platform_node_id,
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,

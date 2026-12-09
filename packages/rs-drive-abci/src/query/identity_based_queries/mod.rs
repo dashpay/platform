@@ -9,3 +9,4 @@ mod identity_contract_nonce;
 mod identity_nonce;
 mod keys;
 mod keys_remaining_budgets;
+mod masternode_payout_policy;

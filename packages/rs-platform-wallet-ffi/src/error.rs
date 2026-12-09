@@ -982,6 +982,19 @@ pub enum PlatformWalletFFIResultCode {
     /// the bounds.
     ErrorWithdrawalAmountOutOfRange = 92,
 
+    /// Maps `PlatformWalletError::AssetLockFeeAboveCeiling`: a fixed-amount
+    /// asset lock built with a fee ceiling (the fee the user approved) would
+    /// pay a higher Core miner fee. The build was abandoned before it was
+    /// tracked or broadcast and its inputs were released, so nothing was
+    /// sent. The host shows the fee and, once the user accepts it, funds
+    /// again with that fee as the ceiling.
+    ///
+    /// Message: a STABLE JSON detail object —
+    /// `{"feeDuffs":<u64>,"maxFeeDuffs":<u64>}` (the fee the build would pay,
+    /// the ceiling it was given). Swift mirror:
+    /// `PlatformWalletError.assetLockFeeAboveCeiling`.
+    ErrorAssetLockFeeAboveCeiling = 94,
+
     /// The named thing does not exist.
     ///
     /// Originally (and still mostly) the code for every `Option` returned as an
@@ -1394,6 +1407,17 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
             })
             .to_string(),
         )),
+        PlatformWalletError::AssetLockFeeAboveCeiling {
+            fee_duffs,
+            max_fee_duffs,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling,
+            serde_json::json!({
+                "feeDuffs": fee_duffs,
+                "maxFeeDuffs": max_fee_duffs,
+            })
+            .to_string(),
+        )),
         _ => None,
     }
 }
@@ -1693,6 +1717,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::AssetLockTooManyInputs { .. } => {
                 PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs
+            }
+            PlatformWalletError::AssetLockFeeAboveCeiling { .. } => {
+                PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling
             }
             PlatformWalletError::AssetLockRecipientMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorAssetLockRecipientMismatch
@@ -2519,6 +2546,38 @@ mod tests {
             result.code,
             PlatformWalletFFIResultCode::ErrorAssetLockInsufficientFunds,
             "funds awaiting finality share the shortfall code"
+        );
+    }
+
+    /// A fee above the ceiling crosses with its own code and the fee and the
+    /// ceiling as a JSON detail object, and as not sent. Code 94 is ABI,
+    /// mirrored by hand in the Swift host enum.
+    #[test]
+    fn asset_lock_fee_above_ceiling_carries_the_fee_as_json() {
+        let result: PlatformWalletFFIResult = PlatformWalletError::AssetLockFeeAboveCeiling {
+            fee_duffs: 37_400,
+            max_fee_duffs: 22_600,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling as i32,
+            94
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        let detail: serde_json::Value = serde_json::from_str(&message).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
     }
 

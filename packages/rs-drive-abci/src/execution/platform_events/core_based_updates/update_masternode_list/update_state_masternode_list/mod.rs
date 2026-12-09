@@ -8,6 +8,9 @@ mod v2;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::{
+    legacy_payout_address, legacy_payout_hash,
+};
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::{CoreRPCLike, V24_COINBASE_PAYLOAD_VERSION};
 use dpp::bls::PublicKey as BlsPublicKey;
@@ -22,8 +25,29 @@ use std::collections::BTreeMap;
 /// identities' TRANSFER keys of every block they processed follow from that, so a diff's
 /// operator payout must not reach them.
 fn without_operator_payout_changes(mut masternode_diff: MasternodeListDiff) -> MasternodeListDiff {
+    // These generations compared legacy payouts by hash, independent of the
+    // script type and network prefix printed by Core.
+    for masternode in &mut masternode_diff.added_mns {
+        masternode.state.payout_address = masternode
+            .state
+            .payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash)
+            .map(legacy_payout_address);
+        masternode.state.operator_payout_address = masternode
+            .state
+            .operator_payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash)
+            .map(legacy_payout_address);
+    }
     for (_, state_diff) in &mut masternode_diff.updated_mns {
         state_diff.operator_payout_address = None;
+        state_diff.payout_address = state_diff
+            .payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash)
+            .map(legacy_payout_address);
     }
     masternode_diff
 }
@@ -128,6 +152,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::{is_basic_re_encoding_of_legacy_key, without_operator_payout_changes};
+    use super::legacy_payout_address;
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
     use crate::execution::platform_events::core_based_updates::update_masternode_list::operator_key_encoding_tests::{
@@ -385,7 +410,7 @@ mod tests {
                     (
                         pro_tx_hash,
                         DMNStateDiff {
-                            operator_payout_address: Some(Some([0x81; 20])),
+                            operator_payout_address: Some(Some(legacy_payout_address([0x81; 20]))),
                             ..state_diff
                         },
                     )
@@ -431,7 +456,7 @@ mod tests {
             .remove(&mn_l2)
             .expect("expected MN_L2 in the recording");
         let reported = DMNStateDiff {
-            operator_payout_address: Some(Some([0x81; 20])),
+            operator_payout_address: Some(Some(legacy_payout_address([0x81; 20]))),
             ..diff_entry(json!({ "pubKeyOperator": MN_L2_BASIC_KEY, "lastPaidHeight": 401 }))
         };
         for (generation, platform_version) in [

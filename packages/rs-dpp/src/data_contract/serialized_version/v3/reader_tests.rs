@@ -9,7 +9,7 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{
-    DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
+    schemas_written, DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
 };
 use crate::data_contract::document_type::schema::MemberPositionOrderError;
 use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
@@ -938,6 +938,69 @@ fn should_give_the_depth_check_the_schemas_definitions_write_back_to() {
     }
 }
 
+/// A build asks each definition whether it would write as a schema, and writes none. For every
+/// document type and every `$defs` of every contract the answer is the one writing gives.
+#[test]
+fn should_answer_whether_every_definition_writes_as_writing_it_does() {
+    let latest = PlatformVersion::latest();
+    let (mut document_types, mut with_definitions_of_their_own) = (0, 0);
+    for (origin, contract) in every_contract() {
+        let DataContractInSerializationFormat::V3(v3) = with_definitions(&origin, &contract) else {
+            panic!("{origin}: expected format version 3");
+        };
+        for (name, definition) in &v3.document_definitions {
+            assert_eq!(
+                definition
+                    .ensure_writes_as_schema(latest)
+                    .map_err(|error| error.to_string()),
+                definition
+                    .to_schema(latest)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                "{origin}: {name}"
+            );
+            document_types += 1;
+        }
+        if let Some(definitions) = &v3.definitions {
+            assert_eq!(
+                definitions
+                    .ensure_write_as_schema_defs(latest)
+                    .map_err(|error| error.to_string()),
+                definitions
+                    .to_schema_defs(latest)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                "{origin}"
+            );
+            with_definitions_of_their_own += 1;
+        }
+    }
+    assert!(document_types > 1_000, "{document_types} document types");
+    assert!(
+        with_definitions_of_their_own > 10,
+        "{with_definitions_of_their_own} contracts with `$defs`"
+    );
+}
+
+/// A mempool walks a contract of definitions from the definitions, and writes no schema for
+/// it: not a document type's, and not the contract's `$defs`, whether the contract has
+/// document types or tokens alone.
+#[test]
+fn should_write_no_schema_for_the_depth_check_of_a_mempool() {
+    let latest = PlatformVersion::latest();
+    let mut checked = 0;
+    for (origin, contract) in every_contract() {
+        let format = with_definitions(&origin, &contract);
+        let before = schemas_written();
+        format
+            .first_schema_depth_error_for_mempool(latest)
+            .unwrap_or_else(|error| panic!("{origin}: {error}"));
+        assert_eq!(schemas_written(), before, "{origin} had a schema written");
+        checked += 1;
+    }
+    assert!(checked > 700, "{checked} contracts");
+}
+
 /// A definition whose schema would nest deeper than a schema registers does not write back: the
 /// depth check is refused it with the error the parse of a block gives.
 #[test]
@@ -990,6 +1053,13 @@ fn should_refuse_the_depth_check_a_definition_that_does_not_write_back_as_a_bloc
             let depth_check_error = format
                 .schemas_for_depth_check(latest)
                 .expect_err("expected the definition not to write back");
+            // The mempool is refused it too, and writes no schema to find that
+            let before = schemas_written();
+            let mempool_error = format
+                .first_schema_depth_error_for_mempool(latest)
+                .expect_err("expected the mempool to be refused the definition");
+            assert_eq!(schemas_written(), before);
+            assert_eq!(mempool_error.to_string(), depth_check_error.to_string());
             let block_error =
                 DataContract::try_from_platform_versioned(format, true, &mut vec![], latest)
                     .expect_err("expected the parse to refuse the definition");

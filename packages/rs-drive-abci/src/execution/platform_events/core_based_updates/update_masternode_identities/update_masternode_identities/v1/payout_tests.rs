@@ -1,6 +1,7 @@
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::legacy_payout_address;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -47,7 +48,7 @@ const UPDATE_TIME: u64 = 1_200_002_000;
 
 fn payout(address: [u8; 20], reward: u16) -> DMNPayout {
     DMNPayout {
-        address,
+        address: Some(legacy_payout_address(address)),
         script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(address)),
         reward,
     }
@@ -70,7 +71,7 @@ impl PayoutFixture {
     }
 
     fn with_split_payout(initial_split: bool) -> Self {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let platform = TestPlatformBuilder::new()
             .with_config(PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -193,7 +194,11 @@ impl PayoutFixture {
     fn identity(&self, transaction: &Transaction) -> Identity {
         self.platform
             .drive
-            .fetch_full_identity(PRO_TX_HASH, Some(transaction), PlatformVersion::latest())
+            .fetch_full_identity(
+                PRO_TX_HASH,
+                Some(transaction),
+                PlatformVersion::get(15).unwrap(),
+            )
             .expect("fetch owner identity")
             .expect("owner identity")
     }
@@ -222,13 +227,13 @@ impl PayoutFixture {
             &BlockInfo::default_with_time(UPDATE_TIME),
             Some(&self.platform.state.load()),
             transaction,
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).unwrap(),
         )
     }
 
     fn add_later_credits(&self, transaction: &Transaction) {
         let credits = dash_to_credits!(0.2);
-        let version = PlatformVersion::latest();
+        let version = PlatformVersion::get(15).unwrap();
         self.platform
             .drive
             .add_to_system_credits(credits, Some(transaction), version)
@@ -265,7 +270,7 @@ impl PayoutFixture {
             Some(key),
             PreferredKeyPurposeForSigningWithdrawal::Any,
             nonce,
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).unwrap(),
             None,
         )
         .await
@@ -278,7 +283,7 @@ impl PayoutFixture {
                 &self.platform.state.load(),
                 &BlockInfo::default_with_time(UPDATE_TIME + 1),
                 transaction,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).unwrap(),
                 false,
                 None,
             )
@@ -352,7 +357,7 @@ async fn should_allow_replacement_payout_and_preserve_owner_default_withdrawals(
     let (key, secret) = IdentityPublicKey::random_masternode_transfer_key_with_rng(
         2,
         &mut StdRng::seed_from_u64(715),
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     )
     .expect("replacement key pair");
     let address = key.public_key_hash().expect("replacement hash");
@@ -384,7 +389,7 @@ async fn should_allow_replacement_payout_and_preserve_owner_default_withdrawals(
     let documents = fixture
         .platform
         .drive
-        .fetch_oldest_withdrawal_documents(Some(&transaction), PlatformVersion::latest())
+        .fetch_oldest_withdrawal_documents(Some(&transaction), PlatformVersion::get(15).unwrap())
         .expect("withdrawal documents");
     assert!(documents.values().flatten().any(|document| document
         .properties()
@@ -440,7 +445,7 @@ async fn should_revoke_p2pkh_authority_for_unsupported_or_inconsistent_payout_sc
     ] {
         fixture.update(
             vec![DMNPayout {
-                address,
+                address: Some(legacy_payout_address(address)),
                 script,
                 reward: 10000,
             }],
@@ -530,7 +535,7 @@ fn recent_keys(
                 offset: None,
             },
             Some(transaction),
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).unwrap(),
         )
         .expect("withdrawal index keys")
 }
@@ -577,7 +582,7 @@ fn should_reject_mixed_payout_representations_without_changing_identity() {
     assert_matches!(
         fixture.apply_diff(
             DMNStateDiff {
-                payout_address: Some([0x76; 20]),
+                payout_address: Some(legacy_payout_address([0x76; 20])),
                 payouts: Some(vec![payout([0x77; 20], 10000)]),
                 ..empty_diff()
             },
@@ -625,7 +630,7 @@ fn should_fail_new_key_allocation_at_exhaustion_but_allow_reuse_and_revocation()
     let (maximum_key, _) = IdentityPublicKey::random_masternode_transfer_key_with_rng(
         KeyID::MAX,
         &mut StdRng::seed_from_u64(716),
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     )
     .expect("maximum-id key");
     fixture
@@ -642,7 +647,7 @@ fn should_fail_new_key_allocation_at_exhaustion_but_allow_reuse_and_revocation()
             true,
             &BlockInfo::default(),
             Some(&transaction),
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).unwrap(),
         )
         .expect("add maximum key id");
     let before = fixture.identity(&transaction);
@@ -653,7 +658,7 @@ fn should_fail_new_key_allocation_at_exhaustion_but_allow_reuse_and_revocation()
             &[payout([0x76; 20], 10000)],
             &transaction,
             &mut operations,
-            PlatformVersion::latest()
+            PlatformVersion::get(15).unwrap()
         ),
         Err(Error::Execution(ExecutionError::Overflow(_)))
     );
@@ -721,7 +726,7 @@ async fn rejects_obsolete_payout(split: bool) {
     let documents_before = fixture
         .platform
         .drive
-        .fetch_oldest_withdrawal_documents(Some(&transaction), PlatformVersion::latest())
+        .fetch_oldest_withdrawal_documents(Some(&transaction), PlatformVersion::get(15).unwrap())
         .expect("withdrawal documents before rejection");
     // An attacker retains the old enabled key and can still sign. Only node-side validation
     // of the updated stored identity can remove that key's authority over later rewards.
@@ -748,7 +753,10 @@ async fn rejects_obsolete_payout(split: bool) {
         fixture
             .platform
             .drive
-            .fetch_oldest_withdrawal_documents(Some(&transaction), PlatformVersion::latest())
+            .fetch_oldest_withdrawal_documents(
+                Some(&transaction),
+                PlatformVersion::get(15).unwrap()
+            )
             .expect("withdrawal documents after rejection"),
         documents_before
     );

@@ -13,7 +13,7 @@ use bincode::config;
 use key_wallet::account::account_collection::AccountCollection;
 use key_wallet::account::{Account, AccountType, StandardAccountType};
 use key_wallet::bip32::DerivationPath;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::derivation_bls_bip32::ExtendedBLSPubKey;
 use key_wallet::derivation_slip10::ExtendedEd25519PubKey;
 use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
@@ -4776,7 +4776,7 @@ impl PlatformWalletPersistence for FFIPersister {
             transaction,
             txid: *txid,
             account_type: AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -5042,18 +5042,18 @@ fn build_account_spec_ffi(account_type: &AccountType, xpub_bytes: &[u8]) -> Acco
                 StandardAccountType::BIP44Account => StandardAccountTypeTagFFI::Bip44 as u8,
                 StandardAccountType::BIP32Account => StandardAccountTypeTagFFI::Bip32 as u8,
             };
-            spec.index = *index;
+            spec.index = index.get();
         }
         AccountType::CoinJoin { index } => {
             spec.type_tag = AccountTypeTagFFI::CoinJoin as u8;
-            spec.index = *index;
+            spec.index = index.get();
         }
         AccountType::IdentityRegistration => {
             spec.type_tag = AccountTypeTagFFI::IdentityRegistration as u8;
         }
         AccountType::IdentityTopUp { registration_index } => {
             spec.type_tag = AccountTypeTagFFI::IdentityTopUp as u8;
-            spec.registration_index = *registration_index;
+            spec.registration_index = registration_index.get();
         }
         AccountType::IdentityTopUpNotBoundToIdentity => {
             spec.type_tag = AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity as u8;
@@ -5085,7 +5085,7 @@ fn build_account_spec_ffi(account_type: &AccountType, xpub_bytes: &[u8]) -> Acco
             friend_identity_id,
         } => {
             spec.type_tag = AccountTypeTagFFI::DashpayReceivingFunds as u8;
-            spec.index = *index;
+            spec.index = index.get();
             spec.user_identity_id = *user_identity_id;
             spec.friend_identity_id = *friend_identity_id;
         }
@@ -5095,14 +5095,14 @@ fn build_account_spec_ffi(account_type: &AccountType, xpub_bytes: &[u8]) -> Acco
             friend_identity_id,
         } => {
             spec.type_tag = AccountTypeTagFFI::DashpayExternalAccount as u8;
-            spec.index = *index;
+            spec.index = index.get();
             spec.user_identity_id = *user_identity_id;
             spec.friend_identity_id = *friend_identity_id;
         }
         AccountType::PlatformPayment { account, key_class } => {
             spec.type_tag = AccountTypeTagFFI::PlatformPayment as u8;
-            spec.index = *account;
-            spec.key_class = *key_class;
+            spec.index = account.get();
+            spec.key_class = key_class.get();
         } // TODO(events): the `IdentityAuthenticationEcdsa` /
           // `IdentityAuthenticationBls` upstream `AccountType` variants
           // were removed when identity-key derivation moved off the
@@ -6439,13 +6439,15 @@ fn build_wallet_start_state(
     // instead of keeping parallel copies.
     let mut per_account = PerWalletPlatformAddressState::new();
     for (&account_key, account) in &wallet.accounts.platform_payment_accounts {
-        per_account.entry(account_key.account).or_insert_with(|| {
-            PerAccountPlatformAddressState::from_persisted(
-                account.account_xpub,
-                Default::default(),
-                Default::default(),
-            )
-        });
+        per_account
+            .entry(account_key.account.get())
+            .or_insert_with(|| {
+                PerAccountPlatformAddressState::from_persisted(
+                    account.account_xpub,
+                    Default::default(),
+                    Default::default(),
+                )
+            });
     }
 
     let platform_balance_entries: &[AddressBalanceEntryFFI] = if entry
@@ -6590,6 +6592,9 @@ fn build_wallet_start_state(
     } else {
         Some(platform_wallet::PlatformAddressSyncStartState {
             per_account,
+            // The host stores no `P2pqkh` address yet: the wallet derives
+            // them again when it is handed its seed.
+            p2pqkh: Default::default(),
             sync_height: entry.platform_sync_height,
             sync_timestamp: entry.platform_sync_timestamp,
             last_known_recent_block: entry.platform_last_known_recent_block,
@@ -7692,6 +7697,15 @@ fn account_type_from_spec(spec: &AccountSpecFFI) -> Result<AccountType, Persiste
             spec.type_tag
         ))
     })?;
+    // Key-wallet child indexes stop below 2^31; a larger one from the host
+    // names no account.
+    let child_index = |field: &str, value: u32| {
+        ChildIndex::new(value).map_err(|e| {
+            PersistenceError::backend(format!(
+                "AccountSpecFFI carries invalid {field} {value}: {e}"
+            ))
+        })
+    };
     Ok(match type_tag {
         AccountTypeTagFFI::Standard => {
             let standard_tag = StandardAccountTypeTagFFI::try_from_u8(spec.standard_tag)
@@ -7706,14 +7720,16 @@ fn account_type_from_spec(spec: &AccountSpecFFI) -> Result<AccountType, Persiste
                 StandardAccountTypeTagFFI::Bip32 => StandardAccountType::BIP32Account,
             };
             AccountType::Standard {
-                index: spec.index,
+                index: child_index("index", spec.index)?,
                 standard_account_type,
             }
         }
-        AccountTypeTagFFI::CoinJoin => AccountType::CoinJoin { index: spec.index },
+        AccountTypeTagFFI::CoinJoin => AccountType::CoinJoin {
+            index: child_index("index", spec.index)?,
+        },
         AccountTypeTagFFI::IdentityRegistration => AccountType::IdentityRegistration,
         AccountTypeTagFFI::IdentityTopUp => AccountType::IdentityTopUp {
-            registration_index: spec.registration_index,
+            registration_index: child_index("registration_index", spec.registration_index)?,
         },
         AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity => {
             AccountType::IdentityTopUpNotBoundToIdentity
@@ -7728,18 +7744,18 @@ fn account_type_from_spec(spec: &AccountSpecFFI) -> Result<AccountType, Persiste
         AccountTypeTagFFI::ProviderOperatorKeys => AccountType::ProviderOperatorKeys,
         AccountTypeTagFFI::ProviderPlatformKeys => AccountType::ProviderPlatformKeys,
         AccountTypeTagFFI::DashpayReceivingFunds => AccountType::DashpayReceivingFunds {
-            index: spec.index,
+            index: child_index("index", spec.index)?,
             user_identity_id: spec.user_identity_id,
             friend_identity_id: spec.friend_identity_id,
         },
         AccountTypeTagFFI::DashpayExternalAccount => AccountType::DashpayExternalAccount {
-            index: spec.index,
+            index: child_index("index", spec.index)?,
             user_identity_id: spec.user_identity_id,
             friend_identity_id: spec.friend_identity_id,
         },
         AccountTypeTagFFI::PlatformPayment => AccountType::PlatformPayment {
-            account: spec.index,
-            key_class: spec.key_class,
+            account: child_index("index", spec.index)?,
+            key_class: child_index("key_class", spec.key_class)?,
         },
         // TODO(events): the upstream `AccountType::IdentityAuthentication*`
         // variants were removed in the event-bus refactor. The FFI ABI
@@ -7912,22 +7928,21 @@ fn restore_unresolved_asset_lock_tx_records(
         // `Broadcast` after restart, unrecoverable by any later
         // promotion path.
         let accounts = &mut wallet_info.accounts;
-        let account = if accounts
-            .standard_bip44_accounts
-            .contains_key(&rec.account_index)
-        {
-            accounts.standard_bip44_accounts.get_mut(&rec.account_index)
-        } else if accounts
-            .standard_bip32_accounts
-            .contains_key(&rec.account_index)
-        {
-            accounts.standard_bip32_accounts.get_mut(&rec.account_index)
-        } else if accounts.coinjoin_accounts.contains_key(&rec.account_index) {
-            accounts.coinjoin_accounts.get_mut(&rec.account_index)
-        } else {
+        // An index of 2^31 or above names no account in the indexed
+        // families.
+        let account = match ChildIndex::new(rec.account_index).ok() {
+            Some(index) if accounts.standard_bip44_accounts.contains_key(&index) => {
+                accounts.standard_bip44_accounts.get_mut(&index)
+            }
+            Some(index) if accounts.standard_bip32_accounts.contains_key(&index) => {
+                accounts.standard_bip32_accounts.get_mut(&index)
+            }
+            Some(index) if accounts.coinjoin_accounts.contains_key(&index) => {
+                accounts.coinjoin_accounts.get_mut(&index)
+            }
             // Any receival account works: the proof lookup scans
             // them all by txid, ignoring the tracked source index.
-            accounts.dashpay_receival_accounts.values_mut().next()
+            _ => accounts.dashpay_receival_accounts.values_mut().next(),
         };
         let Some(account) = account else {
             stats.dropped_no_account += 1;
@@ -11089,7 +11104,7 @@ mod tests {
         let round = PlatformWalletChangeSet {
             account_registrations: vec![AccountRegistrationEntry {
                 account_type: AccountType::DashpayExternalAccount {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 },
@@ -12554,7 +12569,7 @@ mod tests {
         let account = wallet_info
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("BIP44 account 0 must exist on the synthetic wallet");
         let restored = account
             .transactions()
@@ -12659,7 +12674,7 @@ mod tests {
                     .wallet
                     .accounts
                     .standard_bip32_accounts
-                    .get(&0)
+                    .get(&ChildIndex::ZERO)
                     .expect("bip32 account")
                     .account_xpub;
                 ctx.managed_wallet
@@ -12932,7 +12947,7 @@ mod tests {
         let account = Account::from_xpub(
             None,
             AccountType::Standard {
-                index,
+                index: ChildIndex::new(index).expect("test account index is a valid child index"),
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             xpub,
@@ -12979,7 +12994,7 @@ mod tests {
     #[test]
     fn restore_routes_to_bip32_when_indexed_bip44_absent() {
         let mut wallet_info = test_managed_wallet_info_with_account(AccountType::Standard {
-            index: 7,
+            index: ChildIndex::new_const(7),
             standard_account_type: StandardAccountType::BIP32Account,
         });
         let tx = synthetic_minimal_tx();
@@ -13007,7 +13022,7 @@ mod tests {
             wallet_info
                 .accounts
                 .standard_bip32_accounts
-                .get(&7)
+                .get(&ChildIndex::new_const(7))
                 .expect("BIP32 account 7 must exist")
                 .transactions()
                 .contains_key(&txid),
@@ -13025,7 +13040,7 @@ mod tests {
     fn restore_routes_to_dashpay_receival_when_indexed_standard_absent() {
         let mut wallet_info =
             test_managed_wallet_info_with_account(AccountType::DashpayReceivingFunds {
-                index: 2,
+                index: ChildIndex::new_const(2),
                 user_identity_id: [0x11u8; 32],
                 friend_identity_id: [0x22u8; 32],
             });
@@ -13433,7 +13448,7 @@ mod tests {
         .expect("seeded wallet");
         let wallet_id = wallet.wallet_id;
         let source = wallet
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("a Default-created wallet has BIP44 account 0");
         let account_type = source.account_type;
         let expected_xpub = source.account_xpub;
@@ -13551,13 +13566,13 @@ mod tests {
         )
         .expect("seeded wallet");
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let xpub = wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 account")
             .account_xpub;
         let xpub_bytes = bincode::encode_to_vec(xpub, config::standard()).expect("encode xpub");
@@ -13613,7 +13628,7 @@ mod tests {
             .wallet_info
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 managed account");
         let restored = |txid_byte: u8| {
             account
@@ -13658,7 +13673,7 @@ mod tests {
                 Network::Testnet,
                 0u8,
                 [0u8; 4],
-                ChildNumber::Normal { index: 0 },
+                ChildNumber::Normal(ChildIndex::ZERO),
             ),
             config::standard(),
         )
@@ -14943,8 +14958,10 @@ mod tests {
             dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).expect("generator point is valid");
         let address = dashcore::Address::p2pkh(&pubkey, Network::Testnet);
         let path = DerivationPath::from(vec![
-            ChildNumber::from_normal_idx(0).expect("valid child number"),
-            ChildNumber::from_normal_idx(index).expect("valid child number"),
+            ChildNumber::Normal(ChildIndex::ZERO),
+            ChildIndex::new(index)
+                .map(ChildNumber::Normal)
+                .expect("valid child number"),
         ]);
         key_wallet::transaction_checking::DerivedAddressInfo {
             account_type,
@@ -14967,7 +14984,7 @@ mod tests {
     #[test]
     fn marked_used_entries_group_per_account_and_pool() {
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let owner_keys = AccountType::ProviderOwnerKeys;

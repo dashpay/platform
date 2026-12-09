@@ -1,11 +1,12 @@
-use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::{
+    legacy_payout_address, legacy_payout_hash,
+};
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::dashcore::ProTxHash;
 use dpp::dashcore_rpc::dashcore_rpc_json::{DMNStateDiff, MasternodeListDiff, MasternodeListItem};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyType;
@@ -15,9 +16,6 @@ use drive::drive::identity::key::fetch::{
 };
 use drive::grovedb::Transaction;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// How many masternodes of each side a membership mismatch names.
-const MISMATCHES_REPORTED: usize = 10;
 
 impl<C> Platform<C>
 where
@@ -66,71 +64,34 @@ where
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        // From the first block, so every masternode at `core_height` is in `added_mns`.
-        let core_list = self
-            .core_rpc
-            .get_protx_diff_with_masternodes(None, core_height)
-            .inspect_err(|error| {
-                tracing::error!(
-                    core_height,
-                    ?error,
-                    "could not read Dash Core's masternode list to reconcile operator payouts"
-                )
-            })?;
-        if !core_list.removed_mns.is_empty() || !core_list.updated_mns.is_empty() {
-            return Err(ExecutionError::DashCoreBadResponseError(format!(
-                "the masternode list from the first block to core height {core_height} removes or updates masternodes"
-            ))
-            .into());
-        }
-        let listed_by_core = core_list.added_mns.len();
-        let core_payouts = core_list
-            .added_mns
+        let core_payouts = self
+            .masternode_list_at_height(block_platform_state, core_height)?
             .into_iter()
-            .map(|masternode| {
+            .map(|(pro_tx_hash, masternode)| {
                 (
-                    masternode.pro_tx_hash,
-                    masternode.state.operator_payout_address,
+                    pro_tx_hash,
+                    masternode
+                        .state
+                        .operator_payout_address
+                        .as_ref()
+                        .and_then(legacy_payout_hash),
                 )
             })
-            .collect::<BTreeMap<ProTxHash, Option<[u8; 20]>>>();
-        if core_payouts.len() != listed_by_core {
-            return Err(ExecutionError::DashCoreBadResponseError(format!(
-                "the masternode list at core height {core_height} lists a masternode more than once"
-            ))
-            .into());
-        }
-
+            .collect::<BTreeMap<_, _>>();
         let stored_list = block_platform_state.full_masternode_list();
-        if !stored_list.keys().eq(core_payouts.keys()) {
-            // The first few of each side are enough to find what diverged and why.
-            let not_in_core = stored_list
-                .keys()
-                .filter(|pro_tx_hash| !core_payouts.contains_key(*pro_tx_hash))
-                .collect::<Vec<_>>();
-            let not_listed = core_payouts
-                .keys()
-                .filter(|pro_tx_hash| !stored_list.contains_key(*pro_tx_hash))
-                .collect::<Vec<_>>();
-            let message = format!(
-                "Platform's masternode list at core height {core_height} is not Dash Core's: \
-                 {} listed masternodes are not in Core's list (first: {:?}) and {} of Core's \
-                 are not listed (first: {:?})",
-                not_in_core.len(),
-                &not_in_core[..not_in_core.len().min(MISMATCHES_REPORTED)],
-                not_listed.len(),
-                &not_listed[..not_listed.len().min(MISMATCHES_REPORTED)],
-            );
-            tracing::error!(core_height, "{message}");
-            return Err(ExecutionError::CorruptedCachedState(message).into());
-        }
 
         // Both lists hold the same masternodes in the same order.
         let corrections = stored_list
             .values()
             .zip(core_payouts.values())
             .filter(|(masternode, core_payout)| {
-                masternode.state.operator_payout_address != **core_payout
+                // Operator identity keys and the stored list only use the hash.
+                masternode
+                    .state
+                    .operator_payout_address
+                    .as_ref()
+                    .and_then(legacy_payout_hash)
+                    != **core_payout
             })
             .map(|(masternode, core_payout)| (masternode.clone(), *core_payout))
             .collect::<Vec<_>>();
@@ -150,7 +111,7 @@ where
         );
 
         for (mut masternode, core_payout) in corrections {
-            masternode.state.operator_payout_address = core_payout;
+            masternode.state.operator_payout_address = core_payout.map(legacy_payout_address);
             block_platform_state.insert_masternode(masternode);
         }
         let updated_mns = core_payouts
@@ -226,7 +187,7 @@ fn operator_payout_diff(operator_payout_address: Option<[u8; 20]>) -> DMNStateDi
         payout_address: None,
         payouts: None,
         pub_key_operator: None,
-        operator_payout_address: Some(operator_payout_address),
+        operator_payout_address: Some(operator_payout_address.map(legacy_payout_address)),
         platform_node_id: None,
         #[allow(deprecated)]
         legacy_platform_p2p_port: None,
@@ -238,6 +199,7 @@ fn operator_payout_diff(operator_payout_address: Option<[u8; 20]>) -> DMNStateDi
 
 #[cfg(test)]
 mod tests {
+    use super::{legacy_payout_address, legacy_payout_hash};
     use crate::config::PlatformConfig;
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
@@ -283,10 +245,11 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([id ^ 0x10; 20]),
                 voting_address: [id ^ 0x20; 20],
-                payout_address: Some([id ^ 0x30; 20]),
+                payout_address: Some(legacy_payout_address([id ^ 0x30; 20])),
                 payouts: None,
                 pub_key_operator: vec![id; 48],
-                operator_payout_address: operator_payout.map(|payout| [payout; 20]),
+                operator_payout_address: operator_payout
+                    .map(|payout| legacy_payout_address([payout; 20])),
                 platform_node_id: None,
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -441,7 +404,8 @@ mod tests {
         let matching = masternode(0x64, Some(0x64));
         let in_core = |masternode: &MasternodeListItem, payout: Option<u8>| {
             let mut masternode = masternode.clone();
-            masternode.state.operator_payout_address = payout.map(|payout| [payout; 20]);
+            masternode.state.operator_payout_address =
+                payout.map(|payout| legacy_payout_address([payout; 20]));
             masternode
         };
         let (platform, calls) = platform_with_core(
@@ -473,7 +437,9 @@ mod tests {
             assert_eq!(
                 state.full_masternode_list()[&masternode.pro_tx_hash]
                     .state
-                    .operator_payout_address,
+                    .operator_payout_address
+                    .as_ref()
+                    .and_then(legacy_payout_hash),
                 payout,
                 "{}",
                 masternode.pro_tx_hash
@@ -482,7 +448,9 @@ mod tests {
         assert_eq!(
             state.hpmn_masternode_list()[&first_set.pro_tx_hash]
                 .state
-                .operator_payout_address,
+                .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash),
             Some([0x83; 20])
         );
         assert_eq!(
@@ -551,7 +519,9 @@ mod tests {
         assert_eq!(
             state.full_masternode_list()[&listed.pro_tx_hash]
                 .state
-                .operator_payout_address,
+                .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash),
             Some([0x67; 20])
         );
     }

@@ -11,6 +11,9 @@ impl StateTransitionIdentitySigned for IdentityCreditWithdrawalTransition {
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.signature_public_key_id()
             }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
+                transition.signature_public_key_id()
+            }
         }
     }
 
@@ -20,6 +23,9 @@ impl StateTransitionIdentitySigned for IdentityCreditWithdrawalTransition {
                 transition.set_signature_public_key_id(key_id)
             }
             IdentityCreditWithdrawalTransition::V1(transition) => {
+                transition.set_signature_public_key_id(key_id)
+            }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
                 transition.set_signature_public_key_id(key_id)
             }
         }
@@ -33,6 +39,9 @@ impl StateTransitionIdentitySigned for IdentityCreditWithdrawalTransition {
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.security_level_requirement(purpose)
             }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
+                transition.security_level_requirement(purpose)
+            }
         }
     }
 
@@ -40,6 +49,7 @@ impl StateTransitionIdentitySigned for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.purpose_requirement(),
             IdentityCreditWithdrawalTransition::V1(transition) => transition.purpose_requirement(),
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.purpose_requirement(),
         }
     }
 }

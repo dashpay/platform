@@ -2871,6 +2871,46 @@
                 "children": []
               }
             ]
+          },
+          {
+            "id": "address_balances.public_keys",
+            "key": {
+              "type": "fixed",
+              "hex": "6b",
+              "label": "AddressPublicKeys",
+              "constant": "ADDRESS_PUBLIC_KEYS",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+            "description": "Public keys stored for post-quantum addresses, so that a later witness of the address can leave its key out. A key is written once, when a witness asks for it, and never rewritten or removed.",
+            "children": [
+              {
+                "id": "address_balances.public_keys.address",
+                "key": {
+                  "type": "dynamic",
+                  "name": "address",
+                  "matcher": {
+                    "type": "any"
+                  },
+                  "encoding": "raw",
+                  "description": "The serialized Platform address"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "the key type as one byte, then the public key",
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+                "description": "One address: the public key it is the hash of.",
+                "children": []
+              }
+            ]
           }
         ]
       },
@@ -4879,6 +4919,66 @@
                 "children": []
               }
             ]
+          },
+          {
+            "id": "misc.masternode_payout_policies",
+            "key": {
+              "type": "fixed",
+              "hex": "6d61737465726e6f64655f7061796f75745f706f6c6963696573",
+              "label": "MasternodePayoutPolicies",
+              "constant": "MASTERNODE_PAYOUT_POLICIES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/masternode_payout_policies/paths.rs",
+            "description": "Registered withdrawal policies for single-owner masternodes.",
+            "children": [
+              {
+                "id": "misc.masternode_payout_policies.owner",
+                "key": {
+                  "type": "dynamic",
+                  "name": "owner_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "identifier32",
+                  "description": "Canonical owner identity ID"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 16,
+                "presence": "lazy",
+                "source": "packages/rs-drive/src/drive/masternode_payout_policies/paths.rs",
+                "description": "An enrollment marker retained even after masternode removal.",
+                "children": [
+                  {
+                    "id": "misc.masternode_payout_policies.owner.policy",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "706f6c696379",
+                      "label": "Policy",
+                      "constant": "PAYOUT_POLICY_KEY",
+                      "ascii": true
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "v0, count, then script length, script bytes, and u16 LE share for each entry",
+                    "since": 16,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/masternode_payout_policies/paths.rs",
+                    "description": "The current ordered Core output scripts and reward shares.",
+                    "children": []
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
@@ -6345,6 +6445,15 @@
     ]
   },
   "layer_shapes": {
+    "address_balances": {
+      "origin": "genesis@16",
+      "tree": {
+        "hex": "63",
+        "right": {
+          "hex": "6b"
+        }
+      }
+    },
     "contract_groups": {
       "origin": "genesis@17",
       "tree": {
@@ -6604,7 +6713,10 @@
           "hex": "44"
         },
         "right": {
-          "hex": "54"
+          "hex": "54",
+          "right": {
+            "hex": "6d61737465726e6f64655f7061796f75745f706f6c6963696573"
+          }
         }
       }
     },

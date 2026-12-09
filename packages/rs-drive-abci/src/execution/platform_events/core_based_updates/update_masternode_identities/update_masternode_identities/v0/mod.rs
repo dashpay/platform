@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::legacy_payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -55,10 +56,12 @@ where
             // Protocol versions 1 to 13, the ones that select this generation, select
             // create_owner_identity 0 or 1, which create an identity or fail, and never return
             // `None`.
-            let owner_identity = Self::create_owner_identity(&masternode, platform_version)?
-                .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            let (owner_identity, _) = Self::create_owner_identity(&masternode, platform_version)?
+                .ok_or(Error::Execution(
+                ExecutionError::CorruptedCodeExecution(
                     "create_owner_identity 0 and 1 always create an owner identity",
-                )))?;
+                ),
+            ))?;
 
             tracing::trace!(
                 identity = ?owner_identity,
@@ -106,7 +109,11 @@ where
             // masternode identities.
             for update in updated_mns.iter() {
                 let (pro_tx_hash, state_diff) = update;
-                if let Some(new_withdrawal_address) = state_diff.payout_address {
+                if let Some(new_withdrawal_address) = state_diff
+                    .payout_address
+                    .as_ref()
+                    .and_then(legacy_payout_hash)
+                {
                     let owner_identifier: [u8; 32] = pro_tx_hash.to_byte_array();
                     self.update_owner_withdrawal_address(
                         owner_identifier,
@@ -133,7 +140,10 @@ where
                     self.update_operator_identity(
                         pro_tx_hash,
                         state_diff.pub_key_operator.as_ref(),
-                        state_diff.operator_payout_address,
+                        state_diff
+                            .operator_payout_address
+                            .as_ref()
+                            .map(|address| address.as_ref().and_then(legacy_payout_hash)),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,

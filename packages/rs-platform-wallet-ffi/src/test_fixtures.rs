@@ -69,6 +69,34 @@ pub(crate) fn mock_manager_over(
     PlatformWalletManager::new(Arc::new(sdk), Arc::new(persister), Arc::new(events))
 }
 
+/// A host signer that signs nothing: every signature request completes
+/// with an error and `can_sign_with` answers `false`. For tests whose call
+/// must stop before anything is signed but still holds a real signer
+/// handle. Destroy it with `rs_sdk_ffi::dash_sdk_signer_destroy`.
+pub(crate) fn refusing_signer() -> *mut rs_sdk_ffi::SignerHandle {
+    unsafe extern "C" fn sign(
+        _signer: *const std::ffi::c_void,
+        _pubkey: *const u8,
+        _pubkey_len: usize,
+        _key_type: u8,
+        _data: *const u8,
+        _data_len: usize,
+        completion_ctx: *mut std::ffi::c_void,
+        completion: rs_sdk_ffi::SignCompletionCallback,
+    ) {
+        completion(completion_ctx, std::ptr::null(), 0, 1, std::ptr::null());
+    }
+    unsafe extern "C" fn can_sign(
+        _signer: *const std::ffi::c_void,
+        _pubkey: *const u8,
+        _pubkey_len: usize,
+        _key_type: u8,
+    ) -> bool {
+        false
+    }
+    unsafe { rs_sdk_ffi::dash_sdk_signer_create(sign, can_sign, None) }
+}
+
 /// Runs `call` with a dangling out pointer and returns the C string it wrote,
 /// or `None` for a null one, or the failure code. A failure must leave the
 /// pointer null.

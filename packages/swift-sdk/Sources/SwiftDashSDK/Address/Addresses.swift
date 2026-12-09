@@ -3,7 +3,7 @@ import DashSDKFFI
 
 /// Service for fetching Platform address information
 public class Addresses: @unchecked Sendable {
-    private weak var sdk: SDK?
+    private(set) weak var sdk: SDK?
 
     init(sdk: SDK) {
         self.sdk = sdk
@@ -11,106 +11,117 @@ public class Addresses: @unchecked Sendable {
 
     // MARK: - Single Address Query
 
-    /// Fetch information about a single Platform address
+    /// Fetch the balance and nonce of a single Platform address
+    /// (`dash_sdk_address_fetch_info`).
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes: type byte + 20-byte hash)
+    /// The call blocks inside Rust until DAPI answers, so it runs on the
+    /// shared Platform query queue (see ``SDK/performBlockingQuery(_:)``)
+    /// and the caller only awaits.
+    ///
+    /// - Parameter addressBytes: the address in storage form, of any type:
+    ///   the type byte then the hash, 21 bytes for P2PKH or P2SH and 33 for
+    ///   P2PQKH or P2PQSH. Rust decodes it and refuses a malformed one.
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
-    /// - Throws: SDKError if the query fails
-    public func getInfo(addressBytes: Data) throws -> PlatformAddressInfo? {
-        guard let sdk = sdk, let handle = sdk.handle else {
+    /// - Throws: `SDKError` for bytes that are not an address (Rust's error)
+    ///   or a failed query
+    public nonisolated func getInfo(addressBytes: Data) async throws -> PlatformAddressInfo? {
+        guard let sdk = sdk else {
             throw SDKError.invalidState("SDK not initialized")
         }
+        return try await sdk.performBlockingQuery { handle in
+            // The bytes stay borrowed for the whole call.
+            let result = addressBytes.withUnsafeBytes { buffer in
+                dash_sdk_address_fetch_info(
+                    handle,
+                    buffer.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                    UInt(buffer.count)
+                )
+            }
 
-        guard addressBytes.count == 21 else {
-            throw SDKError.invalidParameter("Address bytes must be exactly 21 bytes (1 type + 20 hash), got \(addressBytes.count)")
+            if let error = result.error {
+                let sdkError = SDKError.fromDashSDKError(error.pointee)
+                dash_sdk_error_free(error)
+                throw sdkError
+            }
+
+            guard let dataPtr = result.data else {
+                return nil
+            }
+
+            // Parse DashSDKAddressInfo, then free the FFI struct
+            let infoPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfo.self)
+            let addressInfo = PlatformAddressInfo(from: infoPtr.pointee)
+            dash_sdk_address_info_free(infoPtr)
+
+            // Return nil if address not found (indicated by max values)
+            return addressInfo.isFound ? addressInfo : nil
         }
-
-        let result = addressBytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> DashSDKResult in
-            let ptr = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            return dash_sdk_address_fetch_info(handle, ptr, UInt(addressBytes.count))
-        }
-
-        // Check for errors
-        if let error = result.error {
-            let sdkError = SDKError.fromDashSDKError(error.pointee)
-            dash_sdk_error_free(error)
-            throw sdkError
-        }
-
-        guard let dataPtr = result.data else {
-            return nil
-        }
-
-        // Parse DashSDKAddressInfo
-        let infoPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfo.self)
-        let ffiInfo = infoPtr.pointee
-        let addressInfo = PlatformAddressInfo(from: ffiInfo)
-
-        // Free the FFI struct
-        dash_sdk_address_info_free(infoPtr)
-
-        // Return nil if address not found (indicated by max values)
-        if !addressInfo.isFound {
-            return nil
-        }
-
-        return addressInfo
     }
 
-    /// Fetch information about a single Platform address using hex string
+    /// Fetch the balance and nonce of a single Platform address given as
+    /// the hex of its storage bytes (42 characters for a P2PKH or P2SH
+    /// address, 66 for a P2PQKH or P2PQSH one).
     ///
-    /// - Parameter addressHex: Hex-encoded address (42 characters for 21 bytes)
+    /// - Parameter addressHex: Hex of the address's storage bytes, two hex
+    ///   digits per byte (`Data(hexString:)` refuses an odd count or any
+    ///   other character)
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
-    /// - Throws: SDKError if the query fails or hex is invalid
-    public func getInfo(addressHex: String) throws -> PlatformAddressInfo? {
+    /// - Throws: SDKError if the hex is invalid, the bytes are not an address, or the query fails
+    public nonisolated func getInfo(addressHex: String) async throws -> PlatformAddressInfo? {
         guard let addressBytes = Data(hexString: addressHex) else {
             throw SDKError.invalidParameter("Invalid hex string for address")
         }
-        return try getInfo(addressBytes: addressBytes)
+        return try await getInfo(addressBytes: addressBytes)
     }
 
-    /// Fetch information about a single Platform address using bech32m string
+    /// Fetch the balance and nonce of a single Platform address given as a
+    /// bech32m string of any type. Rust reads the string
+    /// (``PlatformAddressText/storageBytes(fromBech32m:)``).
     ///
     /// - Parameter bech32mAddress: Bech32m-encoded address (e.g., "tdash1kzdl4c3apkekqevkqrzctgagv2v2ng5hysegt5x4")
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
-    /// - Throws: SDKError if the query fails or bech32m is invalid
-    public func getInfo(bech32mAddress: String) throws -> PlatformAddressInfo? {
-        guard let decoded = Bech32m.decode(bech32mAddress) else {
-            throw SDKError.invalidParameter("Invalid bech32m address")
-        }
-        guard let storageBytes = Bech32m.storageBytes(fromBech32mPayload: decoded.data) else {
-            throw SDKError.invalidParameter(
-                "Invalid Platform address: expected 21 bytes with a P2PKH (0xb0) or P2SH (0x80) type byte, got \(decoded.data.count) bytes")
-        }
-        return try getInfo(addressBytes: storageBytes)
+    /// - Throws: SDKError with Rust's reason for a string that is not a
+    ///   Platform address, or if the query fails
+    public nonisolated func getInfo(bech32mAddress: String) async throws -> PlatformAddressInfo? {
+        let storageBytes = try PlatformAddressText.storageBytes(fromBech32m: bech32mAddress)
+        return try await getInfo(addressBytes: storageBytes)
     }
 
-    /// Fetch information about a single Platform address (auto-detects format)
+    /// Fetch the balance and nonce of a single Platform address (auto-detects format)
     ///
-    /// - Parameter address: Address string - can be hex (42 chars) or bech32m (tdash1.../dash1...)
+    /// - Parameter address: Address string - bech32m (tdash1.../dash1...) or
+    ///   the hex of the storage bytes, of any address type
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
     /// - Throws: SDKError if the query fails or address format is invalid
-    public func getInfo(address: String) throws -> PlatformAddressInfo? {
+    public nonisolated func getInfo(address: String) async throws -> PlatformAddressInfo? {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Check if it's a bech32m address (starts with the dash/tdash HRP)
         if Bech32m.looksLikePlatformAddress(trimmed) {
-            return try getInfo(bech32mAddress: trimmed)
+            return try await getInfo(bech32mAddress: trimmed)
         }
 
         // Otherwise try as hex
-        return try getInfo(addressHex: trimmed)
+        return try await getInfo(addressHex: trimmed)
     }
 
     // MARK: - Multiple Addresses Query
 
-    /// Fetch information about multiple Platform addresses
+    /// Fetch the balances and nonces of several Platform addresses
+    /// (`dash_sdk_addresses_fetch_infos`). An empty list returns an empty
+    /// result without a query.
     ///
-    /// - Parameter addressesBytesList: Array of address bytes (each 21 bytes)
+    /// The call blocks inside Rust until DAPI answers, so it runs on the
+    /// shared Platform query queue (see ``SDK/performBlockingQuery(_:)``)
+    /// and the caller only awaits.
+    ///
+    /// - Parameter addressesBytesList: addresses in storage form, of any type
+    ///   and mixed (21 or 33 bytes each). Rust decodes them and refuses a
+    ///   malformed one, naming its index.
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
-    /// - Throws: SDKError if the query fails
-    public func getInfos(addressesBytesList: [Data]) throws -> PlatformAddressInfosResult {
-        guard let sdk = sdk, let handle = sdk.handle else {
+    /// - Throws: SDKError for bytes that are not an address (Rust's error) or a failed query
+    public nonisolated func getInfos(addressesBytesList: [Data]) async throws -> PlatformAddressInfosResult {
+        guard let sdk = sdk else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
@@ -118,138 +129,75 @@ public class Addresses: @unchecked Sendable {
             return PlatformAddressInfosResult(infos: [:])
         }
 
-        // Validate all addresses
-        for (index, bytes) in addressesBytesList.enumerated() {
-            guard bytes.count == 21 else {
-                throw SDKError.invalidParameter("Address at index \(index) must be exactly 21 bytes, got \(bytes.count)")
+        return try await sdk.performBlockingQuery { handle in
+            // Every address stays pinned for the whole call.
+            let result = AddressQueryMarshalling.withAddressRows(addressesBytesList) { pointers, lengths, count in
+                dash_sdk_addresses_fetch_infos(handle, pointers, lengths, count)
             }
-        }
 
-        // Prepare arrays for FFI call
-        var addressPointers: [UnsafePointer<UInt8>?] = []
-        var addressLengths: [UInt] = []
-        var addressData: [Data] = [] // Keep data alive during the call
-
-        for bytes in addressesBytesList {
-            addressData.append(bytes)
-        }
-
-        // Create pointers
-        for data in addressData {
-            let pointer = data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+            if let error = result.error {
+                let sdkError = SDKError.fromDashSDKError(error.pointee)
+                dash_sdk_error_free(error)
+                throw sdkError
             }
-            addressPointers.append(pointer)
-            addressLengths.append(UInt(data.count))
-        }
 
-        // Call FFI
-        let result = addressPointers.withUnsafeBufferPointer { pointersBuffer -> DashSDKResult in
-            addressLengths.withUnsafeBufferPointer { lengthsBuffer -> DashSDKResult in
-                return dash_sdk_addresses_fetch_infos(
-                    handle,
-                    pointersBuffer.baseAddress,
-                    lengthsBuffer.baseAddress,
-                    UInt(addressesBytesList.count)
-                )
+            guard let dataPtr = result.data else {
+                return PlatformAddressInfosResult(infos: [:])
             }
+
+            // Parse DashSDKAddressInfoMap, then free the FFI map
+            let mapPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfoMap.self)
+            defer { dash_sdk_address_info_map_free(mapPtr) }
+            return PlatformAddressInfosResult(infos: AddressQueryMarshalling.infos(of: mapPtr.pointee))
         }
-
-        // Check for errors
-        if let error = result.error {
-            let sdkError = SDKError.fromDashSDKError(error.pointee)
-            dash_sdk_error_free(error)
-            throw sdkError
-        }
-
-        guard let dataPtr = result.data else {
-            return PlatformAddressInfosResult(infos: [:])
-        }
-
-        // Parse DashSDKAddressInfoMap
-        let mapPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfoMap.self)
-        let map = mapPtr.pointee
-
-        var infos: [Data: PlatformAddressInfo] = [:]
-
-        if map.count > 0 && map.entries != nil {
-            for i in 0..<map.count {
-                let entry = map.entries![Int(i)]
-
-                let addressBytes: Data
-                if entry.address != nil && entry.address_len > 0 {
-                  addressBytes = Data(bytes: entry.address!, count: Int(entry.address_len))
-                } else {
-                    continue
-                }
-
-                let info = PlatformAddressInfo(
-                    addressBytes: addressBytes,
-                    nonce: entry.nonce,
-                    balance: entry.balance
-                )
-
-                infos[addressBytes] = info
-            }
-        }
-
-        // Free the FFI map
-        dash_sdk_address_info_map_free(mapPtr)
-
-        return PlatformAddressInfosResult(infos: infos)
     }
 
-    /// Fetch information about multiple Platform addresses using hex strings
+    /// Fetch the balances and nonces of several Platform addresses given as
+    /// the hex of their storage bytes, of any address type
     ///
-    /// - Parameter addressHexList: Array of hex-encoded addresses
+    /// - Parameter addressHexList: Array of hex-encoded addresses, two hex
+    ///   digits per byte (`Data(hexString:)` refuses an odd count or any
+    ///   other character)
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
     /// - Throws: SDKError if the query fails or any hex is invalid
-    public func getInfos(addressHexList: [String]) throws -> PlatformAddressInfosResult {
+    public nonisolated func getInfos(addressHexList: [String]) async throws -> PlatformAddressInfosResult {
         let addressesBytesList = try addressHexList.enumerated().map { (index, hex) -> Data in
             guard let bytes = Data(hexString: hex) else {
                 throw SDKError.invalidParameter("Invalid hex string at index \(index)")
             }
             return bytes
         }
-        return try getInfos(addressesBytesList: addressesBytesList)
+        return try await getInfos(addressesBytesList: addressesBytesList)
     }
 
-    /// Fetch information about multiple Platform addresses using bech32m strings
+    /// Fetch the balances and nonces of several Platform addresses given as
+    /// bech32m strings of any type. Rust reads each string
+    /// (``PlatformAddressText/storageBytes(fromBech32m:)``).
     ///
     /// - Parameter bech32mAddresses: Array of bech32m-encoded addresses
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
-    /// - Throws: SDKError if the query fails or any bech32m is invalid
-    public func getInfos(bech32mAddresses: [String]) throws -> PlatformAddressInfosResult {
+    /// - Throws: SDKError if the query fails or any string is not a Platform
+    ///   address (Rust's reason, with its index)
+    public nonisolated func getInfos(bech32mAddresses: [String]) async throws -> PlatformAddressInfosResult {
         let addressesBytesList = try bech32mAddresses.enumerated().map { (index, bech32m) -> Data in
-            guard let decoded = Bech32m.decode(bech32m) else {
-                throw SDKError.invalidParameter("Invalid bech32m address at index \(index)")
-            }
-            guard let storageBytes = Bech32m.storageBytes(fromBech32mPayload: decoded.data) else {
-                throw SDKError.invalidParameter("Invalid Platform address at index \(index): expected 21 bytes with a P2PKH/P2SH type byte")
-            }
-            return storageBytes
+            try Self.storageBytes(fromBech32m: bech32m, at: index)
         }
-        return try getInfos(addressesBytesList: addressesBytesList)
+        return try await getInfos(addressesBytesList: addressesBytesList)
     }
 
-    /// Fetch information about multiple Platform addresses (auto-detects format)
+    /// Fetch the balances and nonces of several Platform addresses (auto-detects format)
     ///
-    /// - Parameter addresses: Array of address strings - can be hex or bech32m (mixed formats allowed)
+    /// - Parameter addresses: Array of address strings - bech32m or the hex
+    ///   of the storage bytes, of any address type (mixed formats and types allowed)
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
     /// - Throws: SDKError if the query fails or any address format is invalid
-    public func getInfos(addresses: [String]) throws -> PlatformAddressInfosResult {
+    public nonisolated func getInfos(addresses: [String]) async throws -> PlatformAddressInfosResult {
         let addressesBytesList = try addresses.enumerated().map { (index, address) -> Data in
             let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
 
             // Check if it's a bech32m address
             if Bech32m.looksLikePlatformAddress(trimmed) {
-                guard let decoded = Bech32m.decode(trimmed) else {
-                    throw SDKError.invalidParameter("Invalid bech32m address at index \(index)")
-                }
-                guard let storageBytes = Bech32m.storageBytes(fromBech32mPayload: decoded.data) else {
-                    throw SDKError.invalidParameter("Invalid Platform address at index \(index): expected 21 bytes with a P2PKH/P2SH type byte")
-                }
-                return storageBytes
+                return try Self.storageBytes(fromBech32m: trimmed, at: index)
             }
 
             // Otherwise try as hex
@@ -258,7 +206,17 @@ public class Addresses: @unchecked Sendable {
             }
             return bytes
         }
-        return try getInfos(addressesBytesList: addressesBytesList)
+        return try await getInfos(addressesBytesList: addressesBytesList)
+    }
+
+    /// The storage bytes of the bech32m address at `index` of a list, with
+    /// the index added to Rust's reason when it refuses the string.
+    private static func storageBytes(fromBech32m address: String, at index: Int) throws -> Data {
+        do {
+            return try PlatformAddressText.storageBytes(fromBech32m: address)
+        } catch SDKError.invalidParameter(let reason) {
+            throw SDKError.invalidParameter("Address at index \(index): \(reason)")
+        }
     }
 
     // MARK: - Trunk State Query
@@ -675,7 +633,10 @@ public class Addresses: @unchecked Sendable {
 
     /// Output for address transfer operation
     public struct AddressTransferOutput {
-        /// Address bytes (21 bytes: type byte + 20-byte hash)
+        /// The address's storage bytes: the type byte and the hash, 21 bytes
+        /// for a P2PKH or P2SH address and 33 for a P2PQKH or P2PQSH one.
+        /// Rust decodes them exactly; from protocol version 16 only a P2PQKH
+        /// or P2PQSH address may be credited.
         public let addressBytes: Data
         /// Amount to receive at this address in credits
         public let amount: UInt64
@@ -728,67 +689,18 @@ public class Addresses: @unchecked Sendable {
             }
         }
 
-        // Validate outputs
-        for (index, output) in outputs.enumerated() {
-            guard output.addressBytes.count == 21 else {
-                throw SDKError.invalidParameter("Output address at index \(index) must be 21 bytes, got \(output.addressBytes.count)")
-            }
-        }
+        // Output addresses go to Rust as their storage bytes, whatever their
+        // length: Rust decodes them exactly and refuses a malformed one.
 
-        // Create FFI input structs
-        var ffiInputs: [DashSDKAddressTransferInput] = []
-        var inputData: [(address: Data, privateKey: Data)] = [] // Keep data alive
-
-        for input in inputs {
-            inputData.append((address: input.addressBytes, privateKey: input.privateKey))
-        }
-
-        for (index, data) in inputData.enumerated() {
-            let addressPtr = data.address.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-            let privateKeyPtr = data.privateKey.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            ffiInputs.append(DashSDKAddressTransferInput(
-                address: addressPtr,
-                address_len: UInt(data.address.count),
-                amount: inputs[index].amount,
-                nonce: inputs[index].nonce,
-                private_key: privateKeyPtr
-            ))
-        }
-
-        // Create FFI output structs
-        var ffiOutputs: [DashSDKAddressTransferOutput] = []
-        var outputData: [Data] = [] // Keep data alive
-
-        for output in outputs {
-            outputData.append(output.addressBytes)
-        }
-
-        for (index, data) in outputData.enumerated() {
-            let addressPtr = data.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            ffiOutputs.append(DashSDKAddressTransferOutput(
-                address: addressPtr,
-                address_len: UInt(data.count),
-                amount: outputs[index].amount
-            ))
-        }
-
-        // Call FFI
-        let result = ffiInputs.withUnsafeMutableBufferPointer { inputsBuffer -> DashSDKResult in
-            ffiOutputs.withUnsafeMutableBufferPointer { outputsBuffer -> DashSDKResult in
-                return dash_sdk_address_transfer_funds(
+        // Call FFI: every address and key stays pinned for the whole call.
+        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+            AddressTransitionMarshalling.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
+                dash_sdk_address_transfer_funds(
                     handle,
                     inputsBuffer.baseAddress,
-                    UInt(inputs.count),
+                    UInt(inputsBuffer.count),
                     outputsBuffer.baseAddress,
-                    UInt(outputs.count),
+                    UInt(outputsBuffer.count),
                     feeFromInputIndex
                 )
             }
@@ -862,6 +774,13 @@ public class Addresses: @unchecked Sendable {
     /// This is a state transition that moves credits from Platform addresses to a Dash Core (L1) address.
     /// Each input address must have a corresponding private key for signing.
     ///
+    /// **Deprecated:** a change output needs its amount, which this overload
+    /// cannot carry: it pays `changeAddress` zero credits, and the protocol
+    /// refuses an output below its minimum. Use
+    /// `withdrawFunds(inputs:coreAddress:coreFeePerByte:pooling:feeFromInputIndex:changeOutput:)`.
+    /// `nil` is no change; an empty `Data()` is a change address with no
+    /// bytes, which Rust refuses rather than read as no change.
+    ///
     /// - Parameters:
     ///   - inputs: Array of input addresses with amounts and private keys
     ///   - coreAddress: Base58-encoded Dash Core address to withdraw to (e.g., "y...")
@@ -871,13 +790,54 @@ public class Addresses: @unchecked Sendable {
     ///   - changeAddress: Optional Platform address for change (nil if not used)
     /// - Returns: PlatformAddressInfosResult containing updated address balances after withdrawal
     /// - Throws: SDKError if the withdrawal fails
+    @available(*, deprecated, message: "A change output needs its amount: use withdrawFunds(inputs:coreAddress:coreFeePerByte:pooling:feeFromInputIndex:changeOutput:)")
     public func withdrawFunds(
         inputs: [AddressTransferInput],
         coreAddress: String,
         coreFeePerByte: UInt32 = 0,
         pooling: PoolingStrategy = .never,
         feeFromInputIndex: UInt16 = 0,
-        changeAddress: Data? = nil
+        changeAddress: Data?
+    ) throws -> PlatformAddressInfosResult {
+        try withdrawFunds(
+            inputs: inputs,
+            coreAddress: coreAddress,
+            coreFeePerByte: coreFeePerByte,
+            pooling: pooling,
+            feeFromInputIndex: feeFromInputIndex,
+            changeOutput: changeAddress.map { AddressTransferOutput(addressBytes: $0, amount: 0) }
+        )
+    }
+
+    /// Withdraw credits from Platform addresses to a Core (L1) Dash address,
+    /// optionally keeping change on a Platform address.
+    ///
+    /// This is a state transition that moves credits from Platform addresses to a Dash Core (L1) address.
+    /// Each input address must have a corresponding private key for signing.
+    /// Bridges `dash_sdk_address_withdraw_funds_with_change_output`: the
+    /// withdrawal sends to Core what the inputs give, less the change and the
+    /// fees.
+    ///
+    /// - Parameters:
+    ///   - inputs: Array of input addresses with amounts and private keys
+    ///   - coreAddress: Base58-encoded Dash Core address to withdraw to (e.g., "y...")
+    ///   - coreFeePerByte: Core network fee per byte (0 means use default of 1)
+    ///   - pooling: Pooling strategy for the withdrawal (default: .never)
+    ///   - feeFromInputIndex: Which input to deduct fees from (0-based, default 0)
+    ///   - changeOutput: The change: its address's storage bytes (of any
+    ///     address type; Rust decodes them exactly) and the credits it
+    ///     receives, at least the protocol's minimum output. `nil` for no
+    ///     change. From protocol version 16 only a P2PQKH or P2PQSH address
+    ///     may receive change.
+    /// - Returns: PlatformAddressInfosResult containing updated address balances after withdrawal
+    /// - Throws: SDKError if the withdrawal fails
+    public func withdrawFunds(
+        inputs: [AddressTransferInput],
+        coreAddress: String,
+        coreFeePerByte: UInt32 = 0,
+        pooling: PoolingStrategy = .never,
+        feeFromInputIndex: UInt16 = 0,
+        changeOutput: AddressTransferOutput? = nil
     ) throws -> PlatformAddressInfosResult {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
@@ -905,66 +865,27 @@ public class Addresses: @unchecked Sendable {
             }
         }
 
-        // Validate change address if provided
-        if let change = changeAddress {
-            guard change.count == 21 else {
-                throw SDKError.invalidParameter("Change address must be 21 bytes, got \(change.count)")
-            }
-        }
+        // The change output, if any, goes to Rust as it is: its address's
+        // storage bytes, whatever their length, and its amount. Rust decodes
+        // the address exactly and refuses one with no bytes; only `nil` is
+        // no change.
 
-        // Create FFI input structs (same as transfer)
-        var ffiInputs: [DashSDKAddressTransferInput] = []
-        var inputData: [(address: Data, privateKey: Data)] = [] // Keep data alive
-
-        for input in inputs {
-            inputData.append((address: input.addressBytes, privateKey: input.privateKey))
-        }
-
-        for (index, data) in inputData.enumerated() {
-            let addressPtr = data.address.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-            let privateKeyPtr = data.privateKey.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            ffiInputs.append(DashSDKAddressTransferInput(
-                address: addressPtr,
-                address_len: UInt(data.address.count),
-                amount: inputs[index].amount,
-                nonce: inputs[index].nonce,
-                private_key: privateKeyPtr
-            ))
-        }
-
-        // Convert core address to C string
-        let coreAddressCString = coreAddress.utf8CString
-
-        // Prepare change address pointer
-        var changeAddressPtr: UnsafePointer<UInt8>? = nil
-        var changeAddressLen: UInt = 0
-        if let change = changeAddress {
-            changeAddressPtr = change.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-            changeAddressLen = UInt(change.count)
-        }
-
-        // Call FFI
-        let result = ffiInputs.withUnsafeMutableBufferPointer { inputsBuffer -> DashSDKResult in
-            coreAddressCString.withUnsafeBufferPointer { coreAddressBuffer -> DashSDKResult in
-                let coreAddressPtr = coreAddressBuffer.baseAddress
-                return dash_sdk_address_withdraw_funds(
-                    handle,
-                    inputsBuffer.baseAddress,
-                    UInt(inputs.count),
-                    coreAddressPtr,
-                    coreFeePerByte,
-                    pooling.ffiValue,
-                    feeFromInputIndex,
-                    changeAddressPtr,
-                    changeAddressLen
-                )
+        // Call FFI: every address, key and the change stay pinned for the
+        // whole call.
+        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+            AddressTransitionMarshalling.withOptionalOutputRow(changeOutput) { changePtr -> DashSDKResult in
+                coreAddress.withCString { coreAddressPtr -> DashSDKResult in
+                    dash_sdk_address_withdraw_funds_with_change_output(
+                        handle,
+                        inputsBuffer.baseAddress,
+                        UInt(inputsBuffer.count),
+                        coreAddressPtr,
+                        coreFeePerByte,
+                        pooling.ffiValue,
+                        feeFromInputIndex,
+                        changePtr
+                    )
+                }
             }
         }
 
@@ -1039,8 +960,12 @@ public class Addresses: @unchecked Sendable {
     ///   - coreChainLockedHeight: For chain lock: core chain locked height
     ///   - outPoint: For chain lock: out point bytes (36 bytes: 32 txid + 4 vout)
     ///   - assetLockPrivateKey: Private key for the asset lock (32 bytes)
-    ///   - outputs: Array of output addresses with optional amounts (nil means SDK calculates)
-    ///   - feeFromInputIndex: Which input index to deduct fees from (0-based, default 0)
+    ///   - outputs: The addresses to fund, each with its amount; an amount of
+    ///     0 marks the remainder output (exactly one), which receives what is
+    ///     left of the lock after the explicit amounts and pays the fee
+    ///   - feeFromInputIndex: Ignored: the top-up has no address inputs to
+    ///     charge, so Rust charges the fee to the remainder output. Kept for
+    ///     source compatibility.
     /// - Returns: PlatformAddressInfosResult containing updated address balances after top-up
     /// - Throws: SDKError if the top-up fails
     public func topUpAddressFromAssetLock(
@@ -1081,104 +1006,43 @@ public class Addresses: @unchecked Sendable {
             }
         }
 
-        // Validate outputs
-        for (index, output) in outputs.enumerated() {
-            guard output.addressBytes.count == 21 else {
-                throw SDKError.invalidParameter("Output address at index \(index) must be 21 bytes, got \(output.addressBytes.count)")
+        // Output addresses go to Rust as their storage bytes, whatever their
+        // length: Rust decodes them exactly and refuses a malformed one.
+
+        // The instant-lock proof's bytes (none for a chain lock) and the
+        // chain lock's out point, which the guards above sized.
+        let proofParts: [Data] = proofType == .instant
+            ? [instantLockData ?? Data(), transactionData ?? Data()]
+            : [Data(), Data()]
+        let outPointData = proofType == .chain ? (outPoint ?? Data()) : Data()
+
+        // Call FFI: the proof, the key, the out point and every output stay
+        // pinned for the whole call. The fee is charged to the remainder
+        // output by Rust; `feeFromInputIndex` names no input here.
+        typealias Marshal = AddressTransitionMarshalling
+        let result = Marshal.withPinnedBytes(proofParts) { proof -> DashSDKResult in
+            Marshal.withFixedBytes(assetLockPrivateKey, as: Marshal.PrivateKeyBytes.self) { keyPtr -> DashSDKResult in
+                Marshal.withFixedBytes(outPointData, as: Marshal.OutPointBytes.self) { outPointPtr -> DashSDKResult in
+                    Marshal.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
+                        dash_sdk_address_top_up_from_asset_lock(
+                            handle,
+                            proofType.ffiValue,
+                            proof[0].pointer,
+                            proof[0].length,
+                            proof[1].pointer,
+                            proof[1].length,
+                            outputIndex,
+                            coreChainLockedHeight,
+                            proofType == .chain ? outPointPtr : nil,
+                            keyPtr,
+                            outputsBuffer.baseAddress,
+                            UInt(outputsBuffer.count),
+                            feeFromInputIndex,
+                            nil // put_settings
+                        )
+                    }
+                }
             }
-        }
-
-        // Prepare proof parameters
-        let instantLockPtr: UnsafePointer<UInt8>?
-        let instantLockLen: UInt
-        let transactionPtr: UnsafePointer<UInt8>?
-        let transactionLen: UInt
-
-        if proofType == .instant, let instantLock = instantLockData, let transaction = transactionData {
-            instantLockPtr = instantLock.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-            instantLockLen = UInt(instantLock.count)
-            transactionPtr = transaction.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-            transactionLen = UInt(transaction.count)
-        } else {
-            instantLockPtr = nil
-            instantLockLen = 0
-            transactionPtr = nil
-            transactionLen = 0
-        }
-
-        // Prepare chain lock parameters - C fixed-size arrays become tuples in Swift
-        var outPointTuple: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
-                            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
-                            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
-                            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
-                            UInt8, UInt8, UInt8, UInt8)?
-        if proofType == .chain, let outPointData = outPoint {
-            guard outPointData.count == 36 else {
-                throw SDKError.invalidParameter("Out point must be exactly 36 bytes")
-            }
-            let bytes = Array(outPointData)
-            outPointTuple = (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-                            bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
-                            bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30], bytes[31],
-                            bytes[32], bytes[33], bytes[34], bytes[35])
-        }
-        let outPointPtr = outPointTuple.map { withUnsafePointer(to: $0) { $0 } }
-
-        // Create FFI output structs
-        var ffiOutputs: [DashSDKAddressTransferOutput] = []
-        var outputData: [Data] = [] // Keep data alive
-
-        for output in outputs {
-            outputData.append(output.addressBytes)
-        }
-
-        for (index, data) in outputData.enumerated() {
-            let addressPtr = data.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            ffiOutputs.append(DashSDKAddressTransferOutput(
-                address: addressPtr,
-                address_len: UInt(data.count),
-                amount: outputs[index].amount
-            ))
-        }
-
-        // Prepare private key - C fixed-size arrays become tuples in Swift
-        let privateKeyBytes = Array(assetLockPrivateKey)
-        let privateKeyTuple = (privateKeyBytes[0], privateKeyBytes[1], privateKeyBytes[2], privateKeyBytes[3],
-                               privateKeyBytes[4], privateKeyBytes[5], privateKeyBytes[6], privateKeyBytes[7],
-                               privateKeyBytes[8], privateKeyBytes[9], privateKeyBytes[10], privateKeyBytes[11],
-                               privateKeyBytes[12], privateKeyBytes[13], privateKeyBytes[14], privateKeyBytes[15],
-                               privateKeyBytes[16], privateKeyBytes[17], privateKeyBytes[18], privateKeyBytes[19],
-                               privateKeyBytes[20], privateKeyBytes[21], privateKeyBytes[22], privateKeyBytes[23],
-                               privateKeyBytes[24], privateKeyBytes[25], privateKeyBytes[26], privateKeyBytes[27],
-                               privateKeyBytes[28], privateKeyBytes[29], privateKeyBytes[30], privateKeyBytes[31])
-        let privateKeyPtr = withUnsafePointer(to: privateKeyTuple) { $0 }
-
-        // Call FFI
-        let result = ffiOutputs.withUnsafeMutableBufferPointer { outputsBuffer -> DashSDKResult in
-            dash_sdk_address_top_up_from_asset_lock(
-                handle,
-                proofType.ffiValue,
-                instantLockPtr,
-                instantLockLen,
-                transactionPtr,
-                transactionLen,
-                outputIndex,
-                coreChainLockedHeight,
-                outPointPtr,
-                privateKeyPtr,
-                outputsBuffer.baseAddress,
-                UInt(outputs.count),
-                feeFromInputIndex,
-                nil // put_settings
-            )
         }
 
         // Check for errors
@@ -1229,38 +1093,42 @@ public class Addresses: @unchecked Sendable {
 
     /// Get the balance for a single address
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes)
+    /// - Parameter addressBytes: The address in storage form, of any type
+    ///   (21 or 33 bytes); Rust decodes it
     /// - Returns: Balance in credits, or nil if address not found
     /// - Throws: SDKError if the query fails
-    public func getBalance(addressBytes: Data) throws -> UInt64? {
-        return try getInfo(addressBytes: addressBytes)?.balance
+    public nonisolated func getBalance(addressBytes: Data) async throws -> UInt64? {
+        return try await getInfo(addressBytes: addressBytes)?.balance
     }
 
     /// Get the nonce for a single address
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes)
+    /// - Parameter addressBytes: The address in storage form, of any type
+    ///   (21 or 33 bytes); Rust decodes it
     /// - Returns: Nonce value, or nil if address not found
     /// - Throws: SDKError if the query fails
-    public func getNonce(addressBytes: Data) throws -> UInt32? {
-        return try getInfo(addressBytes: addressBytes)?.nonce
+    public nonisolated func getNonce(addressBytes: Data) async throws -> UInt32? {
+        return try await getInfo(addressBytes: addressBytes)?.nonce
     }
 
     /// Check if an address exists on Platform
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes)
+    /// - Parameter addressBytes: The address in storage form, of any type
+    ///   (21 or 33 bytes); Rust decodes it
     /// - Returns: true if the address has been used on Platform
     /// - Throws: SDKError if the query fails
-    public func exists(addressBytes: Data) throws -> Bool {
-        return try getInfo(addressBytes: addressBytes) != nil
+    public nonisolated func exists(addressBytes: Data) async throws -> Bool {
+        return try await getInfo(addressBytes: addressBytes) != nil
     }
 
     /// Get total balance across multiple addresses
     ///
-    /// - Parameter addressesBytesList: Array of address bytes
+    /// - Parameter addressesBytesList: Addresses in storage form, of any
+    ///   type and mixed; Rust decodes them
     /// - Returns: Total balance in credits across all found addresses
     /// - Throws: SDKError if the query fails
-    public func getTotalBalance(addressesBytesList: [Data]) throws -> UInt64 {
-        let result = try getInfos(addressesBytesList: addressesBytesList)
+    public nonisolated func getTotalBalance(addressesBytesList: [Data]) async throws -> UInt64 {
+        let result = try await getInfos(addressesBytesList: addressesBytesList)
         return result.totalBalance
     }
 
@@ -1312,45 +1180,18 @@ public class Addresses: @unchecked Sendable {
         let identityHandle = OpaquePointer(identityHandlePtr)
         defer { dash_sdk_identity_destroy(identityHandle) }
 
-        // Prepare FFI inputs
-        var ffiInputs: [DashSDKAddressTransferInput] = []
-        var inputData: [Data] = [] // Keep data alive
-
-        for input in inputs {
-            inputData.append(input.addressBytes)
-            inputData.append(input.privateKey)
+        // Rust reads 32 bytes through each private key pointer.
+        for (index, input) in inputs.enumerated() where input.privateKey.count != 32 {
+            throw SDKError.invalidParameter("Invalid private key at index \(index)")
         }
 
-        for (index, input) in inputs.enumerated() {
-            let addressPtr = inputData[index * 2].withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            let privateKeyPtr = inputData[index * 2 + 1].withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                guard buffer.count == 32 else { return nil }
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            guard let pkPtr = privateKeyPtr else {
-                throw SDKError.invalidParameter("Invalid private key at index \(index)")
-            }
-
-            ffiInputs.append(DashSDKAddressTransferInput(
-                address: addressPtr,
-                address_len: UInt(input.addressBytes.count),
-                amount: input.amount,
-                nonce: input.nonce,
-                private_key: pkPtr
-            ))
-        }
-
-        // Call FFI
-        let result = ffiInputs.withUnsafeMutableBufferPointer { inputsBuffer -> DashSDKResult in
+        // Call FFI: every address and key stays pinned for the whole call.
+        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
             dash_sdk_identity_top_up_from_addresses(
                 handle,
                 identityHandle,
                 inputsBuffer.baseAddress,
-                UInt(inputs.count),
+                UInt(inputsBuffer.count),
                 nil // put_settings
             )
         }
@@ -1475,33 +1316,13 @@ public class Addresses: @unchecked Sendable {
             dash_sdk_signer_destroy(OpaquePointer(signer))
         }
 
-        // Prepare FFI outputs
-        var ffiOutputs: [DashSDKAddressTransferOutput] = []
-        var outputData: [Data] = [] // Keep data alive
-
-        for output in outputs {
-            outputData.append(output.addressBytes)
-        }
-
-        for (index, data) in outputData.enumerated() {
-            let addressPtr = data.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            ffiOutputs.append(DashSDKAddressTransferOutput(
-                address: addressPtr,
-                address_len: UInt(data.count),
-                amount: outputs[index].amount
-            ))
-        }
-
-        // Call FFI
-        let result = ffiOutputs.withUnsafeMutableBufferPointer { outputsBuffer -> DashSDKResult in
+        // Call FFI: every output address stays pinned for the whole call.
+        let result = AddressTransitionMarshalling.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
             dash_sdk_identity_transfer_credits_to_addresses(
                 handle,
                 identityHandle,
                 outputsBuffer.baseAddress,
-                UInt(outputs.count),
+                UInt(outputsBuffer.count),
                 publicKeyId,
                 OpaquePointer(signer),
                 nil // put_settings
@@ -1630,68 +1451,26 @@ public class Addresses: @unchecked Sendable {
             dash_sdk_signer_destroy(OpaquePointer(signer))
         }
 
-        // Prepare FFI inputs
-        var ffiInputs: [DashSDKAddressTransferInput] = []
-        var inputData: [(address: Data, privateKey: Data)] = [] // Keep data alive
-
-        for input in inputs {
-            inputData.append((address: input.addressBytes, privateKey: input.privateKey))
+        // Rust reads 32 bytes through each private key pointer.
+        for (index, input) in inputs.enumerated() where input.privateKey.count != 32 {
+            dash_sdk_identity_destroy(identityHandle) // Clean up
+            throw SDKError.invalidParameter("Invalid private key at index \(index)")
         }
 
-        for (index, data) in inputData.enumerated() {
-            let addressPtr = data.address.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        // Call FFI: every address, key and the optional output stay pinned
+        // for the whole call.
+        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+            AddressTransitionMarshalling.withOptionalOutputRow(output) { outputPtr -> DashSDKResult in
+                dash_sdk_identity_create_from_addresses(
+                    handle,
+                    identityHandle,
+                    inputsBuffer.baseAddress,
+                    UInt(inputsBuffer.count),
+                    outputPtr,
+                    OpaquePointer(signer),
+                    nil // put_settings
+                )
             }
-
-            let privateKeyPtr = data.privateKey.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                guard buffer.count == 32 else { return nil }
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            guard let pkPtr = privateKeyPtr else {
-                dash_sdk_identity_destroy(identityHandle) // Clean up
-                throw SDKError.invalidParameter("Invalid private key at index \(index)")
-            }
-
-            ffiInputs.append(DashSDKAddressTransferInput(
-                address: addressPtr,
-                address_len: UInt(data.address.count),
-                amount: inputs[index].amount,
-                nonce: inputs[index].nonce,
-                private_key: pkPtr
-            ))
-        }
-
-        // Prepare optional output
-        var ffiOutput: UnsafePointer<DashSDKAddressTransferOutput>? = nil
-        var outputData: Data? = nil
-        var outputPtr: UnsafePointer<UInt8>? = nil
-
-        if let output = output {
-            outputData = output.addressBytes
-            outputPtr = outputData!.withUnsafeBytes { buffer -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            }
-
-            var outputStruct = DashSDKAddressTransferOutput(
-                address: outputPtr,
-                address_len: UInt(output.addressBytes.count),
-                amount: output.amount
-            )
-            ffiOutput = withUnsafePointer(to: &outputStruct) { $0 }
-        }
-
-        // Call FFI
-        let result = ffiInputs.withUnsafeMutableBufferPointer { inputsBuffer -> DashSDKResult in
-            dash_sdk_identity_create_from_addresses(
-                handle,
-                identityHandle,
-                inputsBuffer.baseAddress,
-                UInt(inputs.count),
-                ffiOutput,
-                OpaquePointer(signer),
-                nil // put_settings
-            )
         }
 
         // Clean up the original identity handle (it will be replaced)

@@ -314,6 +314,20 @@ class PlatformPromiseClient {
   }
 
   /**
+   * @param {!GetMasternodePayoutPolicyRequest} getMasternodePayoutPolicyRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetMasternodePayoutPolicyResponse>}
+   */
+  getMasternodePayoutPolicy(getMasternodePayoutPolicyRequest, metadata = {}) {
+    return promisify(
+      this.client.getMasternodePayoutPolicy.bind(this.client),
+    )(
+      getMasternodePayoutPolicyRequest,
+      metadata,
+    );
+  }
+
+  /**
    * @param {!GetEmergencySwitchFlipsRequest} getEmergencySwitchFlipsRequest
    * @param {?Object<string, string>} metadata
    * @return {Promise<!GetEmergencySwitchFlipsResponse>}
@@ -323,6 +337,22 @@ class PlatformPromiseClient {
       this.client.getEmergencySwitchFlips.bind(this.client),
     )(
       getEmergencySwitchFlipsRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * The public keys platform addresses have stored (protocol version 16)
+   *
+   * @param {!GetAddressesPublicKeysRequest} getAddressesPublicKeysRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetAddressesPublicKeysResponse>}
+   */
+  getAddressesPublicKeys(getAddressesPublicKeysRequest, metadata = {}) {
+    return promisify(
+      this.client.getAddressesPublicKeys.bind(this.client),
+    )(
+      getAddressesPublicKeysRequest,
       metadata,
     );
   }

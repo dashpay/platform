@@ -13,10 +13,11 @@ use drive::util::batch::DriveOperation;
 
 mod v0;
 mod v1;
+mod v2;
 
 impl<C> Platform<C> {
     /// Adds operations to the op batch which distribute the fees from an unpaid epoch pool
-    /// to the total fees to be paid out to proposers and divides amongst masternode reward shares.
+    /// to proposers. Historical generations also read masternode reward shares.
     ///
     /// This function is a version handler that directs to specific version implementations
     /// of the add_epoch_pool_to_proposers_payout_operations function.
@@ -61,9 +62,16 @@ impl<C> Platform<C> {
                 batch,
                 platform_version,
             ),
+            2 => self.add_epoch_pool_to_proposers_payout_operations_v2(
+                unpaid_epoch,
+                core_block_rewards,
+                transaction,
+                batch,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "add_epoch_pool_to_proposers_payout_operations".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

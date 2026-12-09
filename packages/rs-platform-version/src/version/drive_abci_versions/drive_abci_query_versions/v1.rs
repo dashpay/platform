@@ -52,6 +52,7 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V1: DriveAbciQueryVersions = DriveAbciQueryV
         },
     },
     identity_based_queries: DriveAbciQueryIdentityVersions {
+        masternode_payout_policy: None,
         identity: FeatureVersionBounds {
             min_version: 0,
             max_version: 0,
@@ -424,6 +425,11 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V1: DriveAbciQueryVersions = DriveAbciQueryV
             default_current_version: 0,
         },
         recent_compacted_address_balance_changes: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        addresses_public_keys: FeatureVersionBounds {
             min_version: 0,
             max_version: 0,
             default_current_version: 0,

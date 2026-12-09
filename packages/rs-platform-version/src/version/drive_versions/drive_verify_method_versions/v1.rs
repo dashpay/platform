@@ -11,6 +11,7 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 };
 
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
+    masternode_payout_policy: None,
     contract: DriveVerifyContractMethodVersions {
         verify_contract: 0,
         verify_contract_history: 0,
@@ -146,6 +147,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_address_funds_branch_query: 0,
         verify_recent_address_balance_changes: 0,
         verify_compacted_address_balance_changes: 0,
+        verify_address_public_keys: None,
     },
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 0,

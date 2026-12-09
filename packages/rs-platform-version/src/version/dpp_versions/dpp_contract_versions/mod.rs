@@ -216,7 +216,11 @@ pub struct DocumentTypeSchemaVersions {
     /// which also compiles the schema. 1 (protocol version 15): with the rules of document
     /// meta-schema v3 in Platform's own code, an index property name held to 255 bytes, and
     /// the type required to have a typed validation schema, which its documents are checked
-    /// against natively (`validate_document` 2).
+    /// against natively (`validate_document` 2). 2: as 0 decides, in Platform's own code
+    /// where `document_type_schema` is 3 (the rules of document meta-schema v3 as the
+    /// `jsonschema` crate read them, then what compiling the schema refused), and through the
+    /// crate for the earlier meta-schemas; every other rule keyed on this choice reads 2 as
+    /// it reads 0. No protocol version selects it yet.
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
@@ -340,7 +344,7 @@ mod tests {
                     .document_type_versions
                     .schema
                     .check_document_type_schema
-                    >= 1
+                    == 1
             })
             .collect();
         assert!(

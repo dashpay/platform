@@ -1151,6 +1151,42 @@
              responseClass:[GetEmergencySwitchesResponse class]];
 }
 
+#pragma mark getMasternodePayoutPolicy(GetMasternodePayoutPolicyRequest) returns (GetMasternodePayoutPolicyResponse)
+
+/**
+ * Get a masternode's enrolled payout policy or proof of non-enrollment
+ * (protocol version 16 and later).
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getMasternodePayoutPolicyWithRequest:(GetMasternodePayoutPolicyRequest *)request handler:(void(^)(GetMasternodePayoutPolicyResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetMasternodePayoutPolicyWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * Get a masternode's enrolled payout policy or proof of non-enrollment
+ * (protocol version 16 and later).
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetMasternodePayoutPolicyWithRequest:(GetMasternodePayoutPolicyRequest *)request handler:(void(^)(GetMasternodePayoutPolicyResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getMasternodePayoutPolicy"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetMasternodePayoutPolicyResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * Get a masternode's enrolled payout policy or proof of non-enrollment
+ * (protocol version 16 and later).
+ */
+- (GRPCUnaryProtoCall *)getMasternodePayoutPolicyWithMessage:(GetMasternodePayoutPolicyRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getMasternodePayoutPolicy"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetMasternodePayoutPolicyResponse class]];
+}
+
 #pragma mark getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest) returns (GetEmergencySwitchFlipsResponse)
 
 /**
@@ -1605,6 +1641,42 @@
            responseHandler:handler
                callOptions:callOptions
              responseClass:[GetAddressesInfosResponse class]];
+}
+
+#pragma mark getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse)
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetAddressesPublicKeysWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getAddressesPublicKeys"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetAddressesPublicKeysResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getAddressesPublicKeysWithMessage:(GetAddressesPublicKeysRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getAddressesPublicKeys"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetAddressesPublicKeysResponse class]];
 }
 
 #pragma mark getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse)

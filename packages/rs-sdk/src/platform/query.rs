@@ -156,7 +156,14 @@ pub struct ProtocolRequirement {
 
 impl ProtocolRequirement {
     /// What `request` declares it needs ([`TransportRequest::needs_protocol_version`]).
+    ///
+    /// A request that lacks its version ([`TransportRequest::lacks_version`]) is refused
+    /// without being sent, so it needs nothing of the network, and a fetch of it does not
+    /// ask the network which version it runs before that refusal.
     pub fn of_request<R: TransportRequest>(request: &R) -> Option<Self> {
+        if request.lacks_version() {
+            return None;
+        }
         request
             .needs_protocol_version()
             .map(|protocol_version| Self {
@@ -223,6 +230,7 @@ impl_wire_query!(
     proto::GetAddressInfoRequest,
     proto::GetAddressesBranchStateRequest,
     proto::GetAddressesInfosRequest,
+    proto::GetAddressesPublicKeysRequest,
     proto::GetAddressesTrunkStateRequest,
     proto::GetConsensusParamsRequest,
     proto::GetContestedResourceIdentityVotesRequest,
@@ -292,6 +300,7 @@ impl_wire_query!(
     proto::GetVotePollsByEndDateRequest,
     proto::GetYesNoVotePollStateRequest,
     proto::GetMasternodeYesNoVoteRequest,
+    proto::GetMasternodePayoutPolicyRequest,
     proto::GetEmergencySwitchesRequest,
     proto::GetEmergencySwitchFlipsRequest,
     proto::GetPrivateDocumentEntriesRequest,

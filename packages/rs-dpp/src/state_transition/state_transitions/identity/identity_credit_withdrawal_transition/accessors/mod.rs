@@ -14,6 +14,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.identity_id,
             IdentityCreditWithdrawalTransition::V1(transition) => transition.identity_id,
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.identity_id,
         }
     }
 
@@ -25,6 +26,9 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.identity_id = identity_id;
             }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
+                transition.identity_id = identity_id;
+            }
         }
     }
 
@@ -32,6 +36,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.amount,
             IdentityCreditWithdrawalTransition::V1(transition) => transition.amount,
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.amount,
         }
     }
 
@@ -43,6 +48,9 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.amount = amount;
             }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
+                transition.amount = amount;
+            }
         }
     }
 
@@ -50,6 +58,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.nonce = nonce,
             IdentityCreditWithdrawalTransition::V1(transition) => transition.nonce = nonce,
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.nonce = nonce,
         }
     }
 
@@ -57,6 +66,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.nonce,
             IdentityCreditWithdrawalTransition::V1(transition) => transition.nonce,
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.nonce,
         }
     }
 
@@ -64,6 +74,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.pooling,
             IdentityCreditWithdrawalTransition::V1(transition) => transition.pooling,
+            IdentityCreditWithdrawalTransition::V2(_) => Pooling::Never,
         }
     }
 
@@ -75,6 +86,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.pooling = pooling;
             }
+            IdentityCreditWithdrawalTransition::V2(_) => {}
         }
     }
 
@@ -82,6 +94,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.core_fee_per_byte,
             IdentityCreditWithdrawalTransition::V1(transition) => transition.core_fee_per_byte,
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.core_fee_per_byte,
         }
     }
 
@@ -93,6 +106,9 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.core_fee_per_byte = core_fee_per_byte;
             }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
+                transition.core_fee_per_byte = core_fee_per_byte;
+            }
         }
     }
 
@@ -102,6 +118,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
                 Some(transition.output_script.clone())
             }
             IdentityCreditWithdrawalTransition::V1(transition) => transition.output_script.clone(),
+            IdentityCreditWithdrawalTransition::V2(_) => None,
         }
     }
 
@@ -115,6 +132,7 @@ impl IdentityCreditWithdrawalTransitionAccessorsV0 for IdentityCreditWithdrawalT
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.output_script = output_script;
             }
+            IdentityCreditWithdrawalTransition::V2(_) => {}
         }
     }
 }

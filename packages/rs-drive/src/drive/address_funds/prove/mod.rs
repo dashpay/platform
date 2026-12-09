@@ -9,3 +9,6 @@ pub mod prove_address_funds_trunk_query;
 
 /// Generates proofs using a branch chunk query.
 pub mod prove_address_funds_branch_query;
+
+/// Generates proofs of the public keys stored for addresses.
+pub mod prove_address_public_keys;

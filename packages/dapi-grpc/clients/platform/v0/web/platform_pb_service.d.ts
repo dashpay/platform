@@ -418,6 +418,15 @@ type PlatformgetEmergencySwitches = {
   readonly responseType: typeof platform_pb.GetEmergencySwitchesResponse;
 };
 
+type PlatformgetMasternodePayoutPolicy = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetMasternodePayoutPolicyRequest;
+  readonly responseType: typeof platform_pb.GetMasternodePayoutPolicyResponse;
+};
+
 type PlatformgetEmergencySwitchFlips = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -616,6 +625,15 @@ type PlatformgetAddressesInfos = {
   readonly responseType: typeof platform_pb.GetAddressesInfosResponse;
 };
 
+type PlatformgetAddressesPublicKeys = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetAddressesPublicKeysRequest;
+  readonly responseType: typeof platform_pb.GetAddressesPublicKeysResponse;
+};
+
 type PlatformgetAddressesTrunkState = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -790,6 +808,7 @@ export class Platform {
   static readonly getYesNoVotePollState: PlatformgetYesNoVotePollState;
   static readonly getMasternodeYesNoVote: PlatformgetMasternodeYesNoVote;
   static readonly getEmergencySwitches: PlatformgetEmergencySwitches;
+  static readonly getMasternodePayoutPolicy: PlatformgetMasternodePayoutPolicy;
   static readonly getEmergencySwitchFlips: PlatformgetEmergencySwitchFlips;
   static readonly getPrefundedSpecializedBalance: PlatformgetPrefundedSpecializedBalance;
   static readonly getTotalCreditsInPlatform: PlatformgetTotalCreditsInPlatform;
@@ -812,6 +831,7 @@ export class Platform {
   static readonly getGroupActionSigners: PlatformgetGroupActionSigners;
   static readonly getAddressInfo: PlatformgetAddressInfo;
   static readonly getAddressesInfos: PlatformgetAddressesInfos;
+  static readonly getAddressesPublicKeys: PlatformgetAddressesPublicKeys;
   static readonly getAddressesTrunkState: PlatformgetAddressesTrunkState;
   static readonly getAddressesBranchState: PlatformgetAddressesBranchState;
   static readonly getRecentAddressBalanceChanges: PlatformgetRecentAddressBalanceChanges;
@@ -1274,6 +1294,15 @@ export class PlatformClient {
     requestMessage: platform_pb.GetEmergencySwitchesRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchesResponse|null) => void
   ): UnaryResponse;
+  getMasternodePayoutPolicy(
+    requestMessage: platform_pb.GetMasternodePayoutPolicyRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetMasternodePayoutPolicyResponse|null) => void
+  ): UnaryResponse;
+  getMasternodePayoutPolicy(
+    requestMessage: platform_pb.GetMasternodePayoutPolicyRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetMasternodePayoutPolicyResponse|null) => void
+  ): UnaryResponse;
   getEmergencySwitchFlips(
     requestMessage: platform_pb.GetEmergencySwitchFlipsRequest,
     metadata: grpc.Metadata,
@@ -1471,6 +1500,15 @@ export class PlatformClient {
   getAddressesInfos(
     requestMessage: platform_pb.GetAddressesInfosRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesInfosResponse|null) => void
+  ): UnaryResponse;
+  getAddressesPublicKeys(
+    requestMessage: platform_pb.GetAddressesPublicKeysRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesPublicKeysResponse|null) => void
+  ): UnaryResponse;
+  getAddressesPublicKeys(
+    requestMessage: platform_pb.GetAddressesPublicKeysRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesPublicKeysResponse|null) => void
   ): UnaryResponse;
   getAddressesTrunkState(
     requestMessage: platform_pb.GetAddressesTrunkStateRequest,

@@ -70,6 +70,7 @@ pub const DRIVE_VERSION_V2: DriveVersion = DriveVersion {
         identity: DRIVE_IDENTITY_METHOD_VERSIONS_V1,
         token: DRIVE_TOKEN_METHOD_VERSIONS_V1,
         platform_system: DrivePlatformSystemMethodVersions {
+            masternode_payout_policies: None,
             estimation_costs: DriveSystemEstimationCostsMethodVersions {
                 for_total_system_credits_update: 0,
             },

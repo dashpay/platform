@@ -136,6 +136,9 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ML_KEM_1024` | 7 | 1,568 bytes | No | ML-KEM-1024 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
 | `SLH_DSA_SHA2_128S` | 8 | 32 bytes | Yes | SLH-DSA-SHA2-128s (FIPS 205), hash-based and secure against a quantum computer. From protocol version 16. |
 | `ML_DSA_65_HASH256` | 9 | 32 bytes | No | SHA-256 of an ML-DSA-65 public key. From protocol version 16. |
+| `ECDSA_P384` | 10 | 49 bytes | Yes | ECDSA on the NIST P-384 curve with SHA-384. Classical. `AUTHENTICATION` only, at `MEDIUM` or with an expiry. From protocol version 16. |
+| `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
+| `ML_DSA_44` | 12 | 1,312 bytes | Yes | ML-DSA-44 (FIPS 204), the smaller parameter set beside `ML_DSA_65`. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -194,11 +197,12 @@ It follows the rules of `ML_DSA_65`: active from protocol version 16, registered
 `AUTHENTICATION` or `TRANSFER` and refused for `ENCRYPTION` and `DECRYPTION` (10540), with
 its own emergency switch, `KeyTypeSlhDsaSha2128s`.
 
-A state transition is at most 20,480 bytes, which holds two signatures of this type and not
-three. A transition signed with an `SLH_DSA_SHA2_128S` key can therefore add one more key of
-the type, and one signed with an ECDSA key can add two; an identity create registers at most
-two. A transition past the limit is refused without a fee
-(`StateTransitionMaxSizeExceededError`, 10602), and the remaining keys go in a later update.
+A state transition is at most 65,535 bytes from protocol version 16, the version the key type
+exists from. That holds more signatures of this type than a transition may add keys: an
+identity create registers up to six keys of the type, and an update signed with an
+`SLH_DSA_SHA2_128S` key adds up to six more, about 55,300 bytes with its own signature. A
+transition past the limit is refused without a fee (`StateTransitionMaxSizeExceededError`,
+10602). Through protocol version 15 the limit is 20,480 bytes.
 
 An `ML_DSA_65_HASH256` key is the same key pair stored as a hash: the identity holds the 32
 byte SHA-256 of the encoded public key instead of its 1,952 bytes, which suits a key that
@@ -229,15 +233,131 @@ with `SignatureShouldNotBePresentError`. Adding one therefore checks no signatur
 charged for one, while a signature made with the key is charged 105,000 credits. It is held
 to the purposes of the key it is the hash of, so it is refused for `ENCRYPTION` and
 `DECRYPTION` as well, and it has its own emergency switch, `KeyTypeMlDsa65Hash256`. A transition signed this way is 1,952 bytes larger than one
-signed with the full key, which counts against the 20,480 byte limit of a state transition:
-an identity update signed with an `ML_DSA_65_HASH256` key has room to add two `ML_DSA_65`
-keys, where one signed with an `ML_DSA_65` key has room for three.
+signed with the full key, which counts against the 65,535 byte limit of a state transition.
+An identity update signed either way still has room for the six `ML_DSA_65` keys one update
+may add.
+
+An `ECDSA_P384` key is a classical key on a larger curve than `ECDSA_SECP256K1`: ECDSA on the
+NIST P-384 curve (secp384r1) with SHA-384, as FIPS 186-5 pairs them. A quantum computer
+breaks it as it breaks every elliptic curve key, so it is no post-quantum key; it is a small
+key (49 bytes, a 96 byte signature) for uses where a post-quantum signature is too large. Its
+public key is the compressed point, `0x02` or `0x03` and the 48 byte x coordinate; any other
+encoding, and 49 bytes that are no point of the curve, are refused with
+`InvalidIdentityPublicKeyDataError` (10511). Its private key is the 48 byte scalar, so it does
+not fit the 32 byte private key of the other types. A signature is `r || s`, 48 bytes each,
+over the SHA-384 of the signable bytes with nothing added, so any P-384 signer, a hardware one
+included, gives it; signing is deterministic (RFC 6979). `s` must be in the lower half of its
+range, as for an `ECDSA_HASH160` signature from protocol version 15, so a signature has one
+encoding: the other form is refused with `InvalidStateTransitionSignatureError` (20002), and as
+a proof of possession with `BasicECDSAP384Error` (20021).
+
+By itself an `ECDSA_P384` key is allowed in two places, both for `AUTHENTICATION`:
+
+- at the `MEDIUM` security level, with or without limits;
+- as a temporary key above `MEDIUM`: a key with an expiry (`expires_at`), at `HIGH` or
+  `CRITICAL`. A `MASTER` key may not have an expiry, so a P-384 master key is never allowed.
+  A budget alone does not make a key temporary, as it does not bound how long the key can be
+  attacked.
+
+A key at `HIGH` or `CRITICAL` without an expiry, or at `MASTER`, is refused with
+`ClassicalIdentityPublicKeyNotAllowedError` (10541); one registered for any purpose but
+`AUTHENTICATION` with `IdentityPublicKeyTypeNotAllowedForPurposeError` (10540). Like the other
+keys that sign, it is unique to an identity, is found by `RIPEMD160(SHA256(pubkey))`, and is
+added with a proof of possession. Checking one signature costs 400,000 credits: on the machine
+that measured it a check took about 390 microseconds, against 16 for `ECDSA_SECP256K1` and 97
+for `ML_DSA_65`. The key type has its own emergency switch, `KeyTypeEcdsaP384`.
+
+An `ML_DSA_65_ECDSA_P384` key is an `ML_DSA_65` key and an `ECDSA_P384` key used together, the
+composite `id-MLDSA65-ECDSA-P384-SHA512` of RFC 10073. A signature verifies only if both halves
+do, so the key holds while either scheme holds: against a quantum computer through its ML-DSA-65
+half, and against a flaw found in ML-DSA through its P-384 half. Its public key is 2,001 bytes,
+the 1,952 byte ML-DSA-65 key followed by the compressed P-384 point; a P-384 half that is no
+compressed point of the curve, and data of another size, are refused with
+`InvalidIdentityPublicKeyDataError` (10511). Its private key is 80 bytes, the 32 byte ML-DSA-65
+seed followed by the 48 byte P-384 scalar. A signature is 3,405 bytes, the ML-DSA-65 signature
+followed by the P-384 `r || s` with the lower `s`. Both halves sign the RFC's message
+representative, `M' = Prefix || Label || len(ctx) || ctx || SHA-512(signable bytes)`, with an
+empty context: ML-DSA-65 under the label as its context, P-384 over the SHA-384 of `M'`. The
+encoding differs from the RFC's only in the P-384 half, where the RFC uses an uncompressed point
+and a DER signature. A proof of possession that does not verify, in either half, is refused with
+`BasicMLDSAECDSAP384Error` (20022).
+
+It is a post-quantum key and is allowed wherever an `ML_DSA_65` key is: every purpose and
+security level a key that signs may have, a `MASTER` key included, but not `ENCRYPTION` or
+`DECRYPTION`. Like the other keys that sign, it is unique to an identity, is found by
+`RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession. Checking one signature
+costs 500,000 credits, the sum of the `ML_DSA_65` and `ECDSA_P384` entries: on the machine that
+measured it a check took about 437 microseconds. The key type has its own emergency switch,
+`KeyTypeMlDsa65EcdsaP384`; the switches of `ML_DSA_65` and `ECDSA_P384` do not reach it.
+
+An `ML_DSA_44` key is the smaller parameter set of the same scheme as `ML_DSA_65`: ML-DSA-44
+of FIPS 204, at security category 2 where ML-DSA-65 is at category 3. Its public key is 1,312
+bytes and each of its signatures is 2,420 bytes, against 1,952 and 3,309, so it suits a key
+whose signatures have to be small. Its private key is the 32 byte seed the key pair is expanded
+from, and a signature is over the signable bytes themselves with the empty context string, in
+the deterministic variant: the choices `ML_DSA_65` makes. One seed gives a key pair of each
+parameter set. The two are different keys, and a signature by one does not verify under the
+other, so a seed used for both types does not let a signature move between them. A wallet
+derives the two under different branches of the hardened tree in any case (`12'` and `5'`).
+
+It follows the rules of `ML_DSA_65`: active from protocol version 16, allowed for every purpose
+and security level a key that signs may have, a `MASTER` key and a `VOTING` key included, and
+refused for `ENCRYPTION` and `DECRYPTION` (10540). Key data of another size is refused with
+`InvalidIdentityPublicKeyDataError` (10511). Like the other keys that sign, it is unique to an
+identity, is found by `RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession; one
+that does not verify is refused with `BasicMLDSA44Error` (20023). Checking one signature costs
+60,000 credits: on the machine that measured it a check took about 63 microseconds, against 109
+for `ML_DSA_65`. The key type has its own emergency switch, `KeyTypeMlDsa44`; the switch of
+`ML_DSA_65` does not reach it. A platform address does not take a key of the type: the ML-DSA
+parameter set of addresses is ML-DSA-65.
+
+Some selectors take the key types in the order of `KeyType::PRIVATE_KEY_SIGNING_TYPES`, the
+smallest signature first. Examples are the wallet's choice of the key that signs a document
+batch or a contract transition, and the choice of the key that signs an identity update when
+the caller names none (the Rust SDK's and the wallet's). The order decides between keys that
+are otherwise equal: the wallet takes every key without limits before any key with a budget or
+an expiry, and applies the order inside each of those two groups. So an identity with an
+eligible `ML_DSA_44` key and an eligible `ML_DSA_65` key, both without limits, signs with the
+`ML_DSA_44` one, and an `ML_DSA_65` key without limits is taken before an `ML_DSA_44` key with
+an expiry. Other selectors do not follow that order: a credit transfer sent without naming a
+key, for one, takes the first matching key by key id, whatever its type. None of these
+selectors looks at a key type's emergency switch, so while a type is paused or off they keep
+choosing a key of that type where it comes first, and the node refuses the transition. A caller
+that needs a certain key, or has to avoid one, names the key.
+
+### No new classical keys from protocol version 16
+
+From protocol version 16 a key of a classical type, one a quantum computer breaks
+(`ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`, `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`
+and `ECDSA_P384`), can no longer be added to an identity, and a new identity cannot be
+registered with one. Keys already registered keep working: they sign and are read as before.
+Every transition that carries keys in creation is held to the rule: identity create, identity
+create from addresses, identity create from the shielded pool, and identity update. A refused
+key is `ClassicalIdentityPublicKeyNotAllowedError` (10541). It is unpaid in an identity update
+and in an identity create from the shielded pool, which is refused before any note is spent, and
+charged to the asset lock or the input addresses in the other two kinds of identity create, as
+every key structure failure there is.
+
+Three kinds of classical key may still be added:
+
+- a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
+  `AUTHENTICATION` key below `MASTER` may carry. An identity created from the shielded pool
+  cannot register a key with limits at all, so it cannot register a temporary key either;
+- an `ECDSA_P384` key at the `MEDIUM` security level;
+- an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
+  for their key exchange until a post-quantum one replaces it.
+
+A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
+`ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` or `ML_DSA_44` key. Its transfer keys are post-quantum too, so a withdrawal names its output
+script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
+key, which a new identity cannot have. Keys the system writes are not in a transition and are
+not held to the rule: the keys of masternode identities follow Core's masternode list.
 
 ### Unique vs Non-Unique Keys
 
 This distinction is critical for understanding how keys are stored and enforced:
 
-- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S): The full public key is stored, and
+- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S, ECDSA_P384, ML_DSA_65_ECDSA_P384, ML_DSA_44): The full public key is stored, and
   Platform enforces that no two identities can register the same public key. This is
   checked in both the unique and non-unique hash tables during insertion. If identity A
   registers an ECDSA key, identity B cannot register the same key bytes.
@@ -417,6 +537,9 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **ML_DSA_65** (1,952 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ML_KEM_768** (1,184 bytes) and **ML_KEM_1024** (1,568 bytes): `RIPEMD160(SHA256(pubkey))`
 - **SLH_DSA_SHA2_128S** (32 bytes): `RIPEMD160(SHA256(pubkey))`
+- **ECDSA_P384** (49 bytes): `RIPEMD160(SHA256(pubkey))`
+- **ML_DSA_65_ECDSA_P384** (2,001 bytes): `RIPEMD160(SHA256(pubkey))`, of both halves together
+- **ML_DSA_44** (1,312 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is

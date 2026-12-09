@@ -39,6 +39,16 @@ impl IdentityCreditWithdrawalTransitionAction {
                     consensus_validation_result.map(|withdrawal| withdrawal.into())
                 })
             }
+            IdentityCreditWithdrawalTransition::V2(v2) => {
+                IdentityCreditWithdrawalTransitionActionV0::try_from_registered_payout_withdrawal(
+                    drive,
+                    tx,
+                    v2,
+                    block_info,
+                    platform_version,
+                )
+                .map(|result| result.map(Into::into))
+            }
         }
     }
 }

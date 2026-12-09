@@ -244,6 +244,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetEmergencySwitchesRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetEmergencySwitchesResponse.FromString,
                 )
+        self.getMasternodePayoutPolicy = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getMasternodePayoutPolicy',
+                request_serializer=platform__pb2.GetMasternodePayoutPolicyRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetMasternodePayoutPolicyResponse.FromString,
+                )
         self.getEmergencySwitchFlips = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getEmergencySwitchFlips',
                 request_serializer=platform__pb2.GetEmergencySwitchFlipsRequest.SerializeToString,
@@ -353,6 +358,11 @@ class PlatformStub(object):
                 '/org.dash.platform.dapi.v0.Platform/getAddressesInfos',
                 request_serializer=platform__pb2.GetAddressesInfosRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetAddressesInfosResponse.FromString,
+                )
+        self.getAddressesPublicKeys = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+                request_serializer=platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetAddressesPublicKeysResponse.FromString,
                 )
         self.getAddressesTrunkState = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getAddressesTrunkState',
@@ -722,6 +732,14 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getMasternodePayoutPolicy(self, request, context):
+        """Get a masternode's enrolled payout policy or proof of non-enrollment
+        (protocol version 16 and later).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def getEmergencySwitchFlips(self, request, context):
         """Which evonodes voted on an emergency switch, and how? (protocol version 16
         and later)
@@ -852,6 +870,14 @@ class PlatformServicer(object):
 
     def getAddressesInfos(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def getAddressesPublicKeys(self, request, context):
+        """The public key each of some P2PQKH platform addresses has stored, so a
+        spend can carry a short witness (protocol version 16 and later)
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -1182,6 +1208,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     request_deserializer=platform__pb2.GetEmergencySwitchesRequest.FromString,
                     response_serializer=platform__pb2.GetEmergencySwitchesResponse.SerializeToString,
             ),
+            'getMasternodePayoutPolicy': grpc.unary_unary_rpc_method_handler(
+                    servicer.getMasternodePayoutPolicy,
+                    request_deserializer=platform__pb2.GetMasternodePayoutPolicyRequest.FromString,
+                    response_serializer=platform__pb2.GetMasternodePayoutPolicyResponse.SerializeToString,
+            ),
             'getEmergencySwitchFlips': grpc.unary_unary_rpc_method_handler(
                     servicer.getEmergencySwitchFlips,
                     request_deserializer=platform__pb2.GetEmergencySwitchFlipsRequest.FromString,
@@ -1291,6 +1322,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getAddressesInfos,
                     request_deserializer=platform__pb2.GetAddressesInfosRequest.FromString,
                     response_serializer=platform__pb2.GetAddressesInfosResponse.SerializeToString,
+            ),
+            'getAddressesPublicKeys': grpc.unary_unary_rpc_method_handler(
+                    servicer.getAddressesPublicKeys,
+                    request_deserializer=platform__pb2.GetAddressesPublicKeysRequest.FromString,
+                    response_serializer=platform__pb2.GetAddressesPublicKeysResponse.SerializeToString,
             ),
             'getAddressesTrunkState': grpc.unary_unary_rpc_method_handler(
                     servicer.getAddressesTrunkState,
@@ -2155,6 +2191,23 @@ class Platform(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def getMasternodePayoutPolicy(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getMasternodePayoutPolicy',
+            platform__pb2.GetMasternodePayoutPolicyRequest.SerializeToString,
+            platform__pb2.GetMasternodePayoutPolicyResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def getEmergencySwitchFlips(request,
             target,
             options=(),
@@ -2525,6 +2578,23 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAddressesInfos',
             platform__pb2.GetAddressesInfosRequest.SerializeToString,
             platform__pb2.GetAddressesInfosResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getAddressesPublicKeys(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+            platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+            platform__pb2.GetAddressesPublicKeysResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

@@ -8,29 +8,33 @@
 //!    which returns immediately.
 //! 3. Kotlin decrypts the private key (BiometricPrompt hop if the Keystore
 //!    auth window expired), signs via the one-shot
-//!    `dash_sdk_signer_create_from_private_key` + `dash_sdk_signer_sign`
-//!    helpers (exactly like Swift — no crypto in the language layer),
-//!    zeroes the buffer, then calls
-//!    `completeSign(token, signature, errorCode, error)`.
+//!    `dash_sdk_sign_with_identity_private_key` helper, which checks the
+//!    private key belongs to the key and signs in the scheme of its type
+//!    (exactly like Swift; no crypto in the language layer), zeroes the
+//!    buffer, then calls `completeSign(token, signature, errorCode, error)`.
+//!    Which key types it signs is Rust's answer too
+//!    (`dash_sdk_identity_private_key_signs_key_type`).
 //! 4. `completeSign` reclaims the token and fires the Rust completion
 //!    exactly once.
 //!
 //! `can_sign_with` stays synchronous: a fast Kotlin lookup.
 
-use crate::results::{unwrap_handle, unwrap_signature};
-use crate::support::{guard, read_jcstring, read_jstring, throw_sdk_exception, JCStringError, JVM};
+use crate::results::unwrap_signature;
+use crate::support::{
+    guard, net_from_ord, read_jcstring, read_jstring, throw_sdk_exception, JCStringError, JVM,
+};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use jni::JNIEnv;
 use rs_sdk_ffi::{
-    dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_from_private_key,
-    dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
-    dash_sdk_signer_from_private_key_supports_key_type, dash_sdk_signer_sign, FFINetwork,
-    SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
+    dash_sdk_identity_private_key_signs_key_type, dash_sdk_sign_with_identity_private_key,
+    dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
+    DashSDKErrorCode, SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
 };
 use std::ffi::{c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
+use zeroize::Zeroizing;
 
 struct KotlinSignerCtx {
     bridge: GlobalRef,
@@ -275,73 +279,94 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_complete
     });
 }
 
-/// Whether [`Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithPrivateKey`] gives a
-/// signature of the key's own scheme for an identity key of `key_type`: Rust's answer
-/// (`dash_sdk_signer_from_private_key_supports_key_type`), so the Kotlin signer keeps no list
-/// of key types. A value outside a byte is no key type and is `false`.
+/// Whether [`Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithIdentityPrivateKey`]
+/// signs for an identity key of the DPP `key_type`: Rust's answer
+/// (`dash_sdk_identity_private_key_signs_key_type`), true for the two ECDSA secp256k1 key types
+/// and the post-quantum signature types (`ML_DSA_44`, 12, among them) and false for
+/// `ECDSA_P384` and `ML_DSA_65_ECDSA_P384`,
+/// so the Kotlin signer keeps no list of key types. A value outside a byte is no key type and
+/// is `false`.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_storedKeySignerSupportsKeyType(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_identityPrivateKeySignsKeyType(
     mut env: JNIEnv,
     _class: JClass,
     key_type: jint,
 ) -> jboolean {
     guard(&mut env, 0, |_env| {
-        u8::try_from(key_type).is_ok_and(|key_type| unsafe {
-            dash_sdk_signer_from_private_key_supports_key_type(key_type)
-        }) as jboolean
+        u8::try_from(key_type)
+            .is_ok_and(|key_type| unsafe { dash_sdk_identity_private_key_signs_key_type(key_type) })
+            as jboolean
     })
 }
 
-/// One-shot ECDSA sign helper: build a single-key signer from raw private
-/// key bytes, sign `data`, destroy the signer — the exact FFI route
-/// `KeychainSigner.swift` uses so no crypto runs in the language layer.
-/// Zeroes nothing itself: the caller owns and zeroes the key array.
+/// One-shot sign for an identity key with the private key stored for it, in the scheme of the
+/// key's type: `dash_sdk_sign_with_identity_private_key`, the route `KeychainSigner.swift`
+/// takes, so no crypto runs in the language layer. `public_key` is the key's data as the
+/// identity holds it, the bytes the signer callback received; Rust checks the private key is
+/// that key's before signing.
+///
+/// Throws `DashSDKException` with the FFI error code on failure: `InvalidParameter` for a key
+/// type Rust does not sign this way (a value outside a byte included), `NotFound` for a private
+/// key that is not the key's or not of the size its type takes, and `CryptoError` for a failed
+/// signature. The private key is copied into a buffer zeroed as soon as the call returns; the
+/// caller zeroes its array.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithPrivateKey(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithIdentityPrivateKey(
     mut env: JNIEnv,
     _class: JClass,
+    key_type: jint,
+    public_key: JByteArray,
     private_key: JByteArray,
     network: jint,
     data: JByteArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        let (Ok(key), Ok(payload)) = (
-            env.convert_byte_array(&private_key),
-            env.convert_byte_array(&data),
-        ) else {
+        let invalid_parameter = DashSDKErrorCode::InvalidParameter as i32;
+        let Ok(key_type) = u8::try_from(key_type) else {
+            throw_sdk_exception(
+                env,
+                invalid_parameter,
+                &format!("{key_type} is no identity key type"),
+            );
+            return ptr::null_mut();
+        };
+        // The non-secret arguments first and the private key last, each read short-circuiting:
+        // after a failed read an exception may be pending, and CheckJNI aborts on any further
+        // JNI call.
+        let Ok(public_key) = env.convert_byte_array(&public_key) else {
             let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, "invalid signer arguments");
+            throw_sdk_exception(env, invalid_parameter, "invalid signer arguments");
             return ptr::null_mut();
         };
-        let mut key = key;
-
-        let network = match network {
-            0 => FFINetwork::Mainnet,
-            2 => FFINetwork::Devnet,
-            3 => FFINetwork::Regtest,
-            _ => FFINetwork::Testnet,
-        };
-
-        let created =
-            unsafe { dash_sdk_signer_create_from_private_key(key.as_ptr(), key.len(), network) };
-        // Zero our copy of the key material as soon as the Rust side has
-        // its own zeroizing buffer.
-        key.iter_mut().for_each(|b| *b = 0);
-
-        let signer = unsafe { unwrap_handle(env, created) };
-        if signer == 0 {
+        let Ok(payload) = env.convert_byte_array(&data) else {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, invalid_parameter, "invalid signer arguments");
             return ptr::null_mut();
-        }
+        };
+        let Ok(private_key) = env.convert_byte_array(&private_key).map(Zeroizing::new) else {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, invalid_parameter, "invalid signer arguments");
+            return ptr::null_mut();
+        };
 
         let signed = unsafe {
-            dash_sdk_signer_sign(signer as *mut SignerHandle, payload.as_ptr(), payload.len())
+            dash_sdk_sign_with_identity_private_key(
+                key_type,
+                public_key.as_ptr(),
+                public_key.len(),
+                private_key.as_ptr(),
+                private_key.len(),
+                payload.as_ptr(),
+                payload.len(),
+                net_from_ord(network),
+            )
         };
-        let result = unsafe { unwrap_signature(env, signed) }
-            .map(|arr| arr.into_raw())
-            .unwrap_or(ptr::null_mut());
+        // Rust read the key in place and kept no copy; zero this one now.
+        drop(private_key);
 
-        unsafe { dash_sdk_signer_destroy(signer as *mut SignerHandle) };
-        result
+        unsafe { unwrap_signature(env, signed) }
+            .map(|arr| arr.into_raw())
+            .unwrap_or(ptr::null_mut())
     })
 }
 
@@ -425,8 +450,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
                 return ptr::null_mut();
             }
         };
-        let mut mnemonic_bytes: zeroize::Zeroizing<Vec<u8>> =
-            zeroize::Zeroizing::new(Vec::with_capacity(n + 1));
+        let mut mnemonic_bytes: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(n + 1));
         mnemonic_bytes.resize(n, 0);
         {
             // `get_byte_array_region` copies straight into Rust memory (no
@@ -449,12 +473,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         }
         mnemonic_bytes.push(0);
 
-        let network = match network {
-            0 => FFINetwork::Mainnet,
-            2 => FFINetwork::Devnet,
-            3 => FFINetwork::Regtest,
-            _ => FFINetwork::Testnet,
-        };
+        let network = net_from_ord(network);
 
         // ECDSA compact-recoverable signatures are 65 bytes; 128 leaves
         // headroom without an ABI change (matches the Swift buffer).

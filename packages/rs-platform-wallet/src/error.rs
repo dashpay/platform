@@ -697,6 +697,15 @@ pub enum PlatformWalletError {
     )]
     AssetLockInsufficientFunds { available: u64, required: u64 },
 
+    /// A fixed-amount asset lock built with a fee ceiling
+    /// (`AssetLockBuildAmount::ExactWithFeeCeiling`) would pay `fee_duffs`,
+    /// above the `max_fee_duffs` the caller allowed. Nothing was sent: the
+    /// build is abandoned before it is tracked or broadcast and its inputs
+    /// are released. A host shows `fee_duffs` to the user and builds again
+    /// with it as the ceiling once they accept it.
+    #[error("asset lock fee {fee_duffs} duffs is above the approved {max_fee_duffs} duffs")]
+    AssetLockFeeAboveCeiling { fee_duffs: u64, max_fee_duffs: u64 },
+
     /// Only coins that are not final yet would fund the asset lock: `waiting`
     /// duffs of them are neither confirmed nor InstantSend-locked. Unlike
     /// [`Self::AssetLockInsufficientFunds`], the build can succeed once they
@@ -1928,6 +1937,7 @@ impl PlatformWalletError {
             | Self::AssetLockNotTracked(_)
             | Self::AssetLockFundingMismatch { .. }
             | Self::AssetLockInsufficientFunds { .. }
+            | Self::AssetLockFeeAboveCeiling { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
@@ -2314,6 +2324,7 @@ impl PlatformWalletError {
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
                 | Self::AssetLockInsufficientFunds { .. }
+                | Self::AssetLockFeeAboveCeiling { .. }
                 | Self::AssetLockFundsAwaitingFinality { .. }
                 | Self::AssetLockTooManyInputs { .. }
                 | Self::AssetLockInputConflict { .. }
@@ -3421,7 +3432,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 133;
+    const VARIANT_COUNT: usize = 134;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3563,6 +3574,7 @@ mod payment_delivery_tests {
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
             E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
+            E::AssetLockFeeAboveCeiling { .. } => 133,
         }
     }
 
@@ -3584,7 +3596,9 @@ mod payment_delivery_tests {
             (E::AccountNotFound(s()), NotSent),
             (
                 E::DashpayAccountBuild {
-                    account_type: key_wallet::AccountType::CoinJoin { index: 0 },
+                    account_type: key_wallet::AccountType::CoinJoin {
+                        index: key_wallet::ChildIndex::ZERO,
+                    },
                     source: key_wallet::Error::KeyError(s()),
                 },
                 NotSent,
@@ -3739,6 +3753,13 @@ mod payment_delivery_tests {
             ),
             (E::AssetLockFundsAwaitingFinality { waiting: 1 }, NotSent),
             (
+                E::AssetLockFeeAboveCeiling {
+                    fee_duffs: 2,
+                    max_fee_duffs: 1,
+                },
+                NotSent,
+            ),
+            (
                 E::AssetLockTooManyInputs {
                     count: 101,
                     max: 100,
@@ -3853,6 +3874,12 @@ mod payment_delivery_tests {
             (E::AddressOperation(s()), MaybeSent),
             (E::InvalidParameter(s()), NotSent),
             (E::MasternodeListUnavailable, NotSent),
+            (
+                E::MasternodeVotingKeyNotInWallet {
+                    voting_key_hash: [7; 20],
+                },
+                NotSent,
+            ),
             (
                 E::OnlyOutputAddressesFunded {
                     funded_outputs: vec![PlatformAddress::P2pkh([7; 20])],

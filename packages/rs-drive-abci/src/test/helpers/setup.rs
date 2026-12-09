@@ -202,8 +202,8 @@ impl TempPlatform<MockCoreRPCLike> {
     }
 
     /// Has the mock Core list no masternodes at any height, which is the list of a platform that
-    /// never processed one. The first block of protocol version 15 reads Core's masternode list
-    /// to reconcile operator payouts. It answers every full list call, and the mock takes the
+    /// never processed one. Protocol upgrades read Core's masternode list to reconcile payouts.
+    /// It answers every full list call, and the mock takes the
     /// first expectation that matches, so a test that answers them itself must not use it. A
     /// diff between two heights still finds no answer.
     pub fn with_no_core_masternodes(mut self) -> Self {

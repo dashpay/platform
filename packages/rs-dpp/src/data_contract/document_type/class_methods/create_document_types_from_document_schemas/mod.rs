@@ -2,6 +2,7 @@ mod v0;
 mod v1;
 
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
@@ -49,6 +50,42 @@ impl DocumentType {
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
+        DocumentType::create_document_types_from_document_schemas_within(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            document_schemas,
+            schema_defs,
+            token_configurations,
+            data_contact_config,
+            full_validation,
+            has_tokens,
+            None,
+            validation_operations,
+            platform_version,
+        )
+    }
+
+    /// [`Self::create_document_types_from_document_schemas`], each document type counted
+    /// against `compiled_size_budget` as it is built where one is given: a build from bytes
+    /// nothing has validated yet, which stops once the document types built compile to more
+    /// than the budget's cap ([`CompiledSizeFloorBudget`]). `None` for every build a block
+    /// runs, which is the build above.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract) fn create_document_types_from_document_schemas_within(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        document_schemas: BTreeMap<DocumentName, Value>,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        full_validation: bool,
+        has_tokens: bool,
+        compiled_size_budget: Option<&mut CompiledSizeFloorBudget>,
+        validation_operations: &mut Vec<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -56,6 +93,9 @@ impl DocumentType {
             .class_method_versions
             .create_document_types_from_document_schemas
         {
+            // No protocol version selecting generation 0 holds a contract to a compiled size
+            // (`DataContract::compiled_size_cap` is `None` at each, which a test holds), so
+            // there is nothing to count
             0 => DocumentType::create_document_types_from_document_schemas_v0(
                 data_contract_id,
                 data_contract_system_version,
@@ -81,6 +121,7 @@ impl DocumentType {
                 data_contact_config,
                 full_validation,
                 has_tokens,
+                compiled_size_budget,
                 validation_operations,
                 platform_version,
             ),

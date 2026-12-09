@@ -28,10 +28,11 @@ export default function restartNodeTaskFactory(
    * @param {Config} config
    * @param {Object} [options]
    * @param {boolean} [options.skipPullMissingImages=false]
+   * @param {function} [options.beforeStop] Final check after waiting for a safe stop
    *
    * @return {Listr}
    */
-  function restartNodeTask(config, { skipPullMissingImages = false } = {}) {
+  function restartNodeTask(config, { skipPullMissingImages = false, beforeStop } = {}) {
     return new Listr([
       {
         enabled: () => isServiceBuildRequired(config),
@@ -63,7 +64,7 @@ export default function restartNodeTaskFactory(
       // and with it what stopping prints while it waits or why it failed.
       {
         title: 'Stop node',
-        task: () => stopNodeTask(config),
+        task: () => (beforeStop ? stopNodeTask(config, { beforeStop }) : stopNodeTask(config)),
       },
       {
         title: 'Start node',

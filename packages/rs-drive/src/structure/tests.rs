@@ -304,7 +304,7 @@ mod fixtures {
     use crate::util::test_helpers::setup::setup_document;
     use crate::util::test_helpers::setup_contract;
     use crate::util::test_helpers::{open_yes_no_vote_poll_with_votes, test_yes_no_vote_poll};
-    use dpp::address_funds::PlatformAddress;
+    use dpp::address_funds::{AddressPublicKey, PlatformAddress};
     use dpp::block::block_info::BlockInfo;
     use crate::drive::credit_pools::epochs::paths::EpochProposers;
     use dpp::block::epoch::Epoch;
@@ -1375,6 +1375,8 @@ mod fixtures {
     fn address_balances(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let p2pqkh_public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[12; 32])
+            .expect("expected a public key");
         let operations = vec![
             DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
                 address: PlatformAddress::P2pkh([10; 20]),
@@ -1386,6 +1388,18 @@ mod fixtures {
                 nonce: 7,
                 balance: 2_000_000,
             }),
+            // A post-quantum address, and its public key stored beside the balances.
+            DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
+                address: p2pqkh_public_key.address(),
+                nonce: 1,
+                balance: 3_000_000,
+            }),
+            DriveOperation::AddressFundsOperation(
+                AddressFundsOperationType::StoreAddressPublicKey {
+                    address: p2pqkh_public_key.address(),
+                    public_key: p2pqkh_public_key,
+                },
+            ),
         ];
         drive
             .apply_drive_operations(
@@ -1624,6 +1638,34 @@ mod fixtures {
             )
             .expect("expected to store the status");
         conformance_of(&drive, "emergency_switches", run);
+    }
+
+    fn registered_masternode_payouts(run: &mut FixtureRun) {
+        use dpp::dashcore::{PubkeyHash, ScriptBuf};
+        use dpp::withdrawal::payout_policy::{PayoutPolicy, PayoutPolicyEntry};
+
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let policy = PayoutPolicy::new(vec![PayoutPolicyEntry {
+            script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([2; 20])),
+            share_bps: 10_000,
+        }])
+        .unwrap();
+        let transaction = drive.grove.start_transaction();
+        drive
+            .store_masternode_payout_policy(
+                &dpp::identifier::Identifier::new([3; 32]),
+                &policy,
+                &transaction,
+                platform_version,
+            )
+            .unwrap();
+        drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .unwrap();
+        conformance_of(&drive, "registered_masternode_payouts", run);
     }
 
     fn apply_operations(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {
@@ -2128,6 +2170,7 @@ mod fixtures {
         contested_documents(&mut run);
         yes_no_vote_polls(&mut run);
         emergency_switches(&mut run);
+        registered_masternode_payouts(&mut run);
         token_distributions(&mut run);
         contract_groups_and_bound_keys(&mut run);
         spent_nullifiers(&mut run);

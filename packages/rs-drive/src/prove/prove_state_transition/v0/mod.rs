@@ -2,6 +2,7 @@ use crate::drive::contract::moderation::types::{
     ContractDocumentRemovalsQuery, ContractDocumentRemovalsSelection,
 };
 use crate::drive::identity::key::fetch::IdentityKeysRequest;
+use crate::drive::masternode_payout_policies::withdrawal::registered_withdrawal_query;
 use crate::drive::votes::emergency_switch::paths::emergency_switch_flip_path_query;
 use crate::drive::{Drive, RootTree};
 use crate::error::drive::DriveError;
@@ -42,6 +43,7 @@ use dpp::state_transition::identity_create_transition::accessors::IdentityCreate
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
@@ -82,7 +84,10 @@ impl Drive {
             state_transition,
             StateTransition::IdentityCreditTransfer(_)
                 | StateTransition::IdentityTopUp(_)
-                | StateTransition::IdentityCreditWithdrawal(_)
+                | StateTransition::IdentityCreditWithdrawal(
+                    IdentityCreditWithdrawalTransition::V0(_)
+                        | IdentityCreditWithdrawalTransition::V1(_)
+                )
         )
     }
 
@@ -272,6 +277,9 @@ impl Drive {
                     &platform_version.drive.grove_version,
                 )?
             }
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(
+                transition,
+            )) => registered_withdrawal_query(transition).construct_path_query(platform_version)?,
             StateTransition::IdentityCreditWithdrawal(st) => {
                 Drive::identity_balance_query(&st.identity_id().to_buffer())
             }

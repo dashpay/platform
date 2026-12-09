@@ -25,6 +25,7 @@ pub mod put_contract;
 pub mod put_document;
 pub mod put_identity;
 pub mod put_settings;
+pub mod registered_payout_withdrawal;
 #[cfg(feature = "shielded")]
 pub mod shield;
 #[cfg(feature = "shielded")]
@@ -46,6 +47,8 @@ pub mod transfer_to_addresses;
 mod txid;
 #[cfg(feature = "shielded")]
 pub mod unshield;
+/// Choosing the key an identity update is signed with.
+pub mod update_identity;
 pub mod update_identity_key_limits;
 pub mod update_price_of_document;
 pub(crate) mod validation;

@@ -3,8 +3,9 @@
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_platform_address, setup_address_with_balance,
-        TestAddressSigner, TestHash as Hash, TestPublicKey as PublicKey,
+        create_dummy_witness, create_output_address_for, create_p2pqkh_address,
+        create_platform_address, setup_address_with_balance, TestAddressSigner, TestHash as Hash,
+        TestPublicKey as PublicKey,
     };
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use crate::test::helpers::setup::TestPlatformBuilder;
@@ -32,6 +33,7 @@ mod tests {
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::state_transition::StateTransition;
     use dpp::state_transition::StateTransitionAddressesFeeStrategy;
+    use dpp::validation::SimpleConsensusValidationResult;
     use platform_version::version::PlatformVersion;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -91,7 +93,7 @@ mod tests {
 
         // Create a master authentication key
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 rng,
                 platform_version,
@@ -102,7 +104,7 @@ mod tests {
 
         // Create a critical authentication key
         let (critical_key, critical_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key_with_rng(
+            IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
                 1,
                 rng,
                 platform_version,
@@ -305,7 +307,7 @@ mod tests {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Vec<IdentityPublicKeyInCreation> {
-        let (master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+        let (master_key, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
             0,
             rng,
             platform_version,
@@ -2486,12 +2488,13 @@ mod tests {
             // Create more than max allowed public keys
             let mut public_keys_in_creation = Vec::new();
             for i in 0..(max_keys + 1) {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i as u32,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i as u32,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys_in_creation.push(key.into());
             }
 
@@ -2800,7 +2803,7 @@ mod tests {
             // Create address signer
             let mut address_signer = TestAddressSigner::new();
             let address = address_signer.add_p2pkh([55u8; 32]);
-            let output_address = address_signer.add_p2pkh([56u8; 32]);
+            let output_address = address_signer.add_p2pqkh([56u8; 32]);
 
             // Set up address with balance (include fee buffer)
             let input_amount = dash_to_credits!(1.0);
@@ -2878,7 +2881,7 @@ mod tests {
             let mut address_signer = TestAddressSigner::new();
             let address1 = address_signer.add_p2pkh([1u8; 32]);
             let address2 = address_signer.add_p2pkh([2u8; 32]);
-            let output_address = address_signer.add_p2pkh([3u8; 32]);
+            let output_address = address_signer.add_p2pqkh([3u8; 32]);
 
             // Set up addresses with balance
             setup_address_with_balance(&mut platform, address1, 0, dash_to_credits!(0.5));
@@ -2951,15 +2954,17 @@ mod tests {
             let (identity, identity_signer) =
                 create_identity_with_keys([57u8; 32], &mut rng, platform_version);
 
-            // Create inputs that would overflow when summed
+            // Create inputs that would overflow when summed, each leaving its address enough for
+            // the fee: about 209,000,000 credits from protocol version 16, where the identity's
+            // keys are ML_DSA_65 keys of 1,952 bytes
             let mut inputs = BTreeMap::new();
             inputs.insert(
                 address1,
-                (1 as AddressNonce, i64::MAX as u64 / 2 - 200_000_000),
+                (1 as AddressNonce, i64::MAX as u64 / 2 - 1_000_000_000),
             );
             inputs.insert(
                 address2,
-                (1 as AddressNonce, i64::MAX as u64 / 2 - 200_000_000),
+                (1 as AddressNonce, i64::MAX as u64 / 2 - 1_000_000_000),
             );
 
             let transition = create_signed_identity_create_from_addresses_transition(
@@ -2976,7 +2981,7 @@ mod tests {
             let raw_tx = transition.serialize_to_bytes().expect("should serialize");
             let check_result = run_check_tx(&platform, &raw_tx, platform_version);
 
-            assert!(check_result.is_valid());
+            assert!(check_result.is_valid(), "{:?}", check_result.errors);
         }
 
         #[tokio::test]
@@ -3001,7 +3006,7 @@ mod tests {
             // Create address signer
             let mut address_signer = TestAddressSigner::new();
             let address = address_signer.add_p2pkh([58u8; 32]);
-            let output_address = address_signer.add_p2pkh([59u8; 32]);
+            let output_address = address_signer.add_p2pqkh([59u8; 32]);
 
             // Set up address with balance (include fee buffer)
             let input_amount = dash_to_credits!(2.0);
@@ -3297,7 +3302,7 @@ mod tests {
             // Create address signer
             let mut address_signer = TestAddressSigner::new();
             let address = address_signer.add_p2pkh([1u8; 32]);
-            let output_address = address_signer.add_p2pkh([2u8; 32]);
+            let output_address = address_signer.add_p2pqkh([2u8; 32]);
 
             // Set up address with balance
             setup_address_with_balance(&mut platform, address, 0, dash_to_credits!(5.0));
@@ -4906,7 +4911,7 @@ mod tests {
             inputs.insert(create_platform_address(1), (1 as AddressNonce, u64::MAX));
 
             // Max u64 output with max u64 input
-            let output = Some((create_platform_address(2), u64::MAX - dash_to_credits!(0.1)));
+            let output = Some((create_p2pqkh_address(2), u64::MAX - dash_to_credits!(0.1)));
 
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
@@ -5042,7 +5047,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(1802);
 
             let (ecdsa_key, _) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -5160,7 +5165,7 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(2.0)),
             );
 
-            let output = Some((create_platform_address(2), dash_to_credits!(1.0)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(1.0)));
 
             // Fee strategy that only reduces output
             let transition = create_raw_transition_with_dummy_witnesses(
@@ -5201,7 +5206,7 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(1.0)),
             );
 
-            let output = Some((create_platform_address(3), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(3), dash_to_credits!(0.5)));
 
             // Mixed fee strategy: deduct from input 0, then reduce output
             let transition = create_raw_transition_with_dummy_witnesses(
@@ -5387,12 +5392,16 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn test_p2pkh_address_in_output() {
+        /// The basic structure result at `platform_version` of a transition creating an
+        /// identity from a P2PKH input, with a change output to `output`.
+        fn basic_structure_with_change_output_to(
+            output: PlatformAddress,
+            seed: u64,
+            platform_version: &PlatformVersion,
+        ) -> SimpleConsensusValidationResult {
             use crate::execution::validation::state_transition::processor::traits::basic_structure::StateTransitionBasicStructureValidationV0;
 
-            let platform_version = PlatformVersion::latest();
-            let mut rng = StdRng::seed_from_u64(2102);
+            let mut rng = StdRng::seed_from_u64(seed);
 
             let public_keys = create_default_public_keys(&mut rng, platform_version);
 
@@ -5402,69 +5411,72 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(2.0)),
             );
 
-            // P2PKH output address
-            let p2pkh_hash = [44u8; 20];
-            let p2pkh_output = PlatformAddress::P2pkh(p2pkh_hash);
-
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
                 inputs,
-                Some((p2pkh_output, dash_to_credits!(0.5))),
+                Some((output, dash_to_credits!(0.5))),
                 AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
                     0,
                 )]),
                 1,
             );
 
-            let result = transition
+            transition
                 .validate_basic_structure(dpp::dashcore::Network::Testnet, platform_version)
-                .expect("validation should not return Err");
-
-            assert!(
-                result.is_valid(),
-                "P2PKH output address should be valid, got {:?}",
-                result.errors
-            );
+                .expect("validation should not return Err")
         }
 
         #[tokio::test]
-        async fn test_p2sh_address_in_output() {
-            use crate::execution::validation::state_transition::processor::traits::basic_structure::StateTransitionBasicStructureValidationV0;
+        async fn should_refuse_a_p2pkh_or_p2sh_address_in_output() {
+            for (output, seed) in [
+                (PlatformAddress::P2pkh([44u8; 20]), 2102),
+                (PlatformAddress::P2sh([45u8; 20]), 2103),
+            ] {
+                let result =
+                    basic_structure_with_change_output_to(output, seed, PlatformVersion::latest());
 
-            let platform_version = PlatformVersion::latest();
-            let mut rng = StdRng::seed_from_u64(2103);
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DeprecatedPlatformAddressTypeError(e)
+                    )] if e.address() == &output,
+                    "{output} as the change output"
+                );
+            }
+        }
 
-            let public_keys = create_default_public_keys(&mut rng, platform_version);
+        #[tokio::test]
+        async fn should_accept_a_p2pqkh_or_p2pqsh_address_in_output() {
+            for (output, seed) in [
+                (PlatformAddress::P2pqkh([44u8; 32]), 2102),
+                (PlatformAddress::P2pqsh([45u8; 32]), 2103),
+            ] {
+                let result =
+                    basic_structure_with_change_output_to(output, seed, PlatformVersion::latest());
 
-            let mut inputs = BTreeMap::new();
-            inputs.insert(
-                create_platform_address(1),
-                (1 as AddressNonce, dash_to_credits!(2.0)),
-            );
+                assert!(
+                    result.is_valid(),
+                    "{output} output address should be valid, got {:?}",
+                    result.errors
+                );
+            }
+        }
 
-            // P2SH output address
-            let p2sh_hash = [45u8; 20];
-            let p2sh_output = PlatformAddress::P2sh(p2sh_hash);
+        #[tokio::test]
+        async fn should_accept_a_p2pkh_or_p2sh_address_in_output_protocol_version_15() {
+            let platform_version = PlatformVersion::get(15).expect("expected version 15");
+            for (output, seed) in [
+                (PlatformAddress::P2pkh([44u8; 20]), 2102),
+                (PlatformAddress::P2sh([45u8; 20]), 2103),
+            ] {
+                let result = basic_structure_with_change_output_to(output, seed, platform_version);
 
-            let transition = create_raw_transition_with_dummy_witnesses(
-                public_keys,
-                inputs,
-                Some((p2sh_output, dash_to_credits!(0.5))),
-                AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
-                    0,
-                )]),
-                1,
-            );
-
-            let result = transition
-                .validate_basic_structure(dpp::dashcore::Network::Testnet, platform_version)
-                .expect("validation should not return Err");
-
-            assert!(
-                result.is_valid(),
-                "P2SH output address should be valid, got {:?}",
-                result.errors
-            );
+                assert!(
+                    result.is_valid(),
+                    "{output} output address should be valid, got {:?}",
+                    result.errors
+                );
+            }
         }
     }
 
@@ -6017,12 +6029,13 @@ mod tests {
             // Create multiple master level keys
             let mut public_keys = Vec::new();
             for i in 0..3 {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys.push(key.into());
             }
 
@@ -6061,7 +6074,7 @@ mod tests {
 
             // Create keys at different security levels
             let (master_key, _) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -6069,7 +6082,7 @@ mod tests {
                 .expect("should create key");
 
             let (high_key, _) =
-                IdentityPublicKey::random_ecdsa_high_level_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_high_level_authentication_key_with_rng(
                     1,
                     &mut rng,
                     platform_version,
@@ -6898,7 +6911,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(4200);
 
             let (key, private_key) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -6935,12 +6948,13 @@ mod tests {
             let platform_version = PlatformVersion::latest();
             let mut rng = StdRng::seed_from_u64(4201);
 
-            let (mut key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                0,
-                &mut rng,
-                platform_version,
-            )
-            .expect("should create key");
+            let (mut key, _) =
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                    0,
+                    &mut rng,
+                    platform_version,
+                )
+                .expect("should create key");
 
             // Create key in creation with invalid signature
             let mut key_in_creation: IdentityPublicKeyInCreation = key.into();
@@ -6978,12 +6992,13 @@ mod tests {
 
             // Create multiple keys
             for i in 0..3 {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys.push(key.into());
             }
 
@@ -7523,7 +7538,7 @@ mod tests {
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
                 inputs,
-                Some((create_platform_address(2), dash_to_credits!(0.5))),
+                Some((create_p2pqkh_address(2), dash_to_credits!(0.5))),
                 AddressFundsFeeStrategy::from(vec![
                     AddressFundsFeeStrategyStep::DeductFromInput(0),
                     AddressFundsFeeStrategyStep::ReduceOutput(0),
@@ -8018,14 +8033,14 @@ mod tests {
             );
 
             // Create two keys with same ID (both ID 0)
-            let (key1, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key1, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0, // ID 0
                 &mut rng,
                 platform_version,
             )
             .expect("should create key");
 
-            let (key2, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key2, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0, // Also ID 0 - duplicate!
                 &mut rng,
                 platform_version,
@@ -8106,7 +8121,9 @@ mod tests {
         async fn test_invalid_key_data_for_ecdsa() {
             use dpp::serialization::Signable;
 
-            let platform_version = PlatformVersion::latest();
+            // Protocol version 15, the last that lets a key of this classical type be added: from
+            // 16 key structure validation 2 refuses it before its data is looked at.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -8117,7 +8134,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(15)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -8219,7 +8236,9 @@ mod tests {
         async fn test_invalid_key_data_for_bls() {
             use dpp::serialization::Signable;
 
-            let platform_version = PlatformVersion::latest();
+            // Protocol version 15, the last that lets a key of this classical type be added: from
+            // 16 key structure validation 2 refuses it before its data is looked at.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -8230,7 +8249,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(15)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -8380,7 +8399,7 @@ mod tests {
 
             // Create only non-master keys
             let (high_key, _) =
-                IdentityPublicKey::random_ecdsa_high_level_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_high_level_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -8419,12 +8438,13 @@ mod tests {
             let platform_version = PlatformVersion::latest();
             let mut rng = StdRng::seed_from_u64(4704);
 
-            let (mut key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                0,
-                &mut rng,
-                platform_version,
-            )
-            .expect("should create key");
+            let (mut key, _) =
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                    0,
+                    &mut rng,
+                    platform_version,
+                )
+                .expect("should create key");
 
             // Try to create with disabled timestamp set (key already disabled)
             // Note: IdentityPublicKeyInCreation might not have disabled_at field
@@ -8946,7 +8966,7 @@ mod tests {
             let public_keys = create_default_public_keys(&mut rng, platform_version);
 
             let input_address = create_platform_address(1);
-            let new_output_address = create_platform_address(99); // Never used before
+            let new_output_address = create_p2pqkh_address(99); // Never used before
 
             let mut inputs = BTreeMap::new();
             inputs.insert(
@@ -9093,7 +9113,7 @@ mod tests {
 
             let addr1 = create_platform_address(1);
             let addr2 = create_platform_address(2);
-            let output_addr = create_platform_address(3);
+            let output_addr = create_p2pqkh_address(3);
 
             // Set up multiple addresses
             setup_address_with_balance(&mut platform, addr1.clone(), 0, dash_to_credits!(5.0));
@@ -9801,7 +9821,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(6201);
 
             // 1 public key
-            let (key1, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key1, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 &mut rng,
                 platform_version,
@@ -9828,12 +9848,13 @@ mod tests {
             // 5 public keys
             let mut public_keys2 = Vec::new();
             for i in 0..5 {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys2.push(key.into());
             }
 
@@ -10237,14 +10258,14 @@ mod tests {
 
             // Create two keys with SAME ID (both ID 0)
             let (key1, signer1) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
                 )
                 .expect("should create key");
             let (key2, _signer2) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0, // Same ID!
                     &mut rng,
                     platform_version,
@@ -10850,12 +10871,13 @@ mod tests {
 
             let mut public_keys = Vec::new();
             for i in 0..max_keys {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys.push(key.into());
             }
 
@@ -10999,7 +11021,7 @@ mod tests {
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
                 inputs,
-                Some((create_platform_address(2), min_output)), // Exactly minimum
+                Some((create_p2pqkh_address(2), min_output)), // Exactly minimum
                 AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
                     0,
                 )]),
@@ -11961,13 +11983,13 @@ mod tests {
             rng: &mut StdRng,
             platform_version: &PlatformVersion,
         ) -> StateTransition {
-            let (key1, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key1, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 rng,
                 platform_version,
             )
             .expect("should create key");
-            let (key2, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key2, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 rng,
                 platform_version,
@@ -12193,7 +12215,10 @@ mod tests {
                     &address_signer,
                     &identity_signer,
                     second_inputs,
-                    Some((first_address, dash_to_credits!(0.1))),
+                    Some((
+                        create_output_address_for(93, platform_version),
+                        dash_to_credits!(0.1),
+                    )),
                     None,
                     platform_version,
                 )
@@ -12230,7 +12255,7 @@ mod tests {
                 let mut rng = StdRng::seed_from_u64(9400);
                 let mut address_signer = TestAddressSigner::new();
                 let address = address_signer.add_p2pkh([95u8; 32]);
-                let change_address = address_signer.add_p2pkh([96u8; 32]);
+                let change_address = create_output_address_for(96, platform_version);
                 setup_address_with_balance_and_system_credits(
                     &mut platform,
                     address,
@@ -12399,7 +12424,12 @@ mod tests {
         #[tokio::test]
         async fn should_create_an_identity_with_a_hash_key_of_20_bytes_at_protocol_versions_13_and_14(
         ) {
-            for platform_version in platform_versions() {
+            // From protocol version 16 a new ECDSA_HASH160 key is refused whatever its size, as
+            // a key of a classical type.
+            for platform_version in [
+                PlatformVersion::get(14).expect("expected protocol version 14"),
+                PlatformVersion::get(13).expect("expected protocol version 13"),
+            ] {
                 let mut platform = setup_platform(platform_version);
                 let mut rng = StdRng::seed_from_u64(9900);
                 let mut address_signer = TestAddressSigner::new();
