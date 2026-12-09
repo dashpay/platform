@@ -6,7 +6,6 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
-#[cfg(test)]
 use dpp::identity::identity_public_key::Purpose;
 use dpp::identity::signer::Signer;
 use dpp::identity::SecurityLevel;
@@ -34,6 +33,9 @@ use crate::{
     ProfilePaymentAddressSupport,
 };
 
+/// The security levels a profile write accepts.
+const PROFILE_SIGNING_LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
+
 // Profile documents require HIGH or CRITICAL authentication; MASTER is reserved
 // for identity operations and cannot authorize an ordinary document write. A key
 // bound to another contract or document type is skipped, a key without limits is
@@ -48,13 +50,13 @@ fn profile_signing_key<'a>(
         signer,
         dashpay_contract_id,
         "profile",
-        &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+        &PROFILE_SIGNING_LEVELS,
         &WALLET_SIGNING_KEY_TYPES,
     )
 }
 
-/// [`profile_signing_key`], or the refusal of a profile write when the identity has no
-/// eligible key at all.
+/// [`profile_signing_key`], or the refusal of a profile write, before anything is built, when
+/// the identity has no eligible key at all.
 fn required_profile_signing_key(
     identity: &Identity,
     dashpay_contract_id: Identifier,
@@ -62,12 +64,12 @@ fn required_profile_signing_key(
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
     profile_signing_key(identity, dashpay_contract_id, signer)?
         .cloned()
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(
-                "No HIGH or CRITICAL authentication key found on identity \
-                 (required for document state transitions)"
-                    .to_string(),
-            )
+        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+            identity_id: identity.id(),
+            purposes: vec![Purpose::AUTHENTICATION],
+            security_levels: PROFILE_SIGNING_LEVELS.to_vec(),
+            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+            transition: "a profile document transition".to_string(),
         })
 }
 
@@ -684,6 +686,44 @@ mod tests {
         let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
         identity.add_public_key(key.into());
         identity
+    }
+
+    /// An identity with no eligible key refuses a profile write before anything is built, as
+    /// the typed no-usable-key error, so the host knows nothing was sent.
+    #[test]
+    fn should_refuse_a_profile_write_with_no_usable_key_as_not_sent() {
+        use crate::PaymentDelivery;
+
+        let identity =
+            identity_with_key(profile_key(KeyType::ECDSA_SECP256K1, SecurityLevel::MEDIUM));
+        let error = required_profile_signing_key(
+            &identity,
+            Identifier::from([0xDA; 32]),
+            &KeyFilter(|_| true),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error}"
+        );
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::NoUsableSigningKey {
+                    identity_id,
+                    purposes,
+                    security_levels,
+                    key_types,
+                    transition,
+                } if *identity_id == identity.id()
+                    && purposes == &[Purpose::AUTHENTICATION]
+                    && security_levels == &[SecurityLevel::HIGH, SecurityLevel::CRITICAL]
+                    && key_types == &WALLET_SIGNING_KEY_TYPES
+                    && transition == "a profile document transition"
+            ),
+            "{error:?}"
+        );
     }
 
     /// A profile create and a profile update pass over a key whose stored private key is
