@@ -623,8 +623,11 @@ impl WaitForOutcome for StateTransition {
                         .wrap_to_execution_result(&response)?
                         .inner;
 
-                return Err(Error::from(state_transition_broadcast_error))
-                    .wrap_to_execution_result(&response);
+                let error = Error::from(state_transition_broadcast_error);
+                // A switch flipped after check tx took the transition refuses it in the
+                // block, so the refusal by the switch of a key type can arrive here too.
+                sdk.read_switches_after_refusal(&error).await;
+                return Err(error).wrap_to_execution_result(&response);
             }
 
             let context_provider = sdk.context_provider().ok_or(ExecutionError {

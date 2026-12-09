@@ -36,6 +36,7 @@ use dpp::voting::votes::Vote;
 pub use drive_proof_verifier::types::emergency_switches::{
     EmergencySwitchFlips, EmergencySwitchStatuses,
 };
+use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 use web_time::Instant;
 
@@ -189,12 +190,12 @@ impl EmergencySwitchSnapshot {
 /// with that one. The rules that pick a key take this from their caller and read nothing:
 /// [`Sdk::stopped_key_types`] gives what the SDK knows, and
 /// [`EmergencySwitchSnapshot::stopped_key_types`] what a snapshot the caller fetched says.
-/// The default stops no key type.
+/// The default stops no key type. Two values that stop the same key types are equal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StoppedKeyTypes(Vec<KeyType>);
+pub struct StoppedKeyTypes(BTreeSet<KeyType>);
 
 impl StoppedKeyTypes {
-    /// These key types, stopped.
+    /// These key types, stopped, in any order and named once or more.
     pub fn new(stopped: impl IntoIterator<Item = KeyType>) -> Self {
         StoppedKeyTypes(stopped.into_iter().collect())
     }
@@ -357,8 +358,9 @@ impl Sdk {
     ///
     /// The SDK knows of none until it has read where the switches stand
     /// ([`Sdk::emergency_switch_snapshot`]). It does not read them before each state
-    /// transition: it reads them, with a proof, when a node refuses a state transition it
-    /// broadcast by the switch of a key type. From a read on, this answers from it: a key
+    /// transition: it reads them, with a proof, when a state transition it broadcast is
+    /// refused by the switch of a key type, by the node that took it or in the result it
+    /// waited for. From a read on, this answers from it: a key
     /// type that is off stays stopped, and a paused one until its pause ends, by the block
     /// time of the read and the time passed since. Every such refusal reads again, so a
     /// switch flipped later, or a pause made longer, costs one more refused state
@@ -376,8 +378,9 @@ impl Sdk {
         self.last_switches_read.stopped_key_types()
     }
 
-    /// Reads where the emergency switches stand when `error`, the failure of a broadcast, is
-    /// a node's refusal by the switch of a key type, for [`Sdk::stopped_key_types`]. A
+    /// Reads where the emergency switches stand when `error`, the failure of a broadcast or
+    /// of the wait for its result, is a refusal by the switch of a key type, for
+    /// [`Sdk::stopped_key_types`]. A
     /// refusal by another switch reads nothing: no other key would be accepted. A read that
     /// fails is dropped, and the next such refusal reads again.
     ///
@@ -441,8 +444,23 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
+    use crate::platform::transition::broadcast::WaitForOutcome;
+    use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use crate::platform::transition::put_settings::PutSettings;
     use crate::SdkBuilder;
+    use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+        self, wait_for_state_transition_result_response_v0, WaitForStateTransitionResultResponseV0,
+    };
+    use dapi_grpc::platform::v0::{
+        StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
+        WaitForStateTransitionResultResponse,
+    };
     use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
+    use dpp::serialization::PlatformSerializableWithPlatformVersion;
+    use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+    use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+    use dpp::state_transition::StateTransition;
+    use rs_dapi_client::{ExecutionResponse, RequestSettings};
 
     fn flips_request(
         query: impl Query<GetEmergencySwitchFlipsRequest>,
@@ -666,6 +684,77 @@ mod tests {
         assert!(sdk.stopped_key_types().is_empty());
     }
 
+    /// The refusal can also come in the result the SDK waits for, when the switch flipped
+    /// after check tx took the state transition: the wait reads the switches too, and gives
+    /// the refusal back.
+    #[tokio::test]
+    async fn should_read_the_switches_when_the_awaited_result_is_such_a_refusal() {
+        let sdk =
+            sdk_answering_a_pause_of(EmergencySwitch::KeyTypeEcdsaSecp256k1, 1_800_000_000_000)
+                .await;
+        let transition = StateTransition::IdentityCreditTransfer(
+            IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
+                amount: 11,
+                ..Default::default()
+            }),
+        );
+        let refusal = ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
+            EmergencySwitch::KeyTypeEcdsaSecp256k1,
+            Some(1_800_003_600_000),
+        ));
+        let result = WaitForStateTransitionResultResponse {
+            version: Some(wait_for_state_transition_result_response::Version::V0(
+                WaitForStateTransitionResultResponseV0 {
+                    result: Some(wait_for_state_transition_result_response_v0::Result::Error(
+                        StateTransitionBroadcastErrorProto {
+                            code: 41400,
+                            message: "refused by an emergency switch".to_string(),
+                            data: refusal
+                                .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+                                .expect("expected the refusal to serialize"),
+                        },
+                    )),
+                    metadata: Some(ResponseMetadata::default()),
+                    ..Default::default()
+                },
+            )),
+        };
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(
+                &transition
+                    .wait_for_state_transition_result_request()
+                    .expect("expected a wait request"),
+                &Ok(ExecutionResponse {
+                    inner: result,
+                    address: "http://127.0.0.1:9000".parse().expect("an address"),
+                    retries: 0,
+                }),
+            )
+            .expect("expected to set the expectation");
+        assert!(sdk.stopped_key_types().is_empty());
+
+        let failure = transition
+            .wait_for_outcome_with_metadata(
+                &sdk,
+                Some(PutSettings {
+                    request_settings: RequestSettings {
+                        retries: Some(0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect_err("expected the refusal");
+        assert_eq!(failure.consensus_error(), Some(&refusal));
+        assert_eq!(
+            sdk.stopped_key_types(),
+            StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1])
+        );
+    }
+
     /// An SDK that does not verify proofs cannot make the proved read, so it does not try:
     /// the mock would answer the read, and nothing was kept.
     #[tokio::test]
@@ -827,6 +916,23 @@ mod snapshot_tests {
         )
         .expect("a known version");
         assert!(before_switches.stopped_key_types().is_empty());
+    }
+
+    /// The stopped key types are a set: the order they are named in, and naming one twice,
+    /// change nothing.
+    #[test]
+    fn should_hold_the_stopped_key_types_as_a_set() {
+        let stopped = StoppedKeyTypes::new([
+            KeyType::ML_DSA_65,
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ML_DSA_65,
+        ]);
+        assert_eq!(
+            stopped,
+            StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65])
+        );
+        assert!(stopped.contains(KeyType::ML_DSA_65));
+        assert!(!stopped.contains(KeyType::ML_DSA_44));
     }
 
     /// What the SDK keeps is read against the chain's time now: the block time of the read

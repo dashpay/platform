@@ -220,8 +220,9 @@ still sign, so the shared Rust client code steps past the stopped type:
 - `Sdk::stopped_key_types()` gives the key types a switch stops, as far as the
   SDK knows. It reads nothing.
 - The SDK does not read the switches before each state transition. It reads
-  them, with a proof, when a node refuses a transition it broadcast with 41400
-  for the switch of a key type. What the refusal claims is not used, only the
+  them, with a proof, when a transition it broadcast is refused with 41400 for
+  the switch of a key type, by the node that took it or in the result it
+  waited for. What the refusal claims is not used, only the
   proved read. A client that reads the switches itself with
   `Sdk::emergency_switch_snapshot()` gives the SDK the same knowledge.
 - From a read on, a key type that is off stays stopped, and a paused one until

@@ -206,7 +206,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             Ok(key) => key.is_none(),
             Err(failure) => !failure.could_not_find_out(),
         };
-        if none_of_a_working_type && !stopped.is_empty() {
+        // Only when a type the wallet signs with was left out: with only another type
+        // stopped (BLS, say), the first pass already ran over every type.
+        let left_a_type_out = working_key_types.len() != WALLET_SIGNING_KEY_TYPES.len();
+        if none_of_a_working_type && left_a_type_out {
             chosen = Box::pin(self.token_signing_key_of_types(
                 &identity,
                 token_contract_id,
