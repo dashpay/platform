@@ -58,6 +58,45 @@ export const LLMQ_TYPES = [
   {
     id: 107, name: 'llmq_devnet_platform', dkgInterval: 24, dkgPhaseBlocks: 2,
   },
+  // Quorums on BLS24-509, which a masternode joins once it has a BLS24-509
+  // operator key. Core without post-quantum masternode keys reports none of
+  // them, so there these entries are never matched.
+  {
+    id: 110, name: 'llmq_test_bls24', dkgInterval: 24, dkgPhaseBlocks: 2,
+  },
+  {
+    id: 112, name: 'llmq_test_dip0024_bls24', dkgInterval: 24, dkgPhaseBlocks: 2,
+  },
+  {
+    id: 113, name: 'llmq_test_platform_bls24', dkgInterval: 24, dkgPhaseBlocks: 2,
+  },
+  {
+    id: 114, name: 'llmq_devnet_bls24', dkgInterval: 24, dkgPhaseBlocks: 2,
+  },
+  {
+    id: 115, name: 'llmq_devnet_dip0024_bls24', dkgInterval: 48, dkgPhaseBlocks: 2,
+  },
+  {
+    id: 116, name: 'llmq_devnet_platform_bls24', dkgInterval: 24, dkgPhaseBlocks: 2,
+  },
+  {
+    id: 117, name: 'llmq_50_60_bls24', dkgInterval: 24, dkgPhaseBlocks: 3,
+  },
+  {
+    id: 118, name: 'llmq_60_75_bls24', dkgInterval: 288, dkgPhaseBlocks: 6,
+  },
+  {
+    id: 119, name: 'llmq_25_67_bls24', dkgInterval: 24, dkgPhaseBlocks: 2,
+  },
+  {
+    id: 142, name: 'llmq_100_67_bls24', dkgInterval: 48, dkgPhaseBlocks: 5,
+  },
+  {
+    id: 143, name: 'llmq_100_67_cl_bls24', dkgInterval: 288, dkgPhaseBlocks: 10,
+  },
+  {
+    id: 144, name: 'llmq_100_85_bls24', dkgInterval: 576, dkgPhaseBlocks: 11,
+  },
 ];
 
 /**

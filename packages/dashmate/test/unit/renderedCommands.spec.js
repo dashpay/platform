@@ -76,6 +76,10 @@ const RESTART_ADVICE_ALLOWED = {
     'the evonode\'s configured node key already gives the registered node ID and only the running '
     + 'Tenderdash, which reads its key at startup alone, still has the old one - nothing but a '
     + 'restart loads it, and until then peers do not accept the node under its registered ID',
+  'src/doctor/analyse/analyseCoreFactory.js':
+    'the masternode\'s registration names an operator key other than the one Core runs with, and '
+    + 'Core reads its operator key at startup alone - once the matching key is set, nothing but a '
+    + 'restart loads it, and until then the masternode cannot sign as its registered operator',
   'src/doctor/analyse/analyseGatewayCertificateFactory.js':
     'a renewed certificate is already on disk, verified newer and usable than the one being '
     + 'served, and only the gateway has not picked it up - re-reading the files is the entire '
@@ -113,7 +117,6 @@ const PRE_EXISTING_BARE_COMMANDS = [
   'src/commands/doctor/index.js',
   'src/commands/setup.js',
   'src/doctor/analyse/analyseConfigFactory.js',
-  'src/doctor/analyse/analyseCoreFactory.js',
   'src/doctor/analyse/analyseServiceContainersFactory.js',
   'src/listr/tasks/setup/regular/getConfigurationOutputFromContext.js',
   'src/listr/tasks/setup/setupRegularPresetTaskFactory.js',

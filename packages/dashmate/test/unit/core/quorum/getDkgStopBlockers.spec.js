@@ -528,6 +528,18 @@ describe('getDkgStopBlockers', () => {
         [105, 'llmq_devnet_dip0024', 48, 2],
         [106, 'llmq_test_platform', 24, 2],
         [107, 'llmq_devnet_platform', 24, 2],
+        [110, 'llmq_test_bls24', 24, 2],
+        [112, 'llmq_test_dip0024_bls24', 24, 2],
+        [113, 'llmq_test_platform_bls24', 24, 2],
+        [114, 'llmq_devnet_bls24', 24, 2],
+        [115, 'llmq_devnet_dip0024_bls24', 48, 2],
+        [116, 'llmq_devnet_platform_bls24', 24, 2],
+        [117, 'llmq_50_60_bls24', 24, 3],
+        [118, 'llmq_60_75_bls24', 288, 6],
+        [119, 'llmq_25_67_bls24', 24, 2],
+        [142, 'llmq_100_67_bls24', 48, 5],
+        [143, 'llmq_100_67_cl_bls24', 288, 10],
+        [144, 'llmq_100_85_bls24', 576, 11],
       ]);
     });
 
@@ -540,6 +552,12 @@ describe('getDkgStopBlockers', () => {
       ['llmq_100_67', 24, 10, 0],
       ['llmq_50_60', 24, 10, 0],
       ['llmq_25_67', 24, 10, 0],
+      ['llmq_50_60_bls24', 24, 15, 0],
+      ['llmq_25_67_bls24', 24, 10, 0],
+      ['llmq_60_75_bls24', 288, 30, 20],
+      ['llmq_100_67_bls24', 48, 25, 0],
+      ['llmq_100_67_cl_bls24', 288, 50, 0],
+      ['llmq_100_85_bls24', 576, 55, 0],
     ].forEach(([llmqType, interval, activeBlocks, quorumIndex]) => {
       it(`should block a ${llmqType} member for ${activeBlocks} blocks of each session, every ${interval} blocks`, () => {
         const quorumHeight = 288 * 24 * 10 + quorumIndex;
@@ -555,6 +573,81 @@ describe('getDkgStopBlockers', () => {
         expect(isBlockedAtOffset(interval), 'next session start').to.be.true();
         expect(isBlockedAtOffset(interval + activeBlocks - 1), 'next session end').to.be.true();
         expect(isBlockedAtOffset(interval + activeBlocks), 'after the next session').to.be.false();
+      });
+    });
+  });
+
+  // A masternode with a BLS24-509 operator key is a member of these quorums.
+  // A type dashmate does not know is unreadable data with no known end, so
+  // without them such a node could never be stopped without --force.
+  describe('BLS24-509 quorum types', () => {
+    // [type id, name, blocks from a session's start to the end of its Commit phase]
+    [
+      [110, 'llmq_test_bls24', 10],
+      [112, 'llmq_test_dip0024_bls24', 10],
+      [113, 'llmq_test_platform_bls24', 10],
+      [114, 'llmq_devnet_bls24', 10],
+      [115, 'llmq_devnet_dip0024_bls24', 10],
+      [116, 'llmq_devnet_platform_bls24', 10],
+      [117, 'llmq_50_60_bls24', 15],
+      [118, 'llmq_60_75_bls24', 30],
+      [119, 'llmq_25_67_bls24', 10],
+      [142, 'llmq_100_67_bls24', 25],
+      [143, 'llmq_100_67_cl_bls24', 50],
+      [144, 'llmq_100_85_bls24', 55],
+    ].forEach(([id, name, activeBlocks]) => {
+      describe(`${name} (${id})`, () => {
+        it('should block an announced DKG this node is a member of until its Commit phase ends', () => {
+          const dkgInfo = {
+            active_dkgs: 0,
+            next_dkg: MIN_BLOCKS_BEFORE_DKG,
+            upcoming_dkgs: [upcomingDkg(MIN_BLOCKS_BEFORE_DKG, true, id)],
+          };
+
+          const blockers = blockersAt({ dkgInfo, coreVersion: CORE_24_1 });
+
+          expect(blockers).to.have.lengthOf(1);
+          expect(blockers[0]).to.include({
+            reason: 'upcoming',
+            llmqType: name,
+            from: HEIGHT,
+            until: HEIGHT + MIN_BLOCKS_BEFORE_DKG + activeBlocks,
+          });
+        });
+
+        it('should block a recorded session until its Commit phase ends', () => {
+          const dkgInfo = { active_dkgs: 1, next_dkg: NEXT_DKG_NOT_IMMINENT };
+          const sessionAt = (height) => blockersAt({
+            dkgInfo, height, dkgStatus: { session: [record(name, HEIGHT)] },
+          });
+
+          expect(sessionAt(HEIGHT + activeBlocks - 1)).to.have.lengthOf(1);
+          expect(sessionAt(HEIGHT + activeBlocks - 1)[0])
+            .to.include({ reason: 'session', llmqType: name });
+          expect(sessionAt(HEIGHT + activeBlocks)).to.be.empty();
+        });
+
+        it('should block a session Core has not recorded until its Commit phase ends', () => {
+          const unrecordedAt = (height) => blockersAt({
+            dkgInfo: { active_dkgs: 0, next_dkg: NEXT_DKG_NOT_IMMINENT },
+            height,
+            dkgStatus: {
+              session: [],
+              quorumConnections: [{ llmqType: name, quorumIndex: 0, pQuorumBaseBlockIndex: HEIGHT }],
+            },
+          });
+
+          expect(unrecordedAt(HEIGHT + activeBlocks - 1)).to.have.lengthOf(1);
+          expect(unrecordedAt(HEIGHT + activeBlocks - 1)[0])
+            .to.include({ reason: 'unrecorded', llmqType: name });
+          expect(unrecordedAt(HEIGHT + activeBlocks)).to.be.empty();
+        });
+
+        it('should remember an announced DKG this node is no member of', () => {
+          expect([...getAnnouncedNonMemberDkgs({
+            upcoming_dkgs: [upcomingDkg(3, false, id)],
+          })]).to.deep.equal([`${name}:0:${HEIGHT + 3}`]);
+        });
       });
     });
   });

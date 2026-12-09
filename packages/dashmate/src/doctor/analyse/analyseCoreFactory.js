@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { SEVERITY } from '../Prescription.js';
 import Problem from '../Problem.js';
+import renderConfigFlag from '../../util/renderConfigFlag.js';
 
 /**
  * @return {analyseCore}
@@ -41,8 +42,11 @@ export default function analyseCoreFactory() {
     }
 
     // PoSe
-    if (samples?.getDashmateConfig()?.get('core.masternode.enable')) {
+    const config = samples?.getDashmateConfig();
+
+    if (config?.get('core.masternode.enable')) {
       const masternodeStatus = samples.getServiceInfo('core', 'masternodeStatus');
+      const cfg = renderConfigFlag(config.getName());
 
       const { description, solution, severity } = {
         WAITING_FOR_PROTX: {
@@ -63,8 +67,15 @@ it meets all network requirements.`,
         },
         OPERATOR_KEY_CHANGED: {
           description: 'The operator key for the masternode has been changed.',
-          solution: chalk`Update the masternode configuration with the new operator key
-using {bold.cyanBright dashmate config set core.masternode.operatorKey <operatorKey>}.`,
+          // The key is edited into the file rather than passed as an
+          // argument, which the shell history and the process list keep
+          solution: chalk`Put the operator private key that matches the new registration into
+configs.${config.getName()}.core.masternode.operator.privateKey by editing ~/.dashmate/config.json
+(config.json in your dashmate home directory if it is not the default one) while no
+dashmate command runs. Core reads the key only when it starts, so then render the
+service files and restart the node:
+  {bold.cyanBright dashmate config render ${cfg}}
+  {bold.cyanBright dashmate restart ${cfg} --safe}`,
           severity: SEVERITY.HIGH,
         },
         PROTX_IP_CHANGED: {

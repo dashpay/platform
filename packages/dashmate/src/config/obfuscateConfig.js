@@ -7,7 +7,7 @@ import maskOperatorIdentity, { getOperatorIdentity } from '../util/maskOperatorI
 /**
  * Config fields whose values are secret, at whatever depth they occur
  */
-export const SECRET_FIELD_NAMES = ['password', 'key', 'apiKey', 'privateKey'];
+export const SECRET_FIELD_NAMES = ['password', 'key', 'apiKey', 'privateKey', 'seed'];
 
 /**
  * Build arguments that only choose how an image is built. Any other build
