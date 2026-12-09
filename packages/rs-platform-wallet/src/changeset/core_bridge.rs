@@ -1633,6 +1633,7 @@ async fn instant_lock_changeset(
     let credits = credit_ownership(info, &cs.records);
     fold_same_txid_records(&mut cs.records, &credits.scripts);
     cs.addresses_marked_used = credits.used;
+    cs.reserved_credit_keys = credits.reserved;
     cs.addresses_derived = credits.derived;
     cs.utxo_credit_verdicts = verdicts;
     cs
@@ -1749,6 +1750,7 @@ async fn build_core_changeset(
                 // link rationale.
                 addresses_derived,
                 addresses_marked_used,
+                reserved_credit_keys: credits.reserved,
                 account_highest_used,
                 utxo_credit_verdicts,
                 outpoint_locks: newly_locked(locked_outpoints),
@@ -1839,6 +1841,7 @@ async fn build_core_changeset(
                 collect_usage_deltas(wallet_manager, wallet_id, records).await;
             cs.addresses_marked_used = addresses_marked_used;
             cs.addresses_marked_used.extend(credits.used);
+            cs.reserved_credit_keys = credits.reserved;
             cs.account_highest_used = account_highest_used;
             cs
         }
@@ -2574,9 +2577,11 @@ struct CreditOwnership {
     /// Credit scripts held by a non-contact account's address pool and
     /// carried by one of the entries below.
     scripts: BTreeSet<ScriptBuf>,
-    /// The owning addresses already used or reserved, with their state, as
-    /// `addresses_marked_used` entries.
+    /// The owning addresses already used, as `addresses_marked_used` entries.
     used: Vec<DerivedAddressInfo>,
+    /// The owning addresses reserved but not used, with their reservation,
+    /// as `reserved_credit_keys` entries.
+    reserved: Vec<DerivedAddressInfo>,
     /// The owning addresses still available, as `addresses_derived` entries.
     derived: Vec<DerivedAddress>,
 }
@@ -2613,11 +2618,16 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
                 // hosts store a derived entry as unused, which would release
                 // a reservation.
                 if !address.is_available() {
-                    evidence.used.push(DerivedAddressInfo {
+                    let entry = DerivedAddressInfo {
                         account_type,
                         pool_type: pool.pool_type(),
                         info: address.clone(),
-                    });
+                    };
+                    if address.is_used() {
+                        evidence.used.push(entry);
+                    } else {
+                        evidence.reserved.push(entry);
+                    }
                 } else if let Some(public_key) = match &address.public_key {
                     Some(PublicKeyType::ECDSA(bytes)) => PublicKey::from_slice(bytes).ok(),
                     _ => None,
@@ -2880,6 +2890,7 @@ impl CoreChangeSet {
             && self.last_applied_chain_lock.is_none()
             && self.addresses_derived.is_empty()
             && self.addresses_marked_used.is_empty()
+            && self.reserved_credit_keys.is_empty()
             && self.account_highest_used.is_empty()
             && self.utxo_credit_verdicts.is_empty()
             && self.outpoint_locks.is_empty()
@@ -4607,6 +4618,9 @@ mod contact_watch_only_projection_tests {
                 .managed_account_type_mut()
                 .address_pools_mut();
             let reserved_key = funds_pools[0].addresses()[&11].address.clone();
+            let reserved_pool_type = funds_pools[0].pool_type();
+            let mut reserved_used_flip = funds_pools[0].addresses()[&11].clone();
+            reserved_used_flip.state = AddressState::Used;
             assert!(funds_pools[0].reserve(&reserved_key, 7));
             let mut keyless = funds_pools[0].addresses()[&12].clone();
             keyless.public_key = None;
@@ -4705,7 +4719,7 @@ mod contact_watch_only_projection_tests {
                 let projected = build_core_changeset(&manager, event).await;
                 if case == "reserved funds key" {
                     assert!(
-                        projected.addresses_marked_used.iter().any(|entry| {
+                        projected.reserved_credit_keys.iter().any(|entry| {
                             entry.info.address == reserved_key && entry.info.reserved_at().is_some()
                         }),
                         "a reserved credit key keeps its reservation"
@@ -4716,6 +4730,29 @@ mod contact_watch_only_projection_tests {
                             .iter()
                             .any(|entry| entry.address == reserved_key),
                         "a reserved credit key is not re-announced as fresh"
+                    );
+                    // The key's real used flip, from a later event folded into
+                    // the same pending changeset, must survive the merge.
+                    let mut folded = projected.clone();
+                    folded.merge(CoreChangeSet {
+                        addresses_marked_used: vec![DerivedAddressInfo {
+                            account_type: AccountType::Standard {
+                                index: ChildIndex::ZERO,
+                                standard_account_type: StandardAccountType::BIP44Account,
+                            },
+                            pool_type: reserved_pool_type,
+                            info: reserved_used_flip.clone(),
+                        }],
+                        ..Default::default()
+                    });
+                    let flips: Vec<_> = folded
+                        .addresses_marked_used
+                        .iter()
+                        .filter(|entry| entry.info.address == reserved_key)
+                        .collect();
+                    assert!(
+                        !flips.is_empty() && flips.iter().all(|entry| entry.info.is_used()),
+                        "a later used flip of a reserved credit key must not be dropped"
                     );
                 }
                 if case == "funds key" {

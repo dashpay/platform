@@ -1357,6 +1357,43 @@ fn pool_state(persister: &SqlitePersister, wallet_id: &WalletId) -> Vec<(u32, bo
     .collect()
 }
 
+/// A reserved key an asset lock's credit pays arrives as a reserved credit
+/// key, not as a used flip, and is stored with its reservation.
+#[test]
+fn should_store_a_reserved_credit_key_with_its_reservation() {
+    let (persister, _dir, _) = fresh_persister();
+    let wallet_id = wid(92);
+    ensure_wallet_meta(&persister, &wallet_id);
+    let account = AccountType::Standard {
+        index: ChildIndex::ZERO,
+        standard_account_type: StandardAccountType::BIP44Account,
+    };
+    let credit = &external_infos(21)[0];
+    let mut reserved = credit.clone();
+    reserved.state = AddressState::Reserved { at: 4321 };
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![credit_lock(credit)],
+                    reserved_credit_keys: vec![DerivedAddressInfo {
+                        account_type: account,
+                        pool_type: AddressPoolType::External,
+                        info: reserved,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        pool_state(&persister, &wallet_id),
+        vec![(credit.index, false, Some(4321))]
+    );
+}
+
 /// The pool rows of the keys an asset lock's credits pay are stored with
 /// the record; derived or used addresses no credit pays are not. A stored
 /// row is never rewritten: the projection's wallet snapshot may predate a

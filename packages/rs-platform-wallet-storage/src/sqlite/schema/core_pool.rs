@@ -287,6 +287,7 @@ pub(super) fn apply_credit_key_rows(
     let used = cs
         .addresses_marked_used
         .iter()
+        .chain(&cs.reserved_credit_keys)
         .filter(|used| credits.contains(&used.info.address.script_pubkey()))
         .map(|used| AccountAddressPoolEntry {
             account_type: used.account_type,
