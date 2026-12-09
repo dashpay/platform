@@ -210,6 +210,10 @@ pub enum DocumentAction {
     /// Replace an existing document with new random field values.
     DocumentActionReplaceRandom,
 
+    /// Replace an existing document with new random field values, signed by a random identity
+    /// other than its owner, as a document type's permissions may let one do.
+    DocumentActionReplaceRandomByAnotherIdentity,
+
     /// Transfer document ownership to a random identity.
     DocumentActionTransferRandom,
 }

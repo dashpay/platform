@@ -43,7 +43,7 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::{DocumentCreateTransitionActionAccessorsV0, DocumentFromCreateTransitionAction};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_purchase_transition_action::DocumentPurchaseTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentFromReplaceTransitionAction;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::{DocumentFromReplaceTransitionAction, DocumentReplaceTransitionActionAccessorsV0};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_transfer_transition_action::DocumentTransferTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_update_price_transition_action::DocumentUpdatePriceTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionActionAccessorsV0;
@@ -606,13 +606,18 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                     }
                                 }
                                 DocumentTransitionAction::ReplaceAction(replace_action) => {
+                                    // The document keeps its stored owner, whoever signs a
+                                    // replace a type's permissions grant to another identity
+                                    let owner_id = replace_action
+                                        .stored_owner_id()
+                                        .unwrap_or(batch_transition.owner_id());
                                     if *was_executed {
                                         // it's also possible we deleted something we replaced
                                         if let Some(document) = document {
                                             let mut expected_document =
                                                 Document::try_from_replace_transition_action(
                                                     replace_action,
-                                                    batch_transition.owner_id(),
+                                                    owner_id,
                                                     platform_version,
                                                 )
                                                 .expect("expected to get document");
@@ -636,7 +641,7 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                                 document,
                                                 Document::try_from_replace_transition_action(
                                                     replace_action,
-                                                    batch_transition.owner_id(),
+                                                    owner_id,
                                                     platform_version,
                                                 )
                                                 .expect("expected to get document")
