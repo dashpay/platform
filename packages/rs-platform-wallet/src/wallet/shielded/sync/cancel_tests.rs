@@ -478,6 +478,41 @@ async fn should_report_an_inconsistent_tree_proved_by_a_cancelled_prefix() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// Runs a pass over `batches` and then, before the stop lands, renames the
+/// tree's shard table away, so every later tree-size read fails.
+async fn cancel_after_breaking_the_tree(
+    store: &Arc<RwLock<FileBackedShieldedStore>>,
+    path: &std::path::Path,
+    batches: Vec<ShieldedChunkBatch>,
+) -> Result<NoteSyncOutcome, PlatformWalletError> {
+    let cancel = CancellationToken::new();
+    let stream = futures::stream::iter(batches.into_iter().map(Ok)).chain(futures::stream::once({
+        let cancel = cancel.clone();
+        let path = path.to_path_buf();
+        async move {
+            rusqlite::Connection::open(&path)
+                .expect("second connection")
+                .execute_batch("ALTER TABLE commitment_tree_shards RENAME TO shards_gone;")
+                .expect("break the tree's shard table");
+            cancel.cancel();
+            futures::future::pending::<BatchItem>().await
+        }
+    }));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        sync_notes_from_stream(
+            store,
+            &StoreEpoch::default().watch(),
+            &one_subwallet(),
+            None,
+            &cancel,
+            move |_, _| stream,
+        ),
+    )
+    .await
+    .expect("a cancelled pass must return promptly")
+}
+
 /// A stop must not turn into a failed sync: a store read error while the
 /// cancelled prefix is checked is treated like a busy store, and the pass
 /// ends as `Cancelled` for the next pass to recheck.
@@ -492,40 +527,32 @@ async fn should_end_a_cancelled_pass_as_cancelled_when_the_tree_read_fails() {
     }
     seeded.checkpoint_tree(4).unwrap();
     let store = Arc::new(RwLock::new(seeded));
-    let subwallets = one_subwallet();
-    let cancel = CancellationToken::new();
 
-    // After the batch is consumed, the tree's shard table disappears and the
-    // stop lands: the cancelled-prefix check can no longer read the tree size.
-    let stream = futures::stream::iter(vec![Ok(batch(0, 4, 4))]).chain(futures::stream::once({
-        let cancel = cancel.clone();
-        let path = path.clone();
-        async move {
-            rusqlite::Connection::open(&path)
-                .expect("second connection")
-                .execute_batch("ALTER TABLE commitment_tree_shards RENAME TO shards_gone;")
-                .expect("break the tree's shard table");
-            cancel.cancel();
-            futures::future::pending::<BatchItem>().await
-        }
-    }));
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        sync_notes_from_stream(
-            &store,
-            &StoreEpoch::default().watch(),
-            &subwallets,
-            None,
-            &cancel,
-            move |_, _| stream,
-        ),
-    )
-    .await
-    .expect("a cancelled pass must return promptly");
+    let result = cancel_after_breaking_the_tree(&store, &path, vec![batch(0, 4, 4)]).await;
 
     assert!(
         matches!(result, Ok(NoteSyncOutcome::Cancelled)),
         "a read error during a requested stop must end the pass as cancelled, got {result:?}"
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The same stop after the pass appended leaves: the best-effort checkpoint
+/// of those leaves cannot read the tree either, and leaves them for the next
+/// pass instead of failing the stop.
+#[tokio::test]
+async fn should_end_a_cancelled_pass_that_appended_leaves_as_cancelled_when_the_tree_read_fails() {
+    let path = temp_tree_path("appended_tree_read_fails");
+    let store = Arc::new(RwLock::new(
+        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
+    ));
+
+    let result = cancel_after_breaking_the_tree(&store, &path, vec![batch(0, 4, 4)]).await;
+
+    assert!(
+        matches!(result, Ok(NoteSyncOutcome::Cancelled)),
+        "a read error while checkpointing a stopped pass's leaves must end it as cancelled, got {result:?}"
     );
     drop(store);
     let _ = std::fs::remove_file(&path);

@@ -399,7 +399,7 @@ final class ErrorHandlingTests: XCTestCase {
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
-        known.formUnion(63...66)
+        known.formUnion(63...67)
         known.formUnion(68...81)
         known.formUnion(83...88)
         for raw in 1...127 {

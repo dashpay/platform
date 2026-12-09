@@ -1346,9 +1346,9 @@ fn superseded(leaves_committed: u64) -> NoteSyncOutcome {
 /// return `outcome` (see [`NoteSyncOutcome::Cancelled`]).
 ///
 /// Never waits for the store lock: a stop must not queue behind a writer.
-/// Leaves left uncheckpointed — the store was busy, or a concurrent change
-/// made the snapshot stale — are checkpointed by the next completed pass,
-/// exactly as after a superseded one.
+/// Leaves left uncheckpointed — the store was busy, a concurrent change
+/// made the snapshot stale, or a stopped pass could not read the tree — are
+/// checkpointed by the next completed pass, exactly as after a superseded one.
 fn finish_unpublished<S: ShieldedStore>(
     store: &RwLock<S>,
     epoch: &EpochWatch<'_>,
@@ -1361,7 +1361,15 @@ fn finish_unpublished<S: ShieldedStore>(
     let mut checkpointed = false;
     if leaves_committed > tree_size {
         if let Ok(mut guard) = store.try_write() {
-            if snapshot_still_current(&*guard, epoch, subwallets, leaves_committed)? {
+            let current = snapshot_still_current(&*guard, epoch, subwallets, leaves_committed);
+            // A stop does not fail on an unreadable store: like a busy one, it
+            // leaves the leaves for the next pass to checkpoint.
+            let current = if matches!(outcome, NoteSyncOutcome::Cancelled) {
+                matches!(current, Ok(true))
+            } else {
+                current?
+            };
+            if current {
                 checkpoint_tree_at(&mut *guard, leaves_committed)?;
                 checkpointed = true;
             }
