@@ -758,6 +758,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       2), which refuses adding a key of the type; the switches of ML_KEM_768 and
 ///       ECDSA_P384 do not reach it. Keys already registered stay readable, and encrypting to
 ///       one happens in clients, outside consensus.
+///     - It is not a key type of platform addresses (note 12): it signs nothing.
 ///
 /// 24. **A DashPay contact request may be a hybrid one**: DashPay contract v4 (note 22) also
 ///     changes `contactRequest`, so that a request can be encrypted under a key from the key
@@ -786,7 +787,6 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       byte for each property saying it is absent. A hybrid request stores 1,197 bytes
 ///       more than a classical one, the two properties, and pays for them at the storage
 ///       rates.
-///     - It is not a key type of platform addresses (note 12): it signs nothing.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
