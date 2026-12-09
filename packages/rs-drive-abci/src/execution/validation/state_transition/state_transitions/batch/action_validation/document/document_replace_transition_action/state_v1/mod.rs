@@ -344,6 +344,7 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
             changed_fields: None,
             referenced_documents: false,
             actor_id: Some(actor_id),
+            decided_by_moderation: false,
         }
     }
 }

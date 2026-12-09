@@ -863,9 +863,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `deleteConstraints` rule and in the `when` of an `immutable` entry, as an identifier
 ///       compared by `equal`, `notEqual`, `in` and `notIn`, and the native schema check 3
 ///       admits it there; a document write judges such a rule with the identity signing it,
-///       the sender of a transfer, the buyer of a purchase, and the moderator of a change of
-///       fields or a restore among them. A `retractedWhen` condition, an indexOnly type's
-///       rules and a read through `$old.` do not read it.
+///       the sender of a transfer and the buyer of a purchase among them. A moderator's change
+///       of fields and a restore are decided by moderation's own authority, so no such rule is
+///       judged on them. A `retractedWhen` condition, an indexOnly type's rules and a read
+///       through `$old.` do not read it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)

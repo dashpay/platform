@@ -2618,6 +2618,7 @@ fn should_read_the_system_values_the_rule_is_judged_with() {
         changed_fields: None,
         referenced_documents: false,
         actor_id: None,
+        decided_by_moderation: false,
     };
     for (index, property) in SystemProperty::ALL.into_iter().enumerate() {
         let expected = i128::try_from(index + 1).expect("small");
@@ -4930,12 +4931,12 @@ fn should_judge_a_rule_reading_the_actor_with_the_actor_given() {
     );
 }
 
-/// A rule reading the actor is judged on every write: a transfer, a price update, a restore
-/// and a moderator's change of fields each has an actor of its own, which the document was
-/// never judged with when it was last written.
+/// A rule reading the actor can break on every system change and moderator change of fields:
+/// each has an actor of its own, which the document was never judged with when it was last
+/// written. Consensus judges it on a transfer and a price update; a restore and a moderator's
+/// change, which moderation decides, give no actor and leave it unjudged.
 #[test]
-fn should_judge_a_rule_reading_the_actor_on_every_transfer_price_update_restore_and_moderator_change(
-) {
+fn should_count_a_rule_reading_the_actor_as_read_by_every_system_and_moderator_change() {
     let reads_actor = parse_rule_value(platform_value!({
         "anyOf": [{ "equal": ["fee", 1] }, { "equal": ["$actorId", "buyerId"] }]
     }));
@@ -4956,8 +4957,9 @@ fn should_judge_a_rule_reading_the_actor_on_every_transfer_price_update_restore_
 }
 
 /// A client that does not know who signs skips a rule reading the actor, as it skips one
-/// reading any value it is not given; consensus always gives the actor, so a rule reading it
-/// without one is a fault in the code building the write, never a rule to skip.
+/// reading any value it is not given; consensus gives the actor on every write but one
+/// moderation decides, so a rule reading it without one is otherwise a fault in the code
+/// building the write, never a rule to skip.
 #[test]
 fn should_skip_an_actor_rule_for_a_client_not_given_the_actor() {
     let (owner, _) = identifier(3);
@@ -4986,4 +4988,13 @@ fn should_skip_an_actor_rule_for_a_client_not_given_the_actor() {
     }));
     let reads_no_actor = parse_rule_value(platform_value!({ "equal": ["buyerId", "$ownerId"] }));
     assert!(!reads_no_actor.unread_actor(&consensus));
+
+    // A write moderation decides gives no actor on purpose: consensus does not judge the rule
+    // reading it, and finds no fault
+    let moderated = DocumentSystemValues {
+        decided_by_moderation: true,
+        ..consensus
+    };
+    assert!(!owner_acts.unread_actor(&moderated));
+    assert_eq!(owner_acts.violation(&data(&[]), &moderated), None);
 }
