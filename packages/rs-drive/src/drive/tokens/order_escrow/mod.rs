@@ -1,4 +1,4 @@
-//! The escrow of the token marketplace (protocol version 16).
+//! The escrow of the token marketplace (protocol version 17).
 //!
 //! An open listing holds the tokens it offers in `[Tokens, TOKEN_ORDER_ESCROW_KEY, token id,
 //! order id]`, a SumItem of the token's escrow SumTree, and an open offer holds the credits it
@@ -43,13 +43,13 @@ mod tests {
     use grovedb::EstimatedLayerSizes::AllSubtrees;
     use grovedb::EstimatedSumTrees::AllBigSumTrees;
     use grovedb::{EstimatedLayerInformation, GroveDb, TreeType};
-    use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
+    use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
     use std::collections::BTreeMap;
 
-    /// The token marketplace starts with protocol version 16.
+    /// No protocol version of this release starts the token marketplace: the mock version with
+    /// it does.
     fn token_marketplace_version() -> &'static PlatformVersion {
-        PlatformVersion::get(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
-            .expect("expected the token marketplace's first protocol version")
+        &TEST_PLATFORM_V6
     }
 
     fn apply(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {

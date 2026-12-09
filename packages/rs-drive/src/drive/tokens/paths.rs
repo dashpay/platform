@@ -47,7 +47,7 @@ pub const TOKEN_ORDER_ESCROW_KEY: u8 = 96;
 //           TOKEN_DISTRIBUTIONS_KEY    TOKEN_DIRECT_SELL_PRICE_KEY                  TOKEN_CONTRACT_INFO_KEY
 //
 // TOKEN_SHIELDED_POOLS_KEY (protocol version 14) is the right child of TOKEN_IDENTITY_INFO_KEY,
-// and TOKEN_ORDER_ESCROW_KEY (protocol version 16) the right child of TOKEN_DIRECT_SELL_PRICE_KEY.
+// and TOKEN_ORDER_ESCROW_KEY (protocol version 17) the right child of TOKEN_DIRECT_SELL_PRICE_KEY.
 
 // The token distribution Tree level
 

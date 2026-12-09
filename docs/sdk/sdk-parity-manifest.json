@@ -2506,7 +2506,7 @@
     },
     {
       "id": "tokens.marketplace_trade_mode_update",
-      "title": "Change a token's marketplace trade mode (protocol version 16)",
+      "title": "Change a token's marketplace trade mode (protocol version 17)",
       "area": "example_app",
       "shared_apis": [
         "platform_wallet_token_update_config_and_refresh"

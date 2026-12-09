@@ -9,7 +9,7 @@ use grovedb::{Element, TransactionArg};
 use grovedb_path::SubtreePath;
 
 impl Drive {
-    /// Inserts the two escrow trees of the token marketplace (protocol version 16) if they do not
+    /// Inserts the two escrow trees of the token marketplace (protocol version 17) if they do not
     /// exist yet:
     ///
     /// - `[Tokens, TOKEN_ORDER_ESCROW_KEY]`, an empty BigSumTree that holds one SumTree per
