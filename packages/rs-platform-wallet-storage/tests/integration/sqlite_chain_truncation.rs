@@ -832,12 +832,11 @@ async fn should_apply_a_truncation_it_kept_after_dropping_a_later_round() {
 /// A second spend of the wallet's own sweeps a payment the store already
 /// holds; then the winner's block and the block that funded the coin are
 /// both dropped, and only the funding transaction is mined again. The
-/// wallet holds the coin once more. Round by round the store follows it.
-/// With the sweep and the fork folded into one round the sweep still holds
-/// the coin for a winner that is gone, so the store may withhold it — and
-/// must never hold a coin the wallet does not.
+/// wallet holds the coin once more, and the store follows it whether the
+/// sweep, the fork and the funding's return reach it round by round or
+/// folded into one round.
 #[tokio::test]
-async fn should_hand_out_no_coin_the_wallet_lacks_when_a_sweep_and_a_fork_share_a_round() {
+async fn should_follow_the_wallet_when_a_fork_drops_a_sweep_winner_and_its_funding() {
     for rounds in [Rounds::PerStep, Rounds::Merged] {
         let mut session = Session::open(rounds).await;
         let funding = session.chain.receive(250_000);
@@ -867,17 +866,8 @@ async fn should_hand_out_no_coin_the_wallet_lacks_when_a_sweep_and_a_fork_share_
             "{rounds:?}: the wallet holds the coin again"
         );
         let restored = session.store.restored_view(session.chain.wallet_id);
-        for (outpoint, held) in &restored.coins {
-            assert_eq!(
-                memory.coins.get(outpoint),
-                Some(held),
-                "{rounds:?}: the store holds a coin the wallet does not"
-            );
-        }
-        if matches!(rounds, Rounds::PerStep) {
-            if let Err(difference) = restored.follows(&memory) {
-                panic!("{rounds:?}: {difference}");
-            }
+        if let Err(difference) = restored.follows(&memory) {
+            panic!("{rounds:?}: {difference}");
         }
     }
 }

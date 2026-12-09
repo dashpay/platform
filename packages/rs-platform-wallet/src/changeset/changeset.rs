@@ -365,19 +365,10 @@ pub struct CoreChangeSet {
     /// this changeset already holds: that content is rewritten as the
     /// truncation left it — removed transactions and their coins dropped,
     /// kept ones demoted to unconfirmed, spends of restored coins dropped,
-    /// both heights capped at the fork — before the truncation is appended.
-    ///
-    /// One case is not exact. A sweep already in the changeset gets the
-    /// restored coins added to what it releases, but it still holds, for its
-    /// winner, an input funded by a transaction the truncation removes. When
-    /// winner and funding transaction were both in a dropped block, a store
-    /// applying the merged changeset keeps that coin spent if the funding
-    /// transaction is mined again and neither the winner nor any other
-    /// spender of it is. Applied as separate rounds the store follows the
-    /// wallet, which holds the coin again when the winner was a transaction
-    /// it had recorded; a winner it never recorded leaves the coin spent in
-    /// the wallet too, and the two agree. The error is on the safe side: the
-    /// coin is withheld, never handed out twice.
+    /// both heights capped at the fork — before the truncation is appended. A
+    /// sweep already in the changeset releases the restored coins, and, when
+    /// the truncation removed its winner, the coins the wallet credits again
+    /// from a transaction the same truncation removed.
     ///
     /// `serde(default)` for the same backward-compatible reading as
     /// [`Self::sweeps`].
@@ -914,6 +905,27 @@ impl Merge for CoreChangeSet {
                 batch.txids.retain(|txid| !reinstated.contains(txid));
             }
             self.sweeps.retain(|batch| !batch.txids.is_empty());
+        }
+        // A truncation that removed a sweep's winner and the transaction
+        // funding an input the sweep holds leaves that hold without a
+        // spender. A coin the wallet credits again from the funding
+        // transaction is released, as round-by-round storage leaves it: the
+        // truncation deleted the held row, and the returning one is unspent.
+        for truncation in self.truncations.iter().chain(&other.truncations) {
+            let removed: HashSet<&Txid> = truncation.txids.iter().collect();
+            for batch in self
+                .sweeps
+                .iter_mut()
+                .filter(|batch| removed.contains(&batch.superseded_by))
+            {
+                for utxo in &other.new_utxos {
+                    if removed.contains(&utxo.outpoint.txid)
+                        && !batch.released_outpoints.contains(&utxo.outpoint)
+                    {
+                        batch.released_outpoints.push(utxo.outpoint);
+                    }
+                }
+            }
         }
 
         // Records: coalesce by txid, NEWEST-WINS.
