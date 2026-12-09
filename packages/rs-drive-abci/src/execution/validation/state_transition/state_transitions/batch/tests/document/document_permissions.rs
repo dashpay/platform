@@ -62,6 +62,52 @@ mod document_permissions_tests {
                     "ownerAdds": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
                     "ownerRemoves": { "roles": "$contractOwner", "actions": ["delete"] }
                 })),
+                "roster": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": {
+                        "members": { "type": "array", "maxItems": 4, "items": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier"
+                        }, "position": 0 }
+                    },
+                    "required": ["members"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+                    }
+                },
+                "pin": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "rosterId": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "position": 0,
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "roster",
+                                "where": { "members": { "contains": "$actorId" } }
+                            }
+                        },
+                        "label": { "type": "string", "maxLength": 63, "position": 1 }
+                    },
+                    "required": ["rosterId", "label"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "editorsRepin": { "roles": "@editors", "actions": ["replace"], "fields": ["rosterId"] }
+                    }
+                },
                 "page": {
                     "type": "object",
                     "documentsMutable": true,
@@ -477,6 +523,93 @@ mod document_permissions_tests {
         );
         assert_eq!(stored.get("text"), Some(&Value::from("fixed")));
         assert_eq!(stored.revision(), Some(2));
+    }
+
+    /// A reference whose `contains` bound looks for `$actorId` reads the identity signing the
+    /// write, not the document's owner: the editor re-pins the author's pin to a roster naming
+    /// the editor and not the author, which holds, and back to the author's roster, which names
+    /// the author and not the editor, which does not.
+    #[tokio::test]
+    async fn should_read_the_signer_not_the_owner_in_a_contains_bound_naming_the_actor() {
+        let mut setup = Setup::new().await;
+        let roster_of = |member: Identifier| {
+            [(
+                "members",
+                Value::Array(vec![Value::Identifier(member.to_buffer())]),
+            )]
+        };
+        let author_id = setup.author.id;
+        let editor_id = setup.editor.id;
+        let (authors_roster, result) = setup
+            .create(Who::Author, "roster", &roster_of(author_id))
+            .await;
+        assert_successful(&result, "the author's roster");
+        let (editors_roster, result) = setup
+            .create(Who::Editor, "roster", &roster_of(editor_id))
+            .await;
+        assert_successful(&result, "the editor's roster");
+        let (pin, result) = setup
+            .create(
+                Who::Author,
+                "pin",
+                &[
+                    (
+                        "rosterId",
+                        Value::Identifier(authors_roster.id().to_buffer()),
+                    ),
+                    ("label", "home".into()),
+                ],
+            )
+            .await;
+        assert_successful(&result, "the author pins to a roster naming the author");
+
+        let result = setup
+            .replace(
+                Who::Editor,
+                "pin",
+                &pin,
+                &[(
+                    "rosterId",
+                    Value::Identifier(editors_roster.id().to_buffer()),
+                )],
+            )
+            .await;
+        assert_successful(&result, "the roster names the editor, who signs");
+        let repinned = setup.stored("pin", pin.id()).expect("the pin");
+        assert_eq!(repinned.owner_id(), author_id);
+        assert_eq!(
+            repinned.get("rosterId"),
+            Some(&Value::Identifier(editors_roster.id().to_buffer()))
+        );
+
+        let result = setup
+            .replace(
+                Who::Editor,
+                "pin",
+                &repinned,
+                &[(
+                    "rosterId",
+                    Value::Identifier(authors_roster.id().to_buffer()),
+                )],
+            )
+            .await;
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error:
+                    ConsensusError::StateError(StateError::ReferencedDocumentPropertyMismatchError(_)),
+                ..
+            }] => {}
+            other => {
+                panic!("the author's roster does not name the editor, who signs, got {other:?}")
+            }
+        }
+        assert_eq!(
+            setup
+                .stored("pin", pin.id())
+                .expect("the pin")
+                .get("rosterId"),
+            Some(&Value::Identifier(editors_roster.id().to_buffer()))
+        );
     }
 
     /// An editor changing the title, which no rule granting it covers, is refused before any
