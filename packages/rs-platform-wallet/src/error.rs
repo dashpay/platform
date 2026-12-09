@@ -16,6 +16,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::Network;
 
 use crate::changeset::PersistenceError;
+use crate::wallet::identity::crypto::contact_info::UnreadableContactInfo;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -115,6 +116,18 @@ pub enum PlatformWalletError {
 
     #[error("Invalid identity data: {0}")]
     InvalidIdentityData(String),
+
+    /// A save of a contact's nickname, note or hidden flag would replace that contact's
+    /// `contactInfo` document on Platform, which this wallet cannot read in full: rewriting it
+    /// would drop what it cannot read. The document was left as it is and nothing was sent.
+    #[error(
+        "the details saved on Platform for contact {contact_id} were not changed: {reason}, \
+         so saving over them would lose data"
+    )]
+    ContactInfoNotFullyReadable {
+        contact_id: Identifier,
+        reason: UnreadableContactInfo,
+    },
 
     /// No key of the identity can sign `transition`: none has one of `purposes`, one of
     /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
@@ -2011,6 +2024,7 @@ impl PlatformWalletError {
             | Self::SeedMismatch { .. }
             | Self::SeedBindingUnanswered { .. }
             | Self::ContactSyncUnreachable { .. }
+            | Self::ContactInfoNotFullyReadable { .. }
             | Self::SpvAlreadyRunning
             | Self::NoWalletsConfigured
             | Self::SpvProcessRestartRequired(_)
@@ -2414,6 +2428,7 @@ impl PlatformWalletError {
                 | Self::SeedMismatch { .. }
                 | Self::SeedBindingUnanswered { .. }
                 | Self::ContactSyncUnreachable { .. }
+                | Self::ContactInfoNotFullyReadable { .. }
                 | Self::SpvAlreadyRunning
                 | Self::NoWalletsConfigured
                 | Self::SpvProcessRestartRequired(_)
@@ -3578,7 +3593,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 140;
+    const VARIANT_COUNT: usize = 141;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3727,6 +3742,7 @@ mod payment_delivery_tests {
             E::IdentityKeysNeedNewerSdkVersion { .. } => 137,
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
+            E::ContactInfoNotFullyReadable { .. } => 140,
         }
     }
 
@@ -4083,6 +4099,13 @@ mod payment_delivery_tests {
             (E::SeedMismatch { wallet_id: s() }, NotSent),
             (E::SeedBindingUnanswered { wallet_id: s() }, NotSent),
             (E::ContactSyncUnreachable { identities: 1 }, NotSent),
+            (
+                E::ContactInfoNotFullyReadable {
+                    contact_id: id(),
+                    reason: UnreadableContactInfo::Malformed,
+                },
+                NotSent,
+            ),
             (E::SpvAlreadyRunning, NotSent),
             (E::NoWalletsConfigured, NotSent),
             (E::SpvError(s()), MaybeSent),

@@ -1775,6 +1775,12 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::NoUsableSigningKey { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
+            // A contactInfo save refused over a stored document it cannot read in full. Kept on
+            // the code it had as `InvalidIdentityData` for the reason above; the message says
+            // which contact and why.
+            PlatformWalletError::ContactInfoNotFullyReadable { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
             // An address-nonce mismatch, which proves nothing about an earlier
             // dispatch: the host reconciles before submitting again. (Reaches the blanket impl
             // via `?`/`.into()` from the address-funds paths that promote it;
