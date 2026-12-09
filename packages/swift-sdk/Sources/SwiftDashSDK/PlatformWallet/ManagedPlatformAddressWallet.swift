@@ -641,8 +641,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// the Core fee at that rate. It has no default, so a preflight cannot
     /// check a different rate from the one the withdrawal submits; pass
     /// `WithdrawalFees.defaultCoreFeePerByte` to both unless the user picks
-    /// another rate. The platform-side transition fee the preflight reserves
-    /// does not depend on it.
+    /// another rate. Rust reads `0` as that default rate (144), not as a
+    /// zero fee, in the preflight and the withdrawal alike. The
+    /// platform-side transition fee the preflight reserves does not depend
+    /// on it.
     public func preflightWithdrawal(
         accountIndex: UInt32,
         coreFeePerByte: UInt32
@@ -781,7 +783,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///
     /// `coreFeePerByte` is the Core L1 fee rate (duffs/byte) of the
     /// eventual L1 payout transaction: a non-zero Fibonacci rate, usually
-    /// `WithdrawalFees.defaultCoreFeePerByte`. It has no default, as in
+    /// `WithdrawalFees.defaultCoreFeePerByte`; Rust reads `0` as that
+    /// default rate (144), not as a zero fee. It has no default, as in
     /// `preflightWithdrawal(...)`, so pass the rate the preflight checked.
     /// That Core fee is separate from
     /// the Platform transition fee and, from protocol version 14, comes out
@@ -934,7 +937,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         public let addressType: UInt8
         /// 20-byte address hash.
         public let hash: Data
-        /// Credits to withdraw from this address (its payout contribution).
+        /// Credits to withdraw from this address (its share of the gross amount).
         public let credits: UInt64
 
         public init(addressType: UInt8, hash: Data, credits: UInt64) {
@@ -944,11 +947,14 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         }
     }
 
-    /// Partial-amount withdrawal: pay out exactly `Σ inputs.credits` to
-    /// `coreAddress`, drawing the listed amounts from the listed addresses
-    /// (`INPUT_SELECTION_TYPE_EXPLICIT`). Unlike the AUTO overload above,
-    /// the payout equals the requested amount — the transition fee comes out
-    /// of the fee-source input's remaining balance, not the payout. The Rust
+    /// Partial-amount withdrawal: withdraw exactly `Σ inputs.credits` (the
+    /// gross amount) to `coreAddress`, drawing the listed amounts from the
+    /// listed addresses (`INPUT_SELECTION_TYPE_EXPLICIT`). Unlike the AUTO
+    /// overload above, the Platform transition fee does not reduce it: that
+    /// fee comes out of the fee-source input's remaining balance. From
+    /// protocol version 14 the Core fee (190 bytes × the effective
+    /// `coreFeePerByte`, with `0` read as 144) is taken out of the gross
+    /// amount, so `coreAddress` receives the sum minus that fee. The Rust
     /// side re-fetches and hard-checks every input's on-chain balance before
     /// signing, so a stale caller-side balance fails with a typed error
     /// rather than a wrong-amount withdrawal.

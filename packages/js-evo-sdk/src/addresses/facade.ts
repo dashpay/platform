@@ -176,18 +176,20 @@ export class AddressesFacade {
    * ```typescript
    * const privateKey = PrivateKey.fromWIF("cPrivateKeyWif...");
    *
-   * // Create Core output script for L1 destination
-   * const coreScript = CoreScript.newP2PKH(coreAddressHash);
+   * // Core output script for the L1 destination (its 20-byte public key hash)
+   * const coreScript = CoreScript.fromP2PKH(coreAddressHash);
    *
    * const signer = new PlatformAddressSigner();
    * const platformAddr = signer.addKey(privateKey); // Derives P2PKH address from key
    *
-   * const input = new PlatformAddressInput(platformAddr, 0n, 100000n);
-   *
+   * // From protocol version 14 the Core fee (190 bytes × coreFeePerByte duffs) comes out
+   * // of the withdrawn amount: at 144 duffs/byte the minimum is 28,360,000 credits. The
+   * // address must also keep enough for the Platform transition fee, which by default is
+   * // deducted from the first input.
    * const result = await sdk.addresses.withdraw({
-   *   inputs: [input],
+   *   inputs: [{ address: platformAddr, amount: 100_000_000n }], // nonce read from Platform
    *   coreFeePerByte: 144, // a non-zero Fibonacci rate; 144 is the wallets' default
-   *   pooling: PoolingWasm.Standard,
+   *   pooling: PoolingWasm.Never, // address withdrawals accept only Never
    *   outputScript: coreScript,
    *   signer
    * });

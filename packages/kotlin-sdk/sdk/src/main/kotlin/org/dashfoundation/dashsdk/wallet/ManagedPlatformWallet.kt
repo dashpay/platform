@@ -1318,7 +1318,8 @@ class ManagedPlatformWallet internal constructor(
      *
      * @param coreFeePerByte a Fibonacci-sequence core fee rate (DPP rejects
      *   non-Fibonacci values); [WithdrawalFees.defaultCoreFeePerByte] unless
-     *   the user picks another.
+     *   the user picks another. Rust reads `0` as that default rate (144), not
+     *   as a zero fee.
      * @param signerHandle the platform-address per-input `SignerHandle`.
      */
     suspend fun withdrawCredits(
@@ -1347,8 +1348,8 @@ class ManagedPlatformWallet internal constructor(
      * `ManagedPlatformAddressWallet.withdraw(accountIndex:coreAddress:inputs:…)`.
      *
      * The input sum is the GROSS withdrawal amount. From protocol version 14
-     * the Core fee (the asset-unlock transaction size × [coreFeePerByte]
-     * duffs) is taken out of it, so [coreAddress] receives the sum minus
+     * the Core fee (the asset-unlock transaction size × the effective
+     * [coreFeePerByte] duffs, with `0` read as 144) is taken out of it, so [coreAddress] receives the sum minus
      * that fee. Unlike the full-balance overload, the platform transition
      * fee does not reduce the withdrawal: it comes out of the fee-source
      * input's REMAINING balance. Rust re-fetches every input's
@@ -1379,7 +1380,8 @@ class ManagedPlatformWallet internal constructor(
      *
      * @param coreFeePerByte a Fibonacci-sequence core fee rate (DPP rejects
      *   non-Fibonacci values); [WithdrawalFees.defaultCoreFeePerByte] unless
-     *   the user picks another.
+     *   the user picks another. Rust reads `0` as that default rate (144), not
+     *   as a zero fee.
      * @param signerHandle the platform-address per-input `SignerHandle`.
      * @throws IllegalArgumentException if [accountIndex] is negative, or an
      *   input cannot be encoded (a hash that is not 20 bytes, or an
@@ -1421,7 +1423,8 @@ class ManagedPlatformWallet internal constructor(
      * Core fee at that rate. It has no default, so a preflight cannot check a
      * different rate from the one [withdrawCredits] submits; pass
      * [WithdrawalFees.defaultCoreFeePerByte] to both unless the user picks
-     * another rate.
+     * another rate. Rust reads `0` as that default rate (144), not as a zero
+     * fee, in the preflight and the withdrawal alike.
      */
     suspend fun preflightWithdrawal(
         accountIndex: Int = 0,
