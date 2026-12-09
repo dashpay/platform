@@ -54,7 +54,7 @@ use crate::changeset::changeset::fold_same_txid_records;
 #[cfg(test)]
 use crate::changeset::{
     ClientStartState, DurableCursors, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
 };
 #[cfg(test)]
 use crate::events::PlatformEventManager;
@@ -1079,6 +1079,8 @@ pub(crate) enum FlushAnswer {
 #[derive(Default)]
 pub(crate) struct DurabilityTestPersister {
     commits_inline: bool,
+    commits_in_one_step: bool,
+    refuses_before_staging: Mutex<Option<PersistenceErrorKind>>,
     capabilities: PersistenceCapabilities,
     flush_answer: Mutex<FlushAnswer>,
     pub(crate) stored: Mutex<Vec<PlatformWalletChangeSet>>,
@@ -1103,6 +1105,22 @@ impl DurabilityTestPersister {
             capabilities,
             ..Self::default()
         }
+    }
+
+    /// One that stores and commits a changeset in one step
+    /// ([`PlatformWalletPersistence::store_and_commit`]).
+    pub(crate) fn one_step(capabilities: PersistenceCapabilities) -> Self {
+        Self {
+            commits_in_one_step: true,
+            capabilities,
+            ..Self::default()
+        }
+    }
+
+    /// Refuse every one-step store from now on before staging it, with
+    /// `kind`.
+    pub(crate) fn refuse_before_staging_with(&self, kind: PersistenceErrorKind) {
+        *self.refuses_before_staging.lock().expect("refusal") = Some(kind);
     }
 
     /// Answer every flush from now on with `answer`.
@@ -1148,6 +1166,24 @@ impl PlatformWalletPersistence for DurabilityTestPersister {
                 Ok(())
             }
         }
+    }
+
+    fn offers_store_and_commit(&self) -> bool {
+        self.commits_in_one_step
+    }
+
+    fn store_and_commit(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), StoreAndCommitError> {
+        if let Some(kind) = *self.refuses_before_staging.lock().expect("refusal") {
+            return Err(StoreAndCommitError::NotStaged(
+                PersistenceError::backend_with_kind(kind, "injected refusal before staging"),
+            ));
+        }
+        self.stored.lock().expect("stored").push(changeset);
+        Ok(())
     }
 
     fn buffered_writes_dropped(&self, _wallet_id: WalletId) -> Option<u64> {

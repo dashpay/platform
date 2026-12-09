@@ -762,6 +762,13 @@ impl WalletPersister {
         crate::changeset::persists_outbound_account_markers(self.inner.as_ref())
     }
 
+    /// Whether [`Self::store_durably`] commits a store in one step on this
+    /// backend ([`PlatformWalletPersistence::store_and_commit`]). Every
+    /// [`NotDurable::Store`] then says nothing of the changeset was staged.
+    pub(crate) fn offers_store_and_commit(&self) -> bool {
+        self.inner.offers_store_and_commit()
+    }
+
     /// Preserve backend failure kinds, granting retry only when the backend
     /// guarantees a failed store retained and committed nothing.
     pub(crate) fn classify_store_failure(&self, error: PersistenceError) -> PlatformWalletError {

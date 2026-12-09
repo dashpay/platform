@@ -2411,6 +2411,28 @@ mod tests {
         assert_eq!(lock.proof, Some(chain_proof));
     }
 
+    /// A one-step store refused before staging left nothing for a later
+    /// commit to write, even when the refusal is transient: memory goes back
+    /// to the row the disk still has.
+    #[tokio::test]
+    async fn should_roll_back_a_recovered_lock_refused_before_staging() {
+        let persister = Arc::new(DurabilityTestPersister::one_step(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.refuse_before_staging_with(PersistenceErrorKind::Transient);
+
+        let refused = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(refused, Err(PlatformWalletError::Persistence(_))));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
+    }
+
     /// Where the store is the commit the flush only notifies the host: it
     /// is still made, and its failure is reported without taking the marker
     /// back.

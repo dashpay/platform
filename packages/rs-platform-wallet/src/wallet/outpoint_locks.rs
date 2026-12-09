@@ -349,9 +349,10 @@ impl PlatformWallet {
     ///
     /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer
     /// registered (a wallet created again under the same id is another
-    /// wallet), or the store's error when persisting fails. After a store
-    /// failure the wallet still holds the lock in memory, but it does not
-    /// survive a restart.
+    /// wallet), or the store's error when persisting fails. After that
+    /// error the wallet still holds the lock in memory, and whether it
+    /// survives a restart is not known: a write still buffered may reach
+    /// the disk later. Calling again stores the lock again.
     pub async fn lock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
         self.set_outpoint_lock(outpoint, true).await
     }
@@ -370,8 +371,8 @@ impl PlatformWallet {
     ///
     /// # Errors
     ///
-    /// As [`Self::lock_outpoint`]. After a store failure the outpoint is
-    /// unlocked in memory but comes back locked after a restart.
+    /// As [`Self::lock_outpoint`]. After the store's error the outpoint is
+    /// unlocked in memory, and it may come back locked after a restart.
     pub async fn unlock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
         self.set_outpoint_lock(outpoint, false).await
     }

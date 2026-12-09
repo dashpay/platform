@@ -405,14 +405,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // dropped the row (`WalletPersister::store_durably`). The row is
         // rolled back in memory only when it is gone for good: a transient
         // failure keeps it buffered, and a flush still unsettled may yet
-        // write it.
+        // write it. A backend that commits the store in one step refuses it
+        // before staging anything, so its refusal leaves nothing to write
+        // later, whatever its kind.
+        let refusal_stages_nothing = self.persister.offers_store_and_commit();
         let persist_failure = match self.persister.store_durably(PlatformWalletChangeSet {
             asset_locks: Some(cs.clone()),
             ..Default::default()
         }) {
             Err(not_durable) => {
                 let may_rollback = match &not_durable {
-                    NotDurable::Store(error) | NotDurable::Flush(error) => !error.is_transient(),
+                    NotDurable::Store(error) => refusal_stages_nothing || !error.is_transient(),
+                    NotDurable::Flush(error) => !error.is_transient(),
                     NotDurable::Lost => true,
                     NotDurable::OtherFlushUnsettled => false,
                 };
