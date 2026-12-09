@@ -62,6 +62,7 @@ pub mod yes_no_vote_polls;
 use crate::from_request::TryFromRequest;
 use crate::proof::identity_with_keys::{
     identity_response_matches_request, keys_response_matches_request, non_unique_v2_proof,
+    require_request_version_served,
     unique_public_key_hash_response_matches_request, IdentityWithKeysQuery,
 };
 use crate::verify::{
@@ -387,6 +388,7 @@ impl FromProof<platform::GetIdentityRequest> for Identity {
         if let Some(query) =
             IdentityWithKeysQuery::from_identity_request(&request, platform_version)?
         {
+            require_request_version_served(mtd, 1, |queries| &queries.identity)?;
             let identity = query
                 .verify(proof, mtd, platform_version, provider)?
                 .map(|answer| query.whole_identity(answer))
@@ -449,6 +451,9 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
         if let Some(query) =
             IdentityWithKeysQuery::from_unique_public_key_hash_request(&request, platform_version)?
         {
+            require_request_version_served(mtd, 1, |queries| {
+                &queries.identity_by_unique_public_key_hash
+            })?;
             let identity = query
                 .verify(proof, mtd, platform_version, provider)?
                 .map(|answer| query.whole_identity(answer))
@@ -589,6 +594,9 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
             platform_version,
         )? {
             let (proof, mtd) = non_unique_v2_proof(&response)?;
+            require_request_version_served(mtd, 2, |queries| {
+                &queries.identity_by_non_unique_public_key_hash
+            })?;
             let identity = query
                 .verify(proof, mtd, platform_version, provider)?
                 .map(|answer| query.whole_identity(answer))
@@ -713,9 +721,16 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
 
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
-        // The answer must come in the request's version: a node below protocol version 16 does
-        // not serve V1, so what it proves is not an answer to a V1 request.
+        // The answer must come in the request's version, signed at a protocol version that
+        // serves it: a node below protocol version 16 does not serve V1, so what it proves is
+        // not an answer to a V1 request.
         keys_response_matches_request(&request, &response)?;
+        if matches!(
+            request.version,
+            Some(get_identity_keys_request::Version::V1(_))
+        ) {
+            require_request_version_served(mtd, 1, |queries| &queries.keys)?;
+        }
         // A V1 request for all keys is answered with one page of them. The page is every key
         // the request asked for only when it is not full: a full one names the key the next
         // page starts after, which this type cannot carry.

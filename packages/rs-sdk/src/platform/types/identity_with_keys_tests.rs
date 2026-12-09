@@ -5,7 +5,9 @@ use crate::platform::types::identity::{IdentityRequest, PublicKeyHash};
 use crate::platform::{Fetch, Query};
 use crate::{Error, Sdk, SdkBuilder};
 use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::Version as UniqueRequestVersion;
-use dapi_grpc::platform::v0::get_identity_request::Version as IdentityRequestVersion;
+use dapi_grpc::platform::v0::get_identity_request::{
+    GetIdentityRequestV0, Version as IdentityRequestVersion,
+};
 use dapi_grpc::platform::v0::identity_key_selection::Selection;
 use dapi_grpc::platform::v0::{GetIdentityByPublicKeyHashRequest, GetIdentityRequest};
 use dpp::dashcore::Network;
@@ -198,37 +200,28 @@ async fn should_refuse_an_identity_of_more_keys_than_the_budget_and_not_cut_it()
 }
 
 #[tokio::test]
-async fn should_return_a_proof_only_for_an_identity_one_answer_holds() {
-    // The keys of a small identity fit one page, whose proof is the proof of the identity.
-    let small = identity_of(3);
+async fn should_fetch_an_identity_with_its_proof_in_one_answer_on_a_network_that_pages() {
+    // One proof holds a whole identity only when one answer holds every key. So the fetch
+    // that returns the proof sends the request answered with every key, as it did before
+    // pages existed, and never returns a page's proof for the identity.
+    let identity = identity_of(250);
     let mut sdk = sdk_on(Some(16));
-    register_pages(&mut sdk, &small, |_| 5).await;
-    let (fetched, _, _) = Identity::fetch_with_metadata_and_proof(&sdk, small.id(), None)
+    let in_one_answer = IdentityRequest::GetIdentity(
+        GetIdentityRequestV0 {
+            id: identity.id().to_vec(),
+            prove: true,
+        }
+        .into(),
+    );
+    sdk.mock()
+        .expect_fetch(in_one_answer, Some(identity.clone()))
+        .await
+        .expect("expected to register the identity");
+
+    let (fetched, _, _) = Identity::fetch_with_metadata_and_proof(&sdk, identity.id(), None)
         .await
         .expect("expected the identity with its proof");
-    assert_eq!(fetched, Some(small));
-
-    // An identity of exactly one full page needs the empty page after it to be known whole,
-    // and a larger one needs every page: no single proof holds either.
-    for key_count in [100, 250] {
-        let identity = identity_of(key_count);
-        let mut sdk = sdk_on(Some(16));
-        register_pages(&mut sdk, &identity, |_| 5).await;
-        let error = Identity::fetch_with_metadata_and_proof(&sdk, identity.id(), None)
-            .await
-            .expect_err("no single proof holds an identity of several pages");
-        assert!(
-            matches!(&error, Error::InvalidRequest(message) if message.contains("no single proof")),
-            "{key_count} keys: {error:?}"
-        );
-        // Without its proof the same identity is read.
-        assert_eq!(
-            Identity::fetch(&sdk, identity.id())
-                .await
-                .expect("expected the fetch to succeed"),
-            Some(identity)
-        );
-    }
+    assert_eq!(fetched, Some(identity));
 }
 
 #[tokio::test]

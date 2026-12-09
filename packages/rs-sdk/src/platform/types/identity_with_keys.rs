@@ -19,14 +19,16 @@ use crate::platform::types::identity::IdentityRequest;
 use crate::platform::{Fetch, ProtocolRequirement, Query, QuerySettings};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_request::{
-    GetIdentityByNonUniquePublicKeyHashRequestV2, Version as NonUniqueRequestVersion,
+    GetIdentityByNonUniquePublicKeyHashRequestV1, GetIdentityByNonUniquePublicKeyHashRequestV2,
+    Version as NonUniqueRequestVersion,
 };
 use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::{
-    GetIdentityByPublicKeyHashRequestV1, Version as UniqueRequestVersion,
+    GetIdentityByPublicKeyHashRequestV0, GetIdentityByPublicKeyHashRequestV1,
+    Version as UniqueRequestVersion,
 };
 use dapi_grpc::platform::v0::get_identity_keys_request::GetIdentityKeysRequestV1;
 use dapi_grpc::platform::v0::get_identity_request::{
-    GetIdentityRequestV1, Version as IdentityRequestVersion,
+    GetIdentityRequestV0, GetIdentityRequestV1, Version as IdentityRequestVersion,
 };
 use dapi_grpc::platform::v0::identity_key_selection::Selection;
 use dapi_grpc::platform::v0::key_request_type::Request as KeyRequest;
@@ -277,6 +279,52 @@ impl IdentityRequest {
         }
     }
 
+    /// The request that is answered with every key of the identity in one answer: the same
+    /// lookup in the request version before the ones that select keys, when this request asks
+    /// for the first page of all keys. Any other request is returned as it is.
+    fn for_whole_identity_in_one_answer(&self) -> IdentityRequest {
+        let asks_for_first_page = self.requested_keys().is_some_and(|keys| {
+            keys.and_then(|keys| keys.selection.as_ref())
+                .is_none_or(|selection| matches!(selection, Selection::AllKeys(_)))
+        });
+        if !asks_for_first_page {
+            return self.clone();
+        }
+        match self {
+            IdentityRequest::GetIdentity(GetIdentityRequest {
+                version: Some(IdentityRequestVersion::V1(v1)),
+            }) => IdentityRequest::GetIdentity(
+                GetIdentityRequestV0 {
+                    id: v1.id.clone(),
+                    prove: v1.prove,
+                }
+                .into(),
+            ),
+            IdentityRequest::GetIdentityByPublicKeyHash(GetIdentityByPublicKeyHashRequest {
+                version: Some(UniqueRequestVersion::V1(v1)),
+            }) => IdentityRequest::GetIdentityByPublicKeyHash(
+                GetIdentityByPublicKeyHashRequestV0 {
+                    public_key_hash: v1.public_key_hash.clone(),
+                    prove: v1.prove,
+                }
+                .into(),
+            ),
+            IdentityRequest::GetIdentityByNonUniquePublicKeyHash(
+                GetIdentityByNonUniquePublicKeyHashRequest {
+                    version: Some(NonUniqueRequestVersion::V2(v2)),
+                },
+            ) => IdentityRequest::GetIdentityByNonUniquePublicKeyHash(
+                GetIdentityByNonUniquePublicKeyHashRequestV1 {
+                    public_key_hash: v2.public_key_hash.clone(),
+                    start_after: v2.start_after.clone(),
+                    prove: v2.prove,
+                }
+                .into(),
+            ),
+            request => request.clone(),
+        }
+    }
+
     /// The request that reads the same identity as this one page by page: this request when
     /// it already asks for the first page of all keys, or the same lookup in the request
     /// version that selects keys. `None` when this request selects other keys, or names its
@@ -369,52 +417,20 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
 
 /// Fetches a whole identity with the proof of it.
 ///
-/// One proof holds a whole identity when its keys fit one answer: always on a network that is
-/// answered in one answer, and on a network that serves pages when the first page is not
-/// full. An identity of more keys takes one proof per page, and none of them proves the
-/// identity alone, so it is refused here rather than returned with a proof of a part of it.
-/// Fetch its pages with their proofs instead: the first as an [`IdentityWithKeys`], the ones
-/// after it as [`IdentityKeysPage`].
+/// One proof holds a whole identity only when one answer holds every key, so this sends the
+/// request that is answered with every key, on every network, as it always did. An identity
+/// whose keys do not fit one answer cannot be fetched with one proof: the transport refuses
+/// the answer. Fetch such an identity without its proof, or fetch its pages with theirs (the
+/// first as an [`IdentityWithKeys`], the ones after it as [`IdentityKeysPage`]).
 pub(crate) async fn fetch_whole_identity_with_proof<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
     request_settings: Option<RequestSettings>,
 ) -> Result<(Option<Identity>, ResponseMetadata, Proof), Error> {
-    let first_page = match whole_identity_read(sdk, query, request_settings).await? {
-        WholeIdentityRead::InOneAnswer(request) => {
-            return fetch_proved::<Identity, _>(sdk, request, request_settings).await
-        }
-        WholeIdentityRead::InPages(first_page) => first_page,
-    };
-    let (first, metadata, proof) =
-        fetch_proved::<IdentityWithKeys, _>(sdk, first_page, request_settings).await?;
-    let identity = match first {
-        None => None,
-        Some(IdentityWithKeys {
-            id,
-            balance: Some(balance),
-            revision,
-            public_keys,
-            next_start_after: None,
-        }) => Some(
-            IdentityV0 {
-                id,
-                public_keys,
-                balance,
-                revision,
-            }
-            .into(),
-        ),
-        Some(_) => {
-            return Err(Error::InvalidRequest(
-                "the identity's keys take more than one answer, so no single proof holds the \
-                 whole identity: fetch it without its proof, or fetch its pages with theirs \
-                 (IdentityWithKeys for the first, IdentityKeysPage for the ones after it)"
-                    .to_string(),
-            ))
-        }
-    };
-    Ok((identity, metadata, proof))
+    let request = query
+        .query(&sdk.query_settings())?
+        .for_whole_identity_in_one_answer();
+    fetch_proved::<Identity, _>(sdk, request, request_settings).await
 }
 
 /// Reads an identity page by page and puts it together: the first page of its keys with its

@@ -8,6 +8,7 @@
 //! of all keys that is full names the key the next page starts after.
 
 use crate::error::MapGroveDbError;
+use crate::proof::proof_query_platform_version;
 use crate::types::{IdentityKeysPage, IdentityWithKeys};
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error, FromProof};
@@ -33,7 +34,8 @@ use dapi_grpc::platform::v0::{
 use dapi_grpc::platform::VersionedGrpcResponse;
 use dpp::dashcore::Network;
 use dpp::identity::{Identity, IdentityV0};
-use dpp::version::PlatformVersion;
+use dpp::version::drive_abci_versions::drive_abci_query_versions::DriveAbciQueryIdentityVersions;
+use dpp::version::{FeatureVersion, FeatureVersionBounds, PlatformVersion};
 use drive::drive::identity::key::selection::{IdentityKeySelection, IdentityLookup};
 use drive::drive::Drive;
 
@@ -379,6 +381,27 @@ pub(crate) fn keys_response_matches_request(
     }
 }
 
+/// Refuses an answer signed at a protocol version whose nodes do not serve the request's
+/// version: such a node has not answered the request, whatever it proved. The version in the
+/// metadata is the one the quorum signature binds.
+pub(crate) fn require_request_version_served(
+    metadata: &ResponseMetadata,
+    request_version: FeatureVersion,
+    bounds: fn(&DriveAbciQueryIdentityVersions) -> &FeatureVersionBounds,
+) -> Result<(), Error> {
+    let producer = proof_query_platform_version(metadata)?;
+    if bounds(&producer.drive_abci.query.identity_based_queries).check_version(request_version) {
+        Ok(())
+    } else {
+        Err(Error::ResponseDecodeError {
+            error: format!(
+                "the answer is signed at protocol version {}, which does not serve version {request_version} of the request",
+                metadata.protocol_version
+            ),
+        })
+    }
+}
+
 /// What reading an answer as a page of keys needs of the request.
 const KEYS_PAGE_REQUEST: &str =
     "only a V1 request for all keys is answered with a page of keys: fetch a page of an identity's keys with a request that names the key to start after";
@@ -416,6 +439,7 @@ impl FromProof<GetIdentityRequest> for IdentityWithKeys {
         identity_response_matches_request(&request, &response)?;
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        require_request_version_served(metadata, 1, |queries| &queries.identity)?;
         let identity = query.verify(proof, metadata, platform_version, provider)?;
         Ok((identity, metadata.clone(), proof.clone()))
     }
@@ -455,6 +479,9 @@ impl FromProof<GetIdentityByPublicKeyHashRequest> for IdentityWithKeys {
         unique_public_key_hash_response_matches_request(&request, &response)?;
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        require_request_version_served(metadata, 1, |queries| {
+            &queries.identity_by_unique_public_key_hash
+        })?;
         let identity = query.verify(proof, metadata, platform_version, provider)?;
         Ok((identity, metadata.clone(), proof.clone()))
     }
@@ -494,6 +521,9 @@ impl FromProof<GetIdentityByNonUniquePublicKeyHashRequest> for IdentityWithKeys 
         )?
         .ok_or_else(|| request_error(WHOLE_IDENTITY_REQUEST))?;
         let (proof, metadata) = non_unique_v2_proof(&response)?;
+        require_request_version_served(metadata, 2, |queries| {
+            &queries.identity_by_non_unique_public_key_hash
+        })?;
         let identity = query.verify(proof, metadata, platform_version, provider)?;
         Ok((identity, metadata.clone(), proof.clone()))
     }
@@ -533,6 +563,7 @@ impl FromProof<GetIdentityKeysRequest> for IdentityKeysPage {
         keys_response_matches_request(&request, &response)?;
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        require_request_version_served(metadata, 1, |queries| &queries.keys)?;
         let page = query
             .verify(proof, metadata, platform_version, provider)?
             .map(IdentityKeysPage::from);
@@ -933,5 +964,36 @@ mod tests {
         let keys_v1: GetIdentityKeysResponse = GetIdentityKeysResponseV1::default().into();
         keys_response_matches_request(&specific_v1, &keys_v1).expect("V1 answers V1");
         keys_response_matches_request(&specific_v1, &keys_v0).expect_err("V0 does not answer V1");
+    }
+
+    #[test]
+    fn should_refuse_an_answer_signed_at_a_protocol_version_that_does_not_serve_the_request() {
+        let signed_at = |protocol_version| ResponseMetadata {
+            protocol_version,
+            ..Default::default()
+        };
+        for (protocol_version, served) in [(14, false), (15, false), (16, true)] {
+            let result =
+                require_request_version_served(&signed_at(protocol_version), 1, |queries| {
+                    &queries.keys
+                });
+            assert_eq!(
+                result.is_ok(),
+                served,
+                "protocol version {protocol_version}"
+            );
+            let result =
+                require_request_version_served(&signed_at(protocol_version), 2, |queries| {
+                    &queries.identity_by_non_unique_public_key_hash
+                });
+            assert_eq!(
+                result.is_ok(),
+                served,
+                "protocol version {protocol_version}"
+            );
+        }
+        // The request versions every node serves are served at every version.
+        require_request_version_served(&signed_at(14), 0, |queries| &queries.keys)
+            .expect("V0 is served at protocol version 14");
     }
 }

@@ -857,11 +857,12 @@ Three limits apply to an identity read whole in pages:
   identity that holds more, instead of cutting it. Reading the identity of someone
   else therefore costs at most that much; code that needs one of its keys should
   ask for that key. `fetch_whole_identity_within` takes another budget.
-- **No single proof past one page.** `fetch_with_metadata_and_proof` returns the
-  identity with its proof when its keys fit the first page, whose proof is then the
-  proof of the identity. An identity of a full page or more is refused there: it
-  takes one proof per page, and none proves the identity alone. Fetch the pages
-  with their proofs instead.
+- **One proof needs one answer.** One proof holds a whole identity only when one
+  answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
+  request, answered with every key, on every network, as it did before pages
+  existed, and never returns a page's proof for an identity. An identity whose keys
+  do not fit one answer has no single proof: fetch its pages with their proofs
+  instead.
 
 `IdentityWithKeys` and `IdentityKeysPage` are read only from the requests that
 select keys. A request for a whole identity, or for every key, is refused for them

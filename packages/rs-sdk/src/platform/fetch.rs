@@ -354,8 +354,8 @@ impl Fetch for Identity {
         fetch_whole_identity_within(sdk, query, WHOLE_IDENTITY_MAX_KEYS, settings).await
     }
 
-    /// An identity whose keys take more than one answer has no single proof, and is refused
-    /// here; see [`fetch_whole_identity_with_proof`].
+    /// One proof holds a whole identity only when one answer holds every key, so this reads
+    /// the identity in one answer on every network; see [`fetch_whole_identity_with_proof`].
     async fn fetch_with_metadata_and_proof<Q: Query<<Self as Fetch>::Query>>(
         sdk: &Sdk,
         query: Q,
