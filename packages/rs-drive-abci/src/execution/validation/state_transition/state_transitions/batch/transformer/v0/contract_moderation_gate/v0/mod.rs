@@ -145,7 +145,7 @@ impl BatchTransitionContractModerationGateV0 for BatchTransition {
                     actions, errors,
                 )),
                 passed: BTreeMap::new(),
-                retraction_bar: None,
+                bar: None,
             }));
         }
 
@@ -183,7 +183,7 @@ impl BatchTransitionContractModerationGateV0 for BatchTransition {
                     actions, errors,
                 )),
                 passed: unblocked,
-                retraction_bar: None,
+                bar: None,
             }));
         };
 
@@ -242,7 +242,7 @@ impl BatchTransitionContractModerationGateV0 for BatchTransition {
         Ok(Some(ContractModerationRefusal {
             refused,
             passed,
-            retraction_bar: passed_retractions.then_some(error),
+            bar: passed_retractions.then_some(error),
         }))
     }
 
