@@ -47,7 +47,8 @@ use drive_proof_verifier::types::{
     ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityKeysPage, IdentityLookup,
     IdentityWithKeys, SelectedIdentityKeys,
 };
-use rs_dapi_client::RequestSettings;
+use rs_dapi_client::transport::{exceeds_receive_limit, TransportError};
+use rs_dapi_client::{DapiClientError, RequestSettings};
 
 /// The document type of the DashPay contract whose bound keys the default selection reads.
 const DASHPAY_CONTACT_REQUEST: &str = "contactRequest";
@@ -358,9 +359,43 @@ impl IdentityRequest {
 /// How a whole identity is read.
 enum WholeIdentityRead {
     /// With the request as the query encoded it, answered with every key in one answer.
-    InOneAnswer(IdentityRequest),
+    InOneAnswer {
+        request: IdentityRequest,
+        /// How the identity is read in pages instead, should the network turn out to serve
+        /// them: the request for the first page of all keys and what it needs. `None` when
+        /// the request cannot be read in pages.
+        in_pages: Option<(IdentityRequest, ProtocolRequirement)>,
+    },
     /// Page by page, starting with this request for the first page of all keys.
     InPages(IdentityRequest),
+}
+
+/// Whether the network is proven to serve `requirement`, asked for its version first when
+/// the gate has reason to ask ([`Sdk::ensure_network_serves`]): no verified answer shows the
+/// version, and no earlier answer shows that the epoch it was asked in still runs. A refusal
+/// means the network does not serve it, or its version could not be shown.
+async fn network_serves(
+    sdk: &Sdk,
+    requirement: ProtocolRequirement,
+    request_settings: Option<RequestSettings>,
+) -> bool {
+    let _ = sdk
+        .ensure_network_serves(Some(requirement), request_settings)
+        .await;
+    proven_to_serve(sdk, requirement)
+}
+
+fn proven_to_serve(sdk: &Sdk, requirement: ProtocolRequirement) -> bool {
+    sdk.query_settings().network_protocol_basis() >= requirement.protocol_version
+}
+
+/// Whether a read failed because its answer was larger than this client receives.
+fn answer_exceeds_receive_limit(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status)))
+            if exceeds_receive_limit(status)
+    )
 }
 
 /// Decides how a whole identity is read.
@@ -372,35 +407,33 @@ enum WholeIdentityRead {
 /// with one proved query that is not repeated before the epoch ends. A network below the
 /// version, or an SDK pinned below it, reads the identity in one answer, as before.
 ///
-/// An SDK that has verified an earlier version does not ask: the answer to the read itself
-/// shows the network's version, so the next read is in pages once the network serves them.
+/// An SDK that has verified an earlier version does not ask first: the answer to the read
+/// itself shows the network's version, so the next read is in pages once the network serves
+/// them. When that answer is larger than this client receives it shows nothing, so the
+/// caller asks then ([`fetch_whole_identity_within`]).
 async fn whole_identity_read<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
     request_settings: Option<RequestSettings>,
 ) -> Result<WholeIdentityRead, Error> {
     let request = query.query(&sdk.query_settings())?;
+    let in_one_answer = |request, in_pages| WholeIdentityRead::InOneAnswer { request, in_pages };
     let Some(paged) = request.for_first_page_of_all_keys()? else {
-        return Ok(WholeIdentityRead::InOneAnswer(request));
+        return Ok(in_one_answer(request, None));
     };
     let Some(requirement) = ProtocolRequirement::of_request(&paged) else {
-        return Ok(WholeIdentityRead::InOneAnswer(request));
+        return Ok(in_one_answer(request, None));
     };
-    let serves_pages =
-        |sdk: &Sdk| sdk.query_settings().network_protocol_basis() >= requirement.protocol_version;
     let version_unknown = sdk.query_settings().verified_protocol_version == 0;
-    if !serves_pages(sdk) && version_unknown {
-        // A refusal means the network does not serve pages, or its version could not be
-        // shown: either way the identity is read in one answer.
-        let _ = sdk
-            .ensure_network_serves(Some(requirement), request_settings)
-            .await;
-    }
-    let serves_pages = serves_pages(sdk);
+    let serves_pages = if version_unknown {
+        network_serves(sdk, requirement, request_settings).await
+    } else {
+        proven_to_serve(sdk, requirement)
+    };
     Ok(if serves_pages {
         WholeIdentityRead::InPages(paged)
     } else {
-        WholeIdentityRead::InOneAnswer(request)
+        in_one_answer(request, Some((paged, requirement)))
     })
 }
 
@@ -454,23 +487,54 @@ async fn fetch_whole_identity_in_one_answer(
 /// instead, as on a network that serves no pages: every identity that one answer holds stays
 /// readable, whatever the chain does meanwhile. Only an identity that fits neither is
 /// refused, with the failure of the read in one answer, as on a network that serves no pages.
+///
+/// An SDK that has verified a version below the one that serves pages reads the identity in
+/// one answer without asking the network first. When that answer is larger than this client
+/// receives, the SDK learns nothing from it, though the network may serve pages by now (an
+/// SDK kept running across the upgrade). So it asks the network for its version then, and
+/// reads the identity in pages when the network serves them. When it does not, the failure
+/// of the read in one answer is returned as it is.
 pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,
     max_keys: usize,
     request_settings: Option<RequestSettings>,
 ) -> Result<(Option<Identity>, ResponseMetadata), Error> {
-    let first_page = match whole_identity_read(sdk, query, request_settings).await? {
-        WholeIdentityRead::InOneAnswer(request) => {
-            return fetch_whole_identity_in_one_answer(sdk, request, max_keys, request_settings)
-                .await
+    let (first_page, too_large) = match whole_identity_read(sdk, query, request_settings).await? {
+        WholeIdentityRead::InPages(first_page) => (first_page, None),
+        WholeIdentityRead::InOneAnswer { request, in_pages } => {
+            let too_large =
+                match fetch_whole_identity_in_one_answer(sdk, request, max_keys, request_settings)
+                    .await
+                {
+                    Err(error) if answer_exceeds_receive_limit(&error) => error,
+                    read => return read,
+                };
+            match in_pages {
+                Some((first_page, requirement))
+                    if network_serves(sdk, requirement, request_settings).await =>
+                {
+                    (first_page, Some(too_large))
+                }
+                _ => return Err(too_large),
+            }
         }
-        WholeIdentityRead::InPages(first_page) => first_page,
     };
     if let Some(read) =
         fetch_whole_identity_in_pages(sdk, first_page.clone(), max_keys, request_settings).await?
     {
         return Ok(read);
+    }
+    if let Some(too_large) = too_large {
+        // One answer was already too large to receive: it is not asked for again.
+        tracing::warn!(
+            error = %too_large,
+            attempts = WHOLE_IDENTITY_ATTEMPTS,
+            "the pages of an identity's keys were not all of one block, and the identity is \
+             larger than one answer this client receives: read the keys that are needed \
+             (IdentityWithKeys), or read it page by page (IdentityKeysPage)"
+        );
+        return Err(too_large);
     }
     // The failure of this read is returned as it is, so that a caller still tells a failure
     // worth another try (a quorum source that is unavailable, a stale node) from one that is

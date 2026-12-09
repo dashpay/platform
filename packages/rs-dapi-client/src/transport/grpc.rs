@@ -178,6 +178,24 @@ pub fn older_query_version_refusal(
 /// The text comes from tonic 0.14's `codec::decode`; re-check it on tonic upgrades.
 const DECOMPRESS_LIMIT_ERROR: &str = "Error decompressing: size limit";
 
+/// Start of the status tonic returns when an uncompressed response is longer than the
+/// client's `max_decoding_message_size`. The text comes from tonic 0.14's `codec::decode`;
+/// re-check it on tonic upgrades.
+const DECODE_LIMIT_ERROR: &str = "Error, decoded message length too large";
+
+/// Whether `status` says that a response was larger than this client receives
+/// (`max_decoding_message_size`), compressed or not. The limit is the client's own: every
+/// node fails the same request the same way, and only a request with a smaller answer, or a
+/// client with a larger limit, gets one.
+pub fn exceeds_receive_limit(status: &dapi_grpc::tonic::Status) -> bool {
+    use dapi_grpc::tonic::Code::{OutOfRange, ResourceExhausted};
+    match status.code() {
+        OutOfRange => status.message().starts_with(DECODE_LIMIT_ERROR),
+        ResourceExhausted => status.message().starts_with(DECOMPRESS_LIMIT_ERROR),
+        _ => false,
+    }
+}
+
 impl CanRetry for dapi_grpc::tonic::Status {
     fn can_retry(&self) -> bool {
         // A failing SOCKS5 proxy fails every node alike: retrying elsewhere

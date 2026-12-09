@@ -37,6 +37,7 @@ use crate::platform::types::epoch::current_epoch_probe_query;
 use crate::platform::types::identity::{
     IdentityRequest, IdentityResponse, NonUniquePublicKeyHashQuery,
 };
+use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
 use crate::platform::yes_no_vote_polls::{
     MasternodeYesNoVote, MasternodeYesNoVoteQuery, YesNoVotePollState,
 };
@@ -57,6 +58,7 @@ use dapi_grpc::platform::v0::get_data_contracts_latest_versions_response::{
     GetDataContractsLatestVersionsResponseV0,
 };
 use dapi_grpc::platform::v0::get_documents_request::WhereClause;
+use dapi_grpc::platform::v0::get_identity_request::GetIdentityRequestV0;
 use dapi_grpc::platform::v0::GetAddressesPublicKeysRequest;
 use dapi_grpc::platform::v0::{
     get_contested_resources_response, GetContestedResourcesRequest, GetContestedResourcesResponse,
@@ -87,7 +89,7 @@ use dapi_grpc::platform::v0::{
     get_data_contract_request, get_data_contract_response, get_epochs_info_response,
     GetDataContractRequest, GetDataContractResponse,
 };
-use dapi_grpc::tonic::Status;
+use dapi_grpc::tonic::{Code, Status};
 use dapi_grpc::Message;
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dash_platform_queries::subscriptions::{subscribe_request, Role, StateTransitionFilter};
@@ -97,6 +99,8 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::TokenConfiguration;
 use dpp::document::Document;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
@@ -121,7 +125,7 @@ use drive::query::{
     SelectProjection, TimeRangeSelector, WhereClause as DriveWhereClause, WhereOperator,
 };
 use drive_proof_verifier::types::{
-    ContestedResource, Documents, MostRecentShieldedAnchor, ShieldedAnchors,
+    ContestedResource, Documents, IdentityWithKeys, MostRecentShieldedAnchor, ShieldedAnchors,
     ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses, ShieldedPoolState,
 };
 use drive_proof_verifier::{
@@ -1707,6 +1711,127 @@ async fn should_send_a_v1_non_unique_key_lookup_once_protocol_14_is_verified() {
     assert_eq!(found_id(found), Some(Identifier::new([0x10; 32])));
     assert_eq!(probes(&sdk).await, 1);
     assert_eq!(sent(&sdk, &v1).await, 1);
+}
+
+/// The status tonic gives for an answer longer than the client receives.
+fn too_large() -> Status {
+    Status::out_of_range(
+        "Error, decoded message length too large: found 5000000 bytes, the limit is: 4194304 bytes",
+    )
+}
+
+/// An identity of one key, the request answered with it whole, and the request for the
+/// first page of its keys.
+fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityRequest) {
+    let key: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 0,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::MASTER,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: vec![3; 33].into(),
+        disabled_at: None,
+    }
+    .into();
+    let identity: Identity = IdentityV0 {
+        id: Identifier::new([0x21; 32]),
+        public_keys: [(0, key)].into(),
+        balance: 77,
+        revision: 5,
+    }
+    .into();
+    let whole = IdentityRequest::GetIdentity(
+        GetIdentityRequestV0 {
+            id: identity.id().to_vec(),
+            prove: true,
+        }
+        .into(),
+    );
+    let first_page = IdentityWithKeysQuery::by_id(identity.id())
+        .with_first_page_of_all_keys()
+        .query(&sdk.query_settings())
+        .expect("the request for the first page");
+    (identity, whole, first_page)
+}
+
+/// An SDK kept running across the upgrade to protocol 16 still has 15 verified, so it reads
+/// an identity in one answer without asking the network first. An answer larger than it
+/// receives shows it nothing of the network's version: it asks then, and reads the identity
+/// in pages once the network shows that it serves them.
+#[tokio::test]
+async fn should_read_an_identity_in_pages_when_one_answer_is_too_large_and_the_network_serves_pages(
+) {
+    let latest = PlatformVersion::latest().protocol_version;
+    let mut sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
+    let (identity, whole, first_page) = identity_and_its_requests(&sdk);
+    answer_probe(&sdk, "newer").await;
+    answer(&sdk, &whole, Err(too_large())).await;
+    sdk.mock()
+        .expect_fetch(
+            first_page.clone(),
+            Some(IdentityWithKeys {
+                id: identity.id(),
+                balance: Some(identity.balance()),
+                revision: identity.revision(),
+                public_keys: identity.public_keys().clone(),
+                next_start_after: None,
+            }),
+        )
+        .await
+        .expect("the first page is registered");
+
+    let fetched = Identity::fetch(&sdk, identity.id())
+        .await
+        .expect("read in pages");
+    assert_eq!(fetched, Some(identity));
+    assert_eq!(sent(&sdk, &whole).await, 1, "one answer was tried first");
+    assert_eq!(probes(&sdk).await, 1, "asked the network after it");
+    assert_eq!(sent(&sdk, &first_page).await, 1);
+    assert!(!sdk.address_list().is_banned(&node()));
+}
+
+/// The network is asked only after an answer that was too large, and its failure is returned
+/// as it is when the network does not serve pages.
+#[tokio::test]
+async fn should_return_the_failure_of_one_answer_when_the_network_serves_no_pages() {
+    let latest = PlatformVersion::latest().protocol_version;
+
+    let sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
+    let (identity, whole, first_page) = identity_and_its_requests(&sdk);
+    answer_probe(&sdk, "pv14").await;
+    answer(&sdk, &whole, Err(too_large())).await;
+    let error = Identity::fetch(&sdk, identity.id())
+        .await
+        .expect_err("the answer is too large and no pages are served");
+    assert!(
+        matches!(
+            &error,
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status)))
+                if status.code() == Code::OutOfRange
+        ),
+        "{error:?}"
+    );
+    assert_eq!(probes(&sdk).await, 1, "asked the network after it");
+    assert_eq!(sent(&sdk, &first_page).await, 0);
+
+    // Another failure says nothing about the size of the answer: the network is not asked.
+    let sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
+    answer_probe(&sdk, "newer").await;
+    answer(&sdk, &whole, Err(Status::invalid_argument("refused"))).await;
+    let error = Identity::fetch(&sdk, identity.id())
+        .await
+        .expect_err("the node refused the request");
+    assert!(
+        matches!(
+            &error,
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status)))
+                if status.code() == Code::InvalidArgument
+        ),
+        "{error:?}"
+    );
+    assert_eq!(probes(&sdk).await, 0);
+    assert_eq!(sent(&sdk, &first_page).await, 0);
 }
 
 /// The request `R` at version 0 with every field at its default: on the wire, field 1 (the
