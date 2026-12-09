@@ -78,13 +78,14 @@ runs migrations and migrating a structurally corrupt file only deepens the
 damage. Recovery also refuses `auto_backup_dir = None`, so the rescue
 attempt always keeps a rollback point.
 
-Two sites degrade under *both* policies, because their signal cannot
-distinguish corruption from a healthy wallet: a used address whose owner is
-not one of the wallet's funds accounts (what a masternode-operator wallet
-looks like — provider accounts are not funds accounts), and a restored
-address that does not resolve against its account xpub (foreign, or
-legitimately sparse past the bounded-work cap). Both re-warm on the next
-sync; the balance total is exact regardless.
+Four sites degrade under *both* policies: unavailable address owners
+(`OrphanedUtxoOwner`), addresses unresolved by the bounded funds-account
+search (`UnresolvedUtxoAddress`), pool rows above their derivation budget
+(`PoolRowBeyondDerivationBudget`), and stored reservations no restored pool
+took back (`UnrestoredPoolReservation`). A used or reserved one-time funding
+key above that budget or without a matching restored pool instead fails
+the wallet: Strict aborts the load; Recovery drops that wallet and reports
+`WalletRehydration`.
 
 `LoadDegradation` also reports `unimplemented_rows`: rows sitting in tables
 `load()` has no reader for. Those are intact, merely unread, so they never

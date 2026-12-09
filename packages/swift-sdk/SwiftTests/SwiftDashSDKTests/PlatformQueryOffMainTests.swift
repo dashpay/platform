@@ -242,6 +242,157 @@ final class PlatformQueryOffMainTests: XCTestCase {
     }
   }
 
+  /// `getTokenPreProgrammedDistributions` passes every argument to the FFI
+  /// and makes the call without the main actor: with a well-formed token id
+  /// and start point the FFI's own argument checks pass, and the call returns
+  /// (with the mock's missing-expectation error) while the main thread is
+  /// still held.
+  func testTokenPreProgrammedDistributionsDoesNotNeedTheMainActor() async throws {
+    let sdk = try SDK(mockVectorsDirectory: nil)
+    let releaseMain = try await holdMainThread()
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(
+        tokenId: "Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv",
+        startTimeMs: 1_000,
+        startRecipient: "5DbLwAxGBzUzo81VewMUwn4b5P4bpv9FNFybi25XB5Bk",
+        startRecipientIncluded: false,
+        limit: 5)
+      XCTFail("getTokenPreProgrammedDistributions should fail without recorded responses")
+    } catch SDKError.invalidState {
+      XCTFail(
+        "getTokenPreProgrammedDistributions must reach the FFI, not fail on an unavailable SDK handle"
+      )
+    } catch SDKError.invalidParameter(let message) {
+      XCTFail("well-formed arguments were refused: \(message)")
+    } catch {}
+
+    XCTAssertTrue(releaseMain(), "the pre-programmed distributions read waited for the main actor")
+  }
+
+  /// The FFI owns the argument rules of the pre-programmed distributions
+  /// query: a malformed token id, a malformed start recipient, and a start
+  /// recipient given without a start time are each refused there as an
+  /// invalid parameter, before any request is made.
+  func testTokenPreProgrammedDistributionsSurfacesTheFFIsRefusals() async throws {
+    let sdk = try SDK(mockVectorsDirectory: nil)
+    let tokenId = "Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv"
+    let recipient = "5DbLwAxGBzUzo81VewMUwn4b5P4bpv9FNFybi25XB5Bk"
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(tokenId: "not-base58-0OIl")
+      XCTFail("a malformed token id should be refused")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("Invalid token ID"), message)
+    } catch {
+      XCTFail("expected SDKError.invalidParameter, got \(error)")
+    }
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(
+        tokenId: tokenId, startTimeMs: 1_000, startRecipient: "not-base58-0OIl")
+      XCTFail("a malformed start recipient should be refused")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("Invalid start recipient"), message)
+    } catch {
+      XCTFail("expected SDKError.invalidParameter, got \(error)")
+    }
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(
+        tokenId: tokenId, startRecipient: recipient)
+      XCTFail("a start recipient without a start time should be refused")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("start_time_ms is zero"), message)
+    } catch {
+      XCTFail("expected SDKError.invalidParameter, got \(error)")
+    }
+  }
+
+  /// A token id or start recipient with an embedded NUL cannot cross the C
+  /// boundary whole, so it is refused instead of being sent cut short.
+  func testTokenPreProgrammedDistributionsRefusesAnEmbeddedNul() async throws {
+    let sdk = try SDK(mockVectorsDirectory: nil)
+    let tokenId = "Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv"
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(tokenId: tokenId + "\0tail")
+      XCTFail("a token id with an embedded NUL should be refused")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("tokenId contains a NUL"), message)
+    } catch {
+      XCTFail("expected SDKError.invalidParameter, got \(error)")
+    }
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(
+        tokenId: tokenId,
+        startTimeMs: 1_000,
+        startRecipient: "5DbLwAxGBzUzo81VewMUwn4b5P4bpv9FNFybi25XB5Bk\0tail")
+      XCTFail("a start recipient with an embedded NUL should be refused")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("startRecipient contains a NUL"), message)
+    } catch {
+      XCTFail("expected SDKError.invalidParameter, got \(error)")
+    }
+  }
+
+  /// The token at `position` of rs-sdk's test data contract `[3; 32]`.
+  private func rsSdkTestTokenId(_ sdk: SDK, position: UInt16) throws -> String {
+    try sdk.calculateTokenId(
+      contractId: Data(repeating: 3, count: 32).toBase58String(), position: position)
+  }
+
+  /// The mock replays rs-sdk's recorded
+  /// `test_token_pre_programmed_distributions_present` response, the SDK
+  /// verifies its proof, and the schedule comes back decoded: three times,
+  /// the first of them 1000 with 500 for identity `[1; 32]` and 300 for
+  /// `[2; 32]`. Main actor, as in `FetchIdentityPublicKeysTests`.
+  @MainActor
+  func testTokenPreProgrammedDistributionsDecodesARecordedSchedule() async throws {
+    let vectors = rsSdkVectors("test_token_pre_programmed_distributions_present")
+    guard FileManager.default.fileExists(atPath: vectors) else {
+      XCTFail("missing rs-sdk offline vectors at \(vectors)")
+      return
+    }
+    let sdk = try SDK(mockVectorsDirectory: vectors)
+
+    let schedule = try await sdk.getTokenPreProgrammedDistributions(
+      tokenId: try rsSdkTestTokenId(sdk, position: 2))
+
+    XCTAssertEqual(schedule.map { UInt64(jsonValue: $0["timestamp"]) }, [1_000, 5_000, 10_000])
+    let first = try XCTUnwrap(schedule.first?["distributions"] as? [[String: Any]])
+    var amounts: [String: UInt64] = [:]
+    for entry in first {
+      let recipient = try XCTUnwrap(entry["recipient_id"] as? String)
+      amounts[recipient] = try XCTUnwrap(UInt64(jsonValue: entry["amount"]))
+    }
+    XCTAssertEqual(
+      amounts,
+      [
+        Data(repeating: 1, count: 32).toBase58String(): 500,
+        Data(repeating: 2, count: 32).toBase58String(): 300,
+      ])
+  }
+
+  /// The recorded `test_token_pre_programmed_distributions_absent` response
+  /// proves the token has no schedule, which is an empty list and not an
+  /// error.
+  @MainActor
+  func testTokenPreProgrammedDistributionsReturnsEmptyForAProvedAbsence() async throws {
+    let vectors = rsSdkVectors("test_token_pre_programmed_distributions_absent")
+    guard FileManager.default.fileExists(atPath: vectors) else {
+      XCTFail("missing rs-sdk offline vectors at \(vectors)")
+      return
+    }
+    let sdk = try SDK(mockVectorsDirectory: vectors)
+
+    let schedule = try await sdk.getTokenPreProgrammedDistributions(
+      tokenId: try rsSdkTestTokenId(sdk, position: 0))
+
+    XCTAssertTrue(schedule.isEmpty)
+  }
+
   @MainActor
   func testDocumentHistoryPreservesNativeErrors() async throws {
     let sdk = try SDK(mockVectorsDirectory: nil)

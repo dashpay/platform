@@ -2694,9 +2694,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         let expected_app_hash = vec![
-            87, 224, 185, 164, 97, 67, 48, 75, 172, 189, 17, 111, 25, 223, 127, 60, 83, 130, 68,
-            195, 139, 232, 13, 59, 119, 141, 207, 61, 243, 45, 201, 12,
+            235, 130, 225, 17, 231, 158, 87, 227, 221, 144, 168, 34, 231, 95, 24, 125, 204, 19,
+            255, 132, 51, 232, 132, 123, 153, 200, 50, 98, 251, 149, 245, 83,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -4016,11 +4018,13 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         assert_eq!(
             root_hash.as_slice(),
             vec![
-                112, 128, 216, 81, 185, 73, 188, 157, 38, 132, 192, 68, 236, 38, 3, 173, 191, 2,
-                147, 214, 125, 135, 81, 32, 170, 108, 101, 137, 75, 93, 29, 5
+                169, 31, 37, 129, 215, 126, 84, 58, 233, 122, 107, 252, 195, 12, 88, 43, 11, 173,
+                175, 184, 221, 134, 69, 235, 82, 229, 154, 5, 193, 147, 138, 235,
             ],
         );
     }
@@ -4168,9 +4172,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         let expected_app_hash = vec![
-            87, 224, 185, 164, 97, 67, 48, 75, 172, 189, 17, 111, 25, 223, 127, 60, 83, 130, 68,
-            195, 139, 232, 13, 59, 119, 141, 207, 61, 243, 45, 201, 12,
+            235, 130, 225, 17, 231, 158, 87, 227, 221, 144, 168, 34, 231, 95, 24, 125, 204, 19,
+            255, 132, 51, 232, 132, 123, 153, 200, 50, 98, 251, 149, 245, 83,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -5042,9 +5048,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         let expected_app_hash = vec![
-            40, 141, 74, 136, 130, 187, 42, 204, 160, 172, 247, 67, 243, 116, 0, 221, 158, 56, 16,
-            88, 127, 190, 77, 92, 97, 66, 113, 118, 32, 209, 76, 179,
+            178, 175, 249, 62, 160, 186, 155, 12, 85, 213, 68, 104, 210, 172, 63, 220, 68, 214, 61,
+            79, 153, 172, 166, 125, 44, 20, 190, 227, 18, 197, 85, 213,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -5168,9 +5176,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         let expected_app_hash = vec![
-            87, 224, 185, 164, 97, 67, 48, 75, 172, 189, 17, 111, 25, 223, 127, 60, 83, 130, 68,
-            195, 139, 232, 13, 59, 119, 141, 207, 61, 243, 45, 201, 12,
+            235, 130, 225, 17, 231, 158, 87, 227, 221, 144, 168, 34, 231, 95, 24, 125, 204, 19,
+            255, 132, 51, 232, 132, 123, 153, 200, 50, 98, 251, 149, 245, 83,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7293,9 +7303,11 @@ mod tests {
         // integers (switching them off afterwards leaves the parsed types), so its `status`,
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         let expected_app_hash = vec![
-            108, 10, 88, 87, 103, 60, 171, 218, 28, 8, 181, 2, 185, 92, 10, 117, 219, 180, 128,
-            176, 118, 102, 61, 159, 122, 67, 208, 120, 91, 201, 65, 51,
+            217, 54, 54, 200, 210, 169, 137, 246, 38, 76, 194, 26, 202, 240, 9, 163, 222, 234, 23,
+            206, 73, 242, 45, 168, 63, 79, 103, 45, 178, 130, 130, 87,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7380,9 +7392,11 @@ mod tests {
         // integers (switching them off afterwards leaves the parsed types), so its `status`,
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         let expected_app_hash = vec![
-            108, 10, 88, 87, 103, 60, 171, 218, 28, 8, 181, 2, 185, 92, 10, 117, 219, 180, 128,
-            176, 118, 102, 61, 159, 122, 67, 208, 120, 91, 201, 65, 51,
+            217, 54, 54, 200, 210, 169, 137, 246, 38, 76, 194, 26, 202, 240, 9, 163, 222, 234, 23,
+            206, 73, 242, 45, 168, 63, 79, 103, 45, 178, 130, 130, 87,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7491,9 +7505,11 @@ mod tests {
         // integers (switching them off afterwards leaves the parsed types), so its `status`,
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
         let expected_app_hash = vec![
-            108, 10, 88, 87, 103, 60, 171, 218, 28, 8, 181, 2, 185, 92, 10, 117, 219, 180, 128,
-            176, 118, 102, 61, 159, 122, 67, 208, 120, 91, 201, 65, 51,
+            217, 54, 54, 200, 210, 169, 137, 246, 38, 76, 194, 26, 202, 240, 9, 163, 222, 234, 23,
+            206, 73, 242, 45, 168, 63, 79, 103, 45, 178, 130, 130, 87,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);

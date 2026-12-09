@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -27,6 +28,10 @@ impl Drive {
     ///
     /// * `Result<Vec<LowLevelDriveOperation>, Error>` - If successful, returns a vector of `LowLevelDriveOperation` objects. If an error occurs during the operation, returns an `Error`.
     ///
+    /// From version 1 (protocol version 16) the vector also holds the operation that pays for
+    /// hashing the key, for a key whose hash is computed from its data, which is every key of
+    /// a unique type.
+    ///
     /// # Errors
     ///
     /// This function may return an `Error` if the operation creation process fails or if the drive version does not match any of the implemented method versions.
@@ -52,9 +57,16 @@ impl Drive {
                 transaction,
                 drive_version,
             ),
+            1 => self.insert_reference_to_unique_key_operations_v1(
+                identity_id,
+                identity_key,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                drive_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "insert_reference_to_unique_key_operations".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

@@ -44,12 +44,12 @@ use super::store::{
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
-    broadcast_tracking_delivery, broadcast_tracking_delivery_checked, broadcast_was_refused,
-    carries_consensus_rejection, BroadcastDelivery,
+    broadcast_tracking_delivery, broadcast_tracking_delivery_checked, broadcast_tracking_endpoint,
+    broadcast_was_refused, carries_consensus_rejection, BroadcastDelivery,
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
-use crate::wallet::identity::network::PaymentStarted;
+use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use sha2::{Digest, Sha256};
@@ -68,6 +68,7 @@ use dash_sdk::platform::transition::broadcast::{
     BroadcastStateTransition,
 };
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::IdentityCreateFromShieldedPool;
+use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::address_funds::{
@@ -97,8 +98,9 @@ use dpp::shielded::builder::{
     build_shielded_transfer_transition, build_shielded_withdrawal_transition,
     build_token_purchase_from_shielded_pool_transition,
     build_token_shielded_transfer_with_shielded_fee_transition,
-    build_token_unshield_with_shielded_fee_transition, build_unshield_transition, OrchardProver,
-    ShieldedFeePayer, SpendableNote, TokenPoolSpender,
+    build_token_unshield_with_shielded_fee_transition, build_unshield_transition,
+    check_unshield_output_address, OrchardProver, ShieldedFeePayer, SpendableNote,
+    TokenPoolSpender,
 };
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -1557,7 +1559,7 @@ mod identity_nonce_proves_unused_tests {
 /// FFI boundary restores code 31 (`ErrorSigningKeyUnavailable`) instead of
 /// flattening it into the generic build error. Every other failure keeps the
 /// protocol error's own rendering as a `ShieldedBuildError`.
-fn map_shield_from_identity_build_error(error: ProtocolError) -> PlatformWalletError {
+pub(super) fn map_shield_from_identity_build_error(error: ProtocolError) -> PlatformWalletError {
     preserve_signer_key_unavailable_or(dash_sdk::Error::Protocol(error), |e| match e {
         dash_sdk::Error::Protocol(protocol_error) => {
             PlatformWalletError::ShieldedBuildError(protocol_error.to_string())
@@ -1969,6 +1971,19 @@ pub(super) async fn ensure_token_has_shielded_pool(
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
 ) -> Result<(), PlatformWalletError> {
+    fetch_shielded_pool_token_contract(sdk, data_contract_id, token_contract_position)
+        .await
+        .map(|_| ())
+}
+
+/// [`ensure_token_has_shielded_pool`], handing back the verified contract it read, which holds
+/// a token with a shielded pool at `token_contract_position`: for a caller that reads more of
+/// that token's configuration and should not fetch the contract twice.
+pub(super) async fn fetch_shielded_pool_token_contract(
+    sdk: &Arc<dash_sdk::Sdk>,
+    data_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+) -> Result<Arc<DataContract>, PlatformWalletError> {
     let token_id = Identifier::from(calculate_token_id(
         &data_contract_id.to_buffer(),
         token_contract_position,
@@ -1988,13 +2003,14 @@ pub(super) async fn ensure_token_has_shielded_pool(
                 "contract {data_contract_id} has no token at position {token_contract_position}"
             ))
         })?;
+    let contract = Arc::new(contract);
     if let Some(provider) = sdk.context_provider() {
-        provider.register_data_contract(Arc::new(contract));
+        provider.register_data_contract(Arc::clone(&contract));
     }
     if !has_shielded_pool {
         return Err(PlatformWalletError::TokenShieldedPoolDisabled { token_id });
     }
-    Ok(())
+    Ok(contract)
 }
 
 /// Whether a token pool transition signed at `platform_version` binds its token bundle to its
@@ -3709,6 +3725,10 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
 
     // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
     let platform_version = sdk.version();
+    // Before any note is reserved or any anchor read: an unshield to an address type this
+    // version does not have is not built (dpp says why), so say that rather than a later error.
+    check_unshield_output_address(to_address, platform_version)
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
     // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
     // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
     // for 1 would under-fee a single-note transition and the builder would reject it locally.
@@ -4480,6 +4500,13 @@ where
             "identity-create-from-shielded-pool requires at least one public key".to_string(),
         ));
     }
+    // The canonical record of the key set the transition commits to (the binding signature
+    // covers it), keyed by `KeyID`: checked here, before anything is reserved or proved, as the
+    // keys the admission check below judges are these, and the transition carries their
+    // in-creation halves. It is also the defensive fallback if the proof-verified identity comes
+    // back with an empty `public_keys()` map, the pattern register_from_addresses uses for its
+    // address-funded `put_*` stub.
+    let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
@@ -4502,16 +4529,6 @@ where
         "IdentityCreateFromShieldedPool"
     );
 
-    // Snapshot the submitted `IdentityPublicKey` halves keyed by their `KeyID` BEFORE the build
-    // consumes `public_keys`. This is the canonical record of the key set the transition commits to
-    // (the binding signature covers it), so it's the defensive fallback if the proof-verified
-    // identity comes back with an empty `public_keys()` map — same pattern register_from_addresses
-    // uses for its address-funded `put_*` stub.
-    let submitted_public_keys: BTreeMap<u32, IdentityPublicKey> = public_keys
-        .iter()
-        .map(|(key, _)| (key.id(), key.clone()))
-        .collect();
-
     // From here on an error before the create's record is saved releases the reservation taken
     // above; once it is saved, only a transition that never left the wallet does
     // (`settle_failed_spend`).
@@ -4523,6 +4540,12 @@ where
     let mut pending_entry = None;
     let mut derived_identity_id = None;
     let result = async {
+        // Platform's admission rules for the keys, at the protocol version the network proves
+        // now, checked before anything is proved, saved or sent: from protocol version 16 it
+        // refuses a lasting classical master key. A refusal, the version not being provable
+        // included, releases the reservation above and is marked as made before anything was
+        // dispatched.
+        refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
         let (spends, anchor, anchor_height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes, None)
                 .await?;
@@ -4671,6 +4694,36 @@ where
     }
 }
 
+/// The `IdentityPublicKey` halves of an identity create's keys from the shielded pool, keyed by
+/// key id, once each pair is shown to be one key: the in-creation half the transition carries is
+/// the same key as the `IdentityPublicKey` half Platform's admission rules are checked against
+/// (`IdentityPublicKey::from` the in-creation half equals it), and no key id is used twice, which
+/// a map keyed by id would hide. Refused otherwise as
+/// [`PlatformWalletError::InvalidIdentityData`], marked as made before anything was dispatched.
+fn submitted_identity_create_keys(
+    public_keys: &[(IdentityPublicKey, IdentityPublicKeyInCreation)],
+) -> Result<BTreeMap<u32, IdentityPublicKey>, PlatformWalletError> {
+    let mut submitted = BTreeMap::new();
+    for (key, in_creation) in public_keys {
+        if IdentityPublicKey::from(in_creation) != *key {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity key {} and the key the identity create would carry for it differ; \
+                 nothing was spent",
+                key.id()
+            ))
+            .before_dispatch());
+        }
+        if submitted.insert(key.id(), key.clone()).is_some() {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity key id {} is used twice; nothing was spent",
+                key.id()
+            ))
+            .before_dispatch());
+        }
+    }
+    Ok(submitted)
+}
+
 /// The error an identity create reports for `error`, what [`settle_failed_spend`] settled its
 /// failure as. A create settled as unconfirmed carries the derived `identity_id`
 /// ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]): the identity may already exist on
@@ -4737,32 +4790,46 @@ const IDENTITY_CREATE_OPERATION: &str = "identity create from shielded pool";
 ///   - a transition that never left the wallet ([`BroadcastDelivery::NeverDelivered`]: refused
 ///     before anything was sent) can never execute, so its record is retired and its notes are
 ///     released ([`SpendFailure::never_delivered`]);
-///   - every other failure may have delivered it. It falls through to the result wait, and a
-///     wait that fails falls back to fetching the identity by its pre-derived id before the
-///     create is reported unconfirmed ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]),
-///     its notes and record kept. That includes a `StateTransitionBroadcastError` with a
+///   - every other failure may have delivered it. With a node known to hold it, it falls
+///     through to the result wait at that node, and a wait that fails falls back to fetching
+///     the identity there by its pre-derived id before the create is reported unconfirmed
+///     ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]), its notes and record kept.
+///     With none known, nothing is read and it is reported unconfirmed at once (see below). That includes a `StateTransitionBroadcastError` with a
 ///     consensus `cause`: the endpoint that reports it is unauthenticated, no proof or quorum
 ///     signature backs it, and one that kept or forwarded the transition can answer with any
 ///     verdict. It also includes cause-less ones, as DAPI encodes its own wait-side failures
 ///     (timeouts, internal errors) that way.
 ///
-/// Nothing here reports a failed create once a dispatch may have reached a node: a create
-/// reported failed while it may still execute is the orphaned-identity hazard this staging
-/// exists to avoid.
+///   - a wait that fails, with the identity not found, at the node a dispatch showed holds the
+///     transition ([`broadcast_tracking_endpoint`]), is judged by proven reads at that node
+///     ([`probe_identity_create`]): its nullifiers all spent and its identity absent at or above
+///     the height they were spent by is
+///     [`PlatformWalletError::ShieldedIdentityCreateInputsConsumed`]: it can never execute and
+///     did not create its identity. Its notes, record and pending row are kept as for an
+///     unconfirmed create ([`settle_failed_spend`]): the report describes what the reads proved,
+///     not what history shows, and the scan may still confirm the row from the outputs the paid
+///     failure path appends. Its paid failure path spends every nullifier it carries. For a
+///     create of two or more notes, this wallet's notes spent by another transition (another
+///     device with the same keys) read the same; a single-note create also publishes the
+///     nullifier of the dummy action that pads it, which no other transition spends, so such a
+///     spend leaves it [`IdentityCreateProbe::Unknown`] (unconfirmed).
+///
+/// Every read after the broadcast names the transition (its hash, its nullifiers, its identity
+/// id), so with a node known to hold it each goes only to that node, through an SDK scoped to it.
+/// With none known (a dispatch that timed out, or went through the shared SDK), nothing is read
+/// about it: it is reported unconfirmed at once, and the sync-time pass resolves it.
+///
+/// Nothing here reports a failed create once a dispatch may have reached a node, unless proven
+/// reads show it can no longer execute: a create reported failed while it may still execute is
+/// the orphaned-identity hazard this staging exists to avoid.
 async fn broadcast_identity_create(
     sdk: &Arc<dash_sdk::Sdk>,
     st: &StateTransition,
     identity_id: Identifier,
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
 ) -> Result<(Identifier, Identity), SpendFailure> {
-    let unconfirmed = |reason: String| {
-        SpendFailure::from(PlatformWalletError::ShieldedBroadcastUnconfirmed {
-            identity_id,
-            reason,
-        })
-    };
-
-    match broadcast_tracking_delivery(sdk, st, None).await {
+    let (delivery, endpoint) = broadcast_tracking_endpoint(sdk, st).await;
+    match delivery {
         BroadcastDelivery::Admitted => {}
         BroadcastDelivery::NeverDelivered(e) => {
             return Err(SpendFailure {
@@ -4779,12 +4846,53 @@ async fn broadcast_identity_create(
             );
         }
     }
+    await_identity_create(
+        sdk,
+        endpoint.as_ref(),
+        st,
+        identity_id,
+        submitted_public_keys,
+    )
+    .await
+}
+
+/// Wait for the result of the identity create `st`, broadcast and possibly delivered
+/// ([`broadcast_identity_create`]). `endpoint` is the node known to hold it, if any: every read
+/// goes only there. With none known, nothing is read and the create is unconfirmed.
+async fn await_identity_create(
+    sdk: &Arc<dash_sdk::Sdk>,
+    endpoint: Option<&dash_sdk::sdk::Address>,
+    st: &StateTransition,
+    identity_id: Identifier,
+    submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
+) -> Result<(Identifier, Identity), SpendFailure> {
+    let unconfirmed = |reason: String| {
+        SpendFailure::from(PlatformWalletError::ShieldedBroadcastUnconfirmed {
+            identity_id,
+            reason,
+        })
+    };
+    // Each read names the transition, so another node must not see it: with no node known to
+    // hold it, none is made.
+    let Some(endpoint) = endpoint else {
+        warn!(
+            derived_id = %identity_id,
+            "IdentityCreateFromShieldedPool: no node is known to hold the transition; reporting \
+             it unconfirmed without reading its result"
+        );
+        return Err(unconfirmed(
+            "no node is known to hold the transition, so its result was not read".to_string(),
+        ));
+    };
+    // The node known to hold the transition answers every read about it. A fresh scoped copy
+    // per read: a node a failed read banned is banned only in that read's copy.
+    let reader = || Arc::new(sdk.scoped_to_address(endpoint.clone()));
 
     // An identity-create-from-shielded-pool proof authenticates the spent
     // nullifiers and resulting identity as a snapshot; it cannot bind the
     // complete Orchard request, so accept the affected-state outcome.
     let proof_result = match st
-        .wait_for_affected_state::<StateTransitionProofResult>(sdk, None)
+        .wait_for_affected_state::<StateTransitionProofResult>(&reader(), None)
         .await
     {
         Ok(result) => result,
@@ -4801,7 +4909,32 @@ async fn broadcast_identity_create(
             // node we hit, so retry a few times with a short, fixed backoff before concluding
             // it's truly absent: long enough to ride out routine indexing/replica lag, short
             // enough not to wedge the caller's UI for minutes.
-            return match fetch_identity_with_retries(sdk, identity_id).await {
+            let found = match fetch_identity_with_retries(reader, identity_id).await {
+                Some(identity) => Some(identity),
+                // Not found: proven reads at its node tell a create that can no longer execute
+                // from an unknown outcome.
+                None => match probe_identity_create(&reader(), st, identity_id).await {
+                    IdentityCreateProbe::Created(identity) => Some(identity),
+                    IdentityCreateProbe::InputsConsumed { consumed_by_height } => {
+                        warn!(
+                            derived_id = %identity_id,
+                            consumed_by_height,
+                            error = %wait_err,
+                            "IdentityCreateFromShieldedPool: every nullifier proven spent and identity \
+                             proven absent; the create can no longer execute"
+                        );
+                        return Err(SpendFailure::from(
+                            PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                                identity_id,
+                                consumed_by_height,
+                                reason: wait_err.to_string(),
+                            },
+                        ));
+                    }
+                    IdentityCreateProbe::Unknown => None,
+                },
+            };
+            return match found {
                 Some(mut identity) => {
                     info!(
                         derived_id = %identity_id,
@@ -4892,14 +5025,18 @@ const IDENTITY_CREATE_FETCH_RETRY_DELAY: std::time::Duration = std::time::Durati
 /// proof the transition landed. Returns `Some(identity)` on the first hit, or `None` if every
 /// attempt comes back empty or errors (transport hiccup, not-yet-indexed, …) — the caller then
 /// surfaces `ShieldedBroadcastUnconfirmed` rather than a hard failure.
+///
+/// `sdk` gives the SDK for each attempt: with a node known to hold the create, a fresh copy
+/// scoped to it, so a transport failure that bans the node in one attempt's copy does not end
+/// the later attempts.
 async fn fetch_identity_with_retries(
-    sdk: &Arc<dash_sdk::Sdk>,
+    sdk: impl Fn() -> Arc<dash_sdk::Sdk>,
     identity_id: Identifier,
 ) -> Option<Identity> {
     use dash_sdk::platform::Fetch;
 
     for attempt in 0..IDENTITY_CREATE_FETCH_RETRIES {
-        match Identity::fetch(sdk, identity_id).await {
+        match Identity::fetch(&sdk(), identity_id).await {
             Ok(Some(identity)) => return Some(identity),
             Ok(None) => {
                 trace!(
@@ -4925,12 +5062,86 @@ async fn fetch_identity_with_retries(
     None
 }
 
+/// What proven reads show about a shielded identity create (Type 20) whose outcome is not known.
+#[derive(Debug)]
+enum IdentityCreateProbe {
+    /// The identity exists: the create executed.
+    Created(Identity),
+    /// Every nullifier the create spends is spent at or before `consumed_by_height`, and its
+    /// identity is proven absent at a height at or above it: the create can no longer execute,
+    /// and did not create the identity. The reads do not show what spent the notes: Platform's
+    /// paid failure path for a Type 20 (a key-state check that fails in the block) does, and, for
+    /// a create of two or more notes, so does another transition spending the same notes (another
+    /// device with this wallet's keys). A single-note create also carries the nullifier of the
+    /// dummy action that pads it, which no other transition spends, so it reads as
+    /// [`Self::Unknown`] after such a spend.
+    InputsConsumed { consumed_by_height: u64 },
+    /// The reads prove neither: a read failed, a nullifier is still free, or the identity read
+    /// is older than the height the nullifiers were spent by.
+    Unknown,
+}
+
+/// Read, with proofs, whether the identity create `st` can still execute
+/// ([`dash_sdk::Sdk::state_transition_outcome`]), then whether its identity `identity_id`
+/// exists, and judge the two ([`judge_identity_create_reads`]). The outcome is read first: a
+/// nullifier spent at height `h` proves the create cannot execute after `h`, so only an identity
+/// read at or above `h` that misses the identity shows it never created it. An SDK that does not
+/// verify proofs gets no outcome, so the probe is [`IdentityCreateProbe::Unknown`] there.
+///
+/// `sdk` must send its requests only to a node that already holds the transition
+/// ([`dash_sdk::Sdk::scoped_to_address`]): the reads name its nullifiers and its identity.
+async fn probe_identity_create(
+    sdk: &dash_sdk::Sdk,
+    st: &StateTransition,
+    identity_id: Identifier,
+) -> IdentityCreateProbe {
+    let outcome = sdk
+        .state_transition_outcome(st, OutcomeEvidence::default())
+        .await;
+    let identity = Identity::fetch_with_metadata(sdk, identity_id, None)
+        .await
+        .map(|(identity, metadata)| (identity, metadata.height));
+    if let Err(e) = &outcome {
+        debug!(derived_id = %identity_id, error = %e, "identity create outcome read failed");
+    }
+    if let Err(e) = &identity {
+        debug!(derived_id = %identity_id, error = %e, "identity create identity read failed");
+    }
+    judge_identity_create_reads(outcome, identity)
+}
+
+/// Judge an identity create by its transition's proven `outcome` and the proven read of its
+/// identity, taken after it: the identity and the height it was read at.
+fn judge_identity_create_reads(
+    outcome: Result<TransitionOutcome, dash_sdk::Error>,
+    identity: Result<(Option<Identity>, u64), dash_sdk::Error>,
+) -> IdentityCreateProbe {
+    match (outcome, identity) {
+        (_, Ok((Some(identity), _))) => IdentityCreateProbe::Created(identity),
+        (
+            Ok(TransitionOutcome::ExecutedOrSuperseded { consumed_by_height }),
+            Ok((None, read_at)),
+        ) if read_at >= consumed_by_height => {
+            IdentityCreateProbe::InputsConsumed { consumed_by_height }
+        }
+        (
+            Ok(
+                TransitionOutcome::ExecutedOrSuperseded { .. }
+                | TransitionOutcome::CannotExecute(_)
+                | TransitionOutcome::StillPossible { .. },
+            )
+            | Err(_),
+            Ok((None, _)) | Err(_),
+        ) => IdentityCreateProbe::Unknown,
+    }
+}
+
 // -------------------------------------------------------------------------
 // Internal helpers (free fns)
 // -------------------------------------------------------------------------
 
 /// Convert `keys`'s default `PaymentAddress` to an `OrchardAddress`.
-fn default_orchard_address(
+pub(super) fn default_orchard_address(
     keys: &AccountViewingKeys,
 ) -> Result<OrchardAddress, PlatformWalletError> {
     payment_address_to_orchard(&keys.default_address)
@@ -6232,7 +6443,11 @@ where
 ///   [`save_spend_then_broadcast`]) and a dispatch may have reached a node:
 ///   it may execute. The notes stay reserved and the record stays, for the
 ///   scan and the redrive pass to resolve, and the activity row stays
-///   pending. It reads as unconfirmed, whatever error ended it.
+///   pending. It reads as unconfirmed, whatever error ended it, except an
+///   identity create proven unable to execute
+///   ([`PlatformWalletError::ShieldedIdentityCreateInputsConsumed`]): it is
+///   reported as such, and its notes, record and pending row are kept the
+///   same way.
 /// - It failed before its record was saved: nothing was broadcast. The notes
 ///   are released and the activity row reads failed.
 #[allow(clippy::too_many_arguments)]
@@ -6281,8 +6496,12 @@ async fn settle_failed_spend<S: ShieldedStore>(
     }
     if reservation.handed_over {
         return match error {
-            unconfirmed @ (PlatformWalletError::ShieldedSpendUnconfirmed { .. }
-            | PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }) => unconfirmed,
+            // An identity create proven unable to execute is kept the same
+            // way: the report describes what its reads proved, not the row,
+            // which the scan resolves.
+            kept @ (PlatformWalletError::ShieldedSpendUnconfirmed { .. }
+            | PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }
+            | PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => kept,
             other => {
                 // The reported error keeps the cause's text alone: its type
                 // goes to the log.
@@ -6973,7 +7192,7 @@ pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
 /// How [`broadcast_shielded_spend_classified`] waits for an already-broadcast
 /// spend's result, mirroring the verifier's classification of the family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpendResultWait {
+pub(super) enum SpendResultWait {
     /// The family is classified execution-proving (transfer, unshield,
     /// withdrawal): a snapshot outcome is an error.
     ExecutionProved,
@@ -6988,12 +7207,12 @@ enum SpendResultWait {
 /// transition never left the wallet. Every failure before the broadcast, and
 /// every one after a dispatch that may have reached a node, is built from its
 /// error alone ([`From`]), with `never_delivered` false.
-struct SpendFailure {
-    error: PlatformWalletError,
+pub(super) struct SpendFailure {
+    pub(super) error: PlatformWalletError,
     /// The broadcast proved nothing was delivered
     /// ([`BroadcastDelivery::NeverDelivered`]): nothing holds the transition's
     /// bytes but the wallet, so it can never execute.
-    never_delivered: bool,
+    pub(super) never_delivered: bool,
 }
 
 impl From<PlatformWalletError> for SpendFailure {
@@ -7028,7 +7247,7 @@ impl From<PlatformWalletError> for SpendFailure {
 /// [`broadcast_identity_create`] falls back to, so an unknown outcome is
 /// surfaced directly. The scan, the redrive pass or the pruned-anchor check
 /// resolves it later; no single sync is sure to.
-async fn broadcast_shielded_spend_classified(
+pub(super) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
     operation: &'static str,
@@ -8214,8 +8433,8 @@ mod redrive_tests {
                 },
                 |_| {
                     broadcast.store(true, Ordering::SeqCst);
-                    let durable =
-                        FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    let durable = FileBackedShieldedStore::open_file_view(&path, 100)
+                        .expect("a second handle");
                     assert_eq!(
                         durable
                             .private_payment_journal(wallet_id)
@@ -9780,7 +9999,7 @@ mod redrive_tests {
             || {
                 // Nothing is dispatched before the record is on the file.
                 let durable =
-                    FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    FileBackedShieldedStore::open_file_view(&path, 100).expect("a second handle");
                 let saved = durable.pending_redrives(id).expect("the records");
                 assert_eq!(saved.len(), 1, "saved before the first dispatch");
                 assert_eq!(saved[0].st_bytes, signed);
@@ -9940,7 +10159,6 @@ mod redrive_tests {
             )
             .await;
             let failure = result.expect_err("the spend failed");
-            let store = Arc::clone(&spend.store);
             let settled = SpendPath::Shared
                 .settle(spend, wallet_id, id, failure)
                 .await;
@@ -10598,6 +10816,393 @@ mod redrive_tests {
         );
     }
 
+    // ── Identity create: inputs consumed without the identity ──────────
+
+    /// The identity a mock read returns for the tests' identity create.
+    fn created_identity() -> Identity {
+        Identity::new_with_id_and_keys(
+            Identifier::from(CREATED_IDENTITY),
+            BTreeMap::new(),
+            PlatformVersion::latest(),
+        )
+        .expect("an identity")
+    }
+
+    /// An outcome read the SDK could not prove.
+    fn unproved() -> dash_sdk::Error {
+        dash_sdk::Error::Generic("no proof".to_string())
+    }
+
+    /// The identity create is settled as unable to execute only when every
+    /// nullifier is spent and the identity is proven absent at or above the
+    /// height they were spent by. An identity found means it executed,
+    /// whatever the outcome read says; anything else proves nothing.
+    #[test]
+    fn should_judge_an_identity_create_consumed_only_when_its_notes_are_spent_and_its_identity_absent(
+    ) {
+        let spent_by = |height| {
+            Ok(TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: height,
+            })
+        };
+        let absent_at = |height| Ok((None, height));
+
+        assert!(matches!(
+            judge_identity_create_reads(spent_by(10), absent_at(10)),
+            IdentityCreateProbe::InputsConsumed {
+                consumed_by_height: 10
+            }
+        ));
+        assert!(matches!(
+            judge_identity_create_reads(spent_by(10), absent_at(12)),
+            IdentityCreateProbe::InputsConsumed {
+                consumed_by_height: 10
+            }
+        ));
+        assert!(
+            matches!(
+                judge_identity_create_reads(spent_by(10), absent_at(9)),
+                IdentityCreateProbe::Unknown
+            ),
+            "an identity read older than the spend proves nothing"
+        );
+        assert!(
+            matches!(
+                judge_identity_create_reads(spent_by(10), Err(unproved())),
+                IdentityCreateProbe::Unknown
+            ),
+            "an identity read that failed proves nothing"
+        );
+        let still_possible = Ok(TransitionOutcome::StillPossible {
+            checked_at_height: 10,
+            anchors_recorded_at: None,
+            until_height: None,
+        });
+        assert!(
+            matches!(
+                judge_identity_create_reads(still_possible, absent_at(10)),
+                IdentityCreateProbe::Unknown
+            ),
+            "unspent notes: it may still execute"
+        );
+        assert!(
+            matches!(
+                judge_identity_create_reads(
+                    Ok(TransitionOutcome::CannotExecute(
+                        dash_sdk::platform::transition::outcome::CannotExecuteReason::InputUsed
+                    )),
+                    absent_at(10)
+                ),
+                IdentityCreateProbe::Unknown
+            ),
+            "a note left free: not this outcome"
+        );
+        assert!(
+            matches!(
+                judge_identity_create_reads(Err(unproved()), absent_at(10)),
+                IdentityCreateProbe::Unknown
+            ),
+            "no proven outcome"
+        );
+        assert!(matches!(
+            judge_identity_create_reads(spent_by(10), Ok((Some(created_identity()), 10))),
+            IdentityCreateProbe::Created(_)
+        ));
+        assert!(matches!(
+            judge_identity_create_reads(Err(unproved()), Ok((Some(created_identity()), 3))),
+            IdentityCreateProbe::Created(_)
+        ));
+    }
+
+    /// The nullifier of the explicit dummy spend that pads the tests'
+    /// identity create to the two actions a bundle carries at least.
+    const DUMMY_NULLIFIER: [u8; 32] = [0xD0; 32];
+
+    /// The node the tests' identity creates are delivered to.
+    const ENDPOINT: &str = "http://127.0.0.1:3010";
+
+    /// An identity create spending exactly `notes`: one action per note,
+    /// carrying its nullifier, padded with one dummy spend to two actions.
+    fn identity_create_spending(notes: &[ShieldedNote]) -> StateTransition {
+        let mut actions: Vec<SerializedAction> = notes
+            .iter()
+            .map(|note| SerializedAction {
+                nullifier: note.nullifier,
+                ..spend_action()
+            })
+            .collect();
+        while actions.len() < 2 {
+            actions.push(SerializedAction {
+                nullifier: DUMMY_NULLIFIER,
+                ..spend_action()
+            });
+        }
+        IdentityCreateFromShieldedPoolTransitionV0 {
+            public_keys: vec![],
+            denomination: 1_000_000,
+            actions,
+            anchor: SPEND_ANCHOR,
+            proof: vec![8; 64],
+            binding_signature: [9; 64],
+            send_to_address_on_creation_failure: PlatformAddress::P2pkh([7; 20]),
+            identity_id: Identifier::from(CREATED_IDENTITY),
+        }
+        .into()
+    }
+
+    /// The nullifiers `transition`'s actions carry, as its outcome read names them.
+    fn transition_nullifiers(transition: &StateTransition) -> Vec<[u8; 32]> {
+        shielded_actions(transition)
+            .iter()
+            .map(|action| action.nullifier)
+            .collect()
+    }
+
+    /// A mock SDK whose node `ENDPOINT` is in its address list, and whose
+    /// proven reads show `transition`'s anchor recorded, each of its
+    /// nullifiers spent where `spent` says so, and its identity absent, or
+    /// `created`. Every answer of
+    /// a mock SDK is at height 0.
+    async fn sdk_reading(
+        transition: &StateTransition,
+        spent: impl Fn(&[u8; 32]) -> bool,
+        created: bool,
+    ) -> dash_sdk::Sdk {
+        use dash_sdk::query_types::{
+            MostRecentShieldedAnchor, NoParamQuery, ShieldedAnchors, ShieldedNullifierStatus,
+            ShieldedNullifierStatuses, ShieldedNullifiersQuery,
+        };
+
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        // The clone shares the SDK's list (`AddressList` holds it behind an `Arc`).
+        let mut addresses = sdk.address_list().clone();
+        addresses.add(ENDPOINT.parse().expect("an address"));
+        sdk.mock()
+            .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![SPEND_ANCHOR])))
+            .await
+            .expect("the anchor set");
+        sdk.mock()
+            .expect_fetch(
+                NoParamQuery {},
+                Some(MostRecentShieldedAnchor(SPEND_ANCHOR)),
+            )
+            .await
+            .expect("the newest anchor");
+        let nullifiers = transition_nullifiers(transition);
+        let statuses = nullifiers
+            .iter()
+            .map(|nullifier| ShieldedNullifierStatus {
+                nullifier: *nullifier,
+                is_spent: spent(nullifier),
+            })
+            .collect();
+        sdk.mock()
+            .expect_fetch(
+                ShieldedNullifiersQuery(nullifiers),
+                Some(ShieldedNullifierStatuses(statuses)),
+            )
+            .await
+            .expect("the nullifier statuses");
+        sdk.mock()
+            .expect_fetch(
+                Identifier::from(CREATED_IDENTITY),
+                created.then(created_identity),
+            )
+            .await
+            .expect("the identity");
+        sdk
+    }
+
+    /// An identity create whose result wait fails, with its identity not
+    /// found, is probed at the node known to hold it: its notes spent and its
+    /// identity absent report inputs consumed. With no node known to hold it,
+    /// nothing naming it is read (its result, its identity, its outcome): it
+    /// stays unconfirmed.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_create() {
+        use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+        use dash_sdk::query_types::ShieldedNullifiersQuery;
+
+        let transition = identity_create_spending(&[spend_note()]);
+        let node: dash_sdk::sdk::Address = ENDPOINT.parse().expect("an address");
+        for known in [true, false] {
+            let mut sdk = sdk_reading(&transition, |_| true, false).await;
+            let failure = await_identity_create(
+                &Arc::new(sdk.clone()),
+                known.then_some(&node),
+                &transition,
+                Identifier::from(CREATED_IDENTITY),
+                BTreeMap::new(),
+            )
+            .await
+            .expect_err("the create did not execute");
+            let outcome_read: dash_sdk::dapi_grpc::platform::v0::GetShieldedNullifiersRequest =
+                dash_sdk::platform::Query::query(
+                    &ShieldedNullifiersQuery(transition_nullifiers(&transition)),
+                    &sdk.query_settings(),
+                )
+                .expect("a request");
+            let reads = sdk.mock().request_count(&outcome_read).await;
+            if !known {
+                assert_eq!(reads, 0, "no node holds it, so its outcome is not read");
+                let result_wait = transition
+                    .wait_for_state_transition_result_request()
+                    .expect("a request");
+                assert_eq!(
+                    sdk.mock().request_count(&result_wait).await,
+                    0,
+                    "no node holds it, so its result is not waited for"
+                );
+                let identity_read: dash_sdk::platform::types::identity::IdentityRequest =
+                    dash_sdk::platform::Query::query(
+                        &Identifier::from(CREATED_IDENTITY),
+                        &sdk.query_settings(),
+                    )
+                    .expect("a request");
+                assert_eq!(
+                    sdk.mock().request_count(&identity_read).await,
+                    0,
+                    "no node holds it, so its identity is not fetched"
+                );
+                assert!(
+                    matches!(
+                        failure.error,
+                        PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }
+                    ),
+                    "{:?}",
+                    failure.error
+                );
+                continue;
+            }
+            assert!(reads > 0, "the outcome is read at the node");
+            assert!(
+                matches!(
+                    failure.error,
+                    PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                        identity_id,
+                        consumed_by_height: 0,
+                        ..
+                    } if identity_id == Identifier::from(CREATED_IDENTITY)
+                ),
+                "{:?}",
+                failure.error
+            );
+        }
+    }
+
+    /// A delivered identity create reported as inputs consumed keeps its notes
+    /// reserved, its record and its pending row for the scan, as an
+    /// unconfirmed one does. The report keeps its type.
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() {
+        let wallet_id = [0x74; 32];
+        let id = SubwalletId::new(wallet_id, 0);
+        let activity_id = [0x7D; 32];
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("tree.sqlite");
+        let mut spend = ReservedSpend::at(&path, id, activity_id).await;
+        let transition = identity_create_spending(&spend.notes);
+        // Saved and possibly delivered: the mock answers nothing.
+        broadcast_identity_create_with_redrive(
+            &Arc::new(dash_sdk::Sdk::new_mock()),
+            &spend.store,
+            id,
+            &spend.entry,
+            SPEND_ANCHOR,
+            SPEND_ANCHOR_HEIGHT,
+            &spend.notes,
+            &mut spend.reservation,
+            &transition,
+            Identifier::from(CREATED_IDENTITY),
+            BTreeMap::new(),
+        )
+        .await
+        .expect_err("the create did not execute");
+        let store = Arc::clone(&spend.store);
+        let consumed =
+            SpendFailure::from(PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                identity_id: Identifier::from(CREATED_IDENTITY),
+                consumed_by_height: 0,
+                reason: "result wait failed".to_string(),
+            });
+        let settled = SpendPath::IdentityCreate
+            .settle(spend, wallet_id, id, consumed)
+            .await;
+
+        assert!(
+            matches!(
+                settled,
+                PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }
+            ),
+            "{settled:?}"
+        );
+        let notes = store.read().await.get_all_notes(id).expect("notes");
+        assert_eq!(notes.len(), 1, "the input note stays in the store");
+        assert!(
+            !notes[0].is_spent,
+            "the scan marks the note spent, not the report"
+        );
+        assert_eq!(
+            spendable_and_status(&store, id, &activity_id).await,
+            (0, ShieldedActivityStatus::Pending),
+            "the input stays reserved and the report does not write the row"
+        );
+        drop(store);
+        let records = FileBackedShieldedStore::open_path(&path, 100)
+            .expect("reopened")
+            .pending_redrives(id)
+            .expect("records");
+        assert_eq!(records.len(), 1, "the record stays for the scan");
+    }
+
+    /// The probe reads the create's outcome and its identity with proofs: its
+    /// nullifiers spent and its identity absent is inputs consumed, its
+    /// identity found is created, its nullifiers free is not settled, and
+    /// reads that fail prove nothing. Its note spent while the dummy
+    /// nullifier that pads a single-note create stays free, as another
+    /// transition spending that note leaves it, is not settled either.
+    #[tokio::test]
+    async fn should_probe_an_identity_create_by_its_proven_nullifiers_and_identity() {
+        let transition = identity_create_spending(&[spend_note()]);
+        let identity_id = Identifier::from(CREATED_IDENTITY);
+
+        let spent = sdk_reading(&transition, |_| true, false).await;
+        assert!(matches!(
+            probe_identity_create(&spent, &transition, identity_id).await,
+            IdentityCreateProbe::InputsConsumed {
+                consumed_by_height: 0
+            }
+        ));
+        let created = sdk_reading(&transition, |_| true, true).await;
+        assert!(matches!(
+            probe_identity_create(&created, &transition, identity_id).await,
+            IdentityCreateProbe::Created(_)
+        ));
+        let free = sdk_reading(&transition, |_| false, false).await;
+        assert!(matches!(
+            probe_identity_create(&free, &transition, identity_id).await,
+            IdentityCreateProbe::Unknown
+        ));
+        let note_spent_elsewhere = sdk_reading(
+            &transition,
+            |nullifier| *nullifier != DUMMY_NULLIFIER,
+            false,
+        )
+        .await;
+        assert!(matches!(
+            probe_identity_create(&note_spent_elsewhere, &transition, identity_id).await,
+            IdentityCreateProbe::Unknown
+        ));
+        let unanswered = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        assert!(matches!(
+            probe_identity_create(&unanswered, &transition, identity_id).await,
+            IdentityCreateProbe::Unknown
+        ));
+    }
+
     // ── A saved spend is re-broadcast only while its captured context holds ──
 
     /// A mock SDK pinned to v13, and a handle to it.
@@ -10972,9 +11577,12 @@ mod redrive_tests {
         };
         assert!(failure.never_delivered);
         // The process exits before the failure settles: nothing runs, not even the
-        // reservation's drop, which would release the notes and their record.
+        // reservation's release of the notes and their record. Handed over, the
+        // guard drops without releasing them, and with it goes the last handle
+        // on the store, whose file the restart opens.
         drop(spend);
-        std::mem::forget(reservation);
+        reservation.hand_over();
+        drop(reservation);
         drop(store);
 
         let (mut restarted_sdk, restarted_handle) = pinned_v13_sdk();
@@ -11324,6 +11932,9 @@ mod reserve_shield_fee_tests {
 /// its row failed.
 #[cfg(test)]
 mod affected_state_result_tests;
+
+#[cfg(test)]
+mod identity_create_key_admission_tests;
 
 #[cfg(test)]
 mod record_activity_status_tests {
@@ -12319,6 +12930,43 @@ mod spend_plan_tests {
         )
     }
 
+    /// An unshield to an address type the SDK's protocol version does not have is refused
+    /// for that, before anything else: with no note to spend, the wallet still names the
+    /// address, not the missing notes, and reserves nothing.
+    #[tokio::test]
+    async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_selecting_notes()
+    {
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_version(PlatformVersion::get(15).expect("protocol version 15 exists"))
+                .build()
+                .expect("a mock SDK"),
+        );
+        let store = store_with(&[]).await;
+        let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).expect("keys");
+        let error = unshield_with_plan(
+            &sdk,
+            &store,
+            &RecordedAnchorCache::new(),
+            None,
+            WALLET_ID,
+            &keys,
+            0,
+            &PlatformAddress::P2pqkh([9; 32]),
+            NOTE,
+            &UnreachableProver,
+            None,
+        )
+        .await
+        .expect_err("protocol version 15 has no P2pqkh addresses");
+        assert!(
+            matches!(&error, PlatformWalletError::ShieldedBuildError(message)
+                if message.contains("protocol version 15 does not have")),
+            "{error:?}"
+        );
+        assert_eq!(unspent(&store).await, 0);
+    }
+
     async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {
         let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
         for note in notes {
@@ -12801,9 +13449,10 @@ mod spend_plan_tests {
     /// took the large note it used) are a changed plan; without one the size error stays.
     #[tokio::test]
     async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_changed_plan() {
-        let amount = 6 * NOTE;
-        let mut notes = vec![note(0, 10 * NOTE)];
-        notes.extend((1..=7).map(|i| note(i, NOTE)));
+        // One transition spends 16 notes at the latest protocol version.
+        let amount = 16 * NOTE;
+        let mut notes = vec![note(0, 20 * NOTE)];
+        notes.extend((1..=17).map(|i| note(i, NOTE)));
         let store = store_with(&notes).await;
         let plan = plan(&store, amount).await;
         store.write().await.mark_spent(ID, &[0; 32]).expect("spent");
@@ -12841,7 +13490,10 @@ mod spend_plan_tests {
         assert!(
             matches!(
                 bare,
-                Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed: 7, max: 6 })
+                Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                    needed: 17,
+                    max: 16
+                })
             ),
             "without a plan: got {bare:?}"
         );
@@ -15146,12 +15798,23 @@ mod token_purchase_from_pool_tests {
         );
     }
 
-    /// A purchase three notes can pay goes on to the anchors; one that needs
-    /// four notes is refused before anything is reserved, as the transition
-    /// would not fit the size limit.
+    /// At protocol version 15 a purchase three notes can pay goes on to the
+    /// anchors; one that needs four notes is refused before anything is
+    /// reserved, as the transition would not fit the 20,480 bytes of a
+    /// transition there. From protocol version 16 the bound is the 16 notes of
+    /// the action cap.
     #[tokio::test]
     async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
-        let sdk = pool_sdk().await;
+        assert_eq!(
+            max_token_purchase_fee_notes(PlatformVersion::latest()).expect("the bound"),
+            16
+        );
+        let sdk = sdk_with(
+            PlatformVersion::get(15).expect("protocol version 15"),
+            Some(token_contract(true)),
+            None,
+        )
+        .await;
         let platform_version = sdk.version();
         assert_eq!(
             max_token_purchase_fee_notes(platform_version).expect("the bound"),

@@ -1,4 +1,5 @@
 mod common_fields;
+mod identity_create_fee_estimate;
 pub mod identity_create_from_addresses_transition;
 pub mod identity_create_transition;
 pub mod identity_credit_transfer_to_addresses_transition;
@@ -10,3 +11,6 @@ pub mod identity_topup_transition;
 pub mod identity_update_transition;
 pub mod masternode_vote_transition;
 pub mod public_key_in_creation;
+
+#[cfg(test)]
+mod automatic_credit_signing_key_tests;

@@ -22,11 +22,14 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
-use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::definition::{
+    DocumentTypeDefinition, DocumentTypeDefinitionV0,
+};
+use crate::data_contract::document_type::held_definition::HeldDefinition;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::DocumentPropertyType;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 #[cfg(feature = "validation")]
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -51,7 +54,7 @@ use super::common;
 /// revisions to be purged, and it refuses a keep-history type that carries a
 /// contested index.
 #[allow(clippy::too_many_arguments)]
-fn try_from_schema_generation_4(
+pub(super) fn try_from_schema_generation_4(
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     contract_config_version: u16,
@@ -153,9 +156,10 @@ impl DocumentType {
         .map(DocumentType::V2)
     }
 
-    /// The generation-4 parse for a document type built from its typed definition: `schema` and
-    /// `schema_defs` are what `definition` and the contract's `definitions` write back, and each
-    /// stage that has a typed reader takes its keyword from `definition` instead.
+    /// The generation-4 parse for a document type built from its typed definition: every stage
+    /// reads `definition` and the contract's `definitions`, and is handed no schema and no
+    /// `$defs`. The document type keeps `definition` and holds no schema. `contested_patterns`
+    /// says whether the patterns of its contested indexes are compiled as they are read.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_4(
         data_contract_id: Identifier,
@@ -164,24 +168,25 @@ impl DocumentType {
         name: &str,
         definition: &DocumentTypeDefinitionV0,
         definitions: Option<&SortedMap<Property>>,
-        schema: Value,
-        schema_defs: Option<&BTreeMap<String, Value>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         full_validation: bool,
+        contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        let (not_read, not_read_defs) = super::v3::schema_not_read();
         try_from_schema_generation_4(
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
             name,
-            schema,
-            schema_defs,
+            not_read,
+            not_read_defs.as_ref(),
             Some(TypedSource {
                 definition,
                 definitions,
+                contested_patterns,
             }),
             token_configurations,
             data_contact_config,
@@ -189,7 +194,15 @@ impl DocumentType {
             validation_operations,
             platform_version,
         )
-        .map(DocumentType::V2)
+        .map(|mut v2| {
+            // The type holds its definition in place of a schema, whatever the parse was
+            // handed for the schema it does not read
+            v2.schema = Value::Null;
+            v2.definition = Some(HeldDefinition::new(DocumentTypeDefinition::V0(
+                definition.clone(),
+            )));
+            DocumentType::V2(v2)
+        })
     }
 }
 

@@ -5,6 +5,12 @@
 //! has the wrong length, and queried by the value of each shorthand, with and
 //! without a proof. A signed contract update rewriting both properties in
 //! their long form is no change, and the documents keep answering.
+//!
+//! Pinned to protocol version 15, the last one whose contract transitions
+//! carry schemas: "stored as sent, shorthands and all" holds for a schema. From
+//! protocol version 16 a transition carries typed definitions, which hold a
+//! shorthand as the byte array it stands for, so the stored schema is written
+//! in the long form.
 
 use super::*;
 
@@ -43,6 +49,11 @@ mod property_type_shorthand_tests {
     use simple_signer::signer::SimpleSigner;
     use std::collections::BTreeMap;
     use std::sync::Arc;
+
+    /// The protocol version these tests run at: see the module documentation.
+    fn platform_version() -> &'static PlatformVersion {
+        PlatformVersion::get(15).expect("expected protocol version 15")
+    }
 
     /// A `payment` type keyed by who it pays (an identifier) and the
     /// transaction that paid it (32 bytes), each read by an index, the
@@ -115,8 +126,9 @@ mod property_type_shorthand_tests {
 
     impl PaymentFixture {
         async fn new() -> Self {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = platform_version();
             let mut platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
             let (identity, signer, key) = setup_identity(&mut platform, 977, dash_to_credits!(1));
@@ -176,7 +188,7 @@ mod property_type_shorthand_tests {
                     None,
                     None,
                     None,
-                    PlatformVersion::latest(),
+                    platform_version(),
                 )
                 .unwrap()
                 .expect("the contract is stored")
@@ -188,7 +200,7 @@ mod property_type_shorthand_tests {
         /// Sends a signed update rewriting `recipientId` and `txHash` in their
         /// long form, then reads the contract back from state.
         async fn update_to_the_long_form(&mut self) {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = platform_version();
             let mut updated = self.sent.clone();
             updated.set_version(2);
             updated
@@ -223,7 +235,7 @@ mod property_type_shorthand_tests {
         }
 
         async fn create(&mut self, recipient: Value, tx_hash: Value) -> (Document, bool) {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = platform_version();
             let platform_state: Arc<PlatformState> = self.platform.state.load_full();
             let nonce = self.next_nonce;
             self.next_nonce += 1;
@@ -264,7 +276,7 @@ mod property_type_shorthand_tests {
         /// The payments whose `property` equals `value`, from the documents
         /// query, answered with a proof (`prove`) or without one.
         fn query(&self, property: &str, value: Value, prove: bool) -> Vec<Document> {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = platform_version();
             let clause = WhereClause {
                 field: property.to_string(),
                 operator: WhereOperator::Equal,

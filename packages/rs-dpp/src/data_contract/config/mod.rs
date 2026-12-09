@@ -1,15 +1,19 @@
 mod fields;
 mod methods;
 pub mod moderation;
+pub mod role;
 pub mod v0;
 pub mod v1;
 pub mod v2;
+pub mod v3;
 
 use crate::data_contract::config::moderation::ContractModerationConfig;
+use crate::data_contract::config::role::ContractRole;
 use crate::data_contract::config::v1::{
     DataContractConfigGettersV1, DataContractConfigSettersV1, DataContractConfigV1,
 };
 use crate::data_contract::config::v2::{DataContractConfigGettersV2, DataContractConfigV2};
+use crate::data_contract::config::v3::{DataContractConfigGettersV3, DataContractConfigV3};
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonConvertible;
@@ -25,12 +29,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use v0::{DataContractConfigGettersV0, DataContractConfigSettersV0, DataContractConfigV0};
 
+/// A contract's config, by format version. Every serde read of one goes through
+/// [`DataContractConfigWire`], which refuses a non-null `roles` key below format 3, as the
+/// contract's value readers do, rather than reading the config without its roles. Consensus
+/// never reaches this guard: transitions, stored contracts and proofs decode configs through
+/// bincode, whose format 0 to 2 structs have no `roles` field.
 #[cfg_attr(feature = "json-conversion", derive(JsonConvertible))]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
 #[derive(
     Serialize, Deserialize, Encode, Decode, Debug, Clone, PartialEq, Eq, From, DecodeUntrusted,
 )]
-#[serde(tag = "$formatVersion")]
+#[serde(tag = "$formatVersion", try_from = "DataContractConfigWire")]
 pub enum DataContractConfig {
     #[serde(rename = "0")]
     V0(DataContractConfigV0),
@@ -39,6 +48,51 @@ pub enum DataContractConfig {
     /// Protocol version 14: V1 plus the optional contract moderation declaration.
     #[serde(rename = "2")]
     V2(DataContractConfigV2),
+    /// V2 plus the contract's shared roles, which document permissions name.
+    #[serde(rename = "3")]
+    V3(DataContractConfigV3),
+}
+
+/// A config as serde reads it: below format 3 the config and whether its form named a non-null
+/// `roles` key, which a config of that format has no place for.
+#[derive(Deserialize)]
+#[serde(tag = "$formatVersion")]
+enum DataContractConfigWire {
+    #[serde(rename = "0")]
+    V0(WithoutRoles<DataContractConfigV0>),
+    #[serde(rename = "1")]
+    V1(WithoutRoles<DataContractConfigV1>),
+    #[serde(rename = "2")]
+    V2(WithoutRoles<DataContractConfigV2>),
+    #[serde(rename = "3")]
+    V3(DataContractConfigV3),
+}
+
+/// A config of a format below 3, read with the `roles` key its format does not have, which the
+/// config's own reader would pass over.
+#[derive(Deserialize)]
+struct WithoutRoles<T> {
+    #[serde(flatten)]
+    config: T,
+    #[serde(default, rename = "roles")]
+    roles: Option<serde::de::IgnoredAny>,
+}
+
+impl TryFrom<DataContractConfigWire> for DataContractConfig {
+    type Error = String;
+
+    fn try_from(wire: DataContractConfigWire) -> Result<Self, Self::Error> {
+        let (format_version, roles, config) = match wire {
+            DataContractConfigWire::V0(read) => (0, read.roles, read.config.into()),
+            DataContractConfigWire::V1(read) => (1, read.roles, read.config.into()),
+            DataContractConfigWire::V2(read) => (2, read.roles, read.config.into()),
+            DataContractConfigWire::V3(config) => return Ok(config.into()),
+        };
+        match roles {
+            Some(_) => Err(v3::roles_not_supported(format_version)),
+            None => Ok(config),
+        }
+    }
 }
 
 impl DataContractConfig {
@@ -47,6 +101,7 @@ impl DataContractConfig {
             DataContractConfig::V0(_) => 0,
             DataContractConfig::V1(_) => 1,
             DataContractConfig::V2(_) => 2,
+            DataContractConfig::V3(_) => 3,
         }
     }
 
@@ -62,33 +117,24 @@ impl DataContractConfig {
             0 => Ok(DataContractConfigV0::default().into()),
             1 => Ok(DataContractConfigV1::default().into()),
             2 => Ok(DataContractConfigV2::default().into()),
+            3 => Ok(DataContractConfigV3::default().into()),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContractConfig::default_for_version".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             }),
         }
     }
 
     /// The same config declaring `moderation`, raised to V2 when it is lower. A V0 config keeps
-    /// V0's defaults for the V1 fields.
+    /// V0's defaults for the V1 fields, and a V3 config stays V3, its roles kept.
     pub fn with_moderation(self, moderation: Option<ContractModerationConfig>) -> Self {
         let mut v2: DataContractConfigV2 = match self {
-            DataContractConfig::V0(v0) => DataContractConfigV1 {
-                can_be_deleted: v0.can_be_deleted,
-                readonly: v0.readonly,
-                keeps_history: v0.keeps_history,
-                documents_keep_history_contract_default: v0.documents_keep_history_contract_default,
-                documents_mutable_contract_default: v0.documents_mutable_contract_default,
-                documents_can_be_deleted_contract_default: v0
-                    .documents_can_be_deleted_contract_default,
-                requires_identity_encryption_bounded_key: v0
-                    .requires_identity_encryption_bounded_key,
-                requires_identity_decryption_bounded_key: v0
-                    .requires_identity_decryption_bounded_key,
-                sized_integer_types: false,
+            DataContractConfig::V3(mut v3) => {
+                v3.moderation = moderation;
+                return DataContractConfig::V3(v3);
             }
-            .into(),
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0).into(),
             DataContractConfig::V1(v1) => v1.into(),
             DataContractConfig::V2(v2) => v2,
         };
@@ -111,7 +157,35 @@ impl DataContractConfig {
                 platform_version.protocol_version
             )));
         }
+        // Lowering a config declaring roles would quietly drop them, and roles can never be
+        // added by an update
+        if self.roles().is_some_and(|roles| !roles.is_empty())
+            && platform_version.dpp.contract_versions.config.max_version < 3
+        {
+            return Err(ProtocolError::NotSupported(format!(
+                "contract roles are not supported at protocol version {}",
+                platform_version.protocol_version
+            )));
+        }
         Ok(())
+    }
+
+    /// Whether `platform_version` cannot carry the config's `sizedIntegerTypes`
+    /// ([`Self::sized_integer_types_lost_at`]).
+    pub fn loses_sized_integer_types_at(&self, platform_version: &PlatformVersion) -> bool {
+        Self::sized_integer_types_lost_at(self.sized_integer_types(), platform_version)
+    }
+
+    /// Whether `platform_version` cannot carry `sizedIntegerTypes` set to
+    /// `sized_integer_types`: its config version 0 (`config.max_version` 0, protocol versions
+    /// 1 to 8) has no such field, so a config that sizes integer properties, lowered to it
+    /// ([`Self::config_valid_for_platform_version`]) or read at it ([`Self::from_value`]),
+    /// reads every integer property as a 64-bit integer instead.
+    pub fn sized_integer_types_lost_at(
+        sized_integer_types: bool,
+        platform_version: &PlatformVersion,
+    ) -> bool {
+        platform_version.dpp.contract_versions.config.max_version == 0 && sized_integer_types
     }
 
     /// Adjusts the current `DataContractConfig` to be valid for the provided platform version.
@@ -147,7 +221,155 @@ impl DataContractConfig {
                     DataContractConfig::V2(v2)
                 }
             }
+            // Lowering a V3 drops its roles, so a contract declaring some is refused first
+            // (`ensure_admitted_by_platform_version`)
+            DataContractConfig::V3(v3) => {
+                if max_version < 3 {
+                    DataContractConfig::V2(v3.into())
+                        .config_valid_for_platform_version(platform_version)
+                } else {
+                    DataContractConfig::V3(v3)
+                }
+            }
         }
+    }
+
+    /// This config with `patch` laid over it: a map, in the config's value form, of the fields
+    /// to change. Each field `patch` gives replaces the config's, and every other keeps its
+    /// value. For a client's edit of a contract's config
+    /// (`DataContract::patch_config_and_rebuild_document_types`).
+    ///
+    /// * `sizedIntegerTypes` left out, or given as null, keeps the config's own, off for a
+    ///   generation 0 config, which has no such field. Read with the default of a later
+    ///   generation, on, a patch that never named it would size every integer property.
+    /// * The result is in this config's generation, or in the earliest later one that holds
+    ///   what the result declares: generation 1 for `sizedIntegerTypes: true`, 2 for a
+    ///   moderation declaration, 3 for roles. A `$formatVersion` in `patch` is passed over:
+    ///   the generation follows what the config declares.
+    /// * A null clears a field that may be absent (the moderation declaration, a bounded key
+    ///   requirement, the roles), and so does an empty map of roles, which declares none: it
+    ///   does not take the config to generation 3, and in a generation 3 config either leaves
+    ///   an empty map of roles.
+    /// * A value of the wrong type for its field is refused, `sizedIntegerTypes` included
+    ///   whatever the generation.
+    ///
+    /// Whether a protocol version can hold the result is not judged here
+    /// ([`Self::ensure_admitted_by_platform_version`], [`Self::loses_sized_integer_types_at`]).
+    pub fn patched_with(&self, patch: Value) -> Result<DataContractConfig, ProtocolError> {
+        const FORMAT_VERSION: &str = "$formatVersion";
+        const SIZED_INTEGER_TYPES: &str = "sizedIntegerTypes";
+
+        let mut config = platform_value::to_value(self)?;
+        for (field, value) in patch.into_map()? {
+            let field = field.to_str()?;
+            let passed_over =
+                field == FORMAT_VERSION || (field == SIZED_INTEGER_TYPES && value.is_null());
+            if !passed_over {
+                config.set_value(field, value)?;
+            }
+        }
+        // A generation 0 config has no such key, and a later one reads its absence as on
+        let sized_integer_types = match config.get_optional_bool(SIZED_INTEGER_TYPES)? {
+            Some(sized_integer_types) => sized_integer_types,
+            None => self.sized_integer_types(),
+        };
+        config.set_value(SIZED_INTEGER_TYPES, Value::Bool(sized_integer_types))?;
+
+        let declares_roles = config
+            .get_optional_value(property::ROLES)?
+            .is_some_and(|roles| match roles {
+                Value::Null => false,
+                Value::Map(roles) => !roles.is_empty(),
+                _ => true,
+            });
+        let declares_moderation = config
+            .get_optional_value(property::MODERATION)?
+            .is_some_and(|moderation| !moderation.is_null());
+        let needed = if declares_roles {
+            3
+        } else if declares_moderation {
+            2
+        } else if sized_integer_types {
+            1
+        } else {
+            0
+        };
+        let generation = self.version().max(needed);
+        if !declares_roles {
+            // No roles are declared, by a null or by an empty map. A generation below 3 has
+            // no such key and its reader refuses one that is not null; the reader of
+            // generation 3 takes a map
+            let no_roles = if generation < 3 {
+                Value::Null
+            } else {
+                Value::Map(Vec::new())
+            };
+            config.set_value(property::ROLES, no_roles)?;
+        }
+        config.set_value(FORMAT_VERSION, Value::Text(generation.to_string()))?;
+        platform_value::from_value(config).map_err(ProtocolError::ValueError)
+    }
+
+    /// The config in the lowest generation `platform_version` registers
+    /// (`config.min_version`), every value kept: a generation 0 config, which has no
+    /// `sizedIntegerTypes`, becomes generation 1 with it off, so integer properties stay
+    /// 64-bit integers. Any other config is at or above every minimum and is returned as it
+    /// is.
+    ///
+    /// The generation is more than a container: from generation 1 a transferable or tradeable
+    /// document type has `$creatorId`, and documents are no longer written in their first
+    /// format. So this is a client's explicit step ([`DataContract::rebuild_at`]), which
+    /// rebuilds the document types with it, and never something a conversion does on the way
+    /// out.
+    ///
+    /// [`DataContract::rebuild_at`]: crate::data_contract::DataContract::rebuild_at
+    pub(in crate::data_contract) fn raised_to_minimum_at(
+        self,
+        platform_version: &PlatformVersion,
+    ) -> DataContractConfig {
+        match self {
+            DataContractConfig::V0(v0)
+                if platform_version.dpp.contract_versions.config.min_version >= 1 =>
+            {
+                DataContractConfig::V1(v1_keeping_integers_unsized(v0))
+            }
+            config => config,
+        }
+    }
+
+    /// The config's values in the newest generation, for comparing what two configs of
+    /// different generations declare: a generation that lacks a field holds what the field is
+    /// when absent (`sizedIntegerTypes` off, no moderation, no roles).
+    pub(in crate::data_contract) fn values_in_newest_generation(self) -> DataContractConfigV3 {
+        let v1 = match self {
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0),
+            DataContractConfig::V1(v1) => v1,
+            DataContractConfig::V2(v2) => return v2.into(),
+            DataContractConfig::V3(v3) => return v3,
+        };
+        DataContractConfigV2::from(v1).into()
+    }
+
+    /// A config version below 3 has no `roles` key and would parse a value around one,
+    /// dropping it. Refused instead, like lowering a config declaring roles.
+    fn refuse_roles_the_version_can_not_parse(
+        declares_roles: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        if declares_roles
+            && platform_version
+                .dpp
+                .contract_versions
+                .config
+                .default_current_version
+                < 3
+        {
+            return Err(ProtocolError::NotSupported(format!(
+                "contract roles are not supported at protocol version {}",
+                platform_version.protocol_version
+            )));
+        }
+        Ok(())
     }
 
     /// A config version below 2 has no `moderation` key and would parse a value around one,
@@ -189,6 +411,18 @@ impl DataContractConfig {
                 declares_moderation,
                 platform_version,
             )?;
+            let declares_roles = map
+                .iter()
+                .any(|(key, value)| key.as_text() == Some(property::ROLES) && !value.is_null());
+            Self::refuse_roles_the_version_can_not_parse(declares_roles, platform_version)?;
+            v3::refuse_unread_roles(
+                &value,
+                platform_version
+                    .dpp
+                    .contract_versions
+                    .config
+                    .default_current_version,
+            )?;
         }
         match platform_version
             .dpp
@@ -208,9 +442,13 @@ impl DataContractConfig {
                 let config: DataContractConfigV2 = platform_value::from_value(value)?;
                 Ok(config.into())
             }
+            3 => {
+                let config: DataContractConfigV3 = platform_value::from_value(value)?;
+                Ok(config.into())
+            }
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContractConfig::from_value".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             }),
         }
@@ -245,6 +483,12 @@ impl DataContractConfig {
                 .is_some_and(|value| !value.is_null()),
             platform_version,
         )?;
+        Self::refuse_roles_the_version_can_not_parse(
+            contract
+                .get(property::ROLES)
+                .is_some_and(|value| !value.is_null()),
+            platform_version,
+        )?;
         match platform_version
             .dpp
             .contract_versions
@@ -260,12 +504,31 @@ impl DataContractConfig {
             2 => Ok(
                 DataContractConfigV2::get_contract_configuration_properties_v2(contract)?.into(),
             ),
+            3 => Ok(
+                DataContractConfigV3::get_contract_configuration_properties_v3(contract)?.into(),
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContractConfig::get_contract_configuration_properties".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             }),
         }
+    }
+}
+
+/// A generation 0 config in generation 1, every value kept and `sizedIntegerTypes` off:
+/// generation 0 has no such field, and its integer properties are 64-bit integers.
+fn v1_keeping_integers_unsized(v0: DataContractConfigV0) -> DataContractConfigV1 {
+    DataContractConfigV1 {
+        can_be_deleted: v0.can_be_deleted,
+        readonly: v0.readonly,
+        keeps_history: v0.keeps_history,
+        documents_keep_history_contract_default: v0.documents_keep_history_contract_default,
+        documents_mutable_contract_default: v0.documents_mutable_contract_default,
+        documents_can_be_deleted_contract_default: v0.documents_can_be_deleted_contract_default,
+        requires_identity_encryption_bounded_key: v0.requires_identity_encryption_bounded_key,
+        requires_identity_decryption_bounded_key: v0.requires_identity_decryption_bounded_key,
+        sized_integer_types: false,
     }
 }
 
@@ -275,6 +538,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.can_be_deleted,
             DataContractConfig::V1(v1) => v1.can_be_deleted,
             DataContractConfig::V2(v2) => v2.can_be_deleted,
+            DataContractConfig::V3(v3) => v3.can_be_deleted,
         }
     }
 
@@ -283,6 +547,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.readonly,
             DataContractConfig::V1(v1) => v1.readonly,
             DataContractConfig::V2(v2) => v2.readonly,
+            DataContractConfig::V3(v3) => v3.readonly,
         }
     }
 
@@ -291,6 +556,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.keeps_history,
             DataContractConfig::V1(v1) => v1.keeps_history,
             DataContractConfig::V2(v2) => v2.keeps_history,
+            DataContractConfig::V3(v3) => v3.keeps_history,
         }
     }
 
@@ -299,6 +565,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.documents_keep_history_contract_default,
             DataContractConfig::V1(v1) => v1.documents_keep_history_contract_default,
             DataContractConfig::V2(v2) => v2.documents_keep_history_contract_default,
+            DataContractConfig::V3(v3) => v3.documents_keep_history_contract_default,
         }
     }
 
@@ -307,6 +574,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.documents_mutable_contract_default,
             DataContractConfig::V1(v1) => v1.documents_mutable_contract_default,
             DataContractConfig::V2(v2) => v2.documents_mutable_contract_default,
+            DataContractConfig::V3(v3) => v3.documents_mutable_contract_default,
         }
     }
 
@@ -315,6 +583,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.documents_can_be_deleted_contract_default,
             DataContractConfig::V1(v1) => v1.documents_can_be_deleted_contract_default,
             DataContractConfig::V2(v2) => v2.documents_can_be_deleted_contract_default,
+            DataContractConfig::V3(v3) => v3.documents_can_be_deleted_contract_default,
         }
     }
 
@@ -324,6 +593,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.requires_identity_encryption_bounded_key,
             DataContractConfig::V1(v1) => v1.requires_identity_encryption_bounded_key,
             DataContractConfig::V2(v2) => v2.requires_identity_encryption_bounded_key,
+            DataContractConfig::V3(v3) => v3.requires_identity_encryption_bounded_key,
         }
     }
 
@@ -333,6 +603,7 @@ impl DataContractConfigGettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.requires_identity_decryption_bounded_key,
             DataContractConfig::V1(v1) => v1.requires_identity_decryption_bounded_key,
             DataContractConfig::V2(v2) => v2.requires_identity_decryption_bounded_key,
+            DataContractConfig::V3(v3) => v3.requires_identity_decryption_bounded_key,
         }
     }
 }
@@ -343,6 +614,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.can_be_deleted = value,
             DataContractConfig::V1(v1) => v1.can_be_deleted = value,
             DataContractConfig::V2(v2) => v2.can_be_deleted = value,
+            DataContractConfig::V3(v3) => v3.can_be_deleted = value,
         }
     }
 
@@ -351,6 +623,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.readonly = value,
             DataContractConfig::V1(v1) => v1.readonly = value,
             DataContractConfig::V2(v2) => v2.readonly = value,
+            DataContractConfig::V3(v3) => v3.readonly = value,
         }
     }
 
@@ -359,6 +632,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.keeps_history = value,
             DataContractConfig::V1(v1) => v1.keeps_history = value,
             DataContractConfig::V2(v2) => v2.keeps_history = value,
+            DataContractConfig::V3(v3) => v3.keeps_history = value,
         }
     }
 
@@ -367,6 +641,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.documents_keep_history_contract_default = value,
             DataContractConfig::V1(v1) => v1.documents_keep_history_contract_default = value,
             DataContractConfig::V2(v2) => v2.documents_keep_history_contract_default = value,
+            DataContractConfig::V3(v3) => v3.documents_keep_history_contract_default = value,
         }
     }
 
@@ -375,6 +650,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.documents_can_be_deleted_contract_default = value,
             DataContractConfig::V1(v1) => v1.documents_can_be_deleted_contract_default = value,
             DataContractConfig::V2(v2) => v2.documents_can_be_deleted_contract_default = value,
+            DataContractConfig::V3(v3) => v3.documents_can_be_deleted_contract_default = value,
         }
     }
 
@@ -383,6 +659,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.documents_mutable_contract_default = value,
             DataContractConfig::V1(v1) => v1.documents_mutable_contract_default = value,
             DataContractConfig::V2(v2) => v2.documents_mutable_contract_default = value,
+            DataContractConfig::V3(v3) => v3.documents_mutable_contract_default = value,
         }
     }
 
@@ -394,6 +671,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.requires_identity_encryption_bounded_key = value,
             DataContractConfig::V1(v1) => v1.requires_identity_encryption_bounded_key = value,
             DataContractConfig::V2(v2) => v2.requires_identity_encryption_bounded_key = value,
+            DataContractConfig::V3(v3) => v3.requires_identity_encryption_bounded_key = value,
         }
     }
 
@@ -405,6 +683,7 @@ impl DataContractConfigSettersV0 for DataContractConfig {
             DataContractConfig::V0(v0) => v0.requires_identity_decryption_bounded_key = value,
             DataContractConfig::V1(v1) => v1.requires_identity_decryption_bounded_key = value,
             DataContractConfig::V2(v2) => v2.requires_identity_decryption_bounded_key = value,
+            DataContractConfig::V3(v3) => v3.requires_identity_decryption_bounded_key = value,
         }
     }
 }
@@ -415,6 +694,7 @@ impl DataContractConfigGettersV1 for DataContractConfig {
             DataContractConfig::V0(_) => false,
             DataContractConfig::V1(v1) => v1.sized_integer_types,
             DataContractConfig::V2(v2) => v2.sized_integer_types,
+            DataContractConfig::V3(v3) => v3.sized_integer_types,
         }
     }
 }
@@ -425,6 +705,7 @@ impl DataContractConfigSettersV1 for DataContractConfig {
             DataContractConfig::V0(_) => {}
             DataContractConfig::V1(v1) => v1.sized_integer_types = enable,
             DataContractConfig::V2(v2) => v2.sized_integer_types = enable,
+            DataContractConfig::V3(v3) => v3.sized_integer_types = enable,
         }
     }
 }
@@ -434,6 +715,18 @@ impl DataContractConfigGettersV2 for DataContractConfig {
         match self {
             DataContractConfig::V0(_) | DataContractConfig::V1(_) => None,
             DataContractConfig::V2(v2) => v2.moderation.as_ref(),
+            DataContractConfig::V3(v3) => v3.moderation.as_ref(),
+        }
+    }
+}
+
+impl DataContractConfigGettersV3 for DataContractConfig {
+    fn roles(&self) -> Option<&BTreeMap<String, ContractRole>> {
+        match self {
+            DataContractConfig::V0(_) | DataContractConfig::V1(_) | DataContractConfig::V2(_) => {
+                None
+            }
+            DataContractConfig::V3(v3) => Some(&v3.roles),
         }
     }
 }

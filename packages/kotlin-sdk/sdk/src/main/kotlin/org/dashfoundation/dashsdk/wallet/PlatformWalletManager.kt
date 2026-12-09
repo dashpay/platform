@@ -23,6 +23,9 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.owningPaidHandle
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
@@ -32,8 +35,10 @@ import org.dashfoundation.dashsdk.ffi.ShieldedTokenPoolNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPurchaseNative
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeWalletEventBridge
+import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.funding.ShieldedProver
+import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
@@ -313,7 +318,14 @@ class PlatformWalletManager(
         extraBufferCapacity = 256,
     )
 
-    /** Hot stream of Rust-owned sync events for the services to reduce. */
+    /**
+     * Hot stream of Rust-owned sync events for the services to reduce.
+     *
+     * A collector that runs inline on emission (for example on
+     * `Dispatchers.Unconfined`) runs on the native callback thread, so it
+     * must close this manager with [closeSuspending], never the blocking
+     * [close]; see [syncPlatformAddressNow].
+     */
     val syncEvents: SharedFlow<WalletSyncEvent> = _syncEvents.asSharedFlow()
 
     private val _shieldedBalances =
@@ -519,6 +531,26 @@ class PlatformWalletManager(
     )
 
     /**
+     * Builds every signer of this manager's identity keys: its own [signer],
+     * the drain's in [unlockWalletFromKeystore] and the one of
+     * [startWalletSubsystems]. Each records what signing learns about a
+     * stored copy on the identity keys' own rows and pending repairs, through
+     * [persistenceHandler] (read when a sign reports: the handler is built
+     * after the first signer). Declared before [coreChildren], which builds
+     * the first signer with it.
+     */
+    private val identityKeySigners = IdentityKeySigners(
+        storage = walletStorage,
+        network = network,
+        biometricGate = biometricGate,
+        platformAddressDao = database.platformAddressDao(),
+        bookkeeping = PersistedIdentityKeyBookkeeping(
+            handler = { persistenceHandler },
+            isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
+        ),
+    )
+
+    /**
      * Mnemonic resolver + signer, backed by [walletStorage]; persistence
      * handler (Room writer), constructed after the resolver so it can be
      * handed an [IdentityKeyPrivateKeyDeriver] backed by the resolver
@@ -544,53 +576,11 @@ class PlatformWalletManager(
         try {
             val resolver = MnemonicResolverAndPersister(walletStorage)
                 .also { mnemonicResolver = it }
-            val keySigner = KeystoreSigner(
-                walletStorage, network, biometricGate, database.platformAddressDao(),
-                // Durable invalidation bookkeeping (#4060 round-2 finding 3):
-                // a sign-time KeyPermanentlyInvalidatedException nulls the
-                // Room rows' keychain identifier and re-seeds
-                // pendingIdentityKeys, making repair reachable even for
-                // legacy-alias keys the cheap capability check can never see
-                // as broken. `persistenceHandler` resolves through
-                // coreChildren AFTER construction completes — the lambda only
-                // runs on later sign attempts, never during this block.
-                onSigningKeyInvalidated = { pubkeyHex ->
-                    try {
-                        persistenceHandler.recordSigningKeyInvalidated(pubkeyHex) {
-                            walletStorage.isPrivateKeyDecryptable(it)
-                        }
-                    } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
-                        // NEVER swallow structured-concurrency cancellation —
-                        // rethrow so a teardown of the signer's IO scope
-                        // propagates instead of being masked as a benign
-                        // bookkeeping miss.
-                        throw cancellation
-                    } catch (t: Throwable) {
-                        // Do NOT fail open (dashpay/platform#4183 review): the
-                        // durable invalidation bookkeeping (null the row's
-                        // keychain identifier + re-seed pendingIdentityKeys)
-                        // did NOT complete, so the repair signal is not yet
-                        // persisted. The sign still fails with the typed code
-                        // 31, but swallowing this silently would leave the key
-                        // looking healthy on the next launch. Surface it loudly
-                        // and rethrow so the signer's own best-effort guard —
-                        // not this bookkeeping lambda — is the single place
-                        // that decides bookkeeping failure is non-fatal to the
-                        // completion; the repair stays retryable (the durable
-                        // rows were not cleared, and the next sign attempt / the
-                        // next loadPersistedWallets reconstruction re-runs it).
-                        android.util.Log.e(
-                            "PlatformWalletManager",
-                            "durable sign-time invalidation bookkeeping FAILED for key " +
-                                "${pubkeyHex.take(16)}… — the pending-repair signal is not yet " +
-                                "persisted; it will be retried on the next sign attempt or the " +
-                                "next launch's pending-key reconstruction",
-                            t,
-                        )
-                        throw t
-                    }
-                },
-            ).also { signer = it }
+            // Every identity signer, this one included, comes from the one
+            // factory that installs the identity keys' bookkeeping
+            // ([identityKeySigners]); its handler is read when a sign
+            // reports, after this block has built it.
+            val keySigner = identityKeySigners.newSigner().also { signer = it }
             val deriver = IdentityKeyPrivateKeyDeriver(
                 network = network,
                 mnemonicResolverHandle = resolver.nativeHandle,
@@ -644,13 +634,17 @@ class PlatformWalletManager(
 
     /**
      * Identity keys whose private half could not be derived/stored during
-     * persistence (keyed by public-key hex) — the queryable "keys pending"
-     * state of dashpay/platform#4053. Such keys were persisted watch-only
-     * and cannot sign; repair via [repairIdentityKey]. Empty in the healthy
-     * case.
+     * persistence, one entry per identity key (keyed by
+     * [PlatformWalletPersistenceHandler.IdentityKeyRef]: wallet, identity,
+     * key id and key type): the queryable "keys pending" state of
+     * dashpay/platform#4053. Such keys were persisted watch-only and cannot
+     * sign; repair via [repairIdentityKey]. Two keys with the same public key
+     * data (keys of different types can hold the same bytes) have an entry
+     * each. Empty in the healthy case.
      */
-    val pendingIdentityKeys:
-        kotlinx.coroutines.flow.StateFlow<Map<String, PlatformWalletPersistenceHandler.PendingIdentityKey>>
+    val pendingIdentityKeys: kotlinx.coroutines.flow.StateFlow<
+        Map<PlatformWalletPersistenceHandler.IdentityKeyRef, PlatformWalletPersistenceHandler.PendingIdentityKey>,
+        >
         get() = persistenceHandler.pendingIdentityKeys
 
     /** `MnemonicResolverHandle` for FFI calls that derive from a stored mnemonic. */
@@ -725,48 +719,61 @@ class PlatformWalletManager(
     internal val signerForTesting: KeystoreSigner get() = signer
 
     /**
-     * Re-derive the canonical identity-authentication private key for
-     * [publicKeyData] from this wallet's mnemonic and re-encrypt it into
-     * [walletStorage] under its hex — the repair action behind
-     * `WalletKeyHealthSheet` (port of the iOS re-derive path in
+     * Re-derive the private key of one identity key, key [keyId] of identity
+     * [identityId], from this wallet's mnemonic and re-encrypt it into
+     * [walletStorage] under its public key data's hex: the repair action
+     * behind `WalletKeyHealthSheet` (port of the iOS re-derive path in
      * `WalletKeyHealthSheet.swift`, which calls `deriveIdentityAuthKeyAtSlot`).
      *
-     * The derivation slot is read from the PERSISTED `public_keys` row's
-     * derivation breadcrumbs — NEVER from a caller-supplied key id
+     * The key is named by its identity and key id, never by its public key
+     * data: keys of different types (or on different identities) can hold the
+     * same data, and each has its own repair state. The repair clears that
+     * key's pending entry and records the stored copy on that key's row only.
+     *
+     * The derivation slot, key type and public key data are read from the
+     * key's PERSISTED `public_keys` row, NEVER from a caller-supplied index
      * (dashpay/platform#4060 blocker 1): a wrong index derives a DIFFERENT
-     * valid scalar that round-trips through encrypt/decrypt fine and would
+     * valid key that round-trips through encrypt/decrypt fine and would
      * persist an unusable key. The whole `mnemonic → seed → path → key`
      * derivation runs in Rust via the resolver-keyed FFI
-     * ([IdentityKeyPrivateKeyDeriver], the CLAUDE.md "one allowed exception");
-     * Kotlin only encrypts the returned scalar. Returns the recorded storage
-     * identifier (e.g. `privkey.<pubkeyHex>`), or throws on a
-     * derivation / verification failure.
+     * ([IdentityKeyPrivateKeyDeriver], the CLAUDE.md "one allowed exception"),
+     * by the key's type; Kotlin only encrypts the returned private key.
+     * Returns the recorded storage identifier (e.g. `privkey.<pubkeyHex>`),
+     * or throws on a derivation / verification failure.
      *
      * FORCE-replaces the stored entry (never trusts the shape+fingerprint
-     * usability short-circuit), but first VERIFIES the derived PUBLIC key
-     * equals [publicKeyData] BEFORE persisting — a mismatched slot fails the
-     * repair without storing anything or clearing pending. After the store it
+     * usability short-circuit), but Rust first checks the derived key is the
+     * key whose data the row holds BEFORE anything is persisted: a
+     * mismatched slot fails the repair without storing anything or clearing
+     * pending. After the store it
      * VERIFIES the blob with the real-decrypt probe
      * ([WalletStorage.probeIdentityKeyRecoverability]); a blob that does not
      * actually decrypt fails the repair with a typed
-     * [DashSdkError.PlatformWallet.SigningKeyUnavailable].
+     * [DashSdkError.PlatformWallet.SigningKeyUnavailable], as does a key not
+     * stored on this device.
      *
      * Only after both verifications is the key dropped from
-     * [pendingIdentityKeys] and the Room rows' `privateKeyKeychainIdentifier`
+     * [pendingIdentityKeys] and its Room row's `privateKeyKeychainIdentifier`
      * updated so the durable pending-repair reconstruction does not resurrect
      * the key. The full orchestration lives in
      * [PlatformWalletPersistenceHandler.repairIdentityKeyDurably] (this
      * manager cannot be constructed on the JVM; the handler is unit-testable).
+     *
+     * @param walletId the wallet whose mnemonic derives the key.
+     * @param identityId the 32-byte id of the identity holding the key.
+     * @param keyId the key's id on that identity.
      */
     suspend fun repairIdentityKey(
         walletId: ByteArray,
-        publicKeyData: ByteArray,
+        identityId: ByteArray,
+        keyId: Int,
     ): String? = teardownGate.op {
-        // The whole repair — read the PERSISTED derivation breadcrumbs,
-        // force-re-derive, verify the derived public key matches
-        // [publicKeyData] before persisting, verify the stored blob decrypts,
-        // durably record the identifier, and only then clear pending — lives
-        // in the persistence handler ([repairIdentityKeyDurably]) so it is
+        // The whole repair lives in the persistence handler: read the key's
+        // PERSISTED row (derivation breadcrumbs, key type, data),
+        // force-re-derive, verify the derived public key matches the row's
+        // data before persisting, verify the stored blob decrypts, durably
+        // record the identifier on that row, and only then clear that key's
+        // pending entry. It lives there ([repairIdentityKeyDurably]) so it is
         // unit-testable (this manager cannot be constructed on the JVM) and
         // shares the handler's authoritative pending-key state. The manager
         // only supplies the wallet-scoped collaborators: the resolver-keyed
@@ -780,18 +787,21 @@ class PlatformWalletManager(
         // caller-supplied — a caller passing the DPP key id would derive a
         // different valid scalar that round-trips fine and persists an
         // unusable key. They come from the row's derivation breadcrumbs, and
-        // the derived public key is checked against [publicKeyData] before any
+        // the derived public key is checked against the row's data before any
         // store.
         persistenceHandler.repairIdentityKeyDurably(
             walletId = walletId,
-            publicKeyData = publicKeyData,
-            verifyRecoverable = { pubkeyHex ->
+            identityId = identityId,
+            keyId = keyId,
+            verifyRecoverable = { pubkeyHex, keyType ->
                 // UserNotAuthenticatedException counts as verified inside the
                 // probe (key present, opens after auth — this manager holds no
                 // BiometricGate on this path, and the just-written fingerprint
                 // rules out the wrong-key-behind-locked-gate ambiguity because
-                // the blob was written under the captured public key).
-                walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                // the blob was written under the captured public key). Asked
+                // for the repaired key's type: a refusal recorded for another
+                // key type with the same data says nothing about this key.
+                walletStorage.probeIdentityKeyRecoverability(pubkeyHex, keyType)
             },
             // The identity this key was repaired for was removed meanwhile:
             // record the key, then settle it like an identity removal would
@@ -817,28 +827,54 @@ class PlatformWalletManager(
     }
 
     /**
-     * Derive the full keypair at an identity key slot — the add-key path
-     * (AddIdentityKeyView parity): IdentityUpdateTransition rows need the
-     * public half, which the scalar-only derive discards. Lock-free
+     * Derive the identity key of [keyType] at an identity key slot, as the
+     * wallet derives that key type — the add-key path (AddIdentityKeyView
+     * parity, Swift's `ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot` in
+     * `packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`):
+     * IdentityUpdateTransition rows need the key's data. Lock-free
      * (resolver-keyed), suspend on IO. Caller zeroes the private half.
+     *
+     * With [expectedPublicKeyData] (an existing identity key's data) Rust
+     * returns the key only when it is that key and otherwise throws
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.NotFound].
+     * A key type the wallet does not derive (BLS, a script hash) throws as an
+     * invalid parameter.
+     *
+     * @return `privateKey to publicKeyData`: the private key in the form dpp
+     *   takes it for the key's type (32 bytes, 48 for `ECDSA_P384`, 64 for the
+     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`), and the
+     *   key's data as an identity holds it (the HASH160 for `ECDSA_HASH160`,
+     *   the SHA-256 for `ML_DSA_65_HASH256`).
      */
     suspend fun deriveIdentityKeyPair(
         walletId: ByteArray,
+        keyType: KeyType,
         identityIndex: Int,
         keyIndex: Int,
-    ): Pair<ByteArray, ByteArray> = teardownGate.op {
+        expectedPublicKeyData: ByteArray? = null,
+    ): Pair<ByteArray, ByteArray> = teardownGate.opWithCleanupOnCancellation(
+        // As in connectKey: withContext's prompt cancellation can discard a
+        // completed derive before the caller receives the pair it is
+        // documented to wipe; scrub the private half on that handoff failure.
+        cleanup = { pair -> pair.first.fill(0) },
+    ) {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(keyIndex >= 0) { "keyIndex must be non-negative, got $keyIndex" }
         val pair = org.dashfoundation.dashsdk.errors.mapNativeErrors {
-            org.dashfoundation.dashsdk.ffi.IdentityNative.deriveIdentityKeyPairWithResolver(
-                network.ffiValue,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                identityIndex,
-                keyIndex,
+            org.dashfoundation.dashsdk.ffi.IdentityNative.deriveIdentityKeyOfTypeWithResolver(
+                networkOrd = network.ffiValue,
+                walletId = walletId,
+                resolverHandle = mnemonicResolver.nativeHandle,
+                keyType = keyType.ffiValue,
+                identityIndex = identityIndex,
+                keyIndex = keyIndex,
+                expectedPublicKeyData = expectedPublicKeyData,
             )
         }
-        check(pair.size == 2) { "keypair derive returned ${pair.size} elements" }
+        if (pair.size != 2) {
+            pair.firstOrNull()?.fill(0)
+            error("key derive returned ${pair.size} elements")
+        }
         pair[0] to pair[1]
     }
 
@@ -1497,6 +1533,19 @@ class PlatformWalletManager(
     // ── Watch-only restore ────────────────────────────────────────────
 
     /**
+     * The restart reconstruction's usability test for the stored copy a row
+     * names or left unchecked: [WalletStorage.isStoredCopyDecryptable], the
+     * cheap check of whether the copy is there and readable (not stranded; no
+     * decrypt, no prompt, no key generation). It does not consult
+     * WalletStorage's rejected marker: whether Rust refused the copy as a
+     * key's private key is that key's own record on its row
+     * ([org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity.privateKeyRefused]),
+     * which the reconstruction reads first.
+     */
+    private suspend fun isStoredPrivateKeyUsable(pubkeyHex: String): Boolean =
+        walletStorage.isStoredCopyDecryptable(pubkeyHex)
+
+    /**
      * Rehydrate wallets from Room on app launch — port of Swift
      * `loadFromPersistor()`.
      *
@@ -1515,13 +1564,14 @@ class PlatformWalletManager(
 
         // Rebuild the durable "keys pending repair" state before the manager
         // is handed to the host (dashpay/platform#4060 finding 5): rows with
-        // derivation breadcrumbs whose private half is missing or fails the
-        // CHEAP capability check re-seed pendingIdentityKeys, so a repair
-        // signal recorded before a process death (or a blob stranded by a
-        // Keystore keypair replacement) resurfaces on every launch.
+        // derivation breadcrumbs whose own record says Rust refused their
+        // stored copy, or whose private half is missing or fails the CHEAP
+        // capability check, re-seed pendingIdentityKeys, so a repair signal
+        // recorded before a process death (or a blob stranded by a Keystore
+        // keypair replacement) resurfaces on every launch.
         try {
             persistenceHandler.reconstructPendingIdentityKeysFromPersistence(
-                isPrivateKeyDecryptable = { walletStorage.isPrivateKeyDecryptable(it) },
+                isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
             )
         } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
             // NEVER swallow structured-concurrency cancellation from the
@@ -1666,6 +1716,55 @@ class PlatformWalletManager(
 
     suspend fun isPlatformAddressSyncRunning(): Boolean = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.platformAddressSyncIsRunning(managerHandle) }
+    }
+
+    /**
+     * Run one platform-address sync pass across all registered wallets now —
+     * port of Swift's `syncPlatformAddressNow()`
+     * (`PlatformWalletManagerAddressSync.swift`). Independent of the
+     * background loop: it never starts or stops it, so it is safe to call
+     * while the loop runs. Returns once the pass ends (network-bound,
+     * seconds); returns without doing anything when a pass is already in
+     * flight. Per-wallet failures do not throw; they arrive on [syncEvents]
+     * like the loop's, and the pass updates [lastPlatformAddressSyncUnixSeconds].
+     *
+     * Cancelling the caller does not interrupt a pass already started in
+     * native code; it finishes in the background.
+     *
+     * Do not call the blocking [close] from a [syncEvents] collector that
+     * runs inline on the event (for example one on `Dispatchers.Unconfined`).
+     * The pass's events are delivered while this call still holds the
+     * native manager registry, and [close] blocks that delivery until
+     * native teardown can take the registry, so neither returns. Use
+     * [closeSuspending] there instead: it suspends before the native
+     * teardown, so the event delivery returns and the pass can finish.
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError on a native failure
+     *   (for example after [close]).
+     */
+    suspend fun syncPlatformAddressNow() = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncNow(managerHandle) }
+    }
+
+    /**
+     * Whether a platform-address sync pass is in flight right now (from the
+     * loop or [syncPlatformAddressNow]) — port of Swift's
+     * `isPlatformAddressSyncing()` (`PlatformWalletManagerAddressSync.swift`).
+     * Distinct from
+     * [isPlatformAddressSyncRunning], which reports whether the loop is alive.
+     */
+    suspend fun isPlatformAddressSyncing(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncIsSyncing(managerHandle) }
+    }
+
+    /**
+     * Unix seconds of the last completed platform-address sync pass, or 0
+     * when none has run on this manager — port of Swift's
+     * `lastPlatformAddressSyncUnixSeconds()`
+     * (`PlatformWalletManagerAddressSync.swift`).
+     */
+    suspend fun lastPlatformAddressSyncUnixSeconds(): Long = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncLastSyncUnixSeconds(managerHandle) }
     }
 
     /**
@@ -2317,7 +2416,8 @@ class PlatformWalletManager(
      *   (11-byte diversifier + 32-byte pk_d).
      * @param fundingAccountIndex the Core BIP44 account funding the lock.
      * @param amountDuffs the L1 lock amount in duffs.
-     * @param surplusOutput optional 21-byte remainder platform address.
+     * @param surplusOutput optional remainder platform address as its storage
+     *   bytes (21 or 33; see [PlatformAddressDestination]), decoded by Rust.
      */
     suspend fun shieldedFundFromAssetLock(
         walletId: ByteArray,
@@ -2461,8 +2561,9 @@ class PlatformWalletManager(
      * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
      * when the broadcast was accepted but its execution result couldn't be
      * confirmed. The shield may already be on chain, so the caller must NOT
-     * retry: a retry rebuilds the bundle and could double-pay. The next sync
-     * reconciles the outcome. A shield spends no notes, so nothing is
+     * retry: a retry rebuilds the bundle and could double-pay. A sync can
+     * confirm it, but one that does not show it yet does not prove it failed.
+     * A shield spends no notes, so nothing is
      * reserved wallet-side.
      *
      * Cancellation: if the caller is cancelled after the native call has
@@ -2712,12 +2813,16 @@ class PlatformWalletManager(
      * at validation) from the wallet's bound Orchard pool
      * ([account]) to fund
      * a new identity at [identityIndex]. [keys] are the rich registration rows
-     * (built via `RegistrationKeys.buildRegistrationRows`), encoded to the same
+     * (the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
+     * then any rows `RegistrationKeys.buildRegistrationRows` adds), encoded to the same
      * blob every registration path uses; each row's private half must already
-     * be persisted. [fallbackAddress] is the REQUIRED 21-byte PlatformAddress
-     * that receives the value (minus a penalty) if creation fails a stateful
-     * check. Signed by the Keystore identity signer ([signerHandle]). Blocks
-     * for the ~30s Halo 2 proof.
+     * be persisted. [fallbackAddress] is the REQUIRED PlatformAddress, as its
+     * storage bytes (21 for a P2PKH or P2SH address, 33 for a P2PQKH or
+     * P2PQSH one; see [PlatformAddressDestination]), that receives the value
+     * (minus a penalty) if creation fails a stateful check. Rust decodes it
+     * and refuses a malformed one, and from protocol version 16 the protocol
+     * refuses a P2PKH or P2SH fallback. Signed by the Keystore identity signer
+     * ([signerHandle]). Blocks for the ~30s Halo 2 proof.
      *
      * @return the new 32-byte identity id.
      */
@@ -2731,9 +2836,6 @@ class PlatformWalletManager(
     ): ByteArray = teardownGate.op {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(denomination > 0) { "denomination must be positive, got $denomination" }
-        require(fallbackAddress.size == 21) {
-            "fallbackAddress must be 21 bytes, got ${fallbackAddress.size}"
-        }
         require(keys.isNotEmpty()) { "keys must not be empty" }
         val packed = mapNativeErrors {
             FundingNative.shieldedIdentityCreateFromPool(
@@ -2748,7 +2850,11 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        decodeShieldedCreatePayload(packed)
+        // The identity create already went through: a payload Kotlin cannot
+        // read carries Rust's handback class.
+        readingPaidOutput("the shielded identity create result") {
+            decodeShieldedCreatePayload(packed)
+        }
     }
 
     /**
@@ -3556,7 +3662,14 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     /**
@@ -3591,7 +3704,14 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        EstablishedContactRef(handle)
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
+        )
     }
 
     /**
@@ -3641,7 +3761,14 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        EstablishedContactRef(handle)
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
+        )
     }
 
     /**
@@ -4124,8 +4251,10 @@ class PlatformWalletManager(
         val walletHandle = managed.handle
         scope.launch(Dispatchers.IO) {
             val drainResolver = MnemonicResolverAndPersister(walletStorage)
-            val drainSigner =
-                KeystoreSigner(walletStorage, network, biometricGate, database.platformAddressDao())
+            // Its own handle, with the identity keys' bookkeeping: a key Rust
+            // refuses during the drain is recorded on its rows and listed as
+            // pending, as the manager's own signer records it.
+            val drainSigner = identityKeySigners.newSigner()
             try {
                 mapNativeErrors {
                     DashpayNative.drainPendingContactCrypto(
@@ -4246,13 +4375,10 @@ class PlatformWalletManager(
             // does. Closed in reverse construction order.
             val startupResolver = MnemonicResolverAndPersister(walletStorage)
             try {
-                val startupSigner =
-                    KeystoreSigner(
-                        walletStorage,
-                        network,
-                        biometricGate,
-                        database.platformAddressDao(),
-                    )
+                // Its own handle, with the identity keys' bookkeeping: a key
+                // Rust refuses during startup is recorded on its rows and
+                // listed as pending, as the manager's own signer records it.
+                val startupSigner = identityKeySigners.newSigner()
                 try {
                     val blob = mapNativeErrors {
                         WalletManagerNative.startWalletSubsystems(
@@ -4500,34 +4626,61 @@ internal suspend fun isGenuineWatchOnly(
 
 /**
  * Decode the tagged shielded-create payload the JNI returns:
- * `[tag || identity_id[32] || diagnostic_utf8...]`.
+ * `[tag || identity_id[32] || delivery || retryable || diagnostic_utf8...]`.
  *
- * - tag 0 → returns the 32-byte identity id (success).
- * - tag != 0 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
- *   carrying the id AND the native diagnostic from bytes 33.. (the
+ * - tag 0 → returns the 32-byte identity id (success). An earlier native
+ *   library's 33-byte success (no delivery and retry bytes) is a success too.
+ * - any other tag than 0 and 2 is an earlier native library's unconfirmed
+ *   result, `[1 || identity_id[32] || diagnostic_utf8...]`: it throws
+ *   [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed] with the id, the
+ *   diagnostic from byte 33, no delivery class and no retry, so a stale
+ *   `.so` never turns diagnostic bytes into retry permission.
+ * - tag 2 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
+ *   carrying the id AND the native diagnostic from bytes 35.. (the
  *   underlying DAPI / result-proof confirmation failure); an empty
  *   diagnostic falls back to a generic message. The C ABI writes the id
  *   on the unconfirmed outcome too — the identity may already be live,
  *   so the caller must hold the derivation slot instead of retrying.
+ *   `delivery` is the native result's `PlatformWalletFFIPaymentDelivery`
+ *   discriminant and `retryable` its retry (`0|1`); both reach
+ *   [DashSdkError.delivery] and [DashSdkError.isRetryable] through a
+ *   [DashSDKException] cause built from the native values, as on every
+ *   other platform-wallet error.
  *
  * Extracted from [PlatformWalletManager.shieldedIdentityCreateFromPool]
  * so the codec boundary is unit-testable without the native library
- * (Rust encodes, Kotlin decodes — a silent drift would lose the id or
- * diagnostic on an ambiguous broadcast).
+ * (Rust encodes, Kotlin decodes — a silent drift would lose the id,
+ * delivery class or diagnostic on an ambiguous broadcast).
  */
 internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
     check(packed.size >= 33) { "expected >=33-byte tagged identity id, got ${packed.size}" }
     val identityId = packed.copyOfRange(1, 33)
-    if (packed[0].toInt() != 0) {
-        val diagnostic = if (packed.size > 33) {
-            packed.copyOfRange(33, packed.size).decodeToString()
-        } else {
-            "shielded identity create broadcast unconfirmed"
-        }
-        throw DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed(
-            identityId = identityId,
-            message = diagnostic,
-        )
+    val tag = packed[0].toInt()
+    if (tag == 0) return identityId
+    val current = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
+    check(!current || packed.size >= 35) { "expected >=35-byte unconfirmed payload, got ${packed.size}" }
+    val diagnosticStart = if (current) 35 else 33
+    val diagnostic = if (packed.size > diagnosticStart) {
+        packed.copyOfRange(diagnosticStart, packed.size).decodeToString()
+    } else {
+        "shielded identity create broadcast unconfirmed"
     }
-    return identityId
+    throw DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed(
+        identityId = identityId,
+        message = diagnostic,
+        cause = DashSDKException(
+            code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + SHIELDED_BROADCAST_UNCONFIRMED_CODE,
+            message = diagnostic,
+            consensusCode = 0,
+            consensusKind = 0,
+            paymentDelivery = if (current) packed[33].toInt() and 0xFF else 0,
+            retryable = current && packed[34].toInt() != 0,
+        ),
+    )
 }
+
+/** The unconfirmed tag of the payload that carries the delivery and retry bytes. */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 2
+
+/** `ErrorShieldedBroadcastUnconfirmed`, the native code the unconfirmed tag stands for. */
+private const val SHIELDED_BROADCAST_UNCONFIRMED_CODE = 17

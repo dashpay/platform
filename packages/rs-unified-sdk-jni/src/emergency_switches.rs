@@ -27,8 +27,8 @@ use rs_sdk_ffi::{
 };
 use std::ptr;
 
-/// Where every emergency switch stands, as a JSON array (`dash_sdk_emergency_switches_get`).
-/// Null after throwing.
+/// Where every emergency switch stands, as the JSON snapshot object
+/// (`dash_sdk_emergency_switches_get`). Null after throwing.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_EmergencySwitchesNative_getSwitches(
     mut env: JNIEnv,

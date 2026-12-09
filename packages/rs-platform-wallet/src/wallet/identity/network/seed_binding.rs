@@ -25,6 +25,8 @@
 
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
+use key_wallet::bip32::{ChildIndex, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::Network;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -190,24 +192,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         keychain_stamp: Option<&str>,
     ) -> Result<(SeedBindingVerification, Option<String>), PlatformWalletError> {
         // Read the binding xpub and its exact derivation path from the same
-        // account, so the two can never drift. Drop the lock before awaiting the
-        // signer — the guard is not held across `.await`.
-        let (path, expected) = {
-            let guard = self.wallet_manager.read().await;
-            let wallet = guard
-                .get_wallet(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            let account = wallet.get_bip44_account(0).ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "wallet has no BIP44 account 0 to verify the seed against".to_string(),
-                )
-            })?;
-            let path = account
-                .account_type
-                .derivation_path(wallet.network)
-                .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
-            (path, account.account_xpub)
-        };
+        // account, so the two can never drift. The lock is not held across the
+        // signer's `.await`.
+        let (path, expected, _) = self.binding_account_xpub().await?;
 
         // The only marker that can match is the one for the CURRENT xpub and
         // the CURRENT Keychain item stamp. No stamp → no candidate → the full
@@ -227,6 +214,55 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 wallet_id: hex::encode(self.wallet_id),
             })
         }
+    }
+
+    /// Refuses `seed` unless it is this wallet's: the BIP44 account-0 extended public key it
+    /// derives, at the path the wallet's account was rooted at, must be the one the wallet
+    /// holds, the same comparison [`Self::verify_seed_binds`] makes through a host signer.
+    ///
+    /// For a seed a host resolver handed over to derive wallet-scoped keys from (the keys of a
+    /// new identity): a resolver mapped to the wrong wallet gives another wallet's seed, whose
+    /// keys would be registered, and stored, as this wallet's. Refused as
+    /// [`PlatformWalletError::SeedMismatch`]; a wallet without a BIP44 account 0 to compare
+    /// with is refused as [`PlatformWalletError::InvalidIdentityData`]. Derives nothing else.
+    pub async fn refuse_a_seed_of_another_wallet(
+        &self,
+        seed: &[u8; 64],
+    ) -> Result<(), PlatformWalletError> {
+        let (path, expected, network) = self.binding_account_xpub().await?;
+        let master = ExtendedPrivKey::new_master(network, seed).map_err(|e| {
+            PlatformWalletError::KeyDerivation(format!("could not make the seed's master key: {e}"))
+        })?;
+        let account = master.derive_priv(&path).map_err(|e| {
+            PlatformWalletError::KeyDerivation(format!(
+                "could not derive the seed's BIP44 account 0: {e}"
+            ))
+        })?;
+        if ExtendedPubKey::from_priv(&account) == expected {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::SeedMismatch {
+                wallet_id: hex::encode(self.wallet_id),
+            })
+        }
+    }
+
+    /// The wallet's BIP44 account-0 derivation path, its persisted extended public key and the
+    /// wallet's network, read together so they cannot drift: what a seed is checked against.
+    async fn binding_account_xpub(
+        &self,
+    ) -> Result<(DerivationPath, ExtendedPubKey, Network), PlatformWalletError> {
+        let guard = self.wallet_manager.read().await;
+        let wallet = guard
+            .get_wallet(&self.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        let account = wallet.get_bip44_account(ChildIndex::ZERO).ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "wallet has no BIP44 account 0 to verify the seed against".to_string(),
+            )
+        })?;
+        let path = account.account_type.derivation_path(wallet.network);
+        Ok((path, account.account_xpub, wallet.network))
     }
 }
 
@@ -614,6 +650,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
@@ -761,7 +798,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -795,7 +832,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -838,7 +875,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -893,7 +930,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -933,7 +970,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -986,7 +1023,12 @@ mod tests {
             .await
             .expect("wallet creation");
         assert!(
-            wallet.state().await.wallet().get_bip44_account(0).is_none(),
+            wallet
+                .state()
+                .await
+                .wallet()
+                .get_bip44_account(ChildIndex::ZERO)
+                .is_none(),
             "precondition: wallet has no BIP44 account 0"
         );
 

@@ -4,9 +4,10 @@
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     add_ref_dag_document_type, add_token_with_trade_mode,
     assert_kept_out_of_the_mempool_and_executed_in_block, assert_paid_contract_structure_error,
-    assert_paid_contract_structure_error_in_block, assert_paid_ref_cycle_error,
+    assert_paid_contract_structure_error_in_block, assert_paid_document_type_definition_error_in_block,
+    assert_paid_ref_cycle_error,
     assert_refused_unpaid_as_not_active, assert_unpaid_internal_error, check_and_process,
-    contested_unbounded_sum_schema, expiring_unbounded_sum_schema,
+    contested_unbounded_sum_schema, edit_carried_schemas, expiring_unbounded_sum_schema,
     field_matches_before_an_unknown_index_key_schema, folding_every_code_point,
     one_pattern_too_many, patterned_schema,
     private_schema, regex_format_schema,
@@ -70,13 +71,18 @@ async fn register_contract_with_schema_and_balance(
     protocol_version: ProtocolVersion,
     balance: u64,
 ) -> Registration {
+    let platform_version =
+        PlatformVersion::get(protocol_version).expect("expected the protocol version");
     register_contract_with(
         |contract| {
-            let schemas = contract
-                .document_schemas_mut()
-                .expect("expected a transport format's schemas");
-            schemas.clear();
-            schemas.insert("item".to_string(), schema);
+            edit_carried_schemas(
+                contract,
+                |schemas, _| {
+                    schemas.clear();
+                    schemas.insert("item".to_string(), schema);
+                },
+                platform_version,
+            )
         },
         protocol_version,
         balance,
@@ -147,11 +153,12 @@ async fn register_contract_with(
 async fn should_refuse_an_exponential_ref_dag_in_check_tx_as_the_block_does() {
     let outcome = register_contract_with(
         |contract| {
-            contract
-                .document_schemas_mut()
-                .expect("expected a transport format's schemas")
-                .clear();
-            add_ref_dag_document_type(contract, 12);
+            edit_carried_schemas(
+                contract,
+                |schemas, _| schemas.clear(),
+                PlatformVersion::latest(),
+            );
+            add_ref_dag_document_type(contract, 12, PlatformVersion::latest());
         },
         PlatformVersion::latest().protocol_version,
         dash_to_credits!(1.0),
@@ -193,7 +200,10 @@ async fn should_accept_an_ordinary_contract_in_check_tx() {
 /// the contract written in full. Protocol version 14 registers the type. From protocol version
 /// 15 every type registered needs a typed validation schema, and the `$ref` here reaches
 /// `byteArray`'s value, the schema `true`, which the validation schema does not represent: the
-/// block refuses the type, paid, after `check_tx` admits it.
+/// block refuses the type, paid, after `check_tx` admits it. From protocol version 16 the
+/// transition carries the schema as a typed definition, whose `$ref` may name only a definition
+/// of the contract: `check_tx`, which checks the schema the definition writes back to, admits it,
+/// and the block refuses the definition's `$ref`, paid.
 #[tokio::test]
 async fn should_admit_in_check_tx_a_ref_to_a_keyword_a_shorthand_stands_for() {
     let hash = |property: Value| {
@@ -220,7 +230,7 @@ async fn should_admit_in_check_tx_a_ref_to_a_keyword_a_shorthand_stands_for() {
             "contains": contains.clone()
         })),
     ] {
-        for protocol_version in [14, PlatformVersion::latest().protocol_version] {
+        for protocol_version in [14, 15, PlatformVersion::latest().protocol_version] {
             let outcome = register_contract_with_schema(schema.clone(), protocol_version)
                 .await
                 .outcome;
@@ -231,20 +241,23 @@ async fn should_admit_in_check_tx_a_ref_to_a_keyword_a_shorthand_stands_for() {
                 "check_tx of {schema:?} at protocol version {protocol_version}: {:?}",
                 outcome.check_tx
             );
-            if protocol_version == 14 {
-                assert_matches!(
+            match protocol_version {
+                14 => assert_matches!(
                     &outcome.block,
                     StateTransitionExecutionResult::SuccessfulExecution { .. },
                     "block of {schema:?} at protocol version 14: {:?}",
                     outcome.block
-                );
-            } else {
+                ),
                 // Refused, paid: the nonce bumped and the owner charged
-                assert_paid_contract_structure_error_in_block(
+                15 => assert_paid_contract_structure_error_in_block(
                     &outcome,
                     "a schema must be an object",
                     1,
-                );
+                ),
+                _ => assert_paid_document_type_definition_error_in_block(
+                    &outcome,
+                    "properties.hash.contains.$ref",
+                ),
             }
         }
     }
@@ -545,14 +558,15 @@ async fn should_keep_registering_a_required_list_no_document_could_meet_at_proto
 /// The document meta-schema refuses the name. `check_tx` parses a contract without full
 /// validation, so the meta-schema does not run there, and the block refuses the transition with
 /// the meta-schema's error, charging the owner and bumping its nonce.
+///
+/// Pinned to protocol version 15, the last one whose transitions carry schemas, which the
+/// meta-schema checks. From protocol version 16 the definition's own check refuses the name
+/// ([`should_refuse_a_dotted_summable_name_in_a_definition_with_a_paid_consensus_error`]).
 #[tokio::test]
 async fn should_refuse_a_dotted_summable_name_with_a_paid_consensus_error() {
-    let outcome = register_contract_with_schema(
-        dotted_summable_schema(),
-        PlatformVersion::latest().protocol_version,
-    )
-    .await
-    .outcome;
+    let outcome = register_contract_with_schema(dotted_summable_schema(), 15)
+        .await
+        .outcome;
 
     assert_matches!(
         outcome.check_tx.as_deref(),
@@ -584,6 +598,23 @@ async fn should_refuse_a_dotted_summable_name_with_a_paid_consensus_error() {
         outcome.balance_before,
         outcome.balance_after
     );
+}
+
+/// From protocol version 16 the transition carries the document type as a typed definition, and
+/// the check of a definition refuses the dotted name, as the meta-schema refuses it in a schema:
+/// `check_tx` admits the transition, and the block refuses it with the error of that check,
+/// charging the owner and bumping its nonce.
+#[tokio::test]
+async fn should_refuse_a_dotted_summable_name_in_a_definition_with_a_paid_consensus_error() {
+    let outcome = register_contract_with_schema(
+        dotted_summable_schema(),
+        PlatformVersion::latest().protocol_version,
+    )
+    .await
+    .outcome;
+
+    assert_eq!(outcome.nonce_before, Some(0));
+    assert_paid_document_type_definition_error_in_block(&outcome, "indices.0.summable");
 }
 
 /// Meta-schema v2 bounds only the length of the name, so the contract still registers at
@@ -692,9 +723,9 @@ async fn should_refuse_a_contract_with_a_tradeable_token_unpaid_at_protocol_vers
     assert_refused_unpaid_as_not_active(&outcome, "TokenTradeModeTradeable");
 }
 
-/// Protocol version 15 decodes the trade mode and creates the marketplace's state, and refuses a
-/// tradeable token as protocol version 13 does: nothing can trade one before protocol version 16,
-/// so no contract stores the mode before then.
+/// Protocol version 15 decodes the trade mode and refuses a tradeable token as protocol version 13
+/// does: nothing can trade one before protocol version 17, so no contract stores the mode before
+/// then.
 #[tokio::test]
 async fn should_refuse_a_contract_with_a_tradeable_token_unpaid_at_protocol_version_15() {
     let outcome = register_contract_with(
@@ -835,11 +866,15 @@ async fn should_keep_registering_a_pattern_folding_more_than_a_pattern_may_at_pr
 /// `check_tx` runs the pattern bound before its non-validating parse, which would compile
 /// every field match, each to megabytes, and then refuse the index with an error of its own.
 /// The block refuses the contract for its patterns too, and charges for it.
+///
+/// Pinned to protocol version 15, the last one whose transitions carry schemas: the index here
+/// holds a key no index has and a contested declaration without a `resolution`, which no typed
+/// definition holds, so from protocol version 16 no transition can carry it.
 #[tokio::test]
 async fn should_refuse_field_matches_over_the_bound_in_check_tx_before_the_parse_compiles_them() {
     let registration = register_contract_with_schema_and_balance(
         field_matches_before_an_unknown_index_key_schema(one_pattern_too_many(), r"\w{200}"),
-        PlatformVersion::latest().protocol_version,
+        15,
         // A contested index costs a registration fee the default balance does not cover
         dash_to_credits!(2.0),
     )
@@ -852,11 +887,15 @@ async fn should_refuse_field_matches_over_the_bound_in_check_tx_before_the_parse
 /// `check_tx` holds the patterns to the bound before it, so an owner who cannot pay is refused
 /// for the patterns. The block's estimate bills the contested index by its keys, without
 /// compiling a field match, and refuses the owner, unpaid, for the balance.
+///
+/// Pinned to protocol version 15, the last one whose transitions carry schemas: the index here
+/// holds a key no index has and a contested declaration without a `resolution`, which no typed
+/// definition holds, so from protocol version 16 no transition can carry it.
 #[tokio::test]
 async fn should_refuse_field_matches_over_the_bound_before_the_balance_pre_check() {
     let registration = register_contract_with_schema(
         field_matches_before_an_unknown_index_key_schema(one_pattern_too_many(), r"\w{200}"),
-        PlatformVersion::latest().protocol_version,
+        15,
     )
     .await;
     let outcome = &registration.outcome;

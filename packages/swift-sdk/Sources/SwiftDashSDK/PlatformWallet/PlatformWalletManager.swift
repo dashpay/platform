@@ -185,6 +185,11 @@ public struct PlatformWalletShutdownMetrics: Sendable {
     }
 }
 
+/// The native removal of one wallet from the manager
+/// (`platform_wallet_manager_remove_wallet`), run by
+/// `PlatformWalletManager.deleteWallet` on the calling thread.
+typealias RemoveWalletCall = (Handle, UnsafePointer<FFIByteTuple32>?) -> PlatformWalletFFIResult
+
 /// Native entry points used by the production teardown orchestration, plus
 /// the SPV start that shares the SPV lifecycle queue with the SPV stop.
 ///
@@ -782,6 +787,15 @@ public class PlatformWalletManager: ObservableObject {
     /// an operation, so a test can prove an entry point is admitted without a
     /// seam for its native call. Always `nil` in production.
     internal var nativeOpAdmissionObserver: ((String) -> Void)?
+
+    /// Test seam for the native wallet removal behind [`deleteWallet`]; same
+    /// contract as [`nativeTeardownCalls`].
+    internal var nativeRemoveWalletCall: RemoveWalletCall = platform_wallet_manager_remove_wallet
+
+    /// The Keychain [`deleteWallet`] sweeps the wallet's identity keys from.
+    /// Production keeps `KeychainManager.shared`, which the key persister and
+    /// `KeychainSigner` use; tests give it a Keychain of their own.
+    internal var walletDeletionKeychain: KeychainManager = .shared
 
     /// Test seam for the native reads behind the progress poller; same
     /// contract as [`nativeTeardownCalls`].
@@ -2815,6 +2829,12 @@ public class PlatformWalletManager: ObservableObject {
     /// resolve. The no-persistence configuration mode is rejected
     /// here rather than silently leaving identity key material behind.
     ///
+    /// The wallet is removed in Rust before the Keychain is swept, so no
+    /// new identity key of this wallet lands in the Keychain after the
+    /// sweep: the removal waits for a key-storing loop
+    /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`) that
+    /// already started, and one that starts after it stores nothing.
+    ///
     /// Deleting an already-removed wallet succeeds unless an
     /// operation fails.
     public func deleteWallet(walletId: Data) throws {
@@ -2840,29 +2860,22 @@ public class PlatformWalletManager: ObservableObject {
 
         let identityIds = try persistenceHandler.identityIdsForWallet(walletId: walletId)
 
-        // Wipe Keychain BEFORE the SwiftData identity deletion runs.
-        // Order matters for retry-safety: if `deleteWalletData`
-        // commits identity rows and then throws partway, a retry
-        // would see `identityIdsForWallet == []` and the
-        // `deleteAllKeychainItems(forIdentityId:)` sweep below
-        // could no longer find the keys to purge. Doing the
-        // keychain side first leaves at worst stale SwiftData
-        // rows on a retry — repeating the wipe is harmless, and
-        // every keychain call here is idempotent (no-op on "not
-        // found"). Mnemonic / metadata stay in `WalletStorage`
-        // for now so a retry can still derive any missed key.
-        for identityId in identityIds {
-            try KeychainManager.shared.deleteAllKeychainItems(forIdentityId: identityId)
-        }
-        try KeychainManager.shared.deleteAllIdentityPrivateKeys(forWalletId: walletId)
-
+        // Remove the wallet in Rust BEFORE the Keychain sweep. A new
+        // identity's keys reach the Keychain through the persister callback
+        // only while Rust still holds the wallet, under the wallet's
+        // lifecycle gate: the removal waits for a key-storing loop that has
+        // already started to finish, and a loop that starts after it stores
+        // nothing. So once this returns, no key of the wallet can be written
+        // after the sweep below. The removal is idempotent, so a retry after
+        // a failed sweep passes it again.
+        let removeWallet = nativeRemoveWalletCall
         try walletId.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: FFIByteTuple32.self) else {
                 throw PlatformWalletError.nullPointer(
                     "wallet_id buffer base address was nil"
                 )
             }
-            try platform_wallet_manager_remove_wallet(handle, base).check()
+            try removeWallet(handle, base).check()
         }
 
         wallets.removeValue(forKey: walletId)
@@ -2875,6 +2888,23 @@ public class PlatformWalletManager: ObservableObject {
         // remove. Coarse on purpose — the cadence re-runs the others. The
         // engine forgot this wallet's cadence when it removed the wallet.
         coreTxoReconcileEpoch.bump()
+
+        // Wipe Keychain BEFORE the SwiftData identity deletion runs.
+        // Order matters for retry-safety: if `deleteWalletData`
+        // commits identity rows and then throws partway, a retry
+        // would see `identityIdsForWallet == []` and the
+        // `deleteAllKeychainItems(forIdentityId:)` sweep below
+        // could no longer find the keys to purge. Doing the
+        // keychain side first leaves at worst stale SwiftData
+        // rows on a retry; repeating the wipe is harmless, and
+        // every keychain call here is idempotent (no-op on "not
+        // found"). Mnemonic / metadata stay in `WalletStorage`
+        // for now so a retry can still derive any missed key.
+        let keychain = walletDeletionKeychain
+        for identityId in identityIds {
+            try keychain.deleteAllKeychainItems(forIdentityId: identityId)
+        }
+        try keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
 
         try persistenceHandler.deleteWalletData(walletId: walletId)
 

@@ -14,16 +14,22 @@ authors = [
 [dependencies]
 # Reach dash-pkc through rust-dashcore so the crates.io release it requires is the
 # only one in the lockfile; a second version would duplicate dash-pkc.
-dashcore-crypto = { workspace = true, optional = true }
+# Consensus-critical: from protocol version 16 its `ml-dsa` and `slh-dsa` modules decide which
+# ML_DSA_65, ML_DSA_65_HASH256, ML_DSA_44 and SLH_DSA_SHA2_128S signatures verify, its `ml-kem` module decides
+# which ML_KEM_768 and ML_KEM_1024 key data is an encapsulation key (the FIPS 203 section 7.2
+# check), its `ecdsa-p384` module decides which ECDSA_P384 keys are points of the curve and which
+# of their signatures verify, its `ml-dsa-ecdsa-p384` module decides which ML_DSA_65_ECDSA_P384
+# composite signatures verify, and each derives the key pair of a seed or a private key. It pins
+# the scheme crates exactly; see the pinned vectors in src/util/ml_dsa_65.rs, src/util/ml_dsa_44.rs,
+# src/util/slh_dsa_sha2_128s.rs, src/util/ml_kem.rs, src/util/ecdsa_p384.rs and
+# src/util/ml_dsa_65_ecdsa_p384.rs.
+# `dashcore` depends on it in every build, so it is not optional.
+dashcore-crypto = { workspace = true, features = ["ml-dsa", "slh-dsa", "ml-kem", "ecdsa-p384", "ml-dsa-ecdsa-p384"] }
 # Keep downstream lockfiles from retaining blst versions without WASM aggregate verification.
 # TODO: Remove this constraint once the pinned rust-dashcore dependency graph enforces a compatible blst minimum.
 blst = { version = "0.3.17", default-features = false, optional = true }
-zeroize = { version = "1.9.0", optional = true }
+zeroize = { version = "1.9.0" }
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core"], optional = true }
-# Consensus-critical exact pin: from protocol version 16 this crate decides which ML_DSA_65
-# signatures verify, and derives the key pair of a seed; see the pinned vectors in
-# src/util/ml_dsa_65.rs.
-ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 anyhow = { version = "1.0.81" }
 async-trait = { version = "0.1.79" }
 base64 = "0.22.1"
@@ -53,9 +59,6 @@ getrandom = { version = "0.2", features = ["js"] }
 hex = { version = "0.4" }
 integer-encoding = { version = "4.0.0" }
 itertools = { version = "0.15" }
-jsonschema = { git = "https://github.com/dashpay/jsonschema-rs", rev = "aacc1ab5140daac30eb65d376852f01f5381979d", default-features = false, features = [
-  "draft202012",
-], optional = true }
 lazy_static = { version = "1.4" }
 # Consensus-critical exact pin: DistributionFunction::evaluate (protocol 14+) pins the output
 # bits of libm::{log, exp, pow} in a golden test. Feature unification via num-traits/fpe may
@@ -72,6 +75,7 @@ serde_repr = { version = "0.1.7" }
 sha2 = { version = "0.10" }
 thiserror = { version = "2.0.17" }
 url = { version = "2.5", optional = true }
+percent-encoding = { version = "2.3", optional = true }
 # Consensus-critical exact pin: ICU 2.4 (Unicode 18) changes `format: "uri"` validity via `url` host parsing; see test should_refuse_a_format_uri_value_whose_host_holds_a_code_point_unassigned_in_unicode_17.
 icu_normalizer = { version = "=2.2.0", default-features = false, optional = true }
 icu_normalizer_data = { version = "=2.2.0", default-features = false, optional = true }
@@ -86,7 +90,9 @@ fraction = { version = "0.15", default-features = false, features = [
 ], optional = true }
 time = { version = "0.3", features = ["parsing", "macros"], optional = true }
 data-contracts = { path = "../data-contracts", optional = true, default-features = false }
-platform-value = { path = "../rs-platform-value" }
+# `json`: a contract held as typed definitions writes a schema back for a caller that asks
+# for one, in every build, through `serde_json` (a dependency of this crate in every build)
+platform-value = { path = "../rs-platform-value", features = ["json"] }
 platform-version = { path = "../rs-platform-version" }
 platform-versioning = { path = "../rs-platform-versioning" }
 platform-serialization = { path = "../rs-platform-serialization" }
@@ -104,6 +110,12 @@ tracing = { version = "0.1.41" }
 grovedb-commitment-tree = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The JSON Schema validator protocol versions 1 to 14 checked schemas and documents with. No
+# build of the library links it: the tests run a check through it and through Platform's own
+# code, and require the same outcome (src/validation/crate_reference).
+jsonschema = { git = "https://github.com/dashpay/jsonschema-rs", rev = "aacc1ab5140daac30eb65d376852f01f5381979d", default-features = false, features = [
+  "draft202012",
+] }
 secp256k1 = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 pretty_assertions = { version = "1.4.1" }
@@ -112,6 +124,9 @@ dpp = { path = ".", default-features = false, features = [
   "token-reward-explanations",
 ] }
 assert_matches = "1.5.0"
+platform-version = { path = "../rs-platform-version", features = [
+  "mock-versions",
+] }
 once_cell = "1.7"
 env_logger = { version = "0.11.8" }
 log = { version = "0.4.27" }
@@ -138,6 +153,9 @@ ignored = [
 ]
 
 [features]
+# `dashcore-crypto` used to be an optional dependency, which gave dpp a feature of that name.
+# It is always on now; the feature stays, empty, so a manifest that still asks for it resolves.
+dashcore-crypto = []
 default = ["state-transitions"]
 core_bincode = ["dashcore/bincode"]
 core_verification = ["dashcore/message_verification", "dep:blst"]
@@ -148,7 +166,7 @@ core_key_wallet_manager = ["dep:key-wallet-manager"]
 core_key_wallet_serde = ["dep:key-wallet", "key-wallet/serde"]
 core_spv = ["dep:dash-spv"]
 core_rpc_client = ["dep:dashcore-rpc"]
-bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst", "dep:zeroize"]
+bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst"]
 ed25519-dalek = ["dashcore/eddsa", "dep:ed25519-dalek"]
 all_features = [
   "json-conversion",
@@ -158,6 +176,7 @@ all_features = [
   "bls-signatures",
   "cbor",
   "validation",
+  "legacy-schema-validation",
   "identity-hashing",
   "identity-serialization",
   "ciborium",
@@ -197,6 +216,7 @@ all_features_without_client = [
   "extended-document",
   "cbor",
   "validation",
+  "legacy-schema-validation",
   "identity-hashing",
   "identity-serialization",
   "ciborium",
@@ -221,6 +241,7 @@ abci = [
   "state-transitions",
   "state-transition-validation",
   "validation",
+  "legacy-schema-validation",
   "random-public-keys",
   "identity-serialization",
   "vote-serialization",
@@ -232,27 +253,29 @@ abci = [
 ]
 cbor = ["ciborium"]
 validation = [
-  "json-schema-validation",
+  "platform-value-json",
+  "dep:json-schema-compatibility-validator",
   "validation-schema",
   "value-conversion",
   "ed25519-dalek",
 ]
+# The schema checks of protocol versions 1 to 14, which held a document type's schema and its
+# documents to JSON Schema: what a node needs to decide and to replay the blocks of those
+# versions. A build with `validation` and without this one, as a client's is, gives no verdict
+# at those versions: building a contract under full validation and validating a document each
+# return `ProtocolError::NotSupported`. A system contract still loads, without full validation.
+legacy-schema-validation = ["validation"]
 # TODO: Tring to remove regexp
 create-contested-document = []
 json-conversion = ["value-conversion", "platform-value/json", "json-object"]
 platform-value-json = ["platform-value/json", "json-conversion"]
 platform-value-cbor = ["platform-value/cbor"]
-json-schema-validation = [
-  "jsonschema",
-  "platform-value-json",
-  "dep:json-schema-compatibility-validator",
-]
-# The typed validation schema of a document type and its native validator, apart from the
-# JSON Schema validator they mirror, whose URL, number comparison, fraction and time crates
-# they share
+# The typed validation schema of a document type and its native validator, with the URL, number
+# comparison, fraction and time crates the checks of a schema and of a document read
 validation-schema = [
   "platform-value-json",
   "dep:url",
+  "dep:percent-encoding",
   "dep:icu_normalizer",
   "dep:icu_normalizer_data",
   "dep:icu_properties",
@@ -316,7 +339,9 @@ vote-serde-conversion = ["serde-conversion"]
 core-types = ["bls-signatures"]
 core-types-serialization = ["core-types"]
 core-types-serde-conversion = ["core-types"]
-state-transitions = []
+# A contract transition carries typed definitions from protocol version 16, which its
+# constructors read from the contract's document schemas: that reading is `json-conversion`
+state-transitions = ["json-conversion"]
 system_contracts = ["data-contracts", "factories", "platform-value-json"]
 # All system data contracts
 all-system_contracts = [

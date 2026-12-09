@@ -137,6 +137,62 @@ final class DataContractParserTypedArrayTests: XCTestCase {
         )
     }
 
+    /// From protocol version 16 an integer element names its type; the
+    /// declared bounds and `enum` are read as with `"integer"`.
+    func testNamedIntegerElementsReportTheirTypeBoundsAndAllowedValues() throws {
+        let (_, docType) = try parse(properties: [
+            "scores": [
+                "type": "array",
+                "items": ["type": "u8", "minimum": 1, "maximum": 10, "enum": [1, 5, 10]],
+                "minItems": 1,
+                "maxItems": 5,
+                "position": 0
+            ],
+            "offsets": [
+                "type": "array",
+                "items": ["type": "i64"],
+                "maxItems": 4,
+                "position": 1
+            ]
+        ])
+
+        XCTAssertEqual(
+            docType.typedArray(named: "scores"),
+            DocumentTypedArray(
+                path: "scores",
+                element: .integer(minimum: 1, maximum: 10, allowedValues: [1, 5, 10], integerType: .u8),
+                minItems: 1,
+                maxItems: 5,
+                uniqueItems: false
+            )
+        )
+        XCTAssertEqual(
+            docType.typedArray(named: "offsets")?.element,
+            .integer(minimum: nil, maximum: nil, allowedValues: nil, integerType: .i64)
+        )
+    }
+
+    func testEveryNamedIntegerTypeIsAnIntegerElement() {
+        for type in DocumentIntegerType.allCases {
+            XCTAssertEqual(
+                DocumentTypedArray(
+                    path: "p",
+                    propertySchema: ["type": "array", "items": ["type": type.name], "maxItems": 4]
+                )?.element,
+                .integer(minimum: nil, maximum: nil, allowedValues: nil, integerType: type),
+                type.name
+            )
+        }
+        // "integer" names no type
+        XCTAssertEqual(
+            DocumentTypedArray(
+                path: "p",
+                propertySchema: ["type": "array", "items": ["type": "integer"], "maxItems": 4]
+            )?.element,
+            .integer(minimum: nil, maximum: nil, allowedValues: nil, integerType: nil)
+        )
+    }
+
     func testNumberElementsReportTheirBoundsAndAllowedValues() throws {
         let (_, docType) = try parse(properties: [
             "weights": [

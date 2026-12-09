@@ -7,7 +7,6 @@ use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
-use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::platform_value::Value;
 use dpp::prelude::TimestampMillis;
@@ -176,9 +175,14 @@ where
     ) -> Result<bool, Error> {
         let contract = vote_poll.contract.as_ref();
         if let DocumentTypeRef::V2(document_type) = document_type {
+            // The contract's `$defs` as it holds them: schemas for a contract stored before
+            // protocol version 16, which is read as before, and typed definitions for one
+            // stored from it, whose summed property is read from its definition
             if !matches!(
-                document_type
-                    .summed_property_past_contested_limit(contract.schema_defs(), platform_version),
+                document_type.summed_property_past_contested_limit(
+                    contract.contract_definitions(),
+                    platform_version
+                ),
                 Ok(None)
             ) {
                 return Ok(false);

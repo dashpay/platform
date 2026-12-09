@@ -29,7 +29,8 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::destinations::{credit_destinations, decode_rows, parse_destination_credit_rows};
+use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
@@ -39,7 +40,6 @@ use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_transfer::PlatformAddressCreditOutputFFI;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
-use std::ffi::CString;
 
 /// Read a required 32-byte id from a Java `byte[]`; throws + returns None
 /// on the wrong length or a JNI error.
@@ -140,18 +140,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_withdra
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
             return;
         };
-        let addr_str: String = match env.get_string(&to_address) {
-            Ok(s) => s.into(),
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "toAddress string was null/invalid");
+        let c_addr = match read_jcstring(env, &to_address) {
+            Ok(c) => c,
+            Err(JCStringError::InteriorNul) => {
+                throw_sdk_exception(env, 1, "toAddress contained an interior NUL");
                 return;
             }
-        };
-        let c_addr = match CString::new(addr_str) {
-            Ok(c) => c,
-            Err(_) => {
-                throw_sdk_exception(env, 1, "toAddress contained an interior NUL");
+            Err(e) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, &format!("toAddress {e}"));
                 return;
             }
         };
@@ -288,6 +285,10 @@ fn address_top_up(
 /// Wraps `platform_wallet_transfer_credits_to_addresses_with_signer`, which
 /// also reconciles any wallet-owned recipient addresses' platform balances
 /// from the transfer proof (third-party recipients are skipped).
+///
+/// The rows name P2PKH or P2SH addresses only, which protocol version 16 no
+/// longer credits; [`transferCreditsToAddressesTyped`] takes recipients of
+/// any address type.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transferCreditsToAddresses(
     mut env: JNIEnv,
@@ -322,6 +323,60 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
         let mut out_balance: u64 = 0;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_transfer_credits_to_addresses_with_signer(
+                wallet_handle as Handle,
+                from_id.as_ptr(),
+                outputs.as_ptr(),
+                outputs.len(),
+                signer_handle as *mut SignerHandle,
+                &mut out_balance as *mut u64,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        out_balance as i64
+    })
+}
+
+/// [`transferCreditsToAddresses`] to recipients of any address type.
+///
+/// `outputsBlob` (big-endian): `u32 rowCount` then per row
+/// `u8 addressLen, u8[addressLen] address, u64 credits`, each address the
+/// storage bytes of a `PlatformAddress` (21 or 33 bytes). The rows are
+/// framed here and decoded by
+/// `platform_wallet_transfer_credits_to_addresses_with_signer_typed`, which
+/// refuses a malformed address or one named twice; which address types may
+/// be credited is the protocol's decision (from protocol version 16 not a
+/// P2PKH or P2SH one), and an empty list is the payment API's to refuse.
+/// Returns the sender's post-transfer balance.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transferCreditsToAddressesTyped(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    from_identity_id: JByteArray,
+    outputs_blob: JByteArray,
+    signer_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0i64, |env| {
+        let Some(from_id) = read_id32(env, &from_identity_id, "fromIdentityId") else {
+            return 0;
+        };
+        let Some(rows) = decode_rows(
+            env,
+            &outputs_blob,
+            "outputsBlob",
+            parse_destination_credit_rows,
+        ) else {
+            return 0;
+        };
+        // An empty list goes on as it is: the payment API refuses it.
+        // Borrows `rows`, which outlive the blocking call below.
+        let outputs = credit_destinations(&rows);
+
+        let mut out_balance: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_transfer_credits_to_addresses_with_signer_typed(
                 wallet_handle as Handle,
                 from_id.as_ptr(),
                 outputs.as_ptr(),
