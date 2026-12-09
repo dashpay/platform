@@ -32,7 +32,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
@@ -139,6 +139,12 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it), and the iOS builds abort on a panic: refused
+    // before anything is read, the outputs left unwritten.
+    if let Err(result) = ensure_not_on_runtime("funded identity registration") {
+        return result;
+    }
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
     check_ptr!(identity_pubkeys);
@@ -308,6 +314,12 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it), and the iOS builds abort on a panic: refused
+    // before anything is read, the outputs left unwritten.
+    if let Err(result) = ensure_not_on_runtime("resumed identity registration") {
+        return result;
+    }
     check_ptr!(out_point);
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
@@ -595,5 +607,64 @@ mod topup_existing_lock_guard_tests {
                 consume_invitation_voucher: true,
             } if actual == out_point
         ));
+    }
+}
+
+#[cfg(test)]
+mod runtime_guard_tests {
+    use super::*;
+    use crate::error::PlatformWalletFFIResultCode;
+
+    /// A host calling either identity registration from inside a Tokio runtime (a wallet
+    /// callback runs on one) gets an error before anything is read or blocked on: blocking there
+    /// would panic, and the iOS builds abort on a panic. Both outputs stay untouched.
+    #[test]
+    fn should_refuse_an_identity_registration_called_inside_a_tokio_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let out_point = OutPointFFI {
+            txid: [0u8; 32],
+            vout: 0,
+        };
+        let mut identity_id = [7u8; 32];
+        let mut identity_handle: Handle = 7;
+        let codes = runtime.block_on(async {
+            let register = unsafe {
+                platform_wallet_register_identity_with_funding_signer(
+                    0,
+                    1,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut identity_id,
+                    &mut identity_handle,
+                )
+            };
+            let resume = unsafe {
+                platform_wallet_resume_identity_with_existing_asset_lock_signer(
+                    0,
+                    &out_point,
+                    0,
+                    std::ptr::null(),
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    false,
+                    &mut identity_id,
+                    &mut identity_handle,
+                )
+            };
+            [register.code, resume.code]
+        });
+        assert_eq!(
+            codes,
+            [PlatformWalletFFIResultCode::ErrorWalletOperation; 2]
+        );
+        assert_eq!(identity_id, [7u8; 32]);
+        assert_eq!(identity_handle, 7);
     }
 }

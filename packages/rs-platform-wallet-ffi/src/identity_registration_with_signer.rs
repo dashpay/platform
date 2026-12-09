@@ -134,7 +134,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// block's time (`IdentityPublicKeyAlreadyExpiredError`, 40219, a paid
 /// failure; seconds instead of milliseconds is the usual way there).
 /// Platform enforces all three at validation; the FFI passes the row
-/// through so the error the caller sees is the chain's own.
+/// through. For a new identity the wallet also checks the expiry against
+/// the device clock before anything is funded or signed: a key that has
+/// expired, or expires within 15 minutes, returns `ErrorInvalidParameter`
+/// locally. Passing that check does not guarantee the key is still valid
+/// at block time.
 ///
 /// All pointers are borrowed for the call duration only — the
 /// FFI does not retain or free them.
