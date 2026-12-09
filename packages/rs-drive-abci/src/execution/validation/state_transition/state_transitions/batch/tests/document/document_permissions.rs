@@ -2,7 +2,8 @@
 //! whose `page` the author edits and deletes, editors (a shared role, read from the `editor`
 //! membership the contract owner keeps) fix the text of, and the contract owner deletes; a
 //! `notice` only the contract owner posts; a listed `item` an editor annotates and only its
-//! owner reprices; and a `plain` type without permissions, owner-only as before.
+//! owner reprices; a `badge` its owner and the editors transfer and reprice and only editors
+//! buy; and a `plain` type without permissions, owner-only as before.
 //!
 //! A grantee's write is written in the owner's name; a write no rule could permit is refused
 //! before any read, one a role or a condition refuses is refused once the reads are made and
@@ -199,6 +200,24 @@ mod document_permissions_tests {
                         "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
                         "ownerPrices": { "roles": "$owner", "actions": ["update_price"] },
                         "editorsAnnotate": { "roles": "@editors", "actions": ["replace"], "fields": ["notes"] }
+                    }
+                },
+                "badge": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "transferable": 1,
+                    "tradeMode": 1,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 64, "position": 0 }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "ownerTrades": { "roles": "$owner", "actions": ["transfer", "update_price"] },
+                        "editorsBroker": { "roles": "@editors", "actions": ["transfer", "update_price"] },
+                        "editorsBuy": { "roles": "@editors", "actions": ["purchase"] }
                     }
                 },
                 "plain": {
@@ -430,14 +449,27 @@ mod document_permissions_tests {
             document: &Document,
             price: Credits,
         ) -> StateTransitionsProcessingResult {
+            self.update_price_of(who, "item", document, price).await
+        }
+
+        async fn update_price_of(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransitionsProcessingResult {
             let mut priced = document.clone();
             priced.increment_revision().expect("revision increments");
+            let type_name = type_name.to_string();
             self.act(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_update_price_transition_from_document(
                         priced,
-                        contract.document_type_for_name("item").expect("the type"),
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
                         price,
                         key,
                         nonce,
@@ -449,6 +481,78 @@ mod document_permissions_tests {
                     )
                     .await
                     .expect("expected the price update transition")
+                },
+            )
+            .await
+        }
+
+        /// `who` hands the badge `document` to `recipient`, at its next revision.
+        async fn transfer(
+            &mut self,
+            who: Who,
+            document: &Document,
+            recipient: Who,
+        ) -> StateTransitionsProcessingResult {
+            let recipient_id = self.member(recipient).id;
+            let mut transferred = document.clone();
+            transferred.properties_mut().remove("$price");
+            transferred
+                .increment_revision()
+                .expect("revision increments");
+            self.act(
+                who,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_transfer_transition_from_document(
+                        transferred,
+                        contract.document_type_for_name("badge").expect("the type"),
+                        recipient_id,
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the transfer transition")
+                },
+            )
+            .await
+        }
+
+        /// `who` buys the listed `document` of `type_name` at `price`.
+        async fn purchase(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransitionsProcessingResult {
+            let buyer_id = self.member(who).id;
+            let mut bought = document.clone();
+            bought.increment_revision().expect("revision increments");
+            let type_name = type_name.to_string();
+            self.act(
+                who,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_purchase_transition_from_document(
+                        bought,
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
+                        buyer_id,
+                        price,
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the purchase transition")
                 },
             )
             .await
@@ -947,6 +1051,151 @@ mod document_permissions_tests {
         assert!(
             setup.stored("editor", enrolment.id()).is_some(),
             "the enrolment stays"
+        );
+    }
+
+    async fn authors_badge(setup: &mut Setup) -> Document {
+        let (badge, result) = setup
+            .create(Who::Author, "badge", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "anyoneMints");
+        badge
+    }
+
+    /// An editor reprices the author's badge, written in the author's name, and then hands it
+    /// to the stranger; the stranger, who holds no editor membership, may not reprice a badge
+    /// it does not own, and is refused once the lookup is paid for.
+    #[tokio::test]
+    async fn should_let_an_editor_reprice_and_transfer_anothers_badge() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+
+        let result = setup
+            .update_price_of(Who::Editor, "badge", &badge, 700)
+            .await;
+        assert_successful(&result, "editorsBroker reprices");
+        let listed = setup.stored("badge", badge.id()).expect("the badge");
+        assert_eq!(listed.get("$price"), Some(&Value::U64(700)));
+        assert_eq!(
+            listed.owner_id(),
+            setup.author.id,
+            "a grantee's price update leaves the badge with its owner"
+        );
+
+        let result = setup
+            .update_price_of(Who::Stranger, "badge", &listed, 1)
+            .await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger neither owns the badge nor holds an editor membership",
+        );
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .get("$price"),
+            Some(&Value::U64(700)),
+            "the refused price update leaves the listing"
+        );
+
+        let result = setup.transfer(Who::Editor, &listed, Who::Stranger).await;
+        assert_successful(&result, "editorsBroker transfers");
+        let transferred = setup.stored("badge", badge.id()).expect("the badge");
+        assert_eq!(transferred.owner_id(), setup.stranger.id);
+        assert_eq!(
+            transferred.get("$price"),
+            None,
+            "a transfer ends the listing"
+        );
+
+        let result = setup
+            .update_price_of(Who::Stranger, "badge", &transferred, 5)
+            .await;
+        assert_successful(&result, "ownerTrades: the stranger now owns the badge");
+    }
+
+    /// The stranger may not hand the author's badge to itself: no rule names it.
+    #[tokio::test]
+    async fn should_refuse_a_transfer_by_an_identity_no_rule_names() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+
+        let result = setup.transfer(Who::Stranger, &badge, Who::Stranger).await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger neither owns the badge nor holds an editor membership",
+        );
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .owner_id(),
+            setup.author.id
+        );
+    }
+
+    /// Only editors buy a listed badge: the stranger's purchase at the asking price is refused
+    /// once the lookup is paid for, the editor's goes through. An item, whose rules grant no
+    /// purchase, is refused before any read.
+    #[tokio::test]
+    async fn should_let_only_the_buyers_the_rules_name_purchase() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let result = setup
+            .update_price_of(Who::Author, "badge", &badge, 500)
+            .await;
+        assert_successful(&result, "ownerTrades lists the badge");
+        let listed = setup.stored("badge", badge.id()).expect("the badge");
+
+        let result = setup.purchase(Who::Stranger, "badge", &listed, 500).await;
+        let read_fee = assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "editorsBuy names the editors alone",
+        );
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .owner_id(),
+            setup.author.id
+        );
+
+        let result = setup.purchase(Who::Editor, "badge", &listed, 500).await;
+        assert_successful(&result, "editorsBuy");
+        let bought = setup.stored("badge", badge.id()).expect("the badge");
+        assert_eq!(bought.owner_id(), setup.editor.id);
+        assert_eq!(bought.get("$price"), None, "a purchase ends the listing");
+
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 300).await;
+        assert_successful(&result, "ownerPrices");
+        let listed_item = setup.stored("item", item.id()).expect("the item");
+        let result = setup.purchase(Who::Editor, "item", &listed_item, 300).await;
+        let unread_fee = assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "no rule of the item grants a purchase",
+        );
+        assert!(
+            read_fee > unread_fee,
+            "the refusal after the role lookup pays for it: {read_fee} > {unread_fee}"
+        );
+        assert_eq!(
+            setup
+                .stored("item", item.id())
+                .expect("the item")
+                .owner_id(),
+            setup.author.id
         );
     }
 }
