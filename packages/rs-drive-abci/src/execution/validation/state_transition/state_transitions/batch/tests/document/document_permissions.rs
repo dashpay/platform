@@ -413,13 +413,26 @@ mod document_permissions_tests {
             document: &Document,
             changes: &[(&str, Value)],
         ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .replace_transition(who, type_name, document, changes)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn replace_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            changes: &[(&str, Value)],
+        ) -> StateTransition {
             let mut replaced = document.clone();
             for (property, value) in changes {
                 replaced.set(property, value.clone());
             }
             replaced.increment_revision().expect("revision increments");
             let type_name = type_name.to_string();
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_replacement_transition_from_document(
@@ -1385,5 +1398,42 @@ mod document_permissions_tests {
         let (errors, fees) = setup.check_tx(&replacing);
         assert_eq!(errors, Vec::<u32>::new());
         assert_eq!(fees.expect("expected an estimated fee").1, 0);
+    }
+
+    /// Check tx refuses, unpaid, a replace no rule could permit whoever reads what: only
+    /// `authorEdits` covers a title change, and the editor is not the author. It admits the
+    /// stranger's text fix, which only the lookup of an editor membership decides, and reserves
+    /// that lookup.
+    #[tokio::test]
+    async fn should_keep_out_of_the_mempool_only_what_no_rule_could_permit() {
+        let mut setup = Setup::new().await;
+        let page = author_page(&mut setup).await;
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+
+        let retitling = setup
+            .replace_transition(Who::Editor, "page", &page, &[("title", "Away".into())])
+            .await;
+        let (errors, fees) = setup.check_tx(&retitling);
+        assert_eq!(errors, vec![40156], "refused before any read");
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+
+        let fixing = setup
+            .replace_transition(
+                Who::Stranger,
+                "page",
+                &page,
+                &[("text", "vandalised".into())],
+            )
+            .await;
+        let (errors, fees) = setup.check_tx(&fixing);
+        assert_eq!(errors, Vec::<u32>::new(), "only the lookup decides it");
+        assert_eq!(
+            fees.expect("expected an estimated fee").1,
+            allowance,
+            "the lookup of @editors' one leaf is reserved"
+        );
     }
 }
