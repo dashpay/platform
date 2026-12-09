@@ -927,6 +927,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             store_document(
@@ -1098,6 +1099,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             store_document(
@@ -1269,6 +1271,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             store_document(
@@ -1433,6 +1436,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             store_document(
@@ -1612,6 +1616,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             store_document(

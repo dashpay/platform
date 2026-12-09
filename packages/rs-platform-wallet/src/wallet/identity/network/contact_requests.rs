@@ -7436,6 +7436,7 @@ mod sweep_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let parsed =
@@ -7493,6 +7494,7 @@ mod sweep_tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             })
         };
         let parse = |doc: &Document| {
@@ -7648,6 +7650,7 @@ mod sweep_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let parsed = DashPayView::<SpvBroadcaster>::parse_own_sent_contact_request_doc(&doc)

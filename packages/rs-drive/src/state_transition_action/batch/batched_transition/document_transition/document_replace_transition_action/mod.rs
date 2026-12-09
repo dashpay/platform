@@ -3,6 +3,7 @@ use dpp::document::property_names::PRICE;
 use dpp::fee::Credits;
 mod v0;
 mod v1;
+mod v2;
 
 use dpp::data_contract::document_type::property_constraints::{
     AggregateRead, StoredSystemValues,
@@ -19,6 +20,7 @@ use dpp::prelude::{BlockHeight, CoreBlockHeight, Revision};
 use dpp::ProtocolError;
 pub use v0::*;
 pub use v1::*;
+pub use v2::*;
 
 use crate::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
 use dpp::version::PlatformVersion;
@@ -155,6 +157,18 @@ impl DocumentReplaceTransitionActionAccessorsV0 for DocumentReplaceTransitionAct
     fn moderated_by(&self) -> Option<Identifier> {
         match self {
             DocumentReplaceTransitionAction::V0(v0) => v0.moderated_by,
+        }
+    }
+
+    fn editor_id(&self) -> Option<Identifier> {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.editor_id,
+        }
+    }
+
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>) {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.editor_id = editor_id,
         }
     }
 
@@ -320,9 +334,12 @@ impl DocumentFromReplaceTransitionAction for Document {
                     1 => {
                         Self::try_from_replace_transition_action_v1(v0, owner_id, platform_version)
                     }
+                    2 => {
+                        Self::try_from_replace_transition_action_v2(v0, owner_id, platform_version)
+                    }
                     version => Err(ProtocolError::UnknownVersionMismatch {
                         method: "Document::try_from_replace_transition_action".to_string(),
-                        known_versions: vec![0, 1],
+                        known_versions: vec![0, 1, 2],
                         received: version,
                     }),
                 }
@@ -354,9 +371,14 @@ impl DocumentFromReplaceTransitionAction for Document {
                         owner_id,
                         platform_version,
                     ),
+                    2 => Self::try_from_owned_replace_transition_action_v2(
+                        v0,
+                        owner_id,
+                        platform_version,
+                    ),
                     version => Err(ProtocolError::UnknownVersionMismatch {
                         method: "Document::try_from_owned_replace_transition_action".to_string(),
-                        known_versions: vec![0, 1],
+                        known_versions: vec![0, 1, 2],
                         received: version,
                     }),
                 }

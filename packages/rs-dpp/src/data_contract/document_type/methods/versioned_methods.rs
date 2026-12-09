@@ -205,6 +205,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
                     creator_id,
                     moderated_at: None,
                     moderated_by: None,
+                    editor_id: None,
                 };
 
                 document
@@ -368,6 +369,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
                 creator_id,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {

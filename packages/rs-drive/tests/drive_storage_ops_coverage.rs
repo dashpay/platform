@@ -905,6 +905,7 @@ mod document_operation_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let update_info = UpdateOperationInfo {
@@ -941,6 +942,7 @@ mod document_operation_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let serialized = vec![1, 2, 3, 4, 5];

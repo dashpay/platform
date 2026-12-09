@@ -534,6 +534,8 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
             if let Some(bar) = bar {
                 replace.set_bar(bar.clone());
             }
+            // The revision records who wrote it when that is not the owner
+            replace.set_editor_id((owner_id != stored_owner_id).then_some(owner_id));
             replace.set_judged(JudgedReplace {
                 change_set,
                 stored: original_document.clone(),

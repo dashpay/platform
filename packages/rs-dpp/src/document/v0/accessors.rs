@@ -172,6 +172,10 @@ impl DocumentV0Getters for DocumentV0 {
     fn moderated_by(&self) -> Option<Identifier> {
         self.moderated_by
     }
+
+    fn editor_id(&self) -> Option<Identifier> {
+        self.editor_id
+    }
 }
 
 impl DocumentV0Setters for DocumentV0 {
@@ -316,5 +320,9 @@ impl DocumentV0Setters for DocumentV0 {
 
     fn set_moderated_by(&mut self, moderated_by: Option<Identifier>) {
         self.moderated_by = moderated_by;
+    }
+
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>) {
+        self.editor_id = editor_id;
     }
 }

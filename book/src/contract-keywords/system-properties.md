@@ -11,6 +11,7 @@ Every document carries a few values the platform manages rather than the writer:
 | [`$createdAtBlockHeight` and the other heights](#block-heights) | Platform and Core block heights of the same events | when listed in `required` |
 | [`$creatorId`](#creatorid) | the identity that created the document | on types whose documents can be transferred or sold |
 | [`$moderatedAt`, `$moderatedBy`](#moderatedat-and-moderatedby) | the block time and the moderator of the last write of the fields only moderators write | on types that keep such fields, once a moderator writes them |
+| [`$editorId`](#editorid) | the identity that wrote the revision when it is not the owner | on types with `permissions`, on such a revision |
 
 ## Example
 
@@ -164,6 +165,26 @@ Both may be indexed, on a type that lists `changeFields`, so an application can 
 ```
 
 A unique index may not name them: a moderator's change would be refused because another document holds the same stamp. They are not written in `required` or `properties`, and no other keyword reads them.
+
+## `$editorId`
+
+| | |
+|---|---|
+| **Where** | Documents of a type with `permissions` |
+| **Value** | An identifier, the identity that wrote the revision |
+| **Recorded** | On a revision an identity other than the document's owner wrote; absent when the owner wrote it |
+| **Since** | protocol version 16 |
+
+A type's permissions may let an identity other than the owner write a document in the owner's name. The revision records who did:
+
+| Write | `$editorId` |
+|---|---|
+| A replace, a price update or a transfer by an identity other than the stored owner | that identity |
+| The same by the owner | none |
+| A purchase | none: the buyer becomes the owner |
+| A moderator's field change (`changeDocumentFields`) | kept as it was |
+
+A document write sets or clears it every time, so it never passes into a revision it did not write; only a moderator's field change, which is not the document's writer, keeps the one before it. Each revision a type keeping its history retains keeps its own. It cannot be indexed, and no rule or condition reads it.
 
 ## See also
 

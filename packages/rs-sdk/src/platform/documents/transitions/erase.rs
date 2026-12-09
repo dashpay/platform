@@ -126,6 +126,7 @@ impl DocumentEraseTransitionBuilder {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let signer_id = creation_options

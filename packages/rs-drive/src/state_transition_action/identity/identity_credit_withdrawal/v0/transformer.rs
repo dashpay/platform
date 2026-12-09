@@ -69,6 +69,7 @@ impl IdentityCreditWithdrawalTransitionActionV0 {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 
@@ -196,6 +197,7 @@ impl IdentityCreditWithdrawalTransitionActionV0 {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 
