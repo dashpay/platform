@@ -1,7 +1,7 @@
 use crate::version::dpp_versions::dpp_contract_versions::v7::CONTRACT_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_contract_versions::{
     DPPContractVersions, DataContractMethodVersions, DocumentTypeClassMethodVersions,
-    DocumentTypeSchemaVersions, DocumentTypeVersions,
+    DocumentTypeMethodVersions, DocumentTypeSchemaVersions, DocumentTypeVersions,
 };
 use versioned_feature_core::FeatureVersionBounds;
 
@@ -23,6 +23,9 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   the identity that signs the transition, wherever it reads the writer, and shared roles
 ///   name the actor so. The document reference validation this version selects (2) is handed
 ///   the actor beside the owner a lookup reads.
+/// - `methods.authorize_document_action`, `Some(0)` rather than `None`: the decision whether a
+///   document type's `permissions` permit one document action by one identity
+///   (`DocumentPermissions::authorize`), and its read-free part.
 /// - `parse_property_constraints`, `Some(2)` rather than `Some(1)`: a `propertyConstraints` or
 ///   `deleteConstraints` rule, and the `when` of an `immutable` entry, read `$actorId`, the
 ///   identity that signs the transition, as an identifier operand, which a document write
@@ -144,6 +147,10 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
             compile_role: Some(0),         // a shared role compiled into the target a rule reads
             validate_schema_compatibility: 3, // an update's schema diff freezes `permissions`
             ..CONTRACT_VERSIONS_V7.document_type_versions.schema
+        },
+        methods: DocumentTypeMethodVersions {
+            authorize_document_action: Some(0), // decides a document action under permissions
+            ..CONTRACT_VERSIONS_V7.document_type_versions.methods
         },
         ..CONTRACT_VERSIONS_V7.document_type_versions
     },
