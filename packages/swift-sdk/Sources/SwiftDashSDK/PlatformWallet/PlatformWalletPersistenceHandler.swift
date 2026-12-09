@@ -1843,7 +1843,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             txo.supersededByTxid = nil
             txo.lastUpdated = Date()
         }
-        for pending in pendingInputRows(outpoint: outpoint)
+        // A failed read must fail the round, or a surviving tombstone marks
+        // the restored coin spent again on a later upsert.
+        for pending in try pendingInputRowsChecked(outpoint: outpoint)
         where pending.walletId == walletId && pending.isSweptTombstone {
             backgroundContext.delete(pending)
         }

@@ -392,6 +392,29 @@ final class ChainTruncationPersistTests: XCTestCase {
         XCTAssertEqual(try syncedHeight(container), 101)
     }
 
+    /// A restored coin's tombstone lookup that cannot read fails the round:
+    /// a surviving swept-input tombstone would mark the coin spent again.
+    func testShouldFailTheRoundWhenTheTombstoneLookupOfARestoredCoinCannotRead() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: container,
+            network: .testnet,
+            modelFetcher: FetchFaultInjector(faulting: PersistentPendingInput.self)
+        )
+        try seedSpendMinedAboveTheFork(in: container)
+
+        let applied = truncationRound(
+            handler,
+            Truncation(height: 100, removed: [spendTxid], restored: [(txid: fundingTxid, vout: 0)])
+        )
+
+        XCTAssertFalse(applied)
+        XCTAssertNotNil(transaction(container, txid: spendTxid), "the round rolled back")
+        let coin = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
+        XCTAssertTrue(coin.isSpent)
+        XCTAssertEqual(try syncedHeight(container), 101)
+    }
+
     func testShouldTreatATruncationForAMissingWalletAsASuccessfulNoOp() throws {
         let (handler, _) = try makeHandler()
 
