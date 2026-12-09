@@ -635,8 +635,8 @@ fn reconcile_legacy_standard_rows(
 /// (`"standard_bip44"` / `"standard_bip32"`) so BIP44 and BIP32 standard
 /// accounts with the same index never collide on their shared PK columns.
 pub(crate) const ACCOUNT_TYPE_LABELS: &[&str] = &[
-    "standard_bip44",
-    "standard_bip32",
+    STANDARD_BIP44_LABEL,
+    STANDARD_BIP32_LABEL,
     "coinjoin",
     "identity_registration",
     "identity_topup",
@@ -652,6 +652,12 @@ pub(crate) const ACCOUNT_TYPE_LABELS: &[&str] = &[
     "dashpay_external",
     "platform_payment",
 ];
+
+/// Database label of the standard BIP44 account.
+pub(crate) const STANDARD_BIP44_LABEL: &str = "standard_bip44";
+
+/// Database label of the standard BIP32 account.
+pub(crate) const STANDARD_BIP32_LABEL: &str = "standard_bip32";
 
 /// Database label of `AccountType::DashpayExternalAccount`; SQL that
 /// singles out contact watch-only rows binds this instead of a literal.
@@ -702,11 +708,11 @@ pub(crate) fn account_type_db_label(at: &key_wallet::account::AccountType) -> &'
         AccountType::Standard {
             standard_account_type: StandardAccountType::BIP44Account,
             ..
-        } => "standard_bip44",
+        } => STANDARD_BIP44_LABEL,
         AccountType::Standard {
             standard_account_type: StandardAccountType::BIP32Account,
             ..
-        } => "standard_bip32",
+        } => STANDARD_BIP32_LABEL,
         AccountType::CoinJoin { .. } => "coinjoin",
         AccountType::IdentityRegistration => "identity_registration",
         AccountType::IdentityTopUp { .. } => "identity_topup",
