@@ -5271,18 +5271,20 @@ pub(super) fn validate_property_constraint_reads(
 ///   the rules but checks no reference;
 /// * on a type whose documents can be transferred or traded, the rule does not
 ///   read what a transfer or a purchase changes, nor, on a type whose prices
-///   can be set, what a price update changes: those writes check no reference,
-///   so they could not judge it;
-/// * on a type keeping fields for its moderators to change, it reads nothing
-///   their change can break, which their change is judged against
-///   ([`PropertyConstraint::reads_changed_fields`]): such a field, of either
-///   version, `$revision`, or any total, which may have moved since the
-///   document was last written; their change checks no reference either;
-/// * on a type whose moderators' deletions keep records, it reads no total: a
-///   moderator's restore is judged against every rule reading one
-///   ([`PropertyConstraint::reads_change`]), the totals having perhaps moved
-///   while the document was gone, and checks no reference, so it could not
-///   judge the rule.
+///   can be set, what a price update changes, nor `$actorId`: those writes
+///   check no reference, so they could not judge it;
+/// * on a type keeping fields for its moderators to change, a rule not reading
+///   `$actorId` reads nothing their change can break, which their change is
+///   judged against ([`PropertyConstraint::reads_changed_fields`]): such a
+///   field, of either version, `$revision`, or any total, which may have moved
+///   since the document was last written; their change checks no reference
+///   either. Their change, which moderation decides, judges no rule reading
+///   `$actorId`;
+/// * on a type whose moderators' deletions keep records, a rule not reading
+///   `$actorId` reads no total: a moderator's restore is judged against every
+///   such rule reading one ([`PropertyConstraint::reads_change`]), the totals
+///   having perhaps moved while the document was gone, and checks no
+///   reference, so it could not judge the rule.
 ///
 /// What it reads of the referenced type is checked once that type is in hand
 /// ([`referenced_reads_error`]). Registration only, like the rest of a rule's
@@ -5318,18 +5320,17 @@ pub(super) fn validate_referencing_rules(
                 return Err(error(format!("reads through \"{reference}\", {reason}")));
             }
         }
-        // A rule reading the actor is judged on every write, each signed by its own actor.
-        // Only `parse_property_constraints` 2 reads it, so this refuses nothing a type
-        // registered under an earlier generation declares
+        // A rule reading the actor is judged on every document write, each signed by its own
+        // actor, but not on a moderator's change or restore, which moderation decides. Only
+        // `parse_property_constraints` 2 reads it, so this refuses nothing a type registered
+        // under an earlier generation declares
         let moderator_fields = document_type.moderator_changeable_fields();
-        if constraint.reads_actor()
-            && (can_change_owner || can_change_price || can_restore || !moderator_fields.is_empty())
-        {
+        if constraint.reads_actor() && (can_change_owner || can_change_price) {
             return Err(error(format!(
                 "reads a document a reference points at and {ACTOR_ID}, the identity signing \
-                 each write, which a transfer, a purchase, a price update and a moderator's \
-                 change or restore of the type's documents are judged with too: they check no \
-                 reference, so they could not judge the rule"
+                 each write, which a transfer, a purchase and a price update of the type's \
+                 documents are judged with too: they check no reference, so they could not \
+                 judge the rule"
             )));
         }
         if can_change_owner && constraint.reads_change(SystemChange::Transfer) {
@@ -5353,7 +5354,11 @@ pub(super) fn validate_referencing_rules(
         // judged against, the reason named as precisely as the rule allows: a
         // field it reads, of either version, or keys a total over the type's
         // own documents by, `$revision`, or a total
-        if !moderator_fields.is_empty() && constraint.reads_changed_fields(moderator_fields) {
+        // A moderator's change judges no rule reading the actor
+        if !moderator_fields.is_empty()
+            && !constraint.reads_actor()
+            && constraint.reads_changed_fields(moderator_fields)
+        {
             let moderated_field = constraint
                 .own_property_reads()
                 .into_iter()
@@ -5388,7 +5393,11 @@ pub(super) fn validate_referencing_rules(
                  reference, so it could not judge the rule"
             )));
         }
-        if can_restore && constraint.reads_change(SystemChange::Restore) {
+        // Nor does a restore
+        if can_restore
+            && !constraint.reads_actor()
+            && constraint.reads_change(SystemChange::Restore)
+        {
             return Err(error(
                 "reads a document a reference points at and a total, which a moderator's \
                  restore is judged against, since it may have moved while the document was \

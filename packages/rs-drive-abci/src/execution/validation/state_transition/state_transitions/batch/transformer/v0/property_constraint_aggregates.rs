@@ -110,6 +110,7 @@ pub(super) fn attach_property_constraint_reads(
             stored,
             change,
             change.is_none(),
+            true,
             block_info,
             execution_context,
             transaction,
@@ -236,6 +237,9 @@ pub(crate) fn read_property_constraint_aggregates_for_moderator_change(
         Some(DocumentVersion::of(stored)),
         None,
         false,
+        // A moderator's change and a restore are decided by moderation: no rule reading the
+        // actor is judged on them, and none parses before protocol version 16
+        false,
         block_info,
         execution_context,
         transaction,
@@ -264,6 +268,9 @@ pub(crate) fn read_property_constraint_aggregates_for_restore(
         None,
         None,
         false,
+        // A moderator's change and a restore are decided by moderation: no rule reading the
+        // actor is judged on them, and none parses before protocol version 16
+        false,
         block_info,
         execution_context,
         transaction,
@@ -278,7 +285,9 @@ pub(crate) fn read_property_constraint_aggregates_for_restore(
 /// a transfer, a purchase or a price update (`change`), only the rules the change can break
 /// are judged, so only their totals are read, and a rule reading a referenced document only
 /// where `referencing_rules_judged`: a create or a replace judges it, a moderator's change
-/// or restore and the system changes do not. The reads are billed to `execution_context`.
+/// or restore and the system changes do not. A rule reading the actor only where
+/// `actor_rules_judged`: every document write judges it, a moderator's change or restore,
+/// which moderation decides, does not. The reads are billed to `execution_context`.
 ///
 /// Consensus reads them when it builds the action, before judging the rules
 /// ([`DocumentSystemValues::aggregates`]), so that the rules stay a structure check. Added
@@ -301,6 +310,7 @@ fn read_property_constraint_aggregates(
     stored: Option<DocumentVersion>,
     change: Option<SystemChange>,
     referencing_rules_judged: bool,
+    actor_rules_judged: bool,
     block_info: &BlockInfo,
     execution_context: &mut StateTransitionExecutionContext,
     transaction: TransactionArg,
@@ -315,6 +325,7 @@ fn read_property_constraint_aggregates(
         .values()
         .filter(|rule| change.is_none_or(|change| rule.reads_change(change)))
         .filter(|rule| referencing_rules_judged || !rule.reads_referenced())
+        .filter(|rule| actor_rules_judged || !rule.reads_actor())
         .flat_map(|rule| rule.aggregate_reads())
         .collect::<BTreeSet<_>>();
     if reads.is_empty() {

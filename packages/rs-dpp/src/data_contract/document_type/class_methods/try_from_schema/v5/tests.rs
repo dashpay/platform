@@ -1072,9 +1072,10 @@ fn should_admit_the_actor_in_rules_at_the_latest_protocol_version() {
 }
 
 /// A rule reading a document a reference points at is judged only on the writes that check
-/// the reference. One reading the actor too is judged on every write, a transfer's included,
-/// which checks no reference: on a transferable type it is refused, the refusal naming the
-/// actor.
+/// the reference. One reading the actor too is judged on every document write, a transfer's
+/// included, which checks no reference: on a transferable type it is refused, the refusal
+/// naming the actor. A moderator's change or restore, which moderation decides, judges no rule
+/// reading the actor, so a type its moderators change and restore admits one.
 #[test]
 fn should_refuse_a_rule_reading_a_reference_and_the_actor_on_a_type_changing_hands() {
     let mut contract = contract_with_actor_rules(false);
@@ -1093,6 +1094,19 @@ fn should_refuse_a_rule_reading_a_reference_and_the_actor_on_a_type_changing_han
         }
     });
     accepted(&contract);
+    // A moderator's change of fields and a restore are decided by moderation and judge no rule
+    // reading the actor, so such a rule stays admitted on a type its moderators change and
+    // restore
+    let mut moderated = contract.clone();
+    moderated["config"] = json!({
+        "$formatVersion": "2",
+        "moderation": { "moderators": { "$type": "contractOwner" } }
+    });
+    moderated["documentSchemas"]["note"]["properties"]["mark"] =
+        json!({ "type": "string", "maxLength": 10, "position": 3 });
+    moderated["documentSchemas"]["note"]["moderatorAbilities"] =
+        json!({ "delete": true, "changeFields": ["mark"] });
+    accepted(&moderated);
     contract["documentSchemas"]["note"]["transferable"] = json!(1);
     refused(&contract, "and $actorId, the identity signing each write");
 }

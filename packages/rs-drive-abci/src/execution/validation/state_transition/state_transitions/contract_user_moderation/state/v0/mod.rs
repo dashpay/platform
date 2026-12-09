@@ -1393,8 +1393,8 @@ fn document_deletion_context<C: CoreRPCLike>(
 /// and the document as changed is still one of its type: its schema, the shapes of its
 /// `encryptedFor` properties, its `distinctFrom` properties, the rules of its
 /// `propertyConstraints` the change can break (those reading a field it changes, of either
-/// version, `$revision`, a total, the totals read as they will be, or `$actorId`, the moderator
-/// signing it), and its unique indexes.
+/// version, `$revision`, a total, or the totals read as they will be; none reading `$actorId`,
+/// as moderation decides who changes the fields), and its unique indexes.
 /// Every refusal is paid for by bumping the signer's contract nonce.
 ///
 /// The fields are the moderators', not the document's owner's, so whoever owns the document,
@@ -1637,9 +1637,10 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
     // times and heights are the ones it keeps, its revision the next, the `countOf` and `sumOf`
     // totals are read as they will be once it is stored in place of the one read, and a path
     // through `$old.` reads the one read. Only the rules reading a field the change writes,
-    // `$revision`, a total or the actor, the moderator here, are judged: every other rule reads
-    // what the document held when its owner last wrote it, and gave its verdict then, as rules
-    // never change once registered.
+    // `$revision` or a total are judged: every other rule reads what the document held when its
+    // owner last wrote it, and gave its verdict then, as rules never change once registered.
+    // Moderation's own authority decides who changes these fields, so no rule reading the
+    // actor is judged on the change.
     let aggregates = read_property_constraint_aggregates_for_moderator_change(
         platform.drive,
         contract,
@@ -1659,10 +1660,11 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
             StoredDocument::of_owned_document(stored),
         ))),
         changed_fields: Some(changed_fields.clone()),
-        // The moderator signs the change, and a rule reads it as `$actorId` from
-        // `parse_property_constraints` 2 (protocol version 16) only: inert for every earlier
-        // version this generation serves
-        actor_id: Some(moderator_id),
+        // No rule reading `$actorId` is judged on a change moderation decides. Only
+        // `parse_property_constraints` 2 (protocol version 16) parses such a rule: inert for
+        // every earlier version this generation serves
+        actor_id: None,
+        decided_by_moderation: true,
         ..DocumentSystemValues::of_document(&changed)
     };
     // Each check runs only on a document the previous ones passed, as a replace's do: the later
@@ -1735,8 +1737,8 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
 /// the record holds, the removal is no deletion the seated team approved together (those
 /// stand), no other document holds a value of one of the type's unique indexes, and the
 /// restored document meets the rules of its type's `propertyConstraints` reading a total,
-/// with the totals after its insertion, or reading `$actorId`, the moderator restoring it: the
-/// others read only what it held when last written.
+/// with the totals after its insertion: the others read only what it held when last written,
+/// and none reading `$actorId` is judged, as moderation decides who restores.
 /// Every refusal in a block is paid for by bumping the signer's contract nonce.
 ///
 /// The action carries the contract, the decoded document and the record marked restored, so
@@ -2003,9 +2005,9 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
     // alter earlier blocks. The hash pins the document's retained values, but other writes
     // may have changed the totals its rules read while it was absent from the live trees: the
     // rules reading one are judged again, a path through `$old.` reading the document as it
-    // comes back, and so are the rules reading the actor, the moderator restoring it. Every
-    // other rule reads only what the document held when it was last written, and gave its
-    // verdict then, as rules never change once registered.
+    // comes back. Every other rule reads only what the document held when it was last
+    // written, and gave its verdict then, as rules never change once registered. Moderation's
+    // own authority decides a restore, so no rule reading the actor is judged on it.
     if !document_type.property_constraints().is_empty() {
         let aggregates = read_property_constraint_aggregates_for_restore(
             platform.drive,
@@ -2025,10 +2027,11 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
             stored: Some(StoredVersion::without_properties(
                 StoredSystemValues::of_document(&document),
             )),
-            // The moderator signs the restore, and a rule reads it as `$actorId` from
-            // `parse_property_constraints` 2 (protocol version 16) only: inert for every
-            // earlier version this generation serves
-            actor_id: Some(moderator_id),
+            // No rule reading `$actorId` is judged on a restore moderation decides. Only
+            // `parse_property_constraints` 2 (protocol version 16) parses such a rule: inert for
+            // every earlier version this generation serves
+            actor_id: None,
+            decided_by_moderation: true,
             ..DocumentSystemValues::of_document(&document)
         };
         let result = document_type.validate_property_constraints_for_system_change(

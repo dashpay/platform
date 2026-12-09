@@ -735,10 +735,17 @@ pub struct DocumentSystemValues {
     /// rule.
     pub changed_fields: Option<BTreeSet<String>>,
     /// `$actorId`, the identity signing the write, which a rule parsed by
-    /// `parse_property_constraints` 2 may read. Consensus gives it on every write it judges; a
-    /// client that does not know who signs gives none, and a rule reading it is then not
-    /// judged ([`PropertyConstraint::violation`]).
+    /// `parse_property_constraints` 2 may read. Consensus gives it on every write it judges but
+    /// one moderation decides ([`Self::decided_by_moderation`]); a client that does not know who
+    /// signs gives none, and a rule reading it is then not judged
+    /// ([`PropertyConstraint::violation`]).
     pub actor_id: Option<Identifier>,
+    /// Whether moderation's own authority decides the write: a moderator's change of the fields
+    /// a document type keeps for its moderators, or a restore. Who may moderate is the
+    /// contract's moderation config's to say, not the type's rules', so no rule reading
+    /// `$actorId` is judged on such a write and `actor_id` is `None`. Every other rule is
+    /// judged as on any write.
+    pub decided_by_moderation: bool,
 }
 
 /// The stored version of the document a write replaces, as a rule reads it
@@ -899,6 +906,7 @@ impl DocumentSystemValues {
             changed_fields: None,
             referenced_documents: false,
             actor_id: Some(owner_id),
+            decided_by_moderation: false,
         }
     }
 
@@ -2103,10 +2111,13 @@ impl PropertyConstraint {
     /// Whether a write judging rules with `system` judges this one: a rule
     /// reading a referenced document only where `system` says the data holds
     /// the values it reads ([`DocumentSystemValues::referenced_documents`]), a
-    /// create or a replace once its references hold. Consensus reads no total
-    /// of a rule the write does not judge.
+    /// create or a replace once its references hold; a rule reading the actor
+    /// on every write but one moderation decides
+    /// ([`DocumentSystemValues::decided_by_moderation`]). Consensus reads no
+    /// total of a rule the write does not judge.
     pub fn is_judged_with(&self, system: &DocumentSystemValues) -> bool {
-        system.referenced_documents || !self.reads_referenced()
+        (system.referenced_documents || !self.reads_referenced())
+            && !(system.decided_by_moderation && self.reads_actor())
     }
 
     /// Why a document whose properties are `data` and whose system values are
@@ -2284,10 +2295,14 @@ impl PropertyConstraint {
 
     /// Whether consensus judges the write ([`DocumentSystemValues::consensus`]) but `system`
     /// does not give the actor while the rule reads it. Every write consensus judges gives the
-    /// identity signing it, so one missing is a fault in the code building the write, not a
-    /// rule to skip.
+    /// identity signing it, but one moderation decides
+    /// ([`DocumentSystemValues::decided_by_moderation`]), whose rules reading the actor are not
+    /// judged, so one missing is a fault in the code building the write, not a rule to skip.
     pub fn unread_actor(&self, system: &DocumentSystemValues) -> bool {
-        system.consensus && system.actor_id.is_none() && self.reads_actor()
+        system.consensus
+            && !system.decided_by_moderation
+            && system.actor_id.is_none()
+            && self.reads_actor()
     }
 
     /// Whether the rule reads the stored version of the document the write
@@ -2363,7 +2378,10 @@ impl PropertyConstraint {
     /// change of its fields) can break the rule: it reads one of `fields`,
     /// directly or through `$old.`, `$revision` of either version, a total,
     /// which may have moved since the document was last written, or the actor,
-    /// who signs this write and not the one the document was judged on.
+    /// who signs this write and not the one the document was judged on. A
+    /// moderator's change is decided by moderation, which gives no actor
+    /// ([`DocumentSystemValues::decided_by_moderation`]), so a rule reading it is
+    /// then not judged.
     pub fn reads_changed_fields(&self, fields: &BTreeSet<String>) -> bool {
         self.reads_actor()
             || self.find_aggregate(&|_| true).is_some()
@@ -2514,7 +2532,9 @@ impl PropertyConstraint {
     /// and still does: one comparing properties with their stored values only
     /// would compare each with itself. A rule reading the actor can break on any
     /// of them: the identity signing this write is not the one the document was
-    /// judged on.
+    /// judged on. A restore is decided by moderation, which gives no actor
+    /// ([`DocumentSystemValues::decided_by_moderation`]), so such a rule is then
+    /// not judged.
     pub fn reads_change(&self, change: SystemChange) -> bool {
         if self.reads_actor() {
             return true;
