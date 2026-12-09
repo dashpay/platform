@@ -4011,7 +4011,7 @@ mod tests {
     /// with the emptied state still only in the WAL. Waits out the store's
     /// 5 s busy timeout.
     #[test]
-    fn reset_commitment_tree_reports_a_busy_checkpoint_and_stays_applied() {
+    fn should_report_a_busy_checkpoint_and_stay_applied_when_resetting_the_tree() {
         let path = temp_tree_path("reset_busy_checkpoint");
         let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
         store.append_commitment(&[1u8; 32], false).expect("append");

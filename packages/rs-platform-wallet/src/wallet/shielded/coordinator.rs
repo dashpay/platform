@@ -611,7 +611,7 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<ShieldedChangeSet, crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, PlatformWalletError> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
@@ -1768,7 +1768,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<ShieldedChangeSet, crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, PlatformWalletError> {
         let mut corrections = ShieldedChangeSet::default();
         if snapshot.is_empty() {
             return Ok(corrections);

@@ -1731,7 +1731,7 @@ mod tests {
     /// A host built before the typed shielded slot declares a struct ending
     /// after the DPNS slot: it keeps DPNS and the shielded slot is never read.
     #[test]
-    fn a_dpns_era_event_extension_refuses_the_shielded_outcomes_slot() {
+    fn should_refuse_the_shielded_outcomes_slot_in_a_dpns_era_event_extension() {
         unsafe extern "C" fn dpns(
             _: *mut c_void,
             _: *const crate::event_handler::DpnsSyncWalletResultFFI,

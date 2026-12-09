@@ -5,6 +5,8 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::persistence::FFIPersister;
+
 /// Handle type for FFI objects
 pub type Handle = u64;
 
@@ -160,7 +162,7 @@ pub static PLATFORM_ADDRESS_WALLET_STORAGE: Lazy<
     HandleStorage<platform_wallet::wallet::platform_addresses::PlatformAddressWallet>,
 > = Lazy::new(HandleStorage::new);
 
-type FFIWalletManager = platform_wallet::PlatformWalletManager<crate::persistence::FFIPersister>;
+type FFIWalletManager = platform_wallet::PlatformWalletManager<FFIPersister>;
 
 /// A manager entry with a per-handle lease for rebuilds that outlive lookup.
 pub struct WalletManagerHandle {
