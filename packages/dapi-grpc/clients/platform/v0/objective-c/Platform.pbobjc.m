@@ -374,16 +374,21 @@ GPBObjCClassDeclaration(GetIdentityBalanceResponse_GetIdentityBalanceResponseV0)
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashRequest);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV0);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1);
+GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0_IdentityProvedResponse);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0_IdentityResponse);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1);
 GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse);
+GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2);
+GPBObjCClassDeclaration(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse);
 GPBObjCClassDeclaration(GetIdentityByPublicKeyHashRequest);
 GPBObjCClassDeclaration(GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV0);
+GPBObjCClassDeclaration(GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1);
 GPBObjCClassDeclaration(GetIdentityByPublicKeyHashResponse);
 GPBObjCClassDeclaration(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0);
+GPBObjCClassDeclaration(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1);
 GPBObjCClassDeclaration(GetIdentityContractNonceRequest);
 GPBObjCClassDeclaration(GetIdentityContractNonceRequest_GetIdentityContractNonceRequestV0);
 GPBObjCClassDeclaration(GetIdentityContractNonceResponse);
@@ -396,17 +401,22 @@ GPBObjCClassDeclaration(GetIdentityKeysRemainingBudgetsResponse_GetIdentityKeysR
 GPBObjCClassDeclaration(GetIdentityKeysRemainingBudgetsResponse_GetIdentityKeysRemainingBudgetsResponseV0_KeysRemainingBudgets);
 GPBObjCClassDeclaration(GetIdentityKeysRequest);
 GPBObjCClassDeclaration(GetIdentityKeysRequest_GetIdentityKeysRequestV0);
+GPBObjCClassDeclaration(GetIdentityKeysRequest_GetIdentityKeysRequestV1);
 GPBObjCClassDeclaration(GetIdentityKeysResponse);
 GPBObjCClassDeclaration(GetIdentityKeysResponse_GetIdentityKeysResponseV0);
 GPBObjCClassDeclaration(GetIdentityKeysResponse_GetIdentityKeysResponseV0_Keys);
+GPBObjCClassDeclaration(GetIdentityKeysResponse_GetIdentityKeysResponseV1);
+GPBObjCClassDeclaration(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys);
 GPBObjCClassDeclaration(GetIdentityNonceRequest);
 GPBObjCClassDeclaration(GetIdentityNonceRequest_GetIdentityNonceRequestV0);
 GPBObjCClassDeclaration(GetIdentityNonceResponse);
 GPBObjCClassDeclaration(GetIdentityNonceResponse_GetIdentityNonceResponseV0);
 GPBObjCClassDeclaration(GetIdentityRequest);
 GPBObjCClassDeclaration(GetIdentityRequest_GetIdentityRequestV0);
+GPBObjCClassDeclaration(GetIdentityRequest_GetIdentityRequestV1);
 GPBObjCClassDeclaration(GetIdentityResponse);
 GPBObjCClassDeclaration(GetIdentityResponse_GetIdentityResponseV0);
+GPBObjCClassDeclaration(GetIdentityResponse_GetIdentityResponseV1);
 GPBObjCClassDeclaration(GetIdentityTokenBalancesRequest);
 GPBObjCClassDeclaration(GetIdentityTokenBalancesRequest_GetIdentityTokenBalancesRequestV0);
 GPBObjCClassDeclaration(GetIdentityTokenBalancesResponse);
@@ -576,6 +586,12 @@ GPBObjCClassDeclaration(GetYesNoVotePollStateResponse_GetYesNoVotePollStateRespo
 GPBObjCClassDeclaration(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState);
 GPBObjCClassDeclaration(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_DecisionProposal);
 GPBObjCClassDeclaration(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal);
+GPBObjCClassDeclaration(IdentityKeySelection);
+GPBObjCClassDeclaration(IdentityKeySelection_AllKeys);
+GPBObjCClassDeclaration(IdentityKeySelection_CurrentContractBoundKey);
+GPBObjCClassDeclaration(IdentityKeySelection_LastKeyOfKind);
+GPBObjCClassDeclaration(IdentityKeySelection_SelectedKeys);
+GPBObjCClassDeclaration(IdentityWithSelectedKeys);
 GPBObjCClassDeclaration(KeyRequestType);
 GPBObjCClassDeclaration(Proof);
 GPBObjCClassDeclaration(ResponseMetadata);
@@ -1056,16 +1072,425 @@ typedef struct BroadcastStateTransitionResponse__storage_ {
 
 @end
 
+#pragma mark - IdentityKeySelection
+
+@implementation IdentityKeySelection
+
+@dynamic selectionOneOfCase;
+@dynamic allKeys;
+@dynamic selectedKeys;
+
+typedef struct IdentityKeySelection__storage_ {
+  uint32_t _has_storage_[2];
+  IdentityKeySelection_AllKeys *allKeys;
+  IdentityKeySelection_SelectedKeys *selectedKeys;
+} IdentityKeySelection__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "allKeys",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityKeySelection_AllKeys),
+        .number = IdentityKeySelection_FieldNumber_AllKeys,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(IdentityKeySelection__storage_, allKeys),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "selectedKeys",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityKeySelection_SelectedKeys),
+        .number = IdentityKeySelection_FieldNumber_SelectedKeys,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(IdentityKeySelection__storage_, selectedKeys),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[IdentityKeySelection class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(IdentityKeySelection__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "selection",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void IdentityKeySelection_ClearSelectionOneOfCase(IdentityKeySelection *message) {
+  GPBDescriptor *descriptor = [IdentityKeySelection descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - IdentityKeySelection_AllKeys
+
+@implementation IdentityKeySelection_AllKeys
+
+
+typedef struct IdentityKeySelection_AllKeys__storage_ {
+  uint32_t _has_storage_[1];
+} IdentityKeySelection_AllKeys__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[IdentityKeySelection_AllKeys class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:NULL
+                                    fieldCount:0
+                                   storageSize:sizeof(IdentityKeySelection_AllKeys__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(IdentityKeySelection)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - IdentityKeySelection_LastKeyOfKind
+
+@implementation IdentityKeySelection_LastKeyOfKind
+
+@dynamic purpose;
+@dynamic hasSecurityLevel, securityLevel;
+
+typedef struct IdentityKeySelection_LastKeyOfKind__storage_ {
+  uint32_t _has_storage_[1];
+  KeyPurpose purpose;
+  uint32_t securityLevel;
+} IdentityKeySelection_LastKeyOfKind__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "purpose",
+        .dataTypeSpecific.enumDescFunc = KeyPurpose_EnumDescriptor,
+        .number = IdentityKeySelection_LastKeyOfKind_FieldNumber_Purpose,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_LastKeyOfKind__storage_, purpose),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeEnum,
+      },
+      {
+        .name = "securityLevel",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityKeySelection_LastKeyOfKind_FieldNumber_SecurityLevel,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_LastKeyOfKind__storage_, securityLevel),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[IdentityKeySelection_LastKeyOfKind class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(IdentityKeySelection_LastKeyOfKind__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(IdentityKeySelection)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t IdentityKeySelection_LastKeyOfKind_Purpose_RawValue(IdentityKeySelection_LastKeyOfKind *message) {
+  GPBDescriptor *descriptor = [IdentityKeySelection_LastKeyOfKind descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:IdentityKeySelection_LastKeyOfKind_FieldNumber_Purpose];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetIdentityKeySelection_LastKeyOfKind_Purpose_RawValue(IdentityKeySelection_LastKeyOfKind *message, int32_t value) {
+  GPBDescriptor *descriptor = [IdentityKeySelection_LastKeyOfKind descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:IdentityKeySelection_LastKeyOfKind_FieldNumber_Purpose];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
+#pragma mark - IdentityKeySelection_CurrentContractBoundKey
+
+@implementation IdentityKeySelection_CurrentContractBoundKey
+
+@dynamic contractId;
+@dynamic hasDocumentTypeName, documentTypeName;
+@dynamic purpose;
+
+typedef struct IdentityKeySelection_CurrentContractBoundKey__storage_ {
+  uint32_t _has_storage_[1];
+  KeyPurpose purpose;
+  NSData *contractId;
+  NSString *documentTypeName;
+} IdentityKeySelection_CurrentContractBoundKey__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityKeySelection_CurrentContractBoundKey_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_CurrentContractBoundKey__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "documentTypeName",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityKeySelection_CurrentContractBoundKey_FieldNumber_DocumentTypeName,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_CurrentContractBoundKey__storage_, documentTypeName),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeString,
+      },
+      {
+        .name = "purpose",
+        .dataTypeSpecific.enumDescFunc = KeyPurpose_EnumDescriptor,
+        .number = IdentityKeySelection_CurrentContractBoundKey_FieldNumber_Purpose,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_CurrentContractBoundKey__storage_, purpose),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeEnum,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[IdentityKeySelection_CurrentContractBoundKey class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(IdentityKeySelection_CurrentContractBoundKey__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(IdentityKeySelection)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t IdentityKeySelection_CurrentContractBoundKey_Purpose_RawValue(IdentityKeySelection_CurrentContractBoundKey *message) {
+  GPBDescriptor *descriptor = [IdentityKeySelection_CurrentContractBoundKey descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:IdentityKeySelection_CurrentContractBoundKey_FieldNumber_Purpose];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetIdentityKeySelection_CurrentContractBoundKey_Purpose_RawValue(IdentityKeySelection_CurrentContractBoundKey *message, int32_t value) {
+  GPBDescriptor *descriptor = [IdentityKeySelection_CurrentContractBoundKey descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:IdentityKeySelection_CurrentContractBoundKey_FieldNumber_Purpose];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
+#pragma mark - IdentityKeySelection_SelectedKeys
+
+@implementation IdentityKeySelection_SelectedKeys
+
+@dynamic keyIdsArray, keyIdsArray_Count;
+@dynamic lastOfKindsArray, lastOfKindsArray_Count;
+@dynamic currentContractBoundArray, currentContractBoundArray_Count;
+
+typedef struct IdentityKeySelection_SelectedKeys__storage_ {
+  uint32_t _has_storage_[1];
+  GPBUInt32Array *keyIdsArray;
+  NSMutableArray *lastOfKindsArray;
+  NSMutableArray *currentContractBoundArray;
+} IdentityKeySelection_SelectedKeys__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "keyIdsArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityKeySelection_SelectedKeys_FieldNumber_KeyIdsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_SelectedKeys__storage_, keyIdsArray),
+        .flags = (GPBFieldFlags)(GPBFieldRepeated | GPBFieldPacked),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "lastOfKindsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityKeySelection_LastKeyOfKind),
+        .number = IdentityKeySelection_SelectedKeys_FieldNumber_LastOfKindsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_SelectedKeys__storage_, lastOfKindsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "currentContractBoundArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityKeySelection_CurrentContractBoundKey),
+        .number = IdentityKeySelection_SelectedKeys_FieldNumber_CurrentContractBoundArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(IdentityKeySelection_SelectedKeys__storage_, currentContractBoundArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[IdentityKeySelection_SelectedKeys class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(IdentityKeySelection_SelectedKeys__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(IdentityKeySelection)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - IdentityWithSelectedKeys
+
+@implementation IdentityWithSelectedKeys
+
+@dynamic id_p;
+@dynamic balance;
+@dynamic revision;
+@dynamic keysBytesArray, keysBytesArray_Count;
+@dynamic hasNextStartAfterKeyId, nextStartAfterKeyId;
+
+typedef struct IdentityWithSelectedKeys__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t nextStartAfterKeyId;
+  NSData *id_p;
+  NSMutableArray *keysBytesArray;
+  uint64_t balance;
+  uint64_t revision;
+} IdentityWithSelectedKeys__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "id_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityWithSelectedKeys_FieldNumber_Id_p,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(IdentityWithSelectedKeys__storage_, id_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "balance",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityWithSelectedKeys_FieldNumber_Balance,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(IdentityWithSelectedKeys__storage_, balance),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "revision",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityWithSelectedKeys_FieldNumber_Revision,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(IdentityWithSelectedKeys__storage_, revision),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "keysBytesArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityWithSelectedKeys_FieldNumber_KeysBytesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(IdentityWithSelectedKeys__storage_, keysBytesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "nextStartAfterKeyId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = IdentityWithSelectedKeys_FieldNumber_NextStartAfterKeyId,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(IdentityWithSelectedKeys__storage_, nextStartAfterKeyId),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[IdentityWithSelectedKeys class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(IdentityWithSelectedKeys__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
 #pragma mark - GetIdentityRequest
 
 @implementation GetIdentityRequest
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetIdentityRequest__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityRequest_GetIdentityRequestV0 *v0;
+  GetIdentityRequest_GetIdentityRequestV1 *v1;
 } GetIdentityRequest__storage_;
 
 // This method is threadsafe because it is initially called
@@ -1080,6 +1505,15 @@ typedef struct GetIdentityRequest__storage_ {
         .number = GetIdentityRequest_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityRequest_GetIdentityRequestV1),
+        .number = GetIdentityRequest_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityRequest__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -1157,6 +1591,73 @@ typedef struct GetIdentityRequest_GetIdentityRequestV0__storage_ {
                                         fields:fields
                                     fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
                                    storageSize:sizeof(GetIdentityRequest_GetIdentityRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetIdentityRequest_GetIdentityRequestV1
+
+@implementation GetIdentityRequest_GetIdentityRequestV1
+
+@dynamic id_p;
+@dynamic prove;
+@dynamic hasKeys, keys;
+
+typedef struct GetIdentityRequest_GetIdentityRequestV1__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *id_p;
+  IdentityKeySelection *keys;
+} GetIdentityRequest_GetIdentityRequestV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "id_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityRequest_GetIdentityRequestV1_FieldNumber_Id_p,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityRequest_GetIdentityRequestV1__storage_, id_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityRequest_GetIdentityRequestV1_FieldNumber_Prove,
+        .hasIndex = 1,
+        .offset = 2,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "keys",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityKeySelection),
+        .number = GetIdentityRequest_GetIdentityRequestV1_FieldNumber_Keys,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetIdentityRequest_GetIdentityRequestV1__storage_, keys),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityRequest_GetIdentityRequestV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityRequest_GetIdentityRequestV1__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityRequest)];
     #if defined(DEBUG) && DEBUG
@@ -1638,10 +2139,12 @@ typedef struct GetIdentityBalanceAndRevisionRequest_GetIdentityBalanceAndRevisio
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetIdentityResponse__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityResponse_GetIdentityResponseV0 *v0;
+  GetIdentityResponse_GetIdentityResponseV1 *v1;
 } GetIdentityResponse__storage_;
 
 // This method is threadsafe because it is initially called
@@ -1656,6 +2159,15 @@ typedef struct GetIdentityResponse__storage_ {
         .number = GetIdentityResponse_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityResponse_GetIdentityResponseV1),
+        .number = GetIdentityResponse_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityResponse__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -1766,6 +2278,86 @@ typedef struct GetIdentityResponse_GetIdentityResponseV0__storage_ {
 
 void GetIdentityResponse_GetIdentityResponseV0_ClearResultOneOfCase(GetIdentityResponse_GetIdentityResponseV0 *message) {
   GPBDescriptor *descriptor = [GetIdentityResponse_GetIdentityResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetIdentityResponse_GetIdentityResponseV1
+
+@implementation GetIdentityResponse_GetIdentityResponseV1
+
+@dynamic resultOneOfCase;
+@dynamic identity;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetIdentityResponse_GetIdentityResponseV1__storage_ {
+  uint32_t _has_storage_[2];
+  IdentityWithSelectedKeys *identity;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetIdentityResponse_GetIdentityResponseV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "identity",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityWithSelectedKeys),
+        .number = GetIdentityResponse_GetIdentityResponseV1_FieldNumber_Identity,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityResponse_GetIdentityResponseV1__storage_, identity),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetIdentityResponse_GetIdentityResponseV1_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityResponse_GetIdentityResponseV1__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetIdentityResponse_GetIdentityResponseV1_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityResponse_GetIdentityResponseV1__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityResponse_GetIdentityResponseV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityResponse_GetIdentityResponseV1__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetIdentityResponse_GetIdentityResponseV1_ClearResultOneOfCase(GetIdentityResponse_GetIdentityResponseV1 *message) {
+  GPBDescriptor *descriptor = [GetIdentityResponse_GetIdentityResponseV1 descriptor];
   GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
   GPBClearOneof(message, oneof);
 }
@@ -3026,10 +3618,12 @@ BOOL SecurityLevelMap_KeyKindRequestType_IsValidValue(int32_t value__) {
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetIdentityKeysRequest__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityKeysRequest_GetIdentityKeysRequestV0 *v0;
+  GetIdentityKeysRequest_GetIdentityKeysRequestV1 *v1;
 } GetIdentityKeysRequest__storage_;
 
 // This method is threadsafe because it is initially called
@@ -3044,6 +3638,15 @@ typedef struct GetIdentityKeysRequest__storage_ {
         .number = GetIdentityKeysRequest_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityKeysRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityKeysRequest_GetIdentityKeysRequestV1),
+        .number = GetIdentityKeysRequest_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityKeysRequest__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -3166,16 +3769,118 @@ typedef struct GetIdentityKeysRequest_GetIdentityKeysRequestV0__storage_ {
 
 @end
 
+#pragma mark - GetIdentityKeysRequest_GetIdentityKeysRequestV1
+
+@implementation GetIdentityKeysRequest_GetIdentityKeysRequestV1
+
+@dynamic identityId;
+@dynamic hasRequestType, requestType;
+@dynamic hasLimit, limit;
+@dynamic hasOffset, offset;
+@dynamic prove;
+@dynamic hasStartAfterKeyId, startAfterKeyId;
+
+typedef struct GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t startAfterKeyId;
+  NSData *identityId;
+  KeyRequestType *requestType;
+  GPBUInt32Value *limit;
+  GPBUInt32Value *offset;
+} GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "identityId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_IdentityId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_, identityId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "requestType",
+        .dataTypeSpecific.clazz = GPBObjCClass(KeyRequestType),
+        .number = GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_RequestType,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_, requestType),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = GPBObjCClass(GPBUInt32Value),
+        .number = GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_Limit,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "offset",
+        .dataTypeSpecific.clazz = GPBObjCClass(GPBUInt32Value),
+        .number = GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_Offset,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_, offset),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_Prove,
+        .hasIndex = 4,
+        .offset = 5,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "startAfterKeyId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_StartAfterKeyId,
+        .hasIndex = 6,
+        .offset = (uint32_t)offsetof(GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_, startAfterKeyId),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityKeysRequest_GetIdentityKeysRequestV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityKeysRequest_GetIdentityKeysRequestV1__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityKeysRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
 #pragma mark - GetIdentityKeysResponse
 
 @implementation GetIdentityKeysResponse
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetIdentityKeysResponse__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityKeysResponse_GetIdentityKeysResponseV0 *v0;
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1 *v1;
 } GetIdentityKeysResponse__storage_;
 
 // This method is threadsafe because it is initially called
@@ -3190,6 +3895,15 @@ typedef struct GetIdentityKeysResponse__storage_ {
         .number = GetIdentityKeysResponse_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityKeysResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityKeysResponse_GetIdentityKeysResponseV1),
+        .number = GetIdentityKeysResponse_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityKeysResponse__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -3339,6 +4053,154 @@ typedef struct GetIdentityKeysResponse_GetIdentityKeysResponseV0_Keys__storage_ 
                                    storageSize:sizeof(GetIdentityKeysResponse_GetIdentityKeysResponseV0_Keys__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityKeysResponse_GetIdentityKeysResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetIdentityKeysResponse_GetIdentityKeysResponseV1
+
+@implementation GetIdentityKeysResponse_GetIdentityKeysResponseV1
+
+@dynamic resultOneOfCase;
+@dynamic keys;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetIdentityKeysResponse_GetIdentityKeysResponseV1__storage_ {
+  uint32_t _has_storage_[2];
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys *keys;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetIdentityKeysResponse_GetIdentityKeysResponseV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "keys",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys),
+        .number = GetIdentityKeysResponse_GetIdentityKeysResponseV1_FieldNumber_Keys,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityKeysResponse_GetIdentityKeysResponseV1__storage_, keys),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetIdentityKeysResponse_GetIdentityKeysResponseV1_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityKeysResponse_GetIdentityKeysResponseV1__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetIdentityKeysResponse_GetIdentityKeysResponseV1_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityKeysResponse_GetIdentityKeysResponseV1__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityKeysResponse_GetIdentityKeysResponseV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityKeysResponse_GetIdentityKeysResponseV1__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityKeysResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetIdentityKeysResponse_GetIdentityKeysResponseV1_ClearResultOneOfCase(GetIdentityKeysResponse_GetIdentityKeysResponseV1 *message) {
+  GPBDescriptor *descriptor = [GetIdentityKeysResponse_GetIdentityKeysResponseV1 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys
+
+@implementation GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys
+
+@dynamic keysBytesArray, keysBytesArray_Count;
+@dynamic hasNextStartAfterKeyId, nextStartAfterKeyId;
+@dynamic hasIdentityRevision, identityRevision;
+
+typedef struct GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t nextStartAfterKeyId;
+  NSMutableArray *keysBytesArray;
+  uint64_t identityRevision;
+} GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "keysBytesArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNumber_KeysBytesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys__storage_, keysBytesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "nextStartAfterKeyId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNumber_NextStartAfterKeyId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys__storage_, nextStartAfterKeyId),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "identityRevision",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNumber_IdentityRevision,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys__storage_, identityRevision),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityKeysResponse_GetIdentityKeysResponseV1)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG
@@ -15285,10 +16147,12 @@ typedef struct GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History__
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetIdentityByPublicKeyHashRequest__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV0 *v0;
+  GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1 *v1;
 } GetIdentityByPublicKeyHashRequest__storage_;
 
 // This method is threadsafe because it is initially called
@@ -15303,6 +16167,15 @@ typedef struct GetIdentityByPublicKeyHashRequest__storage_ {
         .number = GetIdentityByPublicKeyHashRequest_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1),
+        .number = GetIdentityByPublicKeyHashRequest_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashRequest__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -15392,16 +16265,85 @@ typedef struct GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashReque
 
 @end
 
+#pragma mark - GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1
+
+@implementation GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1
+
+@dynamic publicKeyHash;
+@dynamic prove;
+@dynamic hasKeys, keys;
+
+typedef struct GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *publicKeyHash;
+  IdentityKeySelection *keys;
+} GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "publicKeyHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1_FieldNumber_PublicKeyHash,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1__storage_, publicKeyHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1_FieldNumber_Prove,
+        .hasIndex = 1,
+        .offset = 2,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "keys",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityKeySelection),
+        .number = GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1_FieldNumber_Keys,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1__storage_, keys),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityByPublicKeyHashRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
 #pragma mark - GetIdentityByPublicKeyHashResponse
 
 @implementation GetIdentityByPublicKeyHashResponse
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetIdentityByPublicKeyHashResponse__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0 *v0;
+  GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1 *v1;
 } GetIdentityByPublicKeyHashResponse__storage_;
 
 // This method is threadsafe because it is initially called
@@ -15416,6 +16358,15 @@ typedef struct GetIdentityByPublicKeyHashResponse__storage_ {
         .number = GetIdentityByPublicKeyHashResponse_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1),
+        .number = GetIdentityByPublicKeyHashResponse_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashResponse__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -15529,6 +16480,86 @@ void GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0_Cle
   GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
   GPBClearOneof(message, oneof);
 }
+#pragma mark - GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1
+
+@implementation GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1
+
+@dynamic resultOneOfCase;
+@dynamic identity;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1__storage_ {
+  uint32_t _has_storage_[2];
+  IdentityWithSelectedKeys *identity;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "identity",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityWithSelectedKeys),
+        .number = GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_FieldNumber_Identity,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1__storage_, identity),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityByPublicKeyHashResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_ClearResultOneOfCase(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1 *message) {
+  GPBDescriptor *descriptor = [GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
 #pragma mark - GetIdentityByNonUniquePublicKeyHashRequest
 
 @implementation GetIdentityByNonUniquePublicKeyHashRequest
@@ -15536,11 +16567,13 @@ void GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0_Cle
 @dynamic versionOneOfCase;
 @dynamic v0;
 @dynamic v1;
+@dynamic v2;
 
 typedef struct GetIdentityByNonUniquePublicKeyHashRequest__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV0 *v0;
   GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1 *v1;
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2 *v2;
 } GetIdentityByNonUniquePublicKeyHashRequest__storage_;
 
 // This method is threadsafe because it is initially called
@@ -15564,6 +16597,15 @@ typedef struct GetIdentityByNonUniquePublicKeyHashRequest__storage_ {
         .number = GetIdentityByNonUniquePublicKeyHashRequest_FieldNumber_V1,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashRequest__storage_, v1),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v2",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2),
+        .number = GetIdentityByNonUniquePublicKeyHashRequest_FieldNumber_V2,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashRequest__storage_, v2),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -15731,6 +16773,84 @@ typedef struct GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUnique
 
 @end
 
+#pragma mark - GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2
+
+@implementation GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2
+
+@dynamic publicKeyHash;
+@dynamic hasStartAfter, startAfter;
+@dynamic prove;
+@dynamic hasKeys, keys;
+
+typedef struct GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *publicKeyHash;
+  NSData *startAfter;
+  IdentityKeySelection *keys;
+} GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "publicKeyHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_PublicKeyHash,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2__storage_, publicKeyHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_StartAfter,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_Prove,
+        .hasIndex = 2,
+        .offset = 3,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "keys",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityKeySelection),
+        .number = GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_Keys,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2__storage_, keys),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityByNonUniquePublicKeyHashRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
 #pragma mark - GetIdentityByNonUniquePublicKeyHashResponse
 
 @implementation GetIdentityByNonUniquePublicKeyHashResponse
@@ -15738,11 +16858,13 @@ typedef struct GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUnique
 @dynamic versionOneOfCase;
 @dynamic v0;
 @dynamic v1;
+@dynamic v2;
 
 typedef struct GetIdentityByNonUniquePublicKeyHashResponse__storage_ {
   uint32_t _has_storage_[2];
   GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0 *v0;
   GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1 *v1;
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2 *v2;
 } GetIdentityByNonUniquePublicKeyHashResponse__storage_;
 
 // This method is threadsafe because it is initially called
@@ -15766,6 +16888,15 @@ typedef struct GetIdentityByNonUniquePublicKeyHashResponse__storage_ {
         .number = GetIdentityByNonUniquePublicKeyHashResponse_FieldNumber_V1,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashResponse__storage_, v1),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v2",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2),
+        .number = GetIdentityByNonUniquePublicKeyHashResponse_FieldNumber_V2,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashResponse__storage_, v2),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -16098,6 +17229,132 @@ typedef struct GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniqu
                                    storageSize:sizeof(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2
+
+@implementation GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2
+
+@dynamic resultOneOfCase;
+@dynamic identity;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2__storage_ {
+  uint32_t _has_storage_[2];
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse *identity;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "identity",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse),
+        .number = GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_FieldNumber_Identity,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2__storage_, identity),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityByNonUniquePublicKeyHashResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_ClearResultOneOfCase(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2 *message) {
+  GPBDescriptor *descriptor = [GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse
+
+@implementation GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse
+
+@dynamic hasIdentity, identity;
+
+typedef struct GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse__storage_ {
+  uint32_t _has_storage_[1];
+  IdentityWithSelectedKeys *identity;
+} GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "identity",
+        .dataTypeSpecific.clazz = GPBObjCClass(IdentityWithSelectedKeys),
+        .number = GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse_FieldNumber_Identity,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse__storage_, identity),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG

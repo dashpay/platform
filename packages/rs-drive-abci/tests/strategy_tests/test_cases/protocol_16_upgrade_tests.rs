@@ -951,7 +951,7 @@ mod tests {
             // Every contract is rewritten to its definitions, the contract it was, and the
             // documents under it are untouched. No contract is added: the token market
             // contract comes with protocol version 17. One contract is replaced: DashPay is
-            // its v4 from this version (v16 note 21), so the version it is stored with (key 2)
+            // its v4 from this version (v16 note 22), so the version it is stored with (key 2)
             // changes with it, and its documents do not
             let dashpay_id = SystemDataContract::Dashpay.id().to_vec();
             let dashpay_v4 = load_system_data_contract(SystemDataContract::Dashpay, version_16)

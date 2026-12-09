@@ -1025,7 +1025,7 @@ where
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        // DashPay contract v4 (v16 note 21): a profile publishes a post-quantum Platform
+        // DashPay contract v4 (v16 note 22): a profile publishes a post-quantum Platform
         // address. The new property is last in position and every property v3 has keeps its
         // name, its position and its size, so the profiles written under v1, v2 and v3 read
         // back unchanged and none is rewritten; the upgrade replaces the contract without the

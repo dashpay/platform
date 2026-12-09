@@ -4105,6 +4105,1549 @@ $root.org = (function() {
                         return BroadcastStateTransitionResponse;
                     })();
 
+                    v0.IdentityKeySelection = (function() {
+
+                        /**
+                         * Properties of an IdentityKeySelection.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IIdentityKeySelection
+                         * @property {org.dash.platform.dapi.v0.IdentityKeySelection.IAllKeys|null} [allKeys] IdentityKeySelection allKeys
+                         * @property {org.dash.platform.dapi.v0.IdentityKeySelection.ISelectedKeys|null} [selectedKeys] IdentityKeySelection selectedKeys
+                         */
+
+                        /**
+                         * Constructs a new IdentityKeySelection.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents an IdentityKeySelection.
+                         * @implements IIdentityKeySelection
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IIdentityKeySelection=} [properties] Properties to set
+                         */
+                        function IdentityKeySelection(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * IdentityKeySelection allKeys.
+                         * @member {org.dash.platform.dapi.v0.IdentityKeySelection.IAllKeys|null|undefined} allKeys
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @instance
+                         */
+                        IdentityKeySelection.prototype.allKeys = null;
+
+                        /**
+                         * IdentityKeySelection selectedKeys.
+                         * @member {org.dash.platform.dapi.v0.IdentityKeySelection.ISelectedKeys|null|undefined} selectedKeys
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @instance
+                         */
+                        IdentityKeySelection.prototype.selectedKeys = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * IdentityKeySelection selection.
+                         * @member {"allKeys"|"selectedKeys"|undefined} selection
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @instance
+                         */
+                        Object.defineProperty(IdentityKeySelection.prototype, "selection", {
+                            get: $util.oneOfGetter($oneOfFields = ["allKeys", "selectedKeys"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new IdentityKeySelection instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IIdentityKeySelection=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.IdentityKeySelection} IdentityKeySelection instance
+                         */
+                        IdentityKeySelection.create = function create(properties) {
+                            return new IdentityKeySelection(properties);
+                        };
+
+                        /**
+                         * Encodes the specified IdentityKeySelection message. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IIdentityKeySelection} message IdentityKeySelection message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        IdentityKeySelection.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.allKeys != null && Object.hasOwnProperty.call(message, "allKeys"))
+                                $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys.encode(message.allKeys, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.selectedKeys != null && Object.hasOwnProperty.call(message, "selectedKeys"))
+                                $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.encode(message.selectedKeys, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified IdentityKeySelection message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IIdentityKeySelection} message IdentityKeySelection message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        IdentityKeySelection.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes an IdentityKeySelection message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.IdentityKeySelection} IdentityKeySelection
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        IdentityKeySelection.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.allKeys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.selectedKeys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes an IdentityKeySelection message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.IdentityKeySelection} IdentityKeySelection
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        IdentityKeySelection.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies an IdentityKeySelection message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        IdentityKeySelection.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.allKeys != null && message.hasOwnProperty("allKeys")) {
+                                properties.selection = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys.verify(message.allKeys);
+                                    if (error)
+                                        return "allKeys." + error;
+                                }
+                            }
+                            if (message.selectedKeys != null && message.hasOwnProperty("selectedKeys")) {
+                                if (properties.selection === 1)
+                                    return "selection: multiple values";
+                                properties.selection = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.verify(message.selectedKeys);
+                                    if (error)
+                                        return "selectedKeys." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates an IdentityKeySelection message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.IdentityKeySelection} IdentityKeySelection
+                         */
+                        IdentityKeySelection.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.IdentityKeySelection)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection();
+                            if (object.allKeys != null) {
+                                if (typeof object.allKeys !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.IdentityKeySelection.allKeys: object expected");
+                                message.allKeys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys.fromObject(object.allKeys);
+                            }
+                            if (object.selectedKeys != null) {
+                                if (typeof object.selectedKeys !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.IdentityKeySelection.selectedKeys: object expected");
+                                message.selectedKeys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.fromObject(object.selectedKeys);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from an IdentityKeySelection message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IdentityKeySelection} message IdentityKeySelection
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        IdentityKeySelection.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.allKeys != null && message.hasOwnProperty("allKeys")) {
+                                object.allKeys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys.toObject(message.allKeys, options);
+                                if (options.oneofs)
+                                    object.selection = "allKeys";
+                            }
+                            if (message.selectedKeys != null && message.hasOwnProperty("selectedKeys")) {
+                                object.selectedKeys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.toObject(message.selectedKeys, options);
+                                if (options.oneofs)
+                                    object.selection = "selectedKeys";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this IdentityKeySelection to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        IdentityKeySelection.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        IdentityKeySelection.AllKeys = (function() {
+
+                            /**
+                             * Properties of an AllKeys.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @interface IAllKeys
+                             */
+
+                            /**
+                             * Constructs a new AllKeys.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @classdesc Represents an AllKeys.
+                             * @implements IAllKeys
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.IAllKeys=} [properties] Properties to set
+                             */
+                            function AllKeys(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * Creates a new AllKeys instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.IAllKeys=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys} AllKeys instance
+                             */
+                            AllKeys.create = function create(properties) {
+                                return new AllKeys(properties);
+                            };
+
+                            /**
+                             * Encodes the specified AllKeys message. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.IAllKeys} message AllKeys message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            AllKeys.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified AllKeys message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.IAllKeys} message AllKeys message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            AllKeys.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes an AllKeys message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys} AllKeys
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            AllKeys.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes an AllKeys message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys} AllKeys
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            AllKeys.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies an AllKeys message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            AllKeys.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates an AllKeys message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys} AllKeys
+                             */
+                            AllKeys.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys)
+                                    return object;
+                                return new $root.org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys();
+                            };
+
+                            /**
+                             * Creates a plain object from an AllKeys message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys} message AllKeys
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            AllKeys.toObject = function toObject() {
+                                return {};
+                            };
+
+                            /**
+                             * Converts this AllKeys to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.AllKeys
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            AllKeys.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return AllKeys;
+                        })();
+
+                        IdentityKeySelection.LastKeyOfKind = (function() {
+
+                            /**
+                             * Properties of a LastKeyOfKind.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @interface ILastKeyOfKind
+                             * @property {org.dash.platform.dapi.v0.KeyPurpose|null} [purpose] LastKeyOfKind purpose
+                             * @property {number|null} [securityLevel] LastKeyOfKind securityLevel
+                             */
+
+                            /**
+                             * Constructs a new LastKeyOfKind.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @classdesc Represents a LastKeyOfKind.
+                             * @implements ILastKeyOfKind
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ILastKeyOfKind=} [properties] Properties to set
+                             */
+                            function LastKeyOfKind(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * LastKeyOfKind purpose.
+                             * @member {org.dash.platform.dapi.v0.KeyPurpose} purpose
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @instance
+                             */
+                            LastKeyOfKind.prototype.purpose = 0;
+
+                            /**
+                             * LastKeyOfKind securityLevel.
+                             * @member {number} securityLevel
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @instance
+                             */
+                            LastKeyOfKind.prototype.securityLevel = 0;
+
+                            /**
+                             * Creates a new LastKeyOfKind instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ILastKeyOfKind=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind} LastKeyOfKind instance
+                             */
+                            LastKeyOfKind.create = function create(properties) {
+                                return new LastKeyOfKind(properties);
+                            };
+
+                            /**
+                             * Encodes the specified LastKeyOfKind message. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ILastKeyOfKind} message LastKeyOfKind message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            LastKeyOfKind.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.purpose != null && Object.hasOwnProperty.call(message, "purpose"))
+                                    writer.uint32(/* id 1, wireType 0 =*/8).int32(message.purpose);
+                                if (message.securityLevel != null && Object.hasOwnProperty.call(message, "securityLevel"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.securityLevel);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified LastKeyOfKind message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ILastKeyOfKind} message LastKeyOfKind message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            LastKeyOfKind.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a LastKeyOfKind message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind} LastKeyOfKind
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            LastKeyOfKind.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.purpose = reader.int32();
+                                        break;
+                                    case 2:
+                                        message.securityLevel = reader.uint32();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a LastKeyOfKind message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind} LastKeyOfKind
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            LastKeyOfKind.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a LastKeyOfKind message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            LastKeyOfKind.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.purpose != null && message.hasOwnProperty("purpose"))
+                                    switch (message.purpose) {
+                                    default:
+                                        return "purpose: enum value expected";
+                                    case 0:
+                                    case 1:
+                                    case 2:
+                                    case 3:
+                                    case 5:
+                                        break;
+                                    }
+                                if (message.securityLevel != null && message.hasOwnProperty("securityLevel"))
+                                    if (!$util.isInteger(message.securityLevel))
+                                        return "securityLevel: integer expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a LastKeyOfKind message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind} LastKeyOfKind
+                             */
+                            LastKeyOfKind.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind();
+                                switch (object.purpose) {
+                                case "AUTHENTICATION":
+                                case 0:
+                                    message.purpose = 0;
+                                    break;
+                                case "ENCRYPTION":
+                                case 1:
+                                    message.purpose = 1;
+                                    break;
+                                case "DECRYPTION":
+                                case 2:
+                                    message.purpose = 2;
+                                    break;
+                                case "TRANSFER":
+                                case 3:
+                                    message.purpose = 3;
+                                    break;
+                                case "VOTING":
+                                case 5:
+                                    message.purpose = 5;
+                                    break;
+                                }
+                                if (object.securityLevel != null)
+                                    message.securityLevel = object.securityLevel >>> 0;
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a LastKeyOfKind message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind} message LastKeyOfKind
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            LastKeyOfKind.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    object.purpose = options.enums === String ? "AUTHENTICATION" : 0;
+                                    object.securityLevel = 0;
+                                }
+                                if (message.purpose != null && message.hasOwnProperty("purpose"))
+                                    object.purpose = options.enums === String ? $root.org.dash.platform.dapi.v0.KeyPurpose[message.purpose] : message.purpose;
+                                if (message.securityLevel != null && message.hasOwnProperty("securityLevel"))
+                                    object.securityLevel = message.securityLevel;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this LastKeyOfKind to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            LastKeyOfKind.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return LastKeyOfKind;
+                        })();
+
+                        IdentityKeySelection.CurrentContractBoundKey = (function() {
+
+                            /**
+                             * Properties of a CurrentContractBoundKey.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @interface ICurrentContractBoundKey
+                             * @property {Uint8Array|null} [contractId] CurrentContractBoundKey contractId
+                             * @property {string|null} [documentTypeName] CurrentContractBoundKey documentTypeName
+                             * @property {org.dash.platform.dapi.v0.KeyPurpose|null} [purpose] CurrentContractBoundKey purpose
+                             */
+
+                            /**
+                             * Constructs a new CurrentContractBoundKey.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @classdesc Represents a CurrentContractBoundKey.
+                             * @implements ICurrentContractBoundKey
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ICurrentContractBoundKey=} [properties] Properties to set
+                             */
+                            function CurrentContractBoundKey(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * CurrentContractBoundKey contractId.
+                             * @member {Uint8Array} contractId
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @instance
+                             */
+                            CurrentContractBoundKey.prototype.contractId = $util.newBuffer([]);
+
+                            /**
+                             * CurrentContractBoundKey documentTypeName.
+                             * @member {string} documentTypeName
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @instance
+                             */
+                            CurrentContractBoundKey.prototype.documentTypeName = "";
+
+                            /**
+                             * CurrentContractBoundKey purpose.
+                             * @member {org.dash.platform.dapi.v0.KeyPurpose} purpose
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @instance
+                             */
+                            CurrentContractBoundKey.prototype.purpose = 0;
+
+                            /**
+                             * Creates a new CurrentContractBoundKey instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ICurrentContractBoundKey=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey} CurrentContractBoundKey instance
+                             */
+                            CurrentContractBoundKey.create = function create(properties) {
+                                return new CurrentContractBoundKey(properties);
+                            };
+
+                            /**
+                             * Encodes the specified CurrentContractBoundKey message. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ICurrentContractBoundKey} message CurrentContractBoundKey message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            CurrentContractBoundKey.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                if (message.documentTypeName != null && Object.hasOwnProperty.call(message, "documentTypeName"))
+                                    writer.uint32(/* id 2, wireType 2 =*/18).string(message.documentTypeName);
+                                if (message.purpose != null && Object.hasOwnProperty.call(message, "purpose"))
+                                    writer.uint32(/* id 3, wireType 0 =*/24).int32(message.purpose);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified CurrentContractBoundKey message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ICurrentContractBoundKey} message CurrentContractBoundKey message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            CurrentContractBoundKey.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a CurrentContractBoundKey message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey} CurrentContractBoundKey
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            CurrentContractBoundKey.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.contractId = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.documentTypeName = reader.string();
+                                        break;
+                                    case 3:
+                                        message.purpose = reader.int32();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a CurrentContractBoundKey message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey} CurrentContractBoundKey
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            CurrentContractBoundKey.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a CurrentContractBoundKey message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            CurrentContractBoundKey.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                    if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                        return "contractId: buffer expected";
+                                if (message.documentTypeName != null && message.hasOwnProperty("documentTypeName"))
+                                    if (!$util.isString(message.documentTypeName))
+                                        return "documentTypeName: string expected";
+                                if (message.purpose != null && message.hasOwnProperty("purpose"))
+                                    switch (message.purpose) {
+                                    default:
+                                        return "purpose: enum value expected";
+                                    case 0:
+                                    case 1:
+                                    case 2:
+                                    case 3:
+                                    case 5:
+                                        break;
+                                    }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a CurrentContractBoundKey message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey} CurrentContractBoundKey
+                             */
+                            CurrentContractBoundKey.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey();
+                                if (object.contractId != null)
+                                    if (typeof object.contractId === "string")
+                                        $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                    else if (object.contractId.length >= 0)
+                                        message.contractId = object.contractId;
+                                if (object.documentTypeName != null)
+                                    message.documentTypeName = String(object.documentTypeName);
+                                switch (object.purpose) {
+                                case "AUTHENTICATION":
+                                case 0:
+                                    message.purpose = 0;
+                                    break;
+                                case "ENCRYPTION":
+                                case 1:
+                                    message.purpose = 1;
+                                    break;
+                                case "DECRYPTION":
+                                case 2:
+                                    message.purpose = 2;
+                                    break;
+                                case "TRANSFER":
+                                case 3:
+                                    message.purpose = 3;
+                                    break;
+                                case "VOTING":
+                                case 5:
+                                    message.purpose = 5;
+                                    break;
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a CurrentContractBoundKey message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey} message CurrentContractBoundKey
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            CurrentContractBoundKey.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.contractId = "";
+                                    else {
+                                        object.contractId = [];
+                                        if (options.bytes !== Array)
+                                            object.contractId = $util.newBuffer(object.contractId);
+                                    }
+                                    object.documentTypeName = "";
+                                    object.purpose = options.enums === String ? "AUTHENTICATION" : 0;
+                                }
+                                if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                    object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                if (message.documentTypeName != null && message.hasOwnProperty("documentTypeName"))
+                                    object.documentTypeName = message.documentTypeName;
+                                if (message.purpose != null && message.hasOwnProperty("purpose"))
+                                    object.purpose = options.enums === String ? $root.org.dash.platform.dapi.v0.KeyPurpose[message.purpose] : message.purpose;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this CurrentContractBoundKey to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            CurrentContractBoundKey.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return CurrentContractBoundKey;
+                        })();
+
+                        IdentityKeySelection.SelectedKeys = (function() {
+
+                            /**
+                             * Properties of a SelectedKeys.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @interface ISelectedKeys
+                             * @property {Array.<number>|null} [keyIds] SelectedKeys keyIds
+                             * @property {Array.<org.dash.platform.dapi.v0.IdentityKeySelection.ILastKeyOfKind>|null} [lastOfKinds] SelectedKeys lastOfKinds
+                             * @property {Array.<org.dash.platform.dapi.v0.IdentityKeySelection.ICurrentContractBoundKey>|null} [currentContractBound] SelectedKeys currentContractBound
+                             */
+
+                            /**
+                             * Constructs a new SelectedKeys.
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection
+                             * @classdesc Represents a SelectedKeys.
+                             * @implements ISelectedKeys
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ISelectedKeys=} [properties] Properties to set
+                             */
+                            function SelectedKeys(properties) {
+                                this.keyIds = [];
+                                this.lastOfKinds = [];
+                                this.currentContractBound = [];
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * SelectedKeys keyIds.
+                             * @member {Array.<number>} keyIds
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @instance
+                             */
+                            SelectedKeys.prototype.keyIds = $util.emptyArray;
+
+                            /**
+                             * SelectedKeys lastOfKinds.
+                             * @member {Array.<org.dash.platform.dapi.v0.IdentityKeySelection.ILastKeyOfKind>} lastOfKinds
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @instance
+                             */
+                            SelectedKeys.prototype.lastOfKinds = $util.emptyArray;
+
+                            /**
+                             * SelectedKeys currentContractBound.
+                             * @member {Array.<org.dash.platform.dapi.v0.IdentityKeySelection.ICurrentContractBoundKey>} currentContractBound
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @instance
+                             */
+                            SelectedKeys.prototype.currentContractBound = $util.emptyArray;
+
+                            /**
+                             * Creates a new SelectedKeys instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ISelectedKeys=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys} SelectedKeys instance
+                             */
+                            SelectedKeys.create = function create(properties) {
+                                return new SelectedKeys(properties);
+                            };
+
+                            /**
+                             * Encodes the specified SelectedKeys message. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ISelectedKeys} message SelectedKeys message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            SelectedKeys.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.keyIds != null && message.keyIds.length) {
+                                    writer.uint32(/* id 1, wireType 2 =*/10).fork();
+                                    for (var i = 0; i < message.keyIds.length; ++i)
+                                        writer.uint32(message.keyIds[i]);
+                                    writer.ldelim();
+                                }
+                                if (message.lastOfKinds != null && message.lastOfKinds.length)
+                                    for (var i = 0; i < message.lastOfKinds.length; ++i)
+                                        $root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind.encode(message.lastOfKinds[i], writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.currentContractBound != null && message.currentContractBound.length)
+                                    for (var i = 0; i < message.currentContractBound.length; ++i)
+                                        $root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey.encode(message.currentContractBound[i], writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified SelectedKeys message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.ISelectedKeys} message SelectedKeys message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            SelectedKeys.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a SelectedKeys message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys} SelectedKeys
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            SelectedKeys.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if (!(message.keyIds && message.keyIds.length))
+                                            message.keyIds = [];
+                                        if ((tag & 7) === 2) {
+                                            var end2 = reader.uint32() + reader.pos;
+                                            while (reader.pos < end2)
+                                                message.keyIds.push(reader.uint32());
+                                        } else
+                                            message.keyIds.push(reader.uint32());
+                                        break;
+                                    case 2:
+                                        if (!(message.lastOfKinds && message.lastOfKinds.length))
+                                            message.lastOfKinds = [];
+                                        message.lastOfKinds.push($root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind.decode(reader, reader.uint32()));
+                                        break;
+                                    case 3:
+                                        if (!(message.currentContractBound && message.currentContractBound.length))
+                                            message.currentContractBound = [];
+                                        message.currentContractBound.push($root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey.decode(reader, reader.uint32()));
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a SelectedKeys message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys} SelectedKeys
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            SelectedKeys.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a SelectedKeys message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            SelectedKeys.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.keyIds != null && message.hasOwnProperty("keyIds")) {
+                                    if (!Array.isArray(message.keyIds))
+                                        return "keyIds: array expected";
+                                    for (var i = 0; i < message.keyIds.length; ++i)
+                                        if (!$util.isInteger(message.keyIds[i]))
+                                            return "keyIds: integer[] expected";
+                                }
+                                if (message.lastOfKinds != null && message.hasOwnProperty("lastOfKinds")) {
+                                    if (!Array.isArray(message.lastOfKinds))
+                                        return "lastOfKinds: array expected";
+                                    for (var i = 0; i < message.lastOfKinds.length; ++i) {
+                                        var error = $root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind.verify(message.lastOfKinds[i]);
+                                        if (error)
+                                            return "lastOfKinds." + error;
+                                    }
+                                }
+                                if (message.currentContractBound != null && message.hasOwnProperty("currentContractBound")) {
+                                    if (!Array.isArray(message.currentContractBound))
+                                        return "currentContractBound: array expected";
+                                    for (var i = 0; i < message.currentContractBound.length; ++i) {
+                                        var error = $root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey.verify(message.currentContractBound[i]);
+                                        if (error)
+                                            return "currentContractBound." + error;
+                                    }
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a SelectedKeys message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys} SelectedKeys
+                             */
+                            SelectedKeys.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys();
+                                if (object.keyIds) {
+                                    if (!Array.isArray(object.keyIds))
+                                        throw TypeError(".org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.keyIds: array expected");
+                                    message.keyIds = [];
+                                    for (var i = 0; i < object.keyIds.length; ++i)
+                                        message.keyIds[i] = object.keyIds[i] >>> 0;
+                                }
+                                if (object.lastOfKinds) {
+                                    if (!Array.isArray(object.lastOfKinds))
+                                        throw TypeError(".org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.lastOfKinds: array expected");
+                                    message.lastOfKinds = [];
+                                    for (var i = 0; i < object.lastOfKinds.length; ++i) {
+                                        if (typeof object.lastOfKinds[i] !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.lastOfKinds: object expected");
+                                        message.lastOfKinds[i] = $root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind.fromObject(object.lastOfKinds[i]);
+                                    }
+                                }
+                                if (object.currentContractBound) {
+                                    if (!Array.isArray(object.currentContractBound))
+                                        throw TypeError(".org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.currentContractBound: array expected");
+                                    message.currentContractBound = [];
+                                    for (var i = 0; i < object.currentContractBound.length; ++i) {
+                                        if (typeof object.currentContractBound[i] !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys.currentContractBound: object expected");
+                                        message.currentContractBound[i] = $root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey.fromObject(object.currentContractBound[i]);
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a SelectedKeys message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys} message SelectedKeys
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            SelectedKeys.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.arrays || options.defaults) {
+                                    object.keyIds = [];
+                                    object.lastOfKinds = [];
+                                    object.currentContractBound = [];
+                                }
+                                if (message.keyIds && message.keyIds.length) {
+                                    object.keyIds = [];
+                                    for (var j = 0; j < message.keyIds.length; ++j)
+                                        object.keyIds[j] = message.keyIds[j];
+                                }
+                                if (message.lastOfKinds && message.lastOfKinds.length) {
+                                    object.lastOfKinds = [];
+                                    for (var j = 0; j < message.lastOfKinds.length; ++j)
+                                        object.lastOfKinds[j] = $root.org.dash.platform.dapi.v0.IdentityKeySelection.LastKeyOfKind.toObject(message.lastOfKinds[j], options);
+                                }
+                                if (message.currentContractBound && message.currentContractBound.length) {
+                                    object.currentContractBound = [];
+                                    for (var j = 0; j < message.currentContractBound.length; ++j)
+                                        object.currentContractBound[j] = $root.org.dash.platform.dapi.v0.IdentityKeySelection.CurrentContractBoundKey.toObject(message.currentContractBound[j], options);
+                                }
+                                return object;
+                            };
+
+                            /**
+                             * Converts this SelectedKeys to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.IdentityKeySelection.SelectedKeys
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            SelectedKeys.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return SelectedKeys;
+                        })();
+
+                        return IdentityKeySelection;
+                    })();
+
+                    v0.IdentityWithSelectedKeys = (function() {
+
+                        /**
+                         * Properties of an IdentityWithSelectedKeys.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IIdentityWithSelectedKeys
+                         * @property {Uint8Array|null} [id] IdentityWithSelectedKeys id
+                         * @property {number|Long|null} [balance] IdentityWithSelectedKeys balance
+                         * @property {number|Long|null} [revision] IdentityWithSelectedKeys revision
+                         * @property {Array.<Uint8Array>|null} [keysBytes] IdentityWithSelectedKeys keysBytes
+                         * @property {number|null} [nextStartAfterKeyId] IdentityWithSelectedKeys nextStartAfterKeyId
+                         */
+
+                        /**
+                         * Constructs a new IdentityWithSelectedKeys.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents an IdentityWithSelectedKeys.
+                         * @implements IIdentityWithSelectedKeys
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys=} [properties] Properties to set
+                         */
+                        function IdentityWithSelectedKeys(properties) {
+                            this.keysBytes = [];
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * IdentityWithSelectedKeys id.
+                         * @member {Uint8Array} id
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @instance
+                         */
+                        IdentityWithSelectedKeys.prototype.id = $util.newBuffer([]);
+
+                        /**
+                         * IdentityWithSelectedKeys balance.
+                         * @member {number|Long} balance
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @instance
+                         */
+                        IdentityWithSelectedKeys.prototype.balance = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                        /**
+                         * IdentityWithSelectedKeys revision.
+                         * @member {number|Long} revision
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @instance
+                         */
+                        IdentityWithSelectedKeys.prototype.revision = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                        /**
+                         * IdentityWithSelectedKeys keysBytes.
+                         * @member {Array.<Uint8Array>} keysBytes
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @instance
+                         */
+                        IdentityWithSelectedKeys.prototype.keysBytes = $util.emptyArray;
+
+                        /**
+                         * IdentityWithSelectedKeys nextStartAfterKeyId.
+                         * @member {number} nextStartAfterKeyId
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @instance
+                         */
+                        IdentityWithSelectedKeys.prototype.nextStartAfterKeyId = 0;
+
+                        /**
+                         * Creates a new IdentityWithSelectedKeys instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.IdentityWithSelectedKeys} IdentityWithSelectedKeys instance
+                         */
+                        IdentityWithSelectedKeys.create = function create(properties) {
+                            return new IdentityWithSelectedKeys(properties);
+                        };
+
+                        /**
+                         * Encodes the specified IdentityWithSelectedKeys message. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityWithSelectedKeys.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys} message IdentityWithSelectedKeys message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        IdentityWithSelectedKeys.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.id != null && Object.hasOwnProperty.call(message, "id"))
+                                writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.id);
+                            if (message.balance != null && Object.hasOwnProperty.call(message, "balance"))
+                                writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.balance);
+                            if (message.revision != null && Object.hasOwnProperty.call(message, "revision"))
+                                writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.revision);
+                            if (message.keysBytes != null && message.keysBytes.length)
+                                for (var i = 0; i < message.keysBytes.length; ++i)
+                                    writer.uint32(/* id 4, wireType 2 =*/34).bytes(message.keysBytes[i]);
+                            if (message.nextStartAfterKeyId != null && Object.hasOwnProperty.call(message, "nextStartAfterKeyId"))
+                                writer.uint32(/* id 5, wireType 0 =*/40).uint32(message.nextStartAfterKeyId);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified IdentityWithSelectedKeys message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.IdentityWithSelectedKeys.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys} message IdentityWithSelectedKeys message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        IdentityWithSelectedKeys.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes an IdentityWithSelectedKeys message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.IdentityWithSelectedKeys} IdentityWithSelectedKeys
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        IdentityWithSelectedKeys.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.id = reader.bytes();
+                                    break;
+                                case 2:
+                                    message.balance = reader.uint64();
+                                    break;
+                                case 3:
+                                    message.revision = reader.uint64();
+                                    break;
+                                case 4:
+                                    if (!(message.keysBytes && message.keysBytes.length))
+                                        message.keysBytes = [];
+                                    message.keysBytes.push(reader.bytes());
+                                    break;
+                                case 5:
+                                    message.nextStartAfterKeyId = reader.uint32();
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes an IdentityWithSelectedKeys message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.IdentityWithSelectedKeys} IdentityWithSelectedKeys
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        IdentityWithSelectedKeys.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies an IdentityWithSelectedKeys message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        IdentityWithSelectedKeys.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (message.id != null && message.hasOwnProperty("id"))
+                                if (!(message.id && typeof message.id.length === "number" || $util.isString(message.id)))
+                                    return "id: buffer expected";
+                            if (message.balance != null && message.hasOwnProperty("balance"))
+                                if (!$util.isInteger(message.balance) && !(message.balance && $util.isInteger(message.balance.low) && $util.isInteger(message.balance.high)))
+                                    return "balance: integer|Long expected";
+                            if (message.revision != null && message.hasOwnProperty("revision"))
+                                if (!$util.isInteger(message.revision) && !(message.revision && $util.isInteger(message.revision.low) && $util.isInteger(message.revision.high)))
+                                    return "revision: integer|Long expected";
+                            if (message.keysBytes != null && message.hasOwnProperty("keysBytes")) {
+                                if (!Array.isArray(message.keysBytes))
+                                    return "keysBytes: array expected";
+                                for (var i = 0; i < message.keysBytes.length; ++i)
+                                    if (!(message.keysBytes[i] && typeof message.keysBytes[i].length === "number" || $util.isString(message.keysBytes[i])))
+                                        return "keysBytes: buffer[] expected";
+                            }
+                            if (message.nextStartAfterKeyId != null && message.hasOwnProperty("nextStartAfterKeyId"))
+                                if (!$util.isInteger(message.nextStartAfterKeyId))
+                                    return "nextStartAfterKeyId: integer expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates an IdentityWithSelectedKeys message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.IdentityWithSelectedKeys} IdentityWithSelectedKeys
+                         */
+                        IdentityWithSelectedKeys.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys();
+                            if (object.id != null)
+                                if (typeof object.id === "string")
+                                    $util.base64.decode(object.id, message.id = $util.newBuffer($util.base64.length(object.id)), 0);
+                                else if (object.id.length >= 0)
+                                    message.id = object.id;
+                            if (object.balance != null)
+                                if ($util.Long)
+                                    (message.balance = $util.Long.fromValue(object.balance)).unsigned = true;
+                                else if (typeof object.balance === "string")
+                                    message.balance = parseInt(object.balance, 10);
+                                else if (typeof object.balance === "number")
+                                    message.balance = object.balance;
+                                else if (typeof object.balance === "object")
+                                    message.balance = new $util.LongBits(object.balance.low >>> 0, object.balance.high >>> 0).toNumber(true);
+                            if (object.revision != null)
+                                if ($util.Long)
+                                    (message.revision = $util.Long.fromValue(object.revision)).unsigned = true;
+                                else if (typeof object.revision === "string")
+                                    message.revision = parseInt(object.revision, 10);
+                                else if (typeof object.revision === "number")
+                                    message.revision = object.revision;
+                                else if (typeof object.revision === "object")
+                                    message.revision = new $util.LongBits(object.revision.low >>> 0, object.revision.high >>> 0).toNumber(true);
+                            if (object.keysBytes) {
+                                if (!Array.isArray(object.keysBytes))
+                                    throw TypeError(".org.dash.platform.dapi.v0.IdentityWithSelectedKeys.keysBytes: array expected");
+                                message.keysBytes = [];
+                                for (var i = 0; i < object.keysBytes.length; ++i)
+                                    if (typeof object.keysBytes[i] === "string")
+                                        $util.base64.decode(object.keysBytes[i], message.keysBytes[i] = $util.newBuffer($util.base64.length(object.keysBytes[i])), 0);
+                                    else if (object.keysBytes[i].length >= 0)
+                                        message.keysBytes[i] = object.keysBytes[i];
+                            }
+                            if (object.nextStartAfterKeyId != null)
+                                message.nextStartAfterKeyId = object.nextStartAfterKeyId >>> 0;
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from an IdentityWithSelectedKeys message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IdentityWithSelectedKeys} message IdentityWithSelectedKeys
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        IdentityWithSelectedKeys.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (options.arrays || options.defaults)
+                                object.keysBytes = [];
+                            if (options.defaults) {
+                                if (options.bytes === String)
+                                    object.id = "";
+                                else {
+                                    object.id = [];
+                                    if (options.bytes !== Array)
+                                        object.id = $util.newBuffer(object.id);
+                                }
+                                if ($util.Long) {
+                                    var long = new $util.Long(0, 0, true);
+                                    object.balance = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                } else
+                                    object.balance = options.longs === String ? "0" : 0;
+                                if ($util.Long) {
+                                    var long = new $util.Long(0, 0, true);
+                                    object.revision = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                } else
+                                    object.revision = options.longs === String ? "0" : 0;
+                                object.nextStartAfterKeyId = 0;
+                            }
+                            if (message.id != null && message.hasOwnProperty("id"))
+                                object.id = options.bytes === String ? $util.base64.encode(message.id, 0, message.id.length) : options.bytes === Array ? Array.prototype.slice.call(message.id) : message.id;
+                            if (message.balance != null && message.hasOwnProperty("balance"))
+                                if (typeof message.balance === "number")
+                                    object.balance = options.longs === String ? String(message.balance) : message.balance;
+                                else
+                                    object.balance = options.longs === String ? $util.Long.prototype.toString.call(message.balance) : options.longs === Number ? new $util.LongBits(message.balance.low >>> 0, message.balance.high >>> 0).toNumber(true) : message.balance;
+                            if (message.revision != null && message.hasOwnProperty("revision"))
+                                if (typeof message.revision === "number")
+                                    object.revision = options.longs === String ? String(message.revision) : message.revision;
+                                else
+                                    object.revision = options.longs === String ? $util.Long.prototype.toString.call(message.revision) : options.longs === Number ? new $util.LongBits(message.revision.low >>> 0, message.revision.high >>> 0).toNumber(true) : message.revision;
+                            if (message.keysBytes && message.keysBytes.length) {
+                                object.keysBytes = [];
+                                for (var j = 0; j < message.keysBytes.length; ++j)
+                                    object.keysBytes[j] = options.bytes === String ? $util.base64.encode(message.keysBytes[j], 0, message.keysBytes[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.keysBytes[j]) : message.keysBytes[j];
+                            }
+                            if (message.nextStartAfterKeyId != null && message.hasOwnProperty("nextStartAfterKeyId"))
+                                object.nextStartAfterKeyId = message.nextStartAfterKeyId;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this IdentityWithSelectedKeys to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.IdentityWithSelectedKeys
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        IdentityWithSelectedKeys.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        return IdentityWithSelectedKeys;
+                    })();
+
                     v0.GetIdentityRequest = (function() {
 
                         /**
@@ -4112,6 +5655,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IGetIdentityRequest
                          * @property {org.dash.platform.dapi.v0.GetIdentityRequest.IGetIdentityRequestV0|null} [v0] GetIdentityRequest v0
+                         * @property {org.dash.platform.dapi.v0.GetIdentityRequest.IGetIdentityRequestV1|null} [v1] GetIdentityRequest v1
                          */
 
                         /**
@@ -4137,17 +5681,25 @@ $root.org = (function() {
                          */
                         GetIdentityRequest.prototype.v0 = null;
 
+                        /**
+                         * GetIdentityRequest v1.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityRequest.IGetIdentityRequestV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityRequest
+                         * @instance
+                         */
+                        GetIdentityRequest.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityRequest version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityRequest
                          * @instance
                          */
                         Object.defineProperty(GetIdentityRequest.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -4177,6 +5729,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -4213,6 +5767,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -4258,6 +5815,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -4277,6 +5844,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityRequest.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityRequest.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -4298,6 +5870,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -4530,6 +6107,252 @@ $root.org = (function() {
                             };
 
                             return GetIdentityRequestV0;
+                        })();
+
+                        GetIdentityRequest.GetIdentityRequestV1 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest
+                             * @interface IGetIdentityRequestV1
+                             * @property {Uint8Array|null} [id] GetIdentityRequestV1 id
+                             * @property {boolean|null} [prove] GetIdentityRequestV1 prove
+                             * @property {org.dash.platform.dapi.v0.IIdentityKeySelection|null} [keys] GetIdentityRequestV1 keys
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest
+                             * @classdesc Represents a GetIdentityRequestV1.
+                             * @implements IGetIdentityRequestV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityRequest.IGetIdentityRequestV1=} [properties] Properties to set
+                             */
+                            function GetIdentityRequestV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityRequestV1 id.
+                             * @member {Uint8Array} id
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @instance
+                             */
+                            GetIdentityRequestV1.prototype.id = $util.newBuffer([]);
+
+                            /**
+                             * GetIdentityRequestV1 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @instance
+                             */
+                            GetIdentityRequestV1.prototype.prove = false;
+
+                            /**
+                             * GetIdentityRequestV1 keys.
+                             * @member {org.dash.platform.dapi.v0.IIdentityKeySelection|null|undefined} keys
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @instance
+                             */
+                            GetIdentityRequestV1.prototype.keys = null;
+
+                            /**
+                             * Creates a new GetIdentityRequestV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityRequest.IGetIdentityRequestV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1} GetIdentityRequestV1 instance
+                             */
+                            GetIdentityRequestV1.create = function create(properties) {
+                                return new GetIdentityRequestV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityRequestV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityRequest.IGetIdentityRequestV1} message GetIdentityRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityRequestV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.id != null && Object.hasOwnProperty.call(message, "id"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.id);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).bool(message.prove);
+                                if (message.keys != null && Object.hasOwnProperty.call(message, "keys"))
+                                    $root.org.dash.platform.dapi.v0.IdentityKeySelection.encode(message.keys, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityRequestV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityRequest.IGetIdentityRequestV1} message GetIdentityRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityRequestV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityRequestV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1} GetIdentityRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityRequestV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.id = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.prove = reader.bool();
+                                        break;
+                                    case 3:
+                                        message.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityRequestV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1} GetIdentityRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityRequestV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityRequestV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityRequestV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.id != null && message.hasOwnProperty("id"))
+                                    if (!(message.id && typeof message.id.length === "number" || $util.isString(message.id)))
+                                        return "id: buffer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                if (message.keys != null && message.hasOwnProperty("keys")) {
+                                    var error = $root.org.dash.platform.dapi.v0.IdentityKeySelection.verify(message.keys);
+                                    if (error)
+                                        return "keys." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityRequestV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1} GetIdentityRequestV1
+                             */
+                            GetIdentityRequestV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1();
+                                if (object.id != null)
+                                    if (typeof object.id === "string")
+                                        $util.base64.decode(object.id, message.id = $util.newBuffer($util.base64.length(object.id)), 0);
+                                    else if (object.id.length >= 0)
+                                        message.id = object.id;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                if (object.keys != null) {
+                                    if (typeof object.keys !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1.keys: object expected");
+                                    message.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.fromObject(object.keys);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityRequestV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1} message GetIdentityRequestV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityRequestV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.id = "";
+                                    else {
+                                        object.id = [];
+                                        if (options.bytes !== Array)
+                                            object.id = $util.newBuffer(object.id);
+                                    }
+                                    object.prove = false;
+                                    object.keys = null;
+                                }
+                                if (message.id != null && message.hasOwnProperty("id"))
+                                    object.id = options.bytes === String ? $util.base64.encode(message.id, 0, message.id.length) : options.bytes === Array ? Array.prototype.slice.call(message.id) : message.id;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                if (message.keys != null && message.hasOwnProperty("keys"))
+                                    object.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.toObject(message.keys, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityRequestV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityRequest.GetIdentityRequestV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityRequestV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetIdentityRequestV1;
                         })();
 
                         return GetIdentityRequest;
@@ -6293,6 +8116,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IGetIdentityResponse
                          * @property {org.dash.platform.dapi.v0.GetIdentityResponse.IGetIdentityResponseV0|null} [v0] GetIdentityResponse v0
+                         * @property {org.dash.platform.dapi.v0.GetIdentityResponse.IGetIdentityResponseV1|null} [v1] GetIdentityResponse v1
                          */
 
                         /**
@@ -6318,17 +8142,25 @@ $root.org = (function() {
                          */
                         GetIdentityResponse.prototype.v0 = null;
 
+                        /**
+                         * GetIdentityResponse v1.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityResponse.IGetIdentityResponseV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityResponse
+                         * @instance
+                         */
+                        GetIdentityResponse.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityResponse version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityResponse
                          * @instance
                          */
                         Object.defineProperty(GetIdentityResponse.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -6358,6 +8190,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -6394,6 +8228,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -6439,6 +8276,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -6458,6 +8305,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityResponse.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityResponse.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -6479,6 +8331,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -6762,6 +8619,279 @@ $root.org = (function() {
                             };
 
                             return GetIdentityResponseV0;
+                        })();
+
+                        GetIdentityResponse.GetIdentityResponseV1 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse
+                             * @interface IGetIdentityResponseV1
+                             * @property {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys|null} [identity] GetIdentityResponseV1 identity
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetIdentityResponseV1 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetIdentityResponseV1 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse
+                             * @classdesc Represents a GetIdentityResponseV1.
+                             * @implements IGetIdentityResponseV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityResponse.IGetIdentityResponseV1=} [properties] Properties to set
+                             */
+                            function GetIdentityResponseV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityResponseV1 identity.
+                             * @member {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys|null|undefined} identity
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @instance
+                             */
+                            GetIdentityResponseV1.prototype.identity = null;
+
+                            /**
+                             * GetIdentityResponseV1 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @instance
+                             */
+                            GetIdentityResponseV1.prototype.proof = null;
+
+                            /**
+                             * GetIdentityResponseV1 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @instance
+                             */
+                            GetIdentityResponseV1.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetIdentityResponseV1 result.
+                             * @member {"identity"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @instance
+                             */
+                            Object.defineProperty(GetIdentityResponseV1.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["identity", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetIdentityResponseV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityResponse.IGetIdentityResponseV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1} GetIdentityResponseV1 instance
+                             */
+                            GetIdentityResponseV1.create = function create(properties) {
+                                return new GetIdentityResponseV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityResponseV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityResponse.IGetIdentityResponseV1} message GetIdentityResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityResponseV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.identity != null && Object.hasOwnProperty.call(message, "identity"))
+                                    $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.encode(message.identity, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityResponseV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityResponse.IGetIdentityResponseV1} message GetIdentityResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityResponseV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityResponseV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1} GetIdentityResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityResponseV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityResponseV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1} GetIdentityResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityResponseV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityResponseV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityResponseV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.identity != null && message.hasOwnProperty("identity")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.verify(message.identity);
+                                        if (error)
+                                            return "identity." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityResponseV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1} GetIdentityResponseV1
+                             */
+                            GetIdentityResponseV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1();
+                                if (object.identity != null) {
+                                    if (typeof object.identity !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.identity: object expected");
+                                    message.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.fromObject(object.identity);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityResponseV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1} message GetIdentityResponseV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityResponseV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.identity != null && message.hasOwnProperty("identity")) {
+                                    object.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.toObject(message.identity, options);
+                                    if (options.oneofs)
+                                        object.result = "identity";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityResponseV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityResponse.GetIdentityResponseV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityResponseV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetIdentityResponseV1;
                         })();
 
                         return GetIdentityResponse;
@@ -11489,6 +13619,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IGetIdentityKeysRequest
                          * @property {org.dash.platform.dapi.v0.GetIdentityKeysRequest.IGetIdentityKeysRequestV0|null} [v0] GetIdentityKeysRequest v0
+                         * @property {org.dash.platform.dapi.v0.GetIdentityKeysRequest.IGetIdentityKeysRequestV1|null} [v1] GetIdentityKeysRequest v1
                          */
 
                         /**
@@ -11514,17 +13645,25 @@ $root.org = (function() {
                          */
                         GetIdentityKeysRequest.prototype.v0 = null;
 
+                        /**
+                         * GetIdentityKeysRequest v1.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityKeysRequest.IGetIdentityKeysRequestV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest
+                         * @instance
+                         */
+                        GetIdentityKeysRequest.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityKeysRequest version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest
                          * @instance
                          */
                         Object.defineProperty(GetIdentityKeysRequest.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -11554,6 +13693,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -11590,6 +13731,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -11635,6 +13779,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -11654,6 +13808,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysRequest.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysRequest.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -11675,6 +13834,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -11990,6 +14154,328 @@ $root.org = (function() {
                             return GetIdentityKeysRequestV0;
                         })();
 
+                        GetIdentityKeysRequest.GetIdentityKeysRequestV1 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityKeysRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest
+                             * @interface IGetIdentityKeysRequestV1
+                             * @property {Uint8Array|null} [identityId] GetIdentityKeysRequestV1 identityId
+                             * @property {org.dash.platform.dapi.v0.IKeyRequestType|null} [requestType] GetIdentityKeysRequestV1 requestType
+                             * @property {google.protobuf.IUInt32Value|null} [limit] GetIdentityKeysRequestV1 limit
+                             * @property {google.protobuf.IUInt32Value|null} [offset] GetIdentityKeysRequestV1 offset
+                             * @property {boolean|null} [prove] GetIdentityKeysRequestV1 prove
+                             * @property {number|null} [startAfterKeyId] GetIdentityKeysRequestV1 startAfterKeyId
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityKeysRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest
+                             * @classdesc Represents a GetIdentityKeysRequestV1.
+                             * @implements IGetIdentityKeysRequestV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysRequest.IGetIdentityKeysRequestV1=} [properties] Properties to set
+                             */
+                            function GetIdentityKeysRequestV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityKeysRequestV1 identityId.
+                             * @member {Uint8Array} identityId
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @instance
+                             */
+                            GetIdentityKeysRequestV1.prototype.identityId = $util.newBuffer([]);
+
+                            /**
+                             * GetIdentityKeysRequestV1 requestType.
+                             * @member {org.dash.platform.dapi.v0.IKeyRequestType|null|undefined} requestType
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @instance
+                             */
+                            GetIdentityKeysRequestV1.prototype.requestType = null;
+
+                            /**
+                             * GetIdentityKeysRequestV1 limit.
+                             * @member {google.protobuf.IUInt32Value|null|undefined} limit
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @instance
+                             */
+                            GetIdentityKeysRequestV1.prototype.limit = null;
+
+                            /**
+                             * GetIdentityKeysRequestV1 offset.
+                             * @member {google.protobuf.IUInt32Value|null|undefined} offset
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @instance
+                             */
+                            GetIdentityKeysRequestV1.prototype.offset = null;
+
+                            /**
+                             * GetIdentityKeysRequestV1 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @instance
+                             */
+                            GetIdentityKeysRequestV1.prototype.prove = false;
+
+                            /**
+                             * GetIdentityKeysRequestV1 startAfterKeyId.
+                             * @member {number} startAfterKeyId
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @instance
+                             */
+                            GetIdentityKeysRequestV1.prototype.startAfterKeyId = 0;
+
+                            /**
+                             * Creates a new GetIdentityKeysRequestV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysRequest.IGetIdentityKeysRequestV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1} GetIdentityKeysRequestV1 instance
+                             */
+                            GetIdentityKeysRequestV1.create = function create(properties) {
+                                return new GetIdentityKeysRequestV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityKeysRequestV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysRequest.IGetIdentityKeysRequestV1} message GetIdentityKeysRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityKeysRequestV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.identityId != null && Object.hasOwnProperty.call(message, "identityId"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.identityId);
+                                if (message.requestType != null && Object.hasOwnProperty.call(message, "requestType"))
+                                    $root.org.dash.platform.dapi.v0.KeyRequestType.encode(message.requestType, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                    $root.google.protobuf.UInt32Value.encode(message.limit, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                if (message.offset != null && Object.hasOwnProperty.call(message, "offset"))
+                                    $root.google.protobuf.UInt32Value.encode(message.offset, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 5, wireType 0 =*/40).bool(message.prove);
+                                if (message.startAfterKeyId != null && Object.hasOwnProperty.call(message, "startAfterKeyId"))
+                                    writer.uint32(/* id 6, wireType 0 =*/48).uint32(message.startAfterKeyId);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityKeysRequestV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysRequest.IGetIdentityKeysRequestV1} message GetIdentityKeysRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityKeysRequestV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityKeysRequestV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1} GetIdentityKeysRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityKeysRequestV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.identityId = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.requestType = $root.org.dash.platform.dapi.v0.KeyRequestType.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.limit = $root.google.protobuf.UInt32Value.decode(reader, reader.uint32());
+                                        break;
+                                    case 4:
+                                        message.offset = $root.google.protobuf.UInt32Value.decode(reader, reader.uint32());
+                                        break;
+                                    case 5:
+                                        message.prove = reader.bool();
+                                        break;
+                                    case 6:
+                                        message.startAfterKeyId = reader.uint32();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityKeysRequestV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1} GetIdentityKeysRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityKeysRequestV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityKeysRequestV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityKeysRequestV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.identityId != null && message.hasOwnProperty("identityId"))
+                                    if (!(message.identityId && typeof message.identityId.length === "number" || $util.isString(message.identityId)))
+                                        return "identityId: buffer expected";
+                                if (message.requestType != null && message.hasOwnProperty("requestType")) {
+                                    var error = $root.org.dash.platform.dapi.v0.KeyRequestType.verify(message.requestType);
+                                    if (error)
+                                        return "requestType." + error;
+                                }
+                                if (message.limit != null && message.hasOwnProperty("limit")) {
+                                    var error = $root.google.protobuf.UInt32Value.verify(message.limit);
+                                    if (error)
+                                        return "limit." + error;
+                                }
+                                if (message.offset != null && message.hasOwnProperty("offset")) {
+                                    var error = $root.google.protobuf.UInt32Value.verify(message.offset);
+                                    if (error)
+                                        return "offset." + error;
+                                }
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                if (message.startAfterKeyId != null && message.hasOwnProperty("startAfterKeyId"))
+                                    if (!$util.isInteger(message.startAfterKeyId))
+                                        return "startAfterKeyId: integer expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityKeysRequestV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1} GetIdentityKeysRequestV1
+                             */
+                            GetIdentityKeysRequestV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1();
+                                if (object.identityId != null)
+                                    if (typeof object.identityId === "string")
+                                        $util.base64.decode(object.identityId, message.identityId = $util.newBuffer($util.base64.length(object.identityId)), 0);
+                                    else if (object.identityId.length >= 0)
+                                        message.identityId = object.identityId;
+                                if (object.requestType != null) {
+                                    if (typeof object.requestType !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.requestType: object expected");
+                                    message.requestType = $root.org.dash.platform.dapi.v0.KeyRequestType.fromObject(object.requestType);
+                                }
+                                if (object.limit != null) {
+                                    if (typeof object.limit !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.limit: object expected");
+                                    message.limit = $root.google.protobuf.UInt32Value.fromObject(object.limit);
+                                }
+                                if (object.offset != null) {
+                                    if (typeof object.offset !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1.offset: object expected");
+                                    message.offset = $root.google.protobuf.UInt32Value.fromObject(object.offset);
+                                }
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                if (object.startAfterKeyId != null)
+                                    message.startAfterKeyId = object.startAfterKeyId >>> 0;
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityKeysRequestV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1} message GetIdentityKeysRequestV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityKeysRequestV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.identityId = "";
+                                    else {
+                                        object.identityId = [];
+                                        if (options.bytes !== Array)
+                                            object.identityId = $util.newBuffer(object.identityId);
+                                    }
+                                    object.requestType = null;
+                                    object.limit = null;
+                                    object.offset = null;
+                                    object.prove = false;
+                                    object.startAfterKeyId = 0;
+                                }
+                                if (message.identityId != null && message.hasOwnProperty("identityId"))
+                                    object.identityId = options.bytes === String ? $util.base64.encode(message.identityId, 0, message.identityId.length) : options.bytes === Array ? Array.prototype.slice.call(message.identityId) : message.identityId;
+                                if (message.requestType != null && message.hasOwnProperty("requestType"))
+                                    object.requestType = $root.org.dash.platform.dapi.v0.KeyRequestType.toObject(message.requestType, options);
+                                if (message.limit != null && message.hasOwnProperty("limit"))
+                                    object.limit = $root.google.protobuf.UInt32Value.toObject(message.limit, options);
+                                if (message.offset != null && message.hasOwnProperty("offset"))
+                                    object.offset = $root.google.protobuf.UInt32Value.toObject(message.offset, options);
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                if (message.startAfterKeyId != null && message.hasOwnProperty("startAfterKeyId"))
+                                    object.startAfterKeyId = message.startAfterKeyId;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityKeysRequestV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysRequest.GetIdentityKeysRequestV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityKeysRequestV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetIdentityKeysRequestV1;
+                        })();
+
                         return GetIdentityKeysRequest;
                     })();
 
@@ -12000,6 +14486,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IGetIdentityKeysResponse
                          * @property {org.dash.platform.dapi.v0.GetIdentityKeysResponse.IGetIdentityKeysResponseV0|null} [v0] GetIdentityKeysResponse v0
+                         * @property {org.dash.platform.dapi.v0.GetIdentityKeysResponse.IGetIdentityKeysResponseV1|null} [v1] GetIdentityKeysResponse v1
                          */
 
                         /**
@@ -12025,17 +14512,25 @@ $root.org = (function() {
                          */
                         GetIdentityKeysResponse.prototype.v0 = null;
 
+                        /**
+                         * GetIdentityKeysResponse v1.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityKeysResponse.IGetIdentityKeysResponseV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse
+                         * @instance
+                         */
+                        GetIdentityKeysResponse.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityKeysResponse version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse
                          * @instance
                          */
                         Object.defineProperty(GetIdentityKeysResponse.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -12065,6 +14560,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -12101,6 +14598,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -12146,6 +14646,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -12165,6 +14675,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysResponse.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysResponse.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -12186,6 +14701,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -12678,6 +15198,545 @@ $root.org = (function() {
                             })();
 
                             return GetIdentityKeysResponseV0;
+                        })();
+
+                        GetIdentityKeysResponse.GetIdentityKeysResponseV1 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityKeysResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse
+                             * @interface IGetIdentityKeysResponseV1
+                             * @property {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.IKeys|null} [keys] GetIdentityKeysResponseV1 keys
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetIdentityKeysResponseV1 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetIdentityKeysResponseV1 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityKeysResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse
+                             * @classdesc Represents a GetIdentityKeysResponseV1.
+                             * @implements IGetIdentityKeysResponseV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.IGetIdentityKeysResponseV1=} [properties] Properties to set
+                             */
+                            function GetIdentityKeysResponseV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityKeysResponseV1 keys.
+                             * @member {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.IKeys|null|undefined} keys
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @instance
+                             */
+                            GetIdentityKeysResponseV1.prototype.keys = null;
+
+                            /**
+                             * GetIdentityKeysResponseV1 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @instance
+                             */
+                            GetIdentityKeysResponseV1.prototype.proof = null;
+
+                            /**
+                             * GetIdentityKeysResponseV1 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @instance
+                             */
+                            GetIdentityKeysResponseV1.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetIdentityKeysResponseV1 result.
+                             * @member {"keys"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @instance
+                             */
+                            Object.defineProperty(GetIdentityKeysResponseV1.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["keys", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetIdentityKeysResponseV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.IGetIdentityKeysResponseV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1} GetIdentityKeysResponseV1 instance
+                             */
+                            GetIdentityKeysResponseV1.create = function create(properties) {
+                                return new GetIdentityKeysResponseV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityKeysResponseV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.IGetIdentityKeysResponseV1} message GetIdentityKeysResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityKeysResponseV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.keys != null && Object.hasOwnProperty.call(message, "keys"))
+                                    $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.encode(message.keys, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityKeysResponseV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.IGetIdentityKeysResponseV1} message GetIdentityKeysResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityKeysResponseV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityKeysResponseV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1} GetIdentityKeysResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityKeysResponseV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.keys = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityKeysResponseV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1} GetIdentityKeysResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityKeysResponseV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityKeysResponseV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityKeysResponseV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.keys != null && message.hasOwnProperty("keys")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.verify(message.keys);
+                                        if (error)
+                                            return "keys." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityKeysResponseV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1} GetIdentityKeysResponseV1
+                             */
+                            GetIdentityKeysResponseV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1();
+                                if (object.keys != null) {
+                                    if (typeof object.keys !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.keys: object expected");
+                                    message.keys = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.fromObject(object.keys);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityKeysResponseV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1} message GetIdentityKeysResponseV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityKeysResponseV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.keys != null && message.hasOwnProperty("keys")) {
+                                    object.keys = $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.toObject(message.keys, options);
+                                    if (options.oneofs)
+                                        object.result = "keys";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityKeysResponseV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityKeysResponseV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetIdentityKeysResponseV1.Keys = (function() {
+
+                                /**
+                                 * Properties of a Keys.
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                                 * @interface IKeys
+                                 * @property {Array.<Uint8Array>|null} [keysBytes] Keys keysBytes
+                                 * @property {number|null} [nextStartAfterKeyId] Keys nextStartAfterKeyId
+                                 * @property {number|Long|null} [identityRevision] Keys identityRevision
+                                 */
+
+                                /**
+                                 * Constructs a new Keys.
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1
+                                 * @classdesc Represents a Keys.
+                                 * @implements IKeys
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.IKeys=} [properties] Properties to set
+                                 */
+                                function Keys(properties) {
+                                    this.keysBytes = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Keys keysBytes.
+                                 * @member {Array.<Uint8Array>} keysBytes
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @instance
+                                 */
+                                Keys.prototype.keysBytes = $util.emptyArray;
+
+                                /**
+                                 * Keys nextStartAfterKeyId.
+                                 * @member {number} nextStartAfterKeyId
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @instance
+                                 */
+                                Keys.prototype.nextStartAfterKeyId = 0;
+
+                                /**
+                                 * Keys identityRevision.
+                                 * @member {number|Long} identityRevision
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @instance
+                                 */
+                                Keys.prototype.identityRevision = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
+                                 * Creates a new Keys instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.IKeys=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys} Keys instance
+                                 */
+                                Keys.create = function create(properties) {
+                                    return new Keys(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Keys message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.IKeys} message Keys message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Keys.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.keysBytes != null && message.keysBytes.length)
+                                        for (var i = 0; i < message.keysBytes.length; ++i)
+                                            writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.keysBytes[i]);
+                                    if (message.nextStartAfterKeyId != null && Object.hasOwnProperty.call(message, "nextStartAfterKeyId"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.nextStartAfterKeyId);
+                                    if (message.identityRevision != null && Object.hasOwnProperty.call(message, "identityRevision"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.identityRevision);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Keys message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.IKeys} message Keys message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Keys.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Keys message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys} Keys
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Keys.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.keysBytes && message.keysBytes.length))
+                                                message.keysBytes = [];
+                                            message.keysBytes.push(reader.bytes());
+                                            break;
+                                        case 2:
+                                            message.nextStartAfterKeyId = reader.uint32();
+                                            break;
+                                        case 3:
+                                            message.identityRevision = reader.uint64();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Keys message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys} Keys
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Keys.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Keys message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Keys.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.keysBytes != null && message.hasOwnProperty("keysBytes")) {
+                                        if (!Array.isArray(message.keysBytes))
+                                            return "keysBytes: array expected";
+                                        for (var i = 0; i < message.keysBytes.length; ++i)
+                                            if (!(message.keysBytes[i] && typeof message.keysBytes[i].length === "number" || $util.isString(message.keysBytes[i])))
+                                                return "keysBytes: buffer[] expected";
+                                    }
+                                    if (message.nextStartAfterKeyId != null && message.hasOwnProperty("nextStartAfterKeyId"))
+                                        if (!$util.isInteger(message.nextStartAfterKeyId))
+                                            return "nextStartAfterKeyId: integer expected";
+                                    if (message.identityRevision != null && message.hasOwnProperty("identityRevision"))
+                                        if (!$util.isInteger(message.identityRevision) && !(message.identityRevision && $util.isInteger(message.identityRevision.low) && $util.isInteger(message.identityRevision.high)))
+                                            return "identityRevision: integer|Long expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Keys message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys} Keys
+                                 */
+                                Keys.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys();
+                                    if (object.keysBytes) {
+                                        if (!Array.isArray(object.keysBytes))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.keysBytes: array expected");
+                                        message.keysBytes = [];
+                                        for (var i = 0; i < object.keysBytes.length; ++i)
+                                            if (typeof object.keysBytes[i] === "string")
+                                                $util.base64.decode(object.keysBytes[i], message.keysBytes[i] = $util.newBuffer($util.base64.length(object.keysBytes[i])), 0);
+                                            else if (object.keysBytes[i].length >= 0)
+                                                message.keysBytes[i] = object.keysBytes[i];
+                                    }
+                                    if (object.nextStartAfterKeyId != null)
+                                        message.nextStartAfterKeyId = object.nextStartAfterKeyId >>> 0;
+                                    if (object.identityRevision != null)
+                                        if ($util.Long)
+                                            (message.identityRevision = $util.Long.fromValue(object.identityRevision)).unsigned = true;
+                                        else if (typeof object.identityRevision === "string")
+                                            message.identityRevision = parseInt(object.identityRevision, 10);
+                                        else if (typeof object.identityRevision === "number")
+                                            message.identityRevision = object.identityRevision;
+                                        else if (typeof object.identityRevision === "object")
+                                            message.identityRevision = new $util.LongBits(object.identityRevision.low >>> 0, object.identityRevision.high >>> 0).toNumber(true);
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Keys message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys} message Keys
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Keys.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.keysBytes = [];
+                                    if (options.defaults) {
+                                        object.nextStartAfterKeyId = 0;
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.identityRevision = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.identityRevision = options.longs === String ? "0" : 0;
+                                    }
+                                    if (message.keysBytes && message.keysBytes.length) {
+                                        object.keysBytes = [];
+                                        for (var j = 0; j < message.keysBytes.length; ++j)
+                                            object.keysBytes[j] = options.bytes === String ? $util.base64.encode(message.keysBytes[j], 0, message.keysBytes[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.keysBytes[j]) : message.keysBytes[j];
+                                    }
+                                    if (message.nextStartAfterKeyId != null && message.hasOwnProperty("nextStartAfterKeyId"))
+                                        object.nextStartAfterKeyId = message.nextStartAfterKeyId;
+                                    if (message.identityRevision != null && message.hasOwnProperty("identityRevision"))
+                                        if (typeof message.identityRevision === "number")
+                                            object.identityRevision = options.longs === String ? String(message.identityRevision) : message.identityRevision;
+                                        else
+                                            object.identityRevision = options.longs === String ? $util.Long.prototype.toString.call(message.identityRevision) : options.longs === Number ? new $util.LongBits(message.identityRevision.low >>> 0, message.identityRevision.high >>> 0).toNumber(true) : message.identityRevision;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Keys to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Keys.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Keys;
+                            })();
+
+                            return GetIdentityKeysResponseV1;
                         })();
 
                         return GetIdentityKeysResponse;
@@ -55568,6 +58627,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IGetIdentityByPublicKeyHashRequest
                          * @property {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.IGetIdentityByPublicKeyHashRequestV0|null} [v0] GetIdentityByPublicKeyHashRequest v0
+                         * @property {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.IGetIdentityByPublicKeyHashRequestV1|null} [v1] GetIdentityByPublicKeyHashRequest v1
                          */
 
                         /**
@@ -55593,17 +58653,25 @@ $root.org = (function() {
                          */
                         GetIdentityByPublicKeyHashRequest.prototype.v0 = null;
 
+                        /**
+                         * GetIdentityByPublicKeyHashRequest v1.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.IGetIdentityByPublicKeyHashRequestV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest
+                         * @instance
+                         */
+                        GetIdentityByPublicKeyHashRequest.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityByPublicKeyHashRequest version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest
                          * @instance
                          */
                         Object.defineProperty(GetIdentityByPublicKeyHashRequest.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -55633,6 +58701,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -55669,6 +58739,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -55714,6 +58787,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -55733,6 +58816,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -55754,6 +58842,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -55988,6 +59081,252 @@ $root.org = (function() {
                             return GetIdentityByPublicKeyHashRequestV0;
                         })();
 
+                        GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityByPublicKeyHashRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest
+                             * @interface IGetIdentityByPublicKeyHashRequestV1
+                             * @property {Uint8Array|null} [publicKeyHash] GetIdentityByPublicKeyHashRequestV1 publicKeyHash
+                             * @property {boolean|null} [prove] GetIdentityByPublicKeyHashRequestV1 prove
+                             * @property {org.dash.platform.dapi.v0.IIdentityKeySelection|null} [keys] GetIdentityByPublicKeyHashRequestV1 keys
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityByPublicKeyHashRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest
+                             * @classdesc Represents a GetIdentityByPublicKeyHashRequestV1.
+                             * @implements IGetIdentityByPublicKeyHashRequestV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.IGetIdentityByPublicKeyHashRequestV1=} [properties] Properties to set
+                             */
+                            function GetIdentityByPublicKeyHashRequestV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityByPublicKeyHashRequestV1 publicKeyHash.
+                             * @member {Uint8Array} publicKeyHash
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @instance
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.prototype.publicKeyHash = $util.newBuffer([]);
+
+                            /**
+                             * GetIdentityByPublicKeyHashRequestV1 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @instance
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.prototype.prove = false;
+
+                            /**
+                             * GetIdentityByPublicKeyHashRequestV1 keys.
+                             * @member {org.dash.platform.dapi.v0.IIdentityKeySelection|null|undefined} keys
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @instance
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.prototype.keys = null;
+
+                            /**
+                             * Creates a new GetIdentityByPublicKeyHashRequestV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.IGetIdentityByPublicKeyHashRequestV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1} GetIdentityByPublicKeyHashRequestV1 instance
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.create = function create(properties) {
+                                return new GetIdentityByPublicKeyHashRequestV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByPublicKeyHashRequestV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.IGetIdentityByPublicKeyHashRequestV1} message GetIdentityByPublicKeyHashRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.publicKeyHash != null && Object.hasOwnProperty.call(message, "publicKeyHash"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.publicKeyHash);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).bool(message.prove);
+                                if (message.keys != null && Object.hasOwnProperty.call(message, "keys"))
+                                    $root.org.dash.platform.dapi.v0.IdentityKeySelection.encode(message.keys, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByPublicKeyHashRequestV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.IGetIdentityByPublicKeyHashRequestV1} message GetIdentityByPublicKeyHashRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByPublicKeyHashRequestV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1} GetIdentityByPublicKeyHashRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.publicKeyHash = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.prove = reader.bool();
+                                        break;
+                                    case 3:
+                                        message.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByPublicKeyHashRequestV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1} GetIdentityByPublicKeyHashRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityByPublicKeyHashRequestV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.publicKeyHash != null && message.hasOwnProperty("publicKeyHash"))
+                                    if (!(message.publicKeyHash && typeof message.publicKeyHash.length === "number" || $util.isString(message.publicKeyHash)))
+                                        return "publicKeyHash: buffer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                if (message.keys != null && message.hasOwnProperty("keys")) {
+                                    var error = $root.org.dash.platform.dapi.v0.IdentityKeySelection.verify(message.keys);
+                                    if (error)
+                                        return "keys." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityByPublicKeyHashRequestV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1} GetIdentityByPublicKeyHashRequestV1
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1();
+                                if (object.publicKeyHash != null)
+                                    if (typeof object.publicKeyHash === "string")
+                                        $util.base64.decode(object.publicKeyHash, message.publicKeyHash = $util.newBuffer($util.base64.length(object.publicKeyHash)), 0);
+                                    else if (object.publicKeyHash.length >= 0)
+                                        message.publicKeyHash = object.publicKeyHash;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                if (object.keys != null) {
+                                    if (typeof object.keys !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.keys: object expected");
+                                    message.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.fromObject(object.keys);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityByPublicKeyHashRequestV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1} message GetIdentityByPublicKeyHashRequestV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.publicKeyHash = "";
+                                    else {
+                                        object.publicKeyHash = [];
+                                        if (options.bytes !== Array)
+                                            object.publicKeyHash = $util.newBuffer(object.publicKeyHash);
+                                    }
+                                    object.prove = false;
+                                    object.keys = null;
+                                }
+                                if (message.publicKeyHash != null && message.hasOwnProperty("publicKeyHash"))
+                                    object.publicKeyHash = options.bytes === String ? $util.base64.encode(message.publicKeyHash, 0, message.publicKeyHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.publicKeyHash) : message.publicKeyHash;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                if (message.keys != null && message.hasOwnProperty("keys"))
+                                    object.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.toObject(message.keys, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityByPublicKeyHashRequestV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityByPublicKeyHashRequestV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetIdentityByPublicKeyHashRequestV1;
+                        })();
+
                         return GetIdentityByPublicKeyHashRequest;
                     })();
 
@@ -55998,6 +59337,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IGetIdentityByPublicKeyHashResponse
                          * @property {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.IGetIdentityByPublicKeyHashResponseV0|null} [v0] GetIdentityByPublicKeyHashResponse v0
+                         * @property {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.IGetIdentityByPublicKeyHashResponseV1|null} [v1] GetIdentityByPublicKeyHashResponse v1
                          */
 
                         /**
@@ -56023,17 +59363,25 @@ $root.org = (function() {
                          */
                         GetIdentityByPublicKeyHashResponse.prototype.v0 = null;
 
+                        /**
+                         * GetIdentityByPublicKeyHashResponse v1.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.IGetIdentityByPublicKeyHashResponseV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse
+                         * @instance
+                         */
+                        GetIdentityByPublicKeyHashResponse.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityByPublicKeyHashResponse version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse
                          * @instance
                          */
                         Object.defineProperty(GetIdentityByPublicKeyHashResponse.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -56063,6 +59411,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -56099,6 +59449,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -56144,6 +59497,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -56163,6 +59526,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -56184,6 +59552,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -56469,6 +59842,279 @@ $root.org = (function() {
                             return GetIdentityByPublicKeyHashResponseV0;
                         })();
 
+                        GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityByPublicKeyHashResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse
+                             * @interface IGetIdentityByPublicKeyHashResponseV1
+                             * @property {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys|null} [identity] GetIdentityByPublicKeyHashResponseV1 identity
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetIdentityByPublicKeyHashResponseV1 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetIdentityByPublicKeyHashResponseV1 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityByPublicKeyHashResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse
+                             * @classdesc Represents a GetIdentityByPublicKeyHashResponseV1.
+                             * @implements IGetIdentityByPublicKeyHashResponseV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.IGetIdentityByPublicKeyHashResponseV1=} [properties] Properties to set
+                             */
+                            function GetIdentityByPublicKeyHashResponseV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityByPublicKeyHashResponseV1 identity.
+                             * @member {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys|null|undefined} identity
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @instance
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.prototype.identity = null;
+
+                            /**
+                             * GetIdentityByPublicKeyHashResponseV1 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @instance
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.prototype.proof = null;
+
+                            /**
+                             * GetIdentityByPublicKeyHashResponseV1 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @instance
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetIdentityByPublicKeyHashResponseV1 result.
+                             * @member {"identity"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @instance
+                             */
+                            Object.defineProperty(GetIdentityByPublicKeyHashResponseV1.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["identity", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetIdentityByPublicKeyHashResponseV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.IGetIdentityByPublicKeyHashResponseV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1} GetIdentityByPublicKeyHashResponseV1 instance
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.create = function create(properties) {
+                                return new GetIdentityByPublicKeyHashResponseV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByPublicKeyHashResponseV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.IGetIdentityByPublicKeyHashResponseV1} message GetIdentityByPublicKeyHashResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.identity != null && Object.hasOwnProperty.call(message, "identity"))
+                                    $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.encode(message.identity, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByPublicKeyHashResponseV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.IGetIdentityByPublicKeyHashResponseV1} message GetIdentityByPublicKeyHashResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByPublicKeyHashResponseV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1} GetIdentityByPublicKeyHashResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByPublicKeyHashResponseV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1} GetIdentityByPublicKeyHashResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityByPublicKeyHashResponseV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.identity != null && message.hasOwnProperty("identity")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.verify(message.identity);
+                                        if (error)
+                                            return "identity." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityByPublicKeyHashResponseV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1} GetIdentityByPublicKeyHashResponseV1
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1();
+                                if (object.identity != null) {
+                                    if (typeof object.identity !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.identity: object expected");
+                                    message.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.fromObject(object.identity);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityByPublicKeyHashResponseV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1} message GetIdentityByPublicKeyHashResponseV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.identity != null && message.hasOwnProperty("identity")) {
+                                    object.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.toObject(message.identity, options);
+                                    if (options.oneofs)
+                                        object.result = "identity";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityByPublicKeyHashResponseV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityByPublicKeyHashResponseV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetIdentityByPublicKeyHashResponseV1;
+                        })();
+
                         return GetIdentityByPublicKeyHashResponse;
                     })();
 
@@ -56480,6 +60126,7 @@ $root.org = (function() {
                          * @interface IGetIdentityByNonUniquePublicKeyHashRequest
                          * @property {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV0|null} [v0] GetIdentityByNonUniquePublicKeyHashRequest v0
                          * @property {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV1|null} [v1] GetIdentityByNonUniquePublicKeyHashRequest v1
+                         * @property {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV2|null} [v2] GetIdentityByNonUniquePublicKeyHashRequest v2
                          */
 
                         /**
@@ -56513,17 +60160,25 @@ $root.org = (function() {
                          */
                         GetIdentityByNonUniquePublicKeyHashRequest.prototype.v1 = null;
 
+                        /**
+                         * GetIdentityByNonUniquePublicKeyHashRequest v2.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV2|null|undefined} v2
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest
+                         * @instance
+                         */
+                        GetIdentityByNonUniquePublicKeyHashRequest.prototype.v2 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityByNonUniquePublicKeyHashRequest version.
-                         * @member {"v0"|"v1"|undefined} version
+                         * @member {"v0"|"v1"|"v2"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest
                          * @instance
                          */
                         Object.defineProperty(GetIdentityByNonUniquePublicKeyHashRequest.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1", "v2"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -56555,6 +60210,8 @@ $root.org = (function() {
                                 $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                             if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                            if (message.v2 != null && Object.hasOwnProperty.call(message, "v2"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.encode(message.v2, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
                             return writer;
                         };
 
@@ -56594,6 +60251,9 @@ $root.org = (function() {
                                     break;
                                 case 2:
                                     message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1.decode(reader, reader.uint32());
+                                    break;
+                                case 3:
+                                    message.v2 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -56649,6 +60309,16 @@ $root.org = (function() {
                                         return "v1." + error;
                                 }
                             }
+                            if (message.v2 != null && message.hasOwnProperty("v2")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.verify(message.v2);
+                                    if (error)
+                                        return "v2." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -56673,6 +60343,11 @@ $root.org = (function() {
                                 if (typeof object.v1 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.v1: object expected");
                                 message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1.fromObject(object.v1);
+                            }
+                            if (object.v2 != null) {
+                                if (typeof object.v2 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.v2: object expected");
+                                message.v2 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.fromObject(object.v2);
                             }
                             return message;
                         };
@@ -56699,6 +60374,11 @@ $root.org = (function() {
                                 object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1.toObject(message.v1, options);
                                 if (options.oneofs)
                                     object.version = "v1";
+                            }
+                            if (message.v2 != null && message.hasOwnProperty("v2")) {
+                                object.v2 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.toObject(message.v2, options);
+                                if (options.oneofs)
+                                    object.version = "v2";
                             }
                             return object;
                         };
@@ -57214,6 +60894,283 @@ $root.org = (function() {
                             return GetIdentityByNonUniquePublicKeyHashRequestV1;
                         })();
 
+                        GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityByNonUniquePublicKeyHashRequestV2.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest
+                             * @interface IGetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @property {Uint8Array|null} [publicKeyHash] GetIdentityByNonUniquePublicKeyHashRequestV2 publicKeyHash
+                             * @property {Uint8Array|null} [startAfter] GetIdentityByNonUniquePublicKeyHashRequestV2 startAfter
+                             * @property {boolean|null} [prove] GetIdentityByNonUniquePublicKeyHashRequestV2 prove
+                             * @property {org.dash.platform.dapi.v0.IIdentityKeySelection|null} [keys] GetIdentityByNonUniquePublicKeyHashRequestV2 keys
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityByNonUniquePublicKeyHashRequestV2.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest
+                             * @classdesc Represents a GetIdentityByNonUniquePublicKeyHashRequestV2.
+                             * @implements IGetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV2=} [properties] Properties to set
+                             */
+                            function GetIdentityByNonUniquePublicKeyHashRequestV2(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashRequestV2 publicKeyHash.
+                             * @member {Uint8Array} publicKeyHash
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.prototype.publicKeyHash = $util.newBuffer([]);
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashRequestV2 startAfter.
+                             * @member {Uint8Array} startAfter
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.prototype.startAfter = $util.newBuffer([]);
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashRequestV2 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.prototype.prove = false;
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashRequestV2 keys.
+                             * @member {org.dash.platform.dapi.v0.IIdentityKeySelection|null|undefined} keys
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.prototype.keys = null;
+
+                            /**
+                             * Creates a new GetIdentityByNonUniquePublicKeyHashRequestV2 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV2=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2} GetIdentityByNonUniquePublicKeyHashRequestV2 instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.create = function create(properties) {
+                                return new GetIdentityByNonUniquePublicKeyHashRequestV2(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByNonUniquePublicKeyHashRequestV2 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV2} message GetIdentityByNonUniquePublicKeyHashRequestV2 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.publicKeyHash != null && Object.hasOwnProperty.call(message, "publicKeyHash"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.publicKeyHash);
+                                if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
+                                    writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.startAfter);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 3, wireType 0 =*/24).bool(message.prove);
+                                if (message.keys != null && Object.hasOwnProperty.call(message, "keys"))
+                                    $root.org.dash.platform.dapi.v0.IdentityKeySelection.encode(message.keys, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByNonUniquePublicKeyHashRequestV2 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.IGetIdentityByNonUniquePublicKeyHashRequestV2} message GetIdentityByNonUniquePublicKeyHashRequestV2 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByNonUniquePublicKeyHashRequestV2 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2} GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.publicKeyHash = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.startAfter = reader.bytes();
+                                        break;
+                                    case 3:
+                                        message.prove = reader.bool();
+                                        break;
+                                    case 4:
+                                        message.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByNonUniquePublicKeyHashRequestV2 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2} GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityByNonUniquePublicKeyHashRequestV2 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.publicKeyHash != null && message.hasOwnProperty("publicKeyHash"))
+                                    if (!(message.publicKeyHash && typeof message.publicKeyHash.length === "number" || $util.isString(message.publicKeyHash)))
+                                        return "publicKeyHash: buffer expected";
+                                if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                    if (!(message.startAfter && typeof message.startAfter.length === "number" || $util.isString(message.startAfter)))
+                                        return "startAfter: buffer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                if (message.keys != null && message.hasOwnProperty("keys")) {
+                                    var error = $root.org.dash.platform.dapi.v0.IdentityKeySelection.verify(message.keys);
+                                    if (error)
+                                        return "keys." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityByNonUniquePublicKeyHashRequestV2 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2} GetIdentityByNonUniquePublicKeyHashRequestV2
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2();
+                                if (object.publicKeyHash != null)
+                                    if (typeof object.publicKeyHash === "string")
+                                        $util.base64.decode(object.publicKeyHash, message.publicKeyHash = $util.newBuffer($util.base64.length(object.publicKeyHash)), 0);
+                                    else if (object.publicKeyHash.length >= 0)
+                                        message.publicKeyHash = object.publicKeyHash;
+                                if (object.startAfter != null)
+                                    if (typeof object.startAfter === "string")
+                                        $util.base64.decode(object.startAfter, message.startAfter = $util.newBuffer($util.base64.length(object.startAfter)), 0);
+                                    else if (object.startAfter.length >= 0)
+                                        message.startAfter = object.startAfter;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                if (object.keys != null) {
+                                    if (typeof object.keys !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.keys: object expected");
+                                    message.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.fromObject(object.keys);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityByNonUniquePublicKeyHashRequestV2 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2} message GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.publicKeyHash = "";
+                                    else {
+                                        object.publicKeyHash = [];
+                                        if (options.bytes !== Array)
+                                            object.publicKeyHash = $util.newBuffer(object.publicKeyHash);
+                                    }
+                                    if (options.bytes === String)
+                                        object.startAfter = "";
+                                    else {
+                                        object.startAfter = [];
+                                        if (options.bytes !== Array)
+                                            object.startAfter = $util.newBuffer(object.startAfter);
+                                    }
+                                    object.prove = false;
+                                    object.keys = null;
+                                }
+                                if (message.publicKeyHash != null && message.hasOwnProperty("publicKeyHash"))
+                                    object.publicKeyHash = options.bytes === String ? $util.base64.encode(message.publicKeyHash, 0, message.publicKeyHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.publicKeyHash) : message.publicKeyHash;
+                                if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                    object.startAfter = options.bytes === String ? $util.base64.encode(message.startAfter, 0, message.startAfter.length) : options.bytes === Array ? Array.prototype.slice.call(message.startAfter) : message.startAfter;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                if (message.keys != null && message.hasOwnProperty("keys"))
+                                    object.keys = $root.org.dash.platform.dapi.v0.IdentityKeySelection.toObject(message.keys, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityByNonUniquePublicKeyHashRequestV2 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityByNonUniquePublicKeyHashRequestV2.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetIdentityByNonUniquePublicKeyHashRequestV2;
+                        })();
+
                         return GetIdentityByNonUniquePublicKeyHashRequest;
                     })();
 
@@ -57225,6 +61182,7 @@ $root.org = (function() {
                          * @interface IGetIdentityByNonUniquePublicKeyHashResponse
                          * @property {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV0|null} [v0] GetIdentityByNonUniquePublicKeyHashResponse v0
                          * @property {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV1|null} [v1] GetIdentityByNonUniquePublicKeyHashResponse v1
+                         * @property {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV2|null} [v2] GetIdentityByNonUniquePublicKeyHashResponse v2
                          */
 
                         /**
@@ -57258,17 +61216,25 @@ $root.org = (function() {
                          */
                         GetIdentityByNonUniquePublicKeyHashResponse.prototype.v1 = null;
 
+                        /**
+                         * GetIdentityByNonUniquePublicKeyHashResponse v2.
+                         * @member {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV2|null|undefined} v2
+                         * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse
+                         * @instance
+                         */
+                        GetIdentityByNonUniquePublicKeyHashResponse.prototype.v2 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetIdentityByNonUniquePublicKeyHashResponse version.
-                         * @member {"v0"|"v1"|undefined} version
+                         * @member {"v0"|"v1"|"v2"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse
                          * @instance
                          */
                         Object.defineProperty(GetIdentityByNonUniquePublicKeyHashResponse.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1", "v2"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -57300,6 +61266,8 @@ $root.org = (function() {
                                 $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                             if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
                                 $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                            if (message.v2 != null && Object.hasOwnProperty.call(message, "v2"))
+                                $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.encode(message.v2, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
                             return writer;
                         };
 
@@ -57339,6 +61307,9 @@ $root.org = (function() {
                                     break;
                                 case 2:
                                     message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV1.decode(reader, reader.uint32());
+                                    break;
+                                case 3:
+                                    message.v2 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -57394,6 +61365,16 @@ $root.org = (function() {
                                         return "v1." + error;
                                 }
                             }
+                            if (message.v2 != null && message.hasOwnProperty("v2")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.verify(message.v2);
+                                    if (error)
+                                        return "v2." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -57418,6 +61399,11 @@ $root.org = (function() {
                                 if (typeof object.v1 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.v1: object expected");
                                 message.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV1.fromObject(object.v1);
+                            }
+                            if (object.v2 != null) {
+                                if (typeof object.v2 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.v2: object expected");
+                                message.v2 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.fromObject(object.v2);
                             }
                             return message;
                         };
@@ -57444,6 +61430,11 @@ $root.org = (function() {
                                 object.v1 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV1.toObject(message.v1, options);
                                 if (options.oneofs)
                                     object.version = "v1";
+                            }
+                            if (message.v2 != null && message.hasOwnProperty("v2")) {
+                                object.v2 = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.toObject(message.v2, options);
+                                if (options.oneofs)
+                                    object.version = "v2";
                             }
                             return object;
                         };
@@ -58619,6 +62610,471 @@ $root.org = (function() {
                             })();
 
                             return GetIdentityByNonUniquePublicKeyHashResponseV1;
+                        })();
+
+                        GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2 = (function() {
+
+                            /**
+                             * Properties of a GetIdentityByNonUniquePublicKeyHashResponseV2.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse
+                             * @interface IGetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @property {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IIdentityResponse|null} [identity] GetIdentityByNonUniquePublicKeyHashResponseV2 identity
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetIdentityByNonUniquePublicKeyHashResponseV2 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetIdentityByNonUniquePublicKeyHashResponseV2 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetIdentityByNonUniquePublicKeyHashResponseV2.
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse
+                             * @classdesc Represents a GetIdentityByNonUniquePublicKeyHashResponseV2.
+                             * @implements IGetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV2=} [properties] Properties to set
+                             */
+                            function GetIdentityByNonUniquePublicKeyHashResponseV2(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashResponseV2 identity.
+                             * @member {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IIdentityResponse|null|undefined} identity
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.prototype.identity = null;
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashResponseV2 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.prototype.proof = null;
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashResponseV2 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetIdentityByNonUniquePublicKeyHashResponseV2 result.
+                             * @member {"identity"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @instance
+                             */
+                            Object.defineProperty(GetIdentityByNonUniquePublicKeyHashResponseV2.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["identity", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetIdentityByNonUniquePublicKeyHashResponseV2 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV2=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2} GetIdentityByNonUniquePublicKeyHashResponseV2 instance
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.create = function create(properties) {
+                                return new GetIdentityByNonUniquePublicKeyHashResponseV2(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByNonUniquePublicKeyHashResponseV2 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV2} message GetIdentityByNonUniquePublicKeyHashResponseV2 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.identity != null && Object.hasOwnProperty.call(message, "identity"))
+                                    $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.encode(message.identity, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetIdentityByNonUniquePublicKeyHashResponseV2 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.IGetIdentityByNonUniquePublicKeyHashResponseV2} message GetIdentityByNonUniquePublicKeyHashResponseV2 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByNonUniquePublicKeyHashResponseV2 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2} GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.identity = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetIdentityByNonUniquePublicKeyHashResponseV2 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2} GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetIdentityByNonUniquePublicKeyHashResponseV2 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.identity != null && message.hasOwnProperty("identity")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.verify(message.identity);
+                                        if (error)
+                                            return "identity." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetIdentityByNonUniquePublicKeyHashResponseV2 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2} GetIdentityByNonUniquePublicKeyHashResponseV2
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2();
+                                if (object.identity != null) {
+                                    if (typeof object.identity !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.identity: object expected");
+                                    message.identity = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.fromObject(object.identity);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetIdentityByNonUniquePublicKeyHashResponseV2 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2} message GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.identity != null && message.hasOwnProperty("identity")) {
+                                    object.identity = $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.toObject(message.identity, options);
+                                    if (options.oneofs)
+                                        object.result = "identity";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetIdentityByNonUniquePublicKeyHashResponseV2 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse = (function() {
+
+                                /**
+                                 * Properties of an IdentityResponse.
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                                 * @interface IIdentityResponse
+                                 * @property {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys|null} [identity] IdentityResponse identity
+                                 */
+
+                                /**
+                                 * Constructs a new IdentityResponse.
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2
+                                 * @classdesc Represents an IdentityResponse.
+                                 * @implements IIdentityResponse
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IIdentityResponse=} [properties] Properties to set
+                                 */
+                                function IdentityResponse(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * IdentityResponse identity.
+                                 * @member {org.dash.platform.dapi.v0.IIdentityWithSelectedKeys|null|undefined} identity
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @instance
+                                 */
+                                IdentityResponse.prototype.identity = null;
+
+                                /**
+                                 * Creates a new IdentityResponse instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IIdentityResponse=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse} IdentityResponse instance
+                                 */
+                                IdentityResponse.create = function create(properties) {
+                                    return new IdentityResponse(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified IdentityResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IIdentityResponse} message IdentityResponse message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                IdentityResponse.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.identity != null && Object.hasOwnProperty.call(message, "identity"))
+                                        $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.encode(message.identity, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified IdentityResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IIdentityResponse} message IdentityResponse message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                IdentityResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an IdentityResponse message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse} IdentityResponse
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                IdentityResponse.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.decode(reader, reader.uint32());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an IdentityResponse message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse} IdentityResponse
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                IdentityResponse.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an IdentityResponse message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                IdentityResponse.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.identity != null && message.hasOwnProperty("identity")) {
+                                        var error = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.verify(message.identity);
+                                        if (error)
+                                            return "identity." + error;
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an IdentityResponse message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse} IdentityResponse
+                                 */
+                                IdentityResponse.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse();
+                                    if (object.identity != null) {
+                                        if (typeof object.identity !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.identity: object expected");
+                                        message.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.fromObject(object.identity);
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an IdentityResponse message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse} message IdentityResponse
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                IdentityResponse.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults)
+                                        object.identity = null;
+                                    if (message.identity != null && message.hasOwnProperty("identity"))
+                                        object.identity = $root.org.dash.platform.dapi.v0.IdentityWithSelectedKeys.toObject(message.identity, options);
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this IdentityResponse to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                IdentityResponse.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return IdentityResponse;
+                            })();
+
+                            return GetIdentityByNonUniquePublicKeyHashResponseV2;
                         })();
 
                         return GetIdentityByNonUniquePublicKeyHashResponse;
