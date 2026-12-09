@@ -5,7 +5,7 @@ use super::*;
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
-use crate::validation::JsonSchemaValidator;
+use crate::validation::crate_reference::JsonSchemaValidator;
 use platform_version::version::PlatformVersion;
 
 /// A document schema whose one property, `value`, has `schema`.

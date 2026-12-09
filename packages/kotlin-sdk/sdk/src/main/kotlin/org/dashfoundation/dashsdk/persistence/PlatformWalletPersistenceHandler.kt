@@ -47,6 +47,8 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntit
 import org.dashfoundation.dashsdk.persistence.entities.DashpayProfileEntity
 import org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
+import org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryRefusedException
 import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
@@ -116,7 +118,7 @@ import java.util.concurrent.Executors
  *   `null` (the production default) creates a dedicated owned executor
  *   that [close] shuts down. Tests inject their own dispatcher, which the
  *   handler never closes.
- * @param privateKeyDeriver derives + persists the 32-byte private half of
+ * @param privateKeyDeriver derives + persists the private half of
  *   an identity key when the persist callback carries a derivation
  *   breadcrumb. `null` (the default) keeps every key watch-only — the
  *   pre-item-1 behavior — so unit tests and watch-only wallets need no
@@ -249,9 +251,16 @@ class PlatformWalletPersistenceHandler(
          * aborted round leaves the pre-round map untouched
          * (dashpay/platform#4060, finding de3cf44a71fc).
          */
-        val pendingKeyDeltas:
-            MutableList<(Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey>> =
-                mutableListOf()
+        val pendingKeyDeltas: MutableList<PendingKeyDelta> = mutableListOf()
+
+        /**
+         * The round's effective repair state per identity key, kept as each
+         * delta in [pendingKeyDeltas] is staged, so an upsert asks whether
+         * its key is pending as the round leaves it in O(1), without
+         * replaying the round's deltas or copying the published map. Dies
+         * with the buffer, like the deltas.
+         */
+        val stagedRepair: StagedRepairState = StagedRepairState()
 
         /**
          * The round's sweep batches, in emission order. Buffered rather
@@ -384,13 +393,14 @@ class PlatformWalletPersistenceHandler(
      * `privkey.*` entry) are RETAINED and leave tracking: they are
      * legitimately discoverable through that committed row, and deleting
      * them would break its signing. Aliases a SIBLING wallet's durable
-     * owner index claims (via [WalletStorage.storeIfAbsent], no committed
+     * owner index claims (via [WalletStorage.storeVerifiedPrivateKey] or
+     * [WalletStorage.checkStoredPrivateKey], no committed
      * row needed) are retained for the same reason, checked ATOMICALLY
      * with the delete by [PrivateKeyDeriver.deleteUnownedStored] — mirrors
      * the cross-wallet check `PlatformWalletManager.removeWallet` runs
      * (there, in the SAME lock hold as its own alias delete; a plain
      * check-then-delete pair here would leave a window for a sibling's
-     * [WalletStorage.storeIfAbsent] to adopt an alias between them and
+     * [WalletStorage.storeVerifiedPrivateKey] to adopt an alias between them and
      * lose it to this delete anyway). Caller must hold [callbackExclusion].
      */
     private fun scrubAliases(hexes: Set<String>, walletId: ByteArray): MutableSet<String> {
@@ -456,6 +466,32 @@ class PlatformWalletPersistenceHandler(
         callbackExclusion.withLock { block() }
 
     /**
+     * One identity key, as its repair record names it: the wallet the key
+     * belongs to, the identity holding it, its key id on that identity, and
+     * its key type. The key of [pendingIdentityKeys], of every repair change a
+     * round stages, and of the restart reconstruction, which builds one record
+     * per `public_keys` row; the durable part of the record rides that row
+     * ([PublicKeyEntity.privateKeyLeftUnchecked],
+     * [PublicKeyEntity.privateKeyRefused]).
+     *
+     * Not the public key data: keys of different types can hold the same data
+     * (an `ECDSA_HASH160` key and an `EDDSA_25519_HASH160` key with the same
+     * 20 bytes), on different identities too, and share one stored copy. Each
+     * of them has its own record, so a verdict on one never reads or moves
+     * another's.
+     */
+    data class IdentityKeyRef(
+        /** Hex of the wallet the key belongs to. */
+        val walletIdHex: String,
+        /** Base58 of the owning identity id. */
+        val identityIdBase58: String,
+        /** On-identity key id. */
+        val keyId: Int,
+        /** DPP `KeyType` discriminant of the key. */
+        val keyType: Int,
+    )
+
+    /**
      * An identity key whose private-half derivation/storage failed — the
      * key was persisted **watch-only** and cannot sign until re-derived
      * (e.g. via `PlatformWalletManager.repairIdentityKey`).
@@ -467,7 +503,12 @@ class PlatformWalletPersistenceHandler(
         val identityIdBase58: String,
         /** On-identity key id. */
         val keyId: Int,
-        /** Lowercase hex of the compressed public key (the storage key). */
+        /** DPP `KeyType` discriminant of the key. */
+        val keyType: Int,
+        /**
+         * Lowercase hex of the key's public key data (the storage key of its
+         * stored copy, which other keys with the same data share).
+         */
         val publicKeyHex: String,
         /** Derivation breadcrumb: identity index. */
         val identityIndex: Int,
@@ -477,18 +518,87 @@ class PlatformWalletPersistenceHandler(
         val reason: String,
         /** Epoch millis of the (latest) failure. */
         val failedAtMs: Long,
-    )
+    ) {
+        /**
+         * Where the verdict this entry stands for falls in the handler's
+         * staging order ([pendingKeyRecordSequence]): for a failure a round
+         * staged, its place when staged, whenever the round later publishes
+         * it; for a refusal at signing, its place before its copy was
+         * checked; for an entry rebuilt from a row (the restart
+         * reconstruction), the place of the last durable verdict this process
+         * recorded on that row, or 0. A verified clear of the key drops only
+         * entries up to its own verification point (see
+         * [PendingKeyDelta.ClearRecordedUpTo]), so an entry rebuilt from a row
+         * a later verification made good is dropped, and a verdict newer than
+         * the verification stands. Not part of equality: an equal record
+         * staged later moves the published entry's place forward instead of
+         * replacing it ([recordPendingKeyDelta]).
+         */
+        @Volatile
+        internal var recordedAtSequence: Long = 0L
+
+        /** The identity key this entry is the repair record of. */
+        val ref: IdentityKeyRef get() = IdentityKeyRef(walletIdHex, identityIdBase58, keyId, keyType)
+    }
+
+    /**
+     * The staging order of [PendingIdentityKey] records: each record takes
+     * the next value when it is staged or reconstructed. A repair reads it at
+     * its verification point, so its clear can tell a record staged before
+     * the verification (which the repair supersedes) from one staged after
+     * it (a newer failure, which stands).
+     */
+    private val pendingKeyRecordSequence = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * One identity key's row as a durable verdict names it: its identity, key
+     * id and key type, whatever wallet a record of it names.
+     */
+    private data class KeyRow(val identityIdBase58: String, val keyId: Int, val keyType: Int)
+
+    /** A durable verdict on a key's row: its place in the staging order, and whether it refused the key's copy. */
+    private class DurableVerdict(val recordedAt: Long, val refused: Boolean)
+
+    /**
+     * The last verdict this process wrote straight to each key's row, outside
+     * a round: a repair's durable write, a signature with the key's own copy
+     * ([recordSigningKeyAccepted]), a refusal at signing
+     * ([flagKeysRefusedAtSigning]). A round's row write of the key captured
+     * before that verdict keeps the row's record as the verdict left it
+     * ([onPersistIdentityKeyUpsert]), and an entry rebuilt from the row takes
+     * its place ([PendingIdentityKey.recordedAtSequence]). Process-lifetime:
+     * rounds do not survive a restart, and the rows hold the verdicts
+     * themselves. Read and written only under [callbackExclusion].
+     */
+    private val durableVerdicts = HashMap<KeyRow, DurableVerdict>()
+
+    /** [row]'s key as [durableVerdicts] names it, or null when its key type does not read back. */
+    private fun keyRowOf(row: PublicKeyEntity): KeyRow? =
+        row.keyType.toIntOrNull()?.let { KeyRow(row.identityId, row.keyId, it) }
+
+    /**
+     * Pending-key changes a committed transaction found while its writes ran
+     * (a key id that now holds another key type), published with the
+     * transaction's staged changes once it commits and dropped when it does
+     * not. Guarded by [callbackExclusion], like the transactions that fill it.
+     */
+    private val foundInTransaction = mutableListOf<PendingKeyDelta>()
 
     private val _pendingIdentityKeys =
-        MutableStateFlow<Map<String, PendingIdentityKey>>(emptyMap())
+        MutableStateFlow<Map<IdentityKeyRef, PendingIdentityKey>>(emptyMap())
 
     /**
      * Queryable "keys pending" state: identity keys whose private half
-     * could not be derived/stored by [onPersistIdentityKeyUpsert] (keyed by
-     * public-key hex). Such keys are persisted watch-only — signing with
-     * them fails — so hosts should watch this flow and surface a repair
-     * path. An entry clears automatically when a later persist round (or an
-     * explicit re-derive that replays the upsert) stores the key.
+     * could not be derived/stored by [onPersistIdentityKeyUpsert], one entry
+     * per identity key ([IdentityKeyRef]: wallet, identity, key id, key
+     * type). Such keys are persisted watch-only (signing with them fails),
+     * so hosts should watch this flow and surface a repair path. An entry
+     * clears automatically when a later persist round (or an explicit
+     * re-derive that replays the upsert) stores the key.
+     *
+     * Two identity keys with the same public key data (keys of different
+     * types can hold the same bytes) have an entry each, and a verdict on
+     * one never adds or removes the other's.
      *
      * Transactional with the round it belongs to: while a store round is
      * open, record/clear mutations are staged in the round's
@@ -498,21 +608,29 @@ class PlatformWalletPersistenceHandler(
      * Standalone (non-bracketed) upserts and [markIdentityKeyRepaired]
      * publish immediately.
      */
-    val pendingIdentityKeys: StateFlow<Map<String, PendingIdentityKey>> =
+    val pendingIdentityKeys: StateFlow<Map<IdentityKeyRef, PendingIdentityKey>> =
         _pendingIdentityKeys.asStateFlow()
 
     /**
      * Stage a write. If a round is open for [walletId] the op is buffered
      * for the round's single transaction; otherwise it runs immediately
-     * in its own transaction (the standalone-callback path).
+     * in its own transaction (the standalone-callback path), and the
+     * pending-key changes it found ([foundInTransaction]) are published once
+     * it commits.
      */
     private fun stage(walletId: ByteArray, op: suspend (DashDatabase) -> Unit) {
         val buffer = openRound(walletId)
         if (buffer != null) {
             buffer.ops.add(op)
         } else {
-            runBlockingCatching {
-                database.withTransaction { op(database) }
+            foundInTransaction.clear()
+            try {
+                runBlockingCatching {
+                    database.withTransaction { op(database) }
+                }
+                publishPendingKeyDeltas(foundInTransaction.toList())
+            } finally {
+                foundInTransaction.clear()
             }
             // A standalone write commits store state exactly like a round
             // does, so it stales a reconcile verdict read before it too.
@@ -578,6 +696,7 @@ class PlatformWalletPersistenceHandler(
             scrubPendingAliases(key)
             return
         }
+        foundInTransaction.clear()
         try {
             runBlockingCatching {
                 database.withTransaction {
@@ -601,9 +720,11 @@ class PlatformWalletPersistenceHandler(
             // and the round's pending-key state changes are now true.
             committedRoundGeneration++
             pendingRoundAliases.remove(key)
-            publishPendingKeyDeltas(buffer)
+            publishPendingKeyDeltas(buffer.pendingKeyDeltas + foundInTransaction)
+            foundInTransaction.clear()
             logUtxoCreditTally(buffer.utxoCreditTally, roundSuccess = true)
         } catch (t: Throwable) {
+            foundInTransaction.clear()
             // Commit failed: the staged rows never landed, so the round's
             // aliases are orphans exactly like the !success branch — and its
             // pending-key deltas are equally void (discarded with the buffer).
@@ -3376,10 +3497,7 @@ class PlatformWalletPersistenceHandler(
         // [onPersistIdentityKeyRemoval]): published only if the deletion
         // commits and discarded on rollback, so a rolled-back removal keeps
         // the pre-round map intact.
-        stagePendingKeyDelta(
-            walletId.toHex(),
-            clearPendingKeyByIdentityDelta(identityBase58),
-        )
+        stagePendingKeyDelta(walletId.toHex(), PendingKeyDelta.ClearIdentity(identityBase58))
         0
     }
 
@@ -3480,7 +3598,7 @@ class PlatformWalletPersistenceHandler(
         // Item 1 — private-key persistence (the CLAUDE.md "one allowed
         // exception" shape). The `IdentityKeyEntryFFI` payload carries only
         // a derivation breadcrumb (`wallet_id` + `identity_index` +
-        // `key_index`), NOT the 32-byte scalar. Swift's handler re-derives
+        // `key_index`), NOT the private key. Swift's handler re-derives
         // inline (retrieveMnemonic → seed → path → derive → store), which
         // is exactly the multi-step pipeline `packages/kotlin-sdk/CLAUDE.md`
         // forbids in the language layer. We do NOT replicate it: a single
@@ -3493,7 +3611,7 @@ class PlatformWalletPersistenceHandler(
         // buffered) row. The deriver uses a wallet-manager-lock-free Rust
         // derive: this callback fires while platform-wallet holds the
         // wallet-manager write lock, so any derive that re-locks it would
-        // deadlock (see IdentityNative.deriveIdentityPrivateKeyWithResolver).
+        // deadlock (see IdentityNative.deriveIdentityKeyOfTypeWithResolver).
         // Skip the derive entirely when the wallet is gone from Room and
         // has no round open — the state after a wallet wipe. This check
         // and the wipe both run under [callbackExclusion], so it's
@@ -3516,26 +3634,95 @@ class PlatformWalletPersistenceHandler(
         // rollback-deletion candidate; a failed derive/store is treated as
         // "not newly created" (never wrongly delete; at worst the
         // wallet-deletion sweep still reaches it through the committed row).
+        //
+        // The breadcrumb and Rust's checked derive decide, not the key's
+        // on-chain `readOnly` flag: a read-only key still signs (dpp's
+        // `test_read_only_transfer_key_can_sign`), so a read-only key the
+        // wallet holds a slot for gets its private key like any other.
+        //
+        // The repair record this upsert reads and writes is the one of the
+        // identity key Rust named: its wallet, identity id, key id and key
+        // type ([IdentityKeyRef]). The public key data only locates the
+        // stored copy, which keys of other types or identities with the same
+        // data share; their records are never read or written here.
+        val keyTypeCode = keyType.toInt() and 0xFF
+        val identityBase58 = identityId.toBase58String()
+        val keyOwnerWalletId = if (walletIdIsSome) keyWalletId else walletId
+        val keyRef = IdentityKeyRef(keyOwnerWalletId.toHex(), identityBase58, keyId, keyTypeCode)
+        // This upsert's place in the staging order: its verdicts on the key
+        // (the clear of a verified private key, the row's record) stand only
+        // against verdicts from before it. A verdict written straight to the
+        // key's row after it ([durableVerdicts]: a repair, a signature, a
+        // refusal at signing) is newer than what this round found, and the
+        // round's commit leaves it as it is.
+        val capturedAt = pendingKeyRecordSequence.incrementAndGet()
+        // What this upsert makes of the key's own "left unchecked" record
+        // (PublicKeyEntity.privateKeyLeftUnchecked): a value to write, or
+        // null to keep what the row has.
+        var leftUncheckedRecord: Boolean? = null
+        // The same for the key's own refusal record
+        // (PublicKeyEntity.privateKeyRefused): true when Rust refused the
+        // stored copy as this key's, false when Rust verified a private key
+        // for this key, null to keep what the row has.
+        var refusedRecord: Boolean? = null
         val deriveResult: DerivedKeyStoreResult? =
-            if (derivationIndicesIsSome && deriver != null && !readOnly && walletStillPersisted) {
-                val keyOwnerWalletId = if (walletIdIsSome) keyWalletId else walletId
+            if (derivationIndicesIsSome && deriver != null && walletStillPersisted) {
                 val outcome = runCatching {
                     deriver.deriveAndStore(
                         walletId = keyOwnerWalletId,
                         publicKeyData = publicKeyData,
                         identityIndex = identityIndex,
                         keyIndex = keyIndex,
-                        keyType = keyType.toInt() and 0xFF,
+                        keyType = keyTypeCode,
                     )
                 }
                 val id = outcome.getOrNull()
+                val unresolved = outcome.exceptionOrNull()
+                    as? org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryUnresolvedException
                 if (id != null) {
-                    // Stored — clear any earlier failure for this pubkey.
-                    // Staged with the round (when one is open): if this
-                    // round rolls back, alias cleanup deletes the newly
-                    // stored scalar, so the old watch-only row must keep
-                    // its repair signal (finding de3cf44a71fc).
-                    stagePendingKeyDelta(roundKey, clearPendingKeyDelta(publicKeyData.toHex()))
+                    // Stored: clear any earlier failure of this key, up to
+                    // this upsert's place, so a refusal at signing recorded
+                    // after it stands. Staged with the round (when one is
+                    // open): if this round rolls back, alias cleanup deletes
+                    // the newly stored scalar, so the old watch-only row must
+                    // keep its repair signal.
+                    stagePendingKeyDelta(roundKey, PendingKeyDelta.ClearRecordedUpTo(keyRef, capturedAt))
+                    leftUncheckedRecord = false
+                    // Rust verified a private key for THIS key (its checked
+                    // derive stored it, or it matched the stored copy): an
+                    // earlier refusal of this key's copy no longer stands.
+                    // Written on this key's row only; another key sharing the
+                    // data keeps its own record.
+                    refusedRecord = false
+                } else if (unresolved != null) {
+                    // The private key stored for the key could not be read
+                    // now (the device is locked, a user authentication is
+                    // needed) or Rust cannot check it: no verdict on the key.
+                    // Keep its previous state: no pending entry is added and
+                    // none is removed (a key already asking for a repair keeps
+                    // asking), and the row below keeps the identifier and the
+                    // refusal record it had (refusedRecord stays null), so
+                    // nothing newly reports the key usable either. The next
+                    // update or sign that reads the copy decides.
+                    //
+                    // So that a restart keeps that state too, the key's own
+                    // record says whether it was left unchecked: never for a
+                    // key that asks for a repair as this round leaves it (only
+                    // a verified replacement or a repair ends a repair
+                    // request), and otherwise when the copy is left for a
+                    // later check. An entry unreadable for good records
+                    // nothing new.
+                    leftUncheckedRecord = when {
+                        isPendingRepairAsStaged(roundKey, keyRef) -> false
+                        unresolved.leftUnchecked -> true
+                        else -> null
+                    }
+                    Log.i(
+                        TAG,
+                        "identity private key ${publicKeyData.toHex()} (identity " +
+                            "${identityId.toBase58String()}, keyId $keyId) left as it was: " +
+                            "${unresolved.message}",
+                    )
                 } else {
                     // NOT silent (dashpay/platform#4053): the key is being
                     // persisted watch-only, so every signature with it will
@@ -3561,9 +3748,10 @@ class PlatformWalletPersistenceHandler(
                         roundKey,
                         recordPendingKeyDelta(
                             PendingIdentityKey(
-                                walletIdHex = keyOwnerWalletId.toHex(),
-                                identityIdBase58 = identityId.toBase58String(),
+                                walletIdHex = keyRef.walletIdHex,
+                                identityIdBase58 = identityBase58,
                                 keyId = keyId,
+                                keyType = keyTypeCode,
                                 publicKeyHex = publicKeyData.toHex(),
                                 identityIndex = identityIndex,
                                 keyIndex = keyIndex,
@@ -3572,11 +3760,23 @@ class PlatformWalletPersistenceHandler(
                             ),
                         ),
                     )
+                    leftUncheckedRecord = false
+                    // Rust refused the stored copy as this key's private key
+                    // (IdentityKeyStoredEntryRefusedException): this key's
+                    // own record keeps it asking for a repair after a
+                    // restart, whatever is stored for its data since. Any
+                    // other failure is no verdict on the stored copy and
+                    // keeps the record as it was.
+                    if (outcome.exceptionOrNull() is IdentityKeyStoredEntryRefusedException) {
+                        refusedRecord = true
+                    }
                 }
                 id
             } else {
                 null
             }
+        val leftUncheckedUpdate = leftUncheckedRecord
+        val refusedUpdate = refusedRecord
         val derivedKeychainId = deriveResult?.identifier
         // While a round is open the row carrying this identifier is only
         // BUFFERED — record a NEWLY-CREATED alias so a rolled-back round
@@ -3587,8 +3787,35 @@ class PlatformWalletPersistenceHandler(
         }
 
         stage(walletId) { db ->
-            val identityBase58 = identityId.toBase58String()
             val existing = db.publicKeyDao().getByIdentityAndKeyId(identityBase58, keyId)
+            // The row's previous repair record carries over only while the
+            // row is still the same identity key (same type and data).
+            val sameKey = existing != null &&
+                existing.keyType == keyTypeCode.toString() &&
+                existing.publicKeyData.contentEquals(publicKeyData)
+            // The key id now holds another key type: the replaced key's
+            // repair record goes with it, published once this write commits.
+            val replacedKeyType = existing?.keyType?.toIntOrNull()
+            if (existing != null && replacedKeyType != null && replacedKeyType != keyTypeCode) {
+                foundInTransaction += PendingKeyDelta.ClearIdentityKeyOfType(identityBase58, keyId, replacedKeyType)
+            }
+            // A verdict written straight to this key's row after this upsert
+            // captured its own (a repair, a signature with its own copy, a
+            // refusal at signing) is newer: the row keeps the record that
+            // verdict left, and this upsert's record applies only otherwise.
+            // (A repair's verdict is dated at its verification point, which may
+            // equal the place of an upsert captured just before it.)
+            val newerVerdict = sameKey &&
+                (durableVerdicts[KeyRow(identityBase58, keyId, keyTypeCode)]?.recordedAt ?: -1L) >= capturedAt
+            // This key's own refusal record (see refusedRecord): set by a
+            // refusal, cleared only by a private key Rust verified for this
+            // key, and otherwise kept while the row is still the same key. A
+            // row that becomes another key starts without it.
+            val refused = if (newerVerdict) {
+                existing?.privateKeyRefused == true
+            } else {
+                refusedUpdate ?: (sameKey && existing?.privateKeyRefused == true)
+            }
             // ContractBounds projection → the legacy JSON blob column +
             // doc-type name (Swift stores `[base64(contractId)]` JSON), plus
             // the kind itself: the blob holds the contract group id for kind
@@ -3618,8 +3845,45 @@ class PlatformWalletPersistenceHandler(
                 // scalar; otherwise preserve any prior identifier (idempotent
                 // re-persist) and fall back to watch-only (null) for
                 // watch-only wallets / no-deriver builds.
+                //
+                // The identifier names where the ciphertext is, not whether it
+                // signs. A failed derive keeps the identifier the row had (or
+                // none). When Rust refused the stored private key as not this
+                // key's (IdentityKeyStoredEntryRefusedException) the
+                // ciphertext is kept, the key is pending, and this key's own
+                // record says so (privateKeyRefused below), which the restart
+                // reconstruction reads before anything about the stored copy:
+                // a later write of the shared copy for another key with the
+                // same data does not make this key usable. Nothing is marked
+                // next to the copy at persist time (a marker would outlive a
+                // round that rolls back): the signer keeps offering the key
+                // until a sign Rust refuses records the refusal on the rows
+                // and then marks the copy. When the stored copy could not be read or checked
+                // (IdentityKeyStoredEntryUnresolvedException) the key keeps
+                // its previous state: this identifier and its refusal record
+                // as they were, and no pending change. A row left that way
+                // with no identifier asks for no repair after a restart
+                // either: its own record says the copy was left unchecked
+                // (privateKeyLeftUnchecked below), and the reconstruction
+                // then asks only whether the copy is still there and
+                // readable. A key that already asked for a repair gets no
+                // such record, so it keeps asking after a restart. The other
+                // readers of the identifier only need the pointer: rollback
+                // scrubbing (scrubAliases) keeps an alias a committed row
+                // names, invalidation bookkeeping clears it, and a repair
+                // rewrites it after storing a new entry.
                 privateKeyKeychainIdentifier =
                     derivedKeychainId ?: existing?.privateKeyKeychainIdentifier,
+                // This key's own records, written with its row so they commit
+                // and roll back with the round (see leftUncheckedRecord and
+                // refusedRecord). A refused key asks for a repair, so it never
+                // also carries the "left unchecked" record.
+                privateKeyLeftUnchecked = if (newerVerdict) {
+                    existing?.privateKeyLeftUnchecked == true
+                } else {
+                    !refused && (leftUncheckedUpdate ?: (sameKey && existing?.privateKeyLeftUnchecked == true))
+                },
+                privateKeyRefused = refused,
                 // Derivation breadcrumbs are recorded whenever Rust supplied
                 // them — success AND failure paths (the breadcrumb is not a
                 // failure marker; the null identifier is). They make the
@@ -3629,6 +3893,11 @@ class PlatformWalletPersistenceHandler(
                     if (derivationIndicesIsSome) identityIndex else existing?.derivationIdentityIndex,
                 derivationKeyIndex =
                     if (derivationIndicesIsSome) keyIndex else existing?.derivationKeyIndex,
+                // The wallet whose slot the breadcrumb names, the key's own:
+                // what its repair record names, whichever wallet persisted
+                // its identity last.
+                derivationWalletId =
+                    if (derivationIndicesIsSome) keyOwnerWalletId else existing?.derivationWalletId,
                 identityId = identityBase58,
                 identityIdData = identityId,
                 createdAt = existing?.createdAt ?: java.util.Date(),
@@ -3654,10 +3923,7 @@ class PlatformWalletPersistenceHandler(
         // [pendingIdentityKeys]. Staged with the round (mirroring the upsert
         // path): published only if the deletion commits and discarded on
         // rollback, so a rolled-back removal keeps the pre-round map intact.
-        stagePendingKeyDelta(
-            walletId.toHex(),
-            clearPendingKeyByIdentityKeyDelta(identityBase58, keyId),
-        )
+        stagePendingKeyDelta(walletId.toHex(), PendingKeyDelta.ClearIdentityKey(identityBase58, keyId))
         0
     }
 
@@ -5417,7 +5683,9 @@ class PlatformWalletPersistenceHandler(
         buffers.remove(walletId.toHex())
         pendingRoundAliases.remove(walletId.toHex())
         orphanedAliases.remove(walletId.toHex())
+        val deletedIdentities = mutableListOf<String>()
         database.withTransaction {
+            deletedIdentities.clear()
             val walletRow = database.walletDao().getByWalletId(walletId)
             val walletNetwork = walletRow?.networkRaw
 
@@ -5427,6 +5695,7 @@ class PlatformWalletPersistenceHandler(
             // names, DashPay rows).
             val identities = database.identityDao().observeByWallet(walletId).first()
             for (identity in identities) {
+                deletedIdentities += identity.identityId.toBase58String()
                 database.tokenDao().deleteBalancesByIdentity(identity.identityId)
                 database.identityDao().deleteByIdentityId(identity.identityId)
             }
@@ -5481,7 +5750,13 @@ class PlatformWalletPersistenceHandler(
         // Placed past the transaction (not staged with a round) so a throw
         // that rolls the delete back skips this line and preserves the valid
         // signals (Room's cascade cannot mutate this process-local StateFlow).
-        _pendingIdentityKeys.update(clearPendingKeyByWalletDelta(walletId.toHex()))
+        // The deleted identities' entries go too, whatever wallet they name:
+        // a key of an identity another wallet also holds names the wallet
+        // whose slot derives it, which may be that other wallet.
+        publishPendingKeyDeltas(
+            listOf(PendingKeyDelta.ClearWallet(walletId.toHex())) +
+                deletedIdentities.map { PendingKeyDelta.ClearIdentity(it) },
+        )
     }
 
     /**
@@ -5503,7 +5778,7 @@ class PlatformWalletPersistenceHandler(
      */
     internal suspend fun deleteIdentityDataLocked(identityId: ByteArray) = runBlockingCatching {
         database.withTransaction { deleteIdentityFootprint(database, identityId) }
-        _pendingIdentityKeys.update(clearPendingKeyByIdentityDelta(identityId.toBase58String()))
+        publishPendingKeyDeltas(listOf(PendingKeyDelta.ClearIdentity(identityId.toBase58String())))
     }
 
     /**
@@ -5533,114 +5808,264 @@ class PlatformWalletPersistenceHandler(
     // mutations — losing a record leaves a watch-only key with no queryable
     // pending state, losing a clear leaves a repaired key stale.
     //
-    // The mutations themselves are expressed as pure map deltas so the
-    // upsert callback can STAGE them with the round's [ChangesetBuffer]
-    // instead of publishing mid-round (finding de3cf44a71fc): the pending
-    // state a delta describes only becomes true when the round's Room
-    // transaction commits, and an aborted round must leave no trace.
-
-    private fun recordPendingKeyDelta(
-        entry: PendingIdentityKey,
-    ): (Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey> =
-        { it + (entry.publicKeyHex to entry) }
-
-    private fun clearPendingKeyDelta(
-        publicKeyHex: String,
-    ): (Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey> =
-        { if (publicKeyHex in it) it - publicKeyHex else it }
+    // The mutations themselves are [PendingKeyDelta] values so the upsert
+    // callback can STAGE them with the round's [ChangesetBuffer] instead of
+    // publishing mid-round (finding de3cf44a71fc): the pending state a delta
+    // describes only becomes true when the round's Room transaction commits,
+    // and an aborted round must leave no trace. Every delta names identity
+    // keys by [IdentityKeyRef] (or by the identity, key id or wallet a
+    // removal carries), never by public key data.
 
     /**
-     * Delta that drops any pending entry for the identity key
-     * ([identityIdBase58], [keyId]) — the shape [onPersistIdentityKeyRemoval]
-     * has (the map is keyed by public-key hex, which a removal callback does
-     * not carry, so it matches on the entry's identity + keyId instead).
-     * No-op (returns the same map instance) when nothing matches, mirroring
-     * [clearPendingKeyDelta] so an unrelated removal publishes no map update.
+     * One change to the identity keys' repair records, as a round stages it
+     * and [applyPendingKeyDeltas] publishes it.
      */
-    private fun clearPendingKeyByIdentityKeyDelta(
-        identityIdBase58: String,
-        keyId: Int,
-    ): (Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey> =
-        { map ->
-            if (map.values.any { it.identityIdBase58 == identityIdBase58 && it.keyId == keyId }) {
-                map.filterValues {
-                    !(it.identityIdBase58 == identityIdBase58 && it.keyId == keyId)
+    private sealed class PendingKeyDelta {
+        /** [entry]'s key asks for a repair, for [entry]'s reason. */
+        class Record(val entry: PendingIdentityKey) : PendingKeyDelta()
+
+        /**
+         * A private key of [ref]'s key was verified at [recordedUpTo] (a
+         * [pendingKeyRecordSequence] value): by a persist round that stored or
+         * matched it, by its repair, or by a signature with its own copy. A
+         * record of the key that stands for a verdict up to then is dropped,
+         * a later one stands (see [PendingIdentityKey.recordedAtSequence]).
+         */
+        class ClearRecordedUpTo(val ref: IdentityKeyRef, val recordedUpTo: Long) : PendingKeyDelta()
+
+        /** Key [keyId] of identity [identityIdBase58] is gone, whatever its wallet and type. */
+        class ClearIdentityKey(val identityIdBase58: String, val keyId: Int) : PendingKeyDelta()
+
+        /**
+         * Key [keyId] of identity [identityIdBase58] is no longer of [keyType]
+         * (another key now has that key id), whatever its wallet.
+         */
+        class ClearIdentityKeyOfType(
+            val identityIdBase58: String,
+            val keyId: Int,
+            val keyType: Int,
+        ) : PendingKeyDelta()
+
+        /** Every key of identity [identityIdBase58] is gone. */
+        class ClearIdentity(val identityIdBase58: String) : PendingKeyDelta()
+
+        /** Every key of wallet [walletIdHex] is gone. */
+        class ClearWallet(val walletIdHex: String) : PendingKeyDelta()
+    }
+
+    /**
+     * The repair state an open round leaves each identity key in, kept as the
+     * round stages its [PendingKeyDelta]s ([ChangesetBuffer.stagedRepair]):
+     * per key, the round's last record or clear of it, and the round's bulk
+     * clears (an identity, one of its key ids, a wallet), each with its place
+     * in the round's staging order. [isPending] answers for one key in O(1)
+     * over the published map. Nothing here is ever published: the round's
+     * deltas are, when it commits.
+     */
+    private class StagedRepairState {
+        /**
+         * The round's last change to one key: a record ([entry]), or a clear
+         * ([entry] null), which, with [clearedUpTo], leaves a published
+         * record of a verdict after that point standing.
+         */
+        private class Staged(val entry: PendingIdentityKey?, val order: Long, val clearedUpTo: Long? = null)
+
+        private var order = 0L
+        private val byKey = HashMap<IdentityKeyRef, Staged>()
+        private val clearedIdentities = HashMap<String, Long>()
+        private val clearedIdentityKeys = HashMap<Pair<String, Int>, Long>()
+        private val clearedIdentityKeyTypes = HashMap<Triple<String, Int, Int>, Long>()
+        private val clearedWallets = HashMap<String, Long>()
+
+        /** Take [delta], just staged with the round, into the per-key state. */
+        fun stage(delta: PendingKeyDelta) {
+            val at = ++order
+            when (delta) {
+                is PendingKeyDelta.Record -> byKey[delta.entry.ref] = Staged(delta.entry, at)
+                is PendingKeyDelta.ClearRecordedUpTo -> {
+                    // A record this round staged after the verification point
+                    // stands; otherwise the key is cleared as of the point,
+                    // which a published record of a later verdict outlives.
+                    val staged = byKey[delta.ref]?.entry
+                    if (staged == null || staged.recordedAtSequence <= delta.recordedUpTo) {
+                        byKey[delta.ref] = Staged(null, at, clearedUpTo = delta.recordedUpTo)
+                    }
                 }
-            } else {
-                map
+                is PendingKeyDelta.ClearIdentityKey ->
+                    clearedIdentityKeys[delta.identityIdBase58 to delta.keyId] = at
+                is PendingKeyDelta.ClearIdentityKeyOfType ->
+                    clearedIdentityKeyTypes[Triple(delta.identityIdBase58, delta.keyId, delta.keyType)] = at
+                is PendingKeyDelta.ClearIdentity -> clearedIdentities[delta.identityIdBase58] = at
+                is PendingKeyDelta.ClearWallet -> clearedWallets[delta.walletIdHex] = at
             }
         }
 
-    /**
-     * Delta that drops EVERY pending entry belonging to identity
-     * [identityIdBase58] (all of its key ids) — the shape
-     * [onPersistIdentityRemoval] has. When an identity is removed Room
-     * cascades away all of its `public_keys` rows, so each of its pending
-     * repair entries is now a phantom (the key can never be re-derived into
-     * an identity that no longer exists). No-op (returns the same map
-     * instance) when nothing matches, mirroring [clearPendingKeyDelta] so an
-     * unrelated removal publishes no map update.
-     */
-    private fun clearPendingKeyByIdentityDelta(
-        identityIdBase58: String,
-    ): (Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey> =
-        { map ->
-            if (map.values.any { it.identityIdBase58 == identityIdBase58 }) {
-                map.filterValues { it.identityIdBase58 != identityIdBase58 }
-            } else {
-                map
+        /**
+         * Whether [ref]'s key asks for a repair once this round's staged
+         * deltas apply over [published]: the round's last change to the key
+         * decides, unless a bulk clear came after it; with neither, the
+         * published map does.
+         */
+        fun isPending(ref: IdentityKeyRef, published: Map<IdentityKeyRef, PendingIdentityKey>): Boolean {
+            val bulkClearedAt = maxOf(
+                clearedIdentities[ref.identityIdBase58] ?: 0L,
+                clearedIdentityKeys[ref.identityIdBase58 to ref.keyId] ?: 0L,
+                clearedIdentityKeyTypes[Triple(ref.identityIdBase58, ref.keyId, ref.keyType)] ?: 0L,
+                clearedWallets[ref.walletIdHex] ?: 0L,
+            )
+            val staged = byKey[ref]
+            return when {
+                staged != null && staged.order > bulkClearedAt -> when {
+                    staged.entry != null -> true
+                    staged.clearedUpTo == null -> false
+                    else -> (published[ref]?.recordedAtSequence ?: 0L) > staged.clearedUpTo
+                }
+                bulkClearedAt > 0L -> false
+                else -> ref in published
             }
         }
+    }
 
     /**
-     * Delta that drops EVERY pending entry belonging to wallet
-     * [walletIdHex] — the shape [deleteWalletDataLocked] has. A wallet wipe
-     * cascades away all of its identities and their `public_keys` rows, so
-     * every pending repair entry scoped to it is a phantom afterwards.
-     * No-op (returns the same map instance) when nothing matches.
+     * How many times a [PendingKeyDelta] was applied to a map: once per delta
+     * per publication. Staging a delta and asking a key's staged state apply
+     * none, so a round of N upserts costs N applications, all at its commit.
      */
-    private fun clearPendingKeyByWalletDelta(
-        walletIdHex: String,
-    ): (Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey> =
-        { map ->
-            if (map.values.any { it.walletIdHex == walletIdHex }) {
-                map.filterValues { it.walletIdHex != walletIdHex }
-            } else {
-                map
+    private val pendingKeyDeltaApplications = java.util.concurrent.atomic.AtomicLong()
+
+    /** Test seam: [pendingKeyDeltaApplications]. */
+    @VisibleForTesting
+    internal val pendingKeyDeltaApplicationsForTesting: Long
+        get() = pendingKeyDeltaApplications.get()
+
+    /**
+     * [map] with [deltas] applied in order. [map] is copied once, at the
+     * first delta that changes it, and returned as it is when none does, so a
+     * publication that changes nothing emits nothing. Pure but for one
+     * monotonic side effect (a record equal to the held entry moves that
+     * entry's place in the staging order forward), so a retried
+     * [MutableStateFlow.update] may run it again.
+     */
+    private fun applyPendingKeyDeltas(
+        map: Map<IdentityKeyRef, PendingIdentityKey>,
+        deltas: List<PendingKeyDelta>,
+    ): Map<IdentityKeyRef, PendingIdentityKey> {
+        var copy: LinkedHashMap<IdentityKeyRef, PendingIdentityKey>? = null
+        fun writable(): LinkedHashMap<IdentityKeyRef, PendingIdentityKey> =
+            copy ?: LinkedHashMap(map).also { copy = it }
+        for (delta in deltas) {
+            pendingKeyDeltaApplications.incrementAndGet()
+            val current: Map<IdentityKeyRef, PendingIdentityKey> = copy ?: map
+            when (delta) {
+                is PendingKeyDelta.Record -> {
+                    val entry = delta.entry
+                    val ref = entry.ref
+                    val held = current[ref]
+                    if (held != null && held == entry) {
+                        // The same record again (the same reason in the
+                        // same millisecond). A state flow keeps the map it
+                        // holds when the new one is equal, so the held entry
+                        // stays published: it takes this record's place in
+                        // the staging order, or a repair verified in between
+                        // would clear a failure recorded after it. Monotonic,
+                        // so a retried update applies it alike.
+                        held.recordedAtSequence = maxOf(held.recordedAtSequence, entry.recordedAtSequence)
+                    } else {
+                        writable()[ref] = entry
+                    }
+                }
+                is PendingKeyDelta.ClearRecordedUpTo -> {
+                    val held = current[delta.ref]
+                    if (held != null && held.recordedAtSequence <= delta.recordedUpTo) {
+                        writable().remove(delta.ref)
+                    }
+                }
+                is PendingKeyDelta.ClearIdentityKey -> {
+                    val gone = { ref: IdentityKeyRef ->
+                        ref.identityIdBase58 == delta.identityIdBase58 && ref.keyId == delta.keyId
+                    }
+                    if (current.keys.any(gone)) writable().keys.removeAll(gone)
+                }
+                is PendingKeyDelta.ClearIdentityKeyOfType -> {
+                    val gone = { ref: IdentityKeyRef ->
+                        ref.identityIdBase58 == delta.identityIdBase58 &&
+                            ref.keyId == delta.keyId &&
+                            ref.keyType == delta.keyType
+                    }
+                    if (current.keys.any(gone)) writable().keys.removeAll(gone)
+                }
+                is PendingKeyDelta.ClearIdentity -> {
+                    val gone = { ref: IdentityKeyRef -> ref.identityIdBase58 == delta.identityIdBase58 }
+                    if (current.keys.any(gone)) writable().keys.removeAll(gone)
+                }
+                is PendingKeyDelta.ClearWallet -> {
+                    val gone = { ref: IdentityKeyRef -> ref.walletIdHex == delta.walletIdHex }
+                    if (current.keys.any(gone)) writable().keys.removeAll(gone)
+                }
             }
         }
+        return copy ?: map
+    }
+
+    /** A record of [entry]'s key, taking the next place in the staging order. */
+    private fun recordPendingKeyDelta(entry: PendingIdentityKey): PendingKeyDelta {
+        entry.recordedAtSequence = pendingKeyRecordSequence.incrementAndGet()
+        return PendingKeyDelta.Record(entry)
+    }
+
+    /**
+     * Test seam: records [entry] as [onPersistIdentityKeyUpsert] records a
+     * failed derive, with the round open for its wallet or published at once.
+     * Caller holds [callbackExclusion].
+     */
+    @VisibleForTesting
+    internal fun recordPendingKeyForTesting(entry: PendingIdentityKey) {
+        stagePendingKeyDelta(entry.walletIdHex, recordPendingKeyDelta(entry))
+    }
 
     /**
      * Stage [delta] with the wallet's open round (published atomically by
      * [publishPendingKeyDeltas] after the round's transaction commits,
-     * discarded on rollback/abort), or publish immediately when no round is
-     * open — the standalone-callback path, whose Room write also commits
-     * immediately. Caller must hold [callbackExclusion] (every persist
-     * callback does), which also guards [buffers].
+     * discarded on rollback/abort) and take it into the round's per-key
+     * state, or publish it immediately when no round is open: the
+     * standalone-callback path, whose Room write also commits immediately.
+     * Caller must hold [callbackExclusion] (every persist callback does),
+     * which also guards [buffers].
      */
-    private fun stagePendingKeyDelta(
-        walletIdHex: String,
-        delta: (Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey>,
-    ) {
+    private fun stagePendingKeyDelta(walletIdHex: String, delta: PendingKeyDelta) {
         val buffer = buffers[walletIdHex]
         if (buffer != null) {
             buffer.pendingKeyDeltas.add(delta)
+            buffer.stagedRepair.stage(delta)
         } else {
-            _pendingIdentityKeys.update(delta)
-        }
-    }
-
-    /** Publish a committed round's staged deltas in ONE atomic map update. */
-    private fun publishPendingKeyDeltas(buffer: ChangesetBuffer) {
-        if (buffer.pendingKeyDeltas.isEmpty()) return
-        _pendingIdentityKeys.update { map ->
-            buffer.pendingKeyDeltas.fold(map) { acc, delta -> delta(acc) }
+            publishPendingKeyDeltas(listOf(delta))
         }
     }
 
     /**
-     * Drop [publicKeyHex] from [pendingIdentityKeys] after a successful
-     * out-of-band repair.
+     * Whether [ref]'s key asks for a repair as of now: in
+     * [pendingIdentityKeys] as [walletIdHex]'s open round, if any, leaves it,
+     * so a failure an earlier upsert of the round staged for this same key
+     * counts. O(1): read from the round's per-key state
+     * ([ChangesetBuffer.stagedRepair]) and the published map, with no delta
+     * replayed and nothing copied. Only [ref]'s own record is read; another
+     * identity key with the same public key data has its own. Caller holds
+     * [callbackExclusion], which guards [buffers].
+     */
+    private fun isPendingRepairAsStaged(walletIdHex: String, ref: IdentityKeyRef): Boolean {
+        val published = _pendingIdentityKeys.value
+        return buffers[walletIdHex]?.stagedRepair?.isPending(ref, published) ?: (ref in published)
+    }
+
+    /** Publish [deltas] in ONE atomic map update (a committed round's, or one standalone change). */
+    private fun publishPendingKeyDeltas(deltas: List<PendingKeyDelta>) {
+        if (deltas.isEmpty()) return
+        _pendingIdentityKeys.update { map -> applyPendingKeyDeltas(map, deltas) }
+    }
+
+    /**
+     * Drop [ref]'s pending entry from [pendingIdentityKeys] after a
+     * successful out-of-band repair of that key.
      *
      * [onPersistIdentityKeyUpsert] is the only *persist-callback* path that
      * clears a pending entry, but [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.repairIdentityKey]
@@ -5648,29 +6073,67 @@ class PlatformWalletPersistenceHandler(
      * bypassing that callback — so it must call this on success or a repaired
      * key would linger in [pendingIdentityKeys] until an unrelated re-persist
      * happens to fire for the same key. Idempotent: clearing an absent key is a
-     * no-op. Publishes immediately (never staged with a round): the repair's
-     * scalar store already happened out-of-band, not inside any changeset.
+     * no-op. Publishes immediately: the repair's store already happened
+     * out-of-band, not inside any changeset. Only [ref]'s entry: another
+     * identity key with the same public key data keeps its own.
+     *
+     * The clear drops only an entry recorded up to [recordedUpTo] (a
+     * [pendingKeyRecordSequence] value): the repair passes its verification
+     * point, so a failure staged after the repair verified the stored blob
+     * (its Keystore key went bad meanwhile, say) is a newer verdict and
+     * stands, wherever it is: published by a round that committed since, or
+     * recorded outside a round. By default the point is now.
+     *
+     * The clear is ALSO appended to every open round's staged deltas (and
+     * taken into its per-key state). A round that opened before the repair
+     * may have staged a record for this key (a failed derive), which
+     * [publishPendingKeyDeltas] would otherwise apply on commit, after this
+     * clear, bringing a key whose repaired private key is stored back as
+     * pending. Staged after that record, the clear drops it on commit; on
+     * rollback the buffer is discarded and the immediate clear stands. Either
+     * way the published map matches what is stored. A record staged after the
+     * verification point, before or after this call, is not dropped: on
+     * commit the round publishes it as the newer verdict. Caller holds
+     * [callbackExclusion], which guards [buffers].
      */
-    internal fun markIdentityKeyRepaired(publicKeyHex: String) {
-        _pendingIdentityKeys.update(clearPendingKeyDelta(publicKeyHex))
+    internal fun markIdentityKeyRepaired(
+        ref: IdentityKeyRef,
+        recordedUpTo: Long = pendingKeyRecordSequence.get(),
+    ) {
+        val clear = PendingKeyDelta.ClearRecordedUpTo(ref, recordedUpTo)
+        publishPendingKeyDeltas(listOf(clear))
+        for (buffer in buffers.values) {
+            buffer.pendingKeyDeltas.add(clear)
+            buffer.stagedRepair.stage(clear)
+        }
     }
 
     /**
-     * Re-derive, verify, and durably repair the identity key identified by
-     * [publicKeyData] — the orchestration behind
+     * Re-derive, verify, and durably repair one identity key, key [keyId] of
+     * identity [identityId] on wallet [walletId]: the orchestration behind
      * `PlatformWalletManager.repairIdentityKey`, hoisted here so it is
      * unit-testable (the manager cannot be constructed on the JVM) and so it
      * shares this handler's authoritative [pendingIdentityKeys] state.
      *
+     * ## One identity key
+     *
+     * The repair reads that key's own `public_keys` row and acts on its own
+     * repair record only: the slot, the key type and the public key data all
+     * come from that row, the durable identifier is written on that row, and
+     * only that key's pending entry is cleared. Another identity key with the
+     * same public key data (a key of another type, or on another identity)
+     * shares the stored copy, but not this key's verdict: its record changes
+     * only on its own update or repair.
+     *
      * ## Derivation source (dashpay/platform#4060 blocker 1)
      *
-     * The derivation indices are read from the PERSISTED `public_keys` row's
-     * derivation breadcrumbs ([PublicKeyEntity.derivationIdentityIndex] /
+     * The derivation indices are read from the PERSISTED row's derivation
+     * breadcrumbs ([PublicKeyEntity.derivationIdentityIndex] /
      * [PublicKeyEntity.derivationKeyIndex]) — NEVER from a caller-supplied
-     * key id. A caller-supplied index (e.g. the DPP key id) can derive a
+     * index. A caller-supplied index (e.g. the DPP key id) can derive a
      * DIFFERENT valid scalar that round-trips through encrypt/decrypt fine;
      * the deriver's [PrivateKeyDeriver.deriveAndStore] `force` path then
-     * proves the derived PUBLIC key equals [publicKeyData] BEFORE persisting
+     * proves the derived PUBLIC key equals the row's data BEFORE persisting
      * and throws [org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException]
      * on mismatch (nothing persisted, pending state untouched). A row with no
      * breadcrumbs cannot be safely repaired, so the repair fails without
@@ -5690,64 +6153,77 @@ class PlatformWalletPersistenceHandler(
      *
      * @param verifyRecoverable the real-decrypt probe
      *   (`WalletStorage.probeIdentityKeyRecoverability`) proving the just-written
-     *   blob actually opens; injected by the manager (this handler holds no
+     *   blob actually opens, asked for the repaired key's data and key type (a
+     *   refusal recorded for another key type with the same data does not
+     *   fail it); injected by the manager (this handler holds no
      *   `WalletStorage`).
-     * @param persistDurableIdentifier the durable Room update (default: the
-     *   production `public_keys` write); a seam so a failed durable write —
-     *   which must NOT clear pending — is exercisable in tests.
+     * @param persistDurableIdentifier the durable Room update, handed the
+     *   repaired key ([IdentityKeyRef]), the public key data the repair
+     *   verified, and the storage identifier (default:
+     *   [recordRepairedIdentifier], which writes the repair's columns on the
+     *   key's own `public_keys` row only while it is still that key, and fails
+     *   the repair otherwise); a seam so a failed durable write, which must
+     *   NOT clear pending, is exercisable in tests. It runs under the callback
+     *   exclusion, so it must not call a persistence callback or anything
+     *   else that takes it.
      * @return the recorded storage identifier, or null when the deriver
      *   declined to store (pending left intact). Throws (pending left intact)
      *   on a derivation/verification/durable-write failure.
      */
     internal suspend fun repairIdentityKeyDurably(
         walletId: ByteArray,
-        publicKeyData: ByteArray,
-        verifyRecoverable: suspend (pubkeyHex: String) -> Boolean,
+        identityId: ByteArray,
+        keyId: Int,
+        verifyRecoverable: suspend (pubkeyHex: String, keyType: Int) -> Boolean,
         abandonStoredKey: suspend (pubkeyHex: String) -> Unit = { pubkeyHex ->
             privateKeyDeriver?.deleteUnownedStored(listOf(pubkeyHex), walletId)
         },
-        persistDurableIdentifier: suspend (storageIdentifier: String) -> Unit = { storageIdentifier ->
-            database.publicKeyDao().getByPublicKeyData(publicKeyData).forEach { row ->
-                if (row.privateKeyKeychainIdentifier != storageIdentifier) {
-                    database.publicKeyDao()
-                        .update(row.copy(privateKeyKeychainIdentifier = storageIdentifier))
-                }
-            }
+        persistDurableIdentifier: suspend (
+            ref: IdentityKeyRef,
+            publicKeyData: ByteArray,
+            storageIdentifier: String,
+        ) -> Unit = { ref, publicKeyData, storageIdentifier ->
+            recordRepairedIdentifier(walletId, ref, publicKeyData, storageIdentifier)
         },
     ): String? {
-        val pubkeyHex = publicKeyData.toHex()
+        val identityBase58 = identityId.toBase58String()
         val deriver = privateKeyDeriver
             ?: throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
-                "identity-key repair for $pubkeyHex has no private-key deriver wired; " +
-                    "the key remains unusable and pending state is left intact",
+                "identity-key repair for key $keyId of identity $identityBase58 has no " +
+                    "private-key deriver wired; the key remains unusable and pending state is " +
+                    "left intact",
             )
 
-        // BLOCKER 1: read the derivation indices (and the DPP key type, so the
-        // deriver's ownership check interprets publicKeyData correctly for
-        // HASH160-typed keys — dashpay/platform#4183 review) from the persisted
-        // row, never from the caller. A row lacking breadcrumbs cannot be
-        // safely repaired (we would have to guess the slot), so fail WITHOUT
-        // clearing pending.
-        val breadcrumbs = database.publicKeyDao().getByPublicKeyData(publicKeyData)
-            .firstNotNullOfOrNull { row ->
-                val identityIndex = row.derivationIdentityIndex
-                val keyIndex = row.derivationKeyIndex
-                if (identityIndex != null && keyIndex != null) {
-                    Triple(identityIndex, keyIndex, row.keyType.toIntOrNull() ?: 0)
-                } else {
-                    null
-                }
-            } ?: throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
-                "cannot repair identity key $pubkeyHex: no derivation breadcrumbs are " +
-                    "persisted for it (derivationIdentityIndex/derivationKeyIndex are " +
-                    "null) — the correct slot is unknown; pending state left intact",
+        // BLOCKER 1: read the derivation indices, the DPP key type (Rust
+        // derives the key as the wallet derives that type and checks it is the
+        // key) and the key's data from the key's own persisted row, never from
+        // the caller. A row lacking breadcrumbs, or whose key type does not
+        // read back, cannot be safely repaired (we would have to guess the
+        // slot or the type), so fail WITHOUT clearing pending.
+        val row = database.publicKeyDao().getByIdentityAndKeyId(identityBase58, keyId)
+            ?: throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
+                "cannot repair key $keyId of identity $identityBase58: no such identity key is " +
+                    "stored on this device; pending state left intact",
             )
-        val (identityIndex, keyIndex, keyType) = breadcrumbs
+        val identityIndex = row.derivationIdentityIndex
+        val keyIndex = row.derivationKeyIndex
+        val keyType = row.keyType.toIntOrNull()
+        val publicKeyData = row.publicKeyData
+        val pubkeyHex = publicKeyData.toHex()
+        if (identityIndex == null || keyIndex == null || keyType == null) {
+            throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
+                "cannot repair identity key $pubkeyHex (key $keyId of identity $identityBase58): " +
+                    "no derivation breadcrumbs are persisted for it " +
+                    "(derivationIdentityIndex/derivationKeyIndex are null, or its key type does " +
+                    "not read back): the correct slot is unknown; pending state left intact",
+            )
+        }
+        val ref = IdentityKeyRef(walletId.toHex(), identityBase58, keyId, keyType)
 
         // force = true routes through WalletStorage.replacePrivateKey and, in
-        // the production deriver, derives the KEYPAIR and verifies the derived
-        // public key equals publicKeyData (HASH160-hashed first for HASH160 key
-        // types) BEFORE any store — a mismatch throws
+        // the production deriver, derives the key of the row's type with the
+        // row's data as the expected data, so Rust refuses a key that is not
+        // this one BEFORE any store: a mismatch throws
         // IdentityKeyDerivationMismatchException here, so nothing below runs
         // and pending is never cleared (BLOCKER 1).
         val storageIdentifier = deriver.deriveAndStore(
@@ -5774,8 +6250,15 @@ class PlatformWalletPersistenceHandler(
             )
         }
 
-        // Independent confirmation the stored blob actually decrypts.
-        if (!verifyRecoverable(pubkeyHex)) {
+        // The verification point. The clear below drops only failures staged
+        // before it: one staged from here on (an open round whose derive
+        // fails after the Keystore key went bad, say) is newer than what the
+        // verification sees, and stays pending.
+        val verifiedAt = pendingKeyRecordSequence.get()
+
+        // Independent confirmation the stored blob actually decrypts, for
+        // this key's type.
+        if (!verifyRecoverable(pubkeyHex, keyType)) {
             throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
                 "identity-key repair stored a blob that does not decrypt for pubkey " +
                     "$pubkeyHex (slot $identityIndex/$keyIndex) — the key remains " +
@@ -5784,17 +6267,81 @@ class PlatformWalletPersistenceHandler(
         }
 
         // BLOCKER 3: the durable write fails CLOSED. Record the identifier on
-        // the Room rows so the restart reconstruction does not resurrect this
+        // the key's row so the restart reconstruction does not resurrect this
         // key — but if that write throws, DO NOT clear pending. A swallowed
         // failure that still cleared live state would resurrect the repair
         // after restart while the session believed it was done. Let it
-        // propagate; pending stays intact and the repair is retryable.
-        persistDurableIdentifier(storageIdentifier)
-
-        // Durable write committed and blob verified — now it is safe to drop
-        // the pending-repair signal.
-        markIdentityKeyRepaired(pubkeyHex)
+        // propagate; pending stays intact and the repair is retryable. The
+        // write names the key that was verified (its wallet, identity, key id,
+        // key type and data), so it lands only on a row that is still that key.
+        //
+        // The write and the clear run in one hold of the callback exclusion
+        // (which guards the round buffers; nothing native runs inside it), so
+        // no reconstruction, publication or round commit reads the row between
+        // them. A refusal at signing recorded after the verification point is
+        // newer than the copy this repair verified (a copy written since was
+        // refused): the repair then writes nothing and fails, and the key
+        // stays pending.
+        val keyRow = KeyRow(identityBase58, keyId, keyType)
+        withCallbackExclusion {
+            val newer = durableVerdicts[keyRow]
+            if (newer != null && newer.refused && newer.recordedAt > verifiedAt) {
+                throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
+                    "key $keyId of identity $identityBase58 was refused at signing while it was " +
+                        "repaired; nothing was recorded for it, repair it again",
+                )
+            }
+            persistDurableIdentifier(ref, publicKeyData, storageIdentifier)
+            // The verdict stands as of the verification point: a round that
+            // captured its verdict on the key before it leaves the repaired
+            // row as it is, one that captured it after (a copy written since)
+            // writes its own.
+            durableVerdicts[keyRow] = DurableVerdict(verifiedAt, refused = false)
+            // Durable write committed and blob verified: drop this key's
+            // pending-repair signal recorded before the verification, from the
+            // published map and from any open round's staged deltas.
+            markIdentityKeyRepaired(ref, recordedUpTo = verifiedAt)
+        }
         return storageIdentifier
+    }
+
+    /**
+     * The production durable write of [repairIdentityKeyDurably]: the
+     * repaired key [ref] names [storageIdentifier], and its repair record is
+     * cleared, both its "left unchecked" and its refusal record (the repair
+     * stored a private key Rust derived for it and verified its stored copy).
+     *
+     * One column-scoped `UPDATE`
+     * ([org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao.recordRepairedPrivateKey])
+     * writes only those three columns, so a write of the row's other columns
+     * that committed while the key was repaired (a usage limits update
+     * raising its budget or expiry) is kept, and it lands only while the row
+     * is still the key that was verified: on an identity of [walletId], the
+     * same identity and key id, the same key type and [publicKeyData]. Throws
+     * [DashSdkError.PlatformWallet.SigningKeyUnavailable], leaving pending
+     * intact, when no such row is left: the row was removed, or replaced by
+     * another key under the same key id, while the key was repaired.
+     */
+    private suspend fun recordRepairedIdentifier(
+        walletId: ByteArray,
+        ref: IdentityKeyRef,
+        publicKeyData: ByteArray,
+        storageIdentifier: String,
+    ) {
+        val updated = database.publicKeyDao().recordRepairedPrivateKey(
+            identityId = ref.identityIdBase58,
+            keyId = ref.keyId,
+            keyType = ref.keyType.toString(),
+            publicKeyData = publicKeyData,
+            walletId = walletId,
+            storageIdentifier = storageIdentifier,
+        )
+        if (updated == 0) {
+            throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
+                "key ${ref.keyId} of identity ${ref.identityIdBase58} was removed, or replaced by " +
+                    "another key, while it was repaired; nothing was recorded for it",
+            )
+        }
     }
 
     /**
@@ -5804,6 +6351,23 @@ class PlatformWalletPersistenceHandler(
      * [pubkeyHex], then re-run the pending-repair reconstruction so
      * [pendingIdentityKeys] seeds NOW — not just after the next restart.
      *
+     * This is a fact about the stored copy, not a verdict on one identity key:
+     * the copy under [pubkeyHex] can no longer be decrypted, and every row
+     * that names it (keys of different types or on different identities share
+     * one copy) loses it alike. Each such row's "left unchecked" record goes
+     * too ([PublicKeyEntity.privateKeyLeftUnchecked]): a check left for later
+     * is moot once the copy is gone, so the reconstruction asks for each
+     * key's repair. Each row's refusal record
+     * ([PublicKeyEntity.privateKeyRefused]) is left as it is: it is a verdict
+     * on the key, not on the copy, and a row naming no copy asks for a repair
+     * anyway. One column-scoped `UPDATE`
+     * ([org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao.clearInvalidatedPrivateKey])
+     * writes these two columns and no other, so a concurrent write of a row's
+     * other columns (a usage limits update) is kept. What each key's record
+     * then says is decided per row, by the reconstruction; a key with this
+     * data that it seeds is labeled with the invalidation, any other key it
+     * finds needing a repair with the reconstruction's own reason.
+     *
      * Load-bearing for LEGACY-alias-backed keys: the legacy Keystore aliases
      * are read-only (no deletion boundary), so after a KPIE the CHEAP
      * capability check keeps reporting the blob signable forever
@@ -5811,99 +6375,427 @@ class PlatformWalletPersistenceHandler(
      * durable signal the reconstruction's usability filter can see. Harmless
      * for policy-alias keys (their generation-checked deletion already flips
      * the fingerprint gate; this merely accelerates the in-process seed).
-     * Wired from `KeystoreSigner.onSigningKeyInvalidated` via
+     * Wired from `KeystoreSigner`'s identity-key bookkeeping via
      * `PlatformWalletManager`. Rows without derivation breadcrumbs
      * (pre-v8 legacy rows not yet re-persisted) cannot seed a repair slot —
      * the identifier null-out still lands, so they seed as soon as the next
      * persist round back-fills the breadcrumbs.
+     *
+     * [isStoredPrivateKeyUsable] is the reconstruction's test (see
+     * [reconstructPendingIdentityKeysFromPersistence]).
      */
     internal suspend fun recordSigningKeyInvalidated(
         pubkeyHex: String,
-        isPrivateKeyDecryptable: suspend (pubkeyHex: String) -> Boolean,
+        isStoredPrivateKeyUsable: suspend (pubkeyHex: String) -> Boolean,
     ) {
         val publicKeyData = pubkeyHex.hexToByteArray()
-        for (row in database.publicKeyDao().getByPublicKeyData(publicKeyData)) {
-            if (row.privateKeyKeychainIdentifier != null) {
-                database.publicKeyDao().update(row.copy(privateKeyKeychainIdentifier = null))
+        val cleared = database.publicKeyDao().clearInvalidatedPrivateKey(publicKeyData)
+        // Informational: no row naming the copy, or none with anything to
+        // drop, is a legal outcome.
+        Log.i(TAG, "stored copy ${pubkeyHex.take(16)}… permanently invalidated: $cleared row(s) cleared")
+        reconstructPendingIdentityKeysFromPersistence(
+            isStoredPrivateKeyUsable = isStoredPrivateKeyUsable,
+            reasonFor = { row ->
+                if (row.publicKeyData.contentEquals(publicKeyData)) {
+                    REASON_INVALIDATED_AT_SIGNING
+                } else {
+                    REASON_RECONSTRUCTED
+                }
+            },
+        )
+    }
+
+    /**
+     * Durable bookkeeping for Rust refusing to sign with a stored copy: the
+     * private key read from the copy under [pubkeyHex] is not the private key
+     * of the key of [keyType] whose data [pubkeyHex] names. [recordInStorage]
+     * records the refusal next to the copy (`WalletStorage.recordSignTimeRefusal`)
+     * only while the copy still holds the blob that was refused; only then is
+     * it recorded here, on every `public_keys` row that is such a key (that
+     * data AND that key type: [PublicKeyEntity.privateKeyRefused] set,
+     * [PublicKeyEntity.privateKeyLeftUnchecked] cleared), and only those rows
+     * are published as pending repair. Returns whether [recordInStorage]
+     * recorded it.
+     *
+     * Rust's verdict depends only on the key type, the public key data and the
+     * private key, and every such row shares the one stored copy, so it holds
+     * for each of them. A row of another key type with the same data (an
+     * `EDDSA_25519_HASH160` key sharing an `ECDSA_HASH160` key's 20 bytes) is
+     * not touched: the copy may well be its private key. From then on the
+     * refusal outlives whatever is written to the shared copy for another key;
+     * only a private key Rust verifies for the key (a persist round's checked
+     * derive or check, a signature with its own copy, see
+     * [recordSigningKeyAccepted]), or its repair, clears it.
+     *
+     * Two steps ([flagKeysRefusedAtSigning], then
+     * [publishKeysRefusedAtSigning]), each under the callback exclusion. Wired
+     * from `KeystoreSigner`'s identity-key bookkeeping via
+     * `PlatformWalletManager`, only for the copy stored under the requested
+     * bytes themselves; the signer completes the sign when this returns.
+     */
+    internal suspend fun recordSigningKeyRefused(
+        pubkeyHex: String,
+        keyType: Int,
+        recordInStorage: suspend (whileRecorded: suspend () -> Unit) -> Boolean = { whileRecorded ->
+            whileRecorded()
+            true
+        },
+    ): Boolean {
+        val refusal = flagKeysRefusedAtSigning(pubkeyHex, keyType, recordInStorage) ?: return false
+        publishKeysRefusedAtSigning(refusal)
+        return true
+    }
+
+    /**
+     * What [flagKeysRefusedAtSigning] recorded: the rows it flagged (their
+     * ids, data and key type) and the refusal's place in the staging order
+     * ([pendingKeyRecordSequence]).
+     */
+    internal class SigningRefusal(
+        val rowIds: List<Long>,
+        val publicKeyData: ByteArray,
+        val keyType: String,
+        val recordedAtSequence: Long,
+    )
+
+    /**
+     * The first step of [recordSigningKeyRefused]: under the callback
+     * exclusion, the refusal takes its place in the staging order, then
+     * [recordInStorage] records it next to the stored copy; only when it did
+     * are the rows of that key type and data selected and flagged by id, in
+     * one Room transaction, inside the block [recordInStorage] runs once it
+     * found the copy still holding the refused blob and before it marks the
+     * copy (in production under WalletStorage's private-key lock, so no new
+     * copy of the key is stored between the check and the flag, and no
+     * marker is written when the flag fails). Each flagged row's refusal is
+     * its newest durable verdict ([durableVerdicts]). Returns null when
+     * [recordInStorage] recorded nothing (the copy holds another blob now),
+     * and the flagged rows otherwise, none when no row is such a key. A
+     * [recordInStorage] that recorded the refusal without running the block
+     * still gets the rows flagged, after it.
+     *
+     * The place is taken before the copy is checked: a repair that verifies
+     * a new copy for one of these keys stores it after that check (or the
+     * check fails), so it reads a later place and its clear drops this
+     * refusal's pending entry ([markIdentityKeyRepaired]); and since the
+     * repair's store waits for the flag, the repair's own row write lands
+     * after it. Under the exclusion, the check and the flag are one step
+     * against a persist round's write of these rows and against
+     * [recordSigningKeyAccepted].
+     */
+    internal suspend fun flagKeysRefusedAtSigning(
+        pubkeyHex: String,
+        keyType: Int,
+        recordInStorage: suspend (whileRecorded: suspend () -> Unit) -> Boolean,
+    ): SigningRefusal? = withCallbackExclusion {
+        val recordedAt = pendingKeyRecordSequence.incrementAndGet()
+        val publicKeyData = pubkeyHex.hexToByteArray()
+        val keyTypeText = keyType.toString()
+        val dao = database.publicKeyDao()
+        var flagged: List<Long>? = null
+        val flagRows: suspend () -> Unit = {
+            val rows = database.withTransaction {
+                val rows = dao.getByPublicKeyDataAndKeyType(publicKeyData, keyTypeText)
+                if (rows.isNotEmpty()) dao.markPrivateKeyRefused(rows.map { it.id })
+                rows
+            }
+            for (row in rows) {
+                keyRowOf(row)?.let { durableVerdicts[it] = DurableVerdict(recordedAt, refused = true) }
+            }
+            flagged = rows.map { it.id }
+        }
+        if (!recordInStorage(flagRows)) return@withCallbackExclusion null
+        if (flagged == null) flagRows()
+        val rowIds = flagged.orEmpty()
+        Log.i(
+            TAG,
+            "stored copy ${pubkeyHex.take(16)}… refused at signing as the key type $keyType " +
+                "key: ${rowIds.size} row(s) flagged",
+        )
+        SigningRefusal(rowIds, publicKeyData, keyTypeText, recordedAt)
+    }
+
+    /**
+     * The second step of [recordSigningKeyRefused]: publish a pending repair
+     * for each row [refusal] flagged, and for no other, from the row as it is
+     * now, read under the callback exclusion, the exclusion every round's
+     * commit publishes its staged pending changes under. A row that no longer
+     * carries the refusal (a persist round that verified a private key for
+     * the key committed since, or a repair, or a signature with its own copy)
+     * or is no longer that key (removed, or replaced under its key id) is not
+     * published, so a clear published since is never undone. A row without
+     * derivation breadcrumbs, or whose identity is not of a wallet on this
+     * network, is not published either, as in the restart reconstruction.
+     * A key already pending keeps its entry. Nothing to do when [refusal]
+     * flagged no row.
+     */
+    internal suspend fun publishKeysRefusedAtSigning(
+        refusal: SigningRefusal,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (refusal.rowIds.isEmpty()) return
+        withCallbackExclusion {
+            val entries = database.publicKeyDao().getByIds(refusal.rowIds)
+                .filter { row ->
+                    row.privateKeyRefused &&
+                        row.keyType == refusal.keyType &&
+                        row.publicKeyData.contentEquals(refusal.publicKeyData)
+                }
+                .mapNotNull { row -> repairRecordOf(row, REASON_REFUSED_AT_SIGNING, nowMs) }
+            for (entry in entries) entry.recordedAtSequence = refusal.recordedAtSequence
+            seedPendingIdentityKeys(entries)
+        }
+    }
+
+    /**
+     * Rust signed as the key of [keyType] whose data [pubkeyHex] names with
+     * the private key read from the copy stored under [pubkeyHex]: that
+     * private key is the key's, for every identity key of that key type and
+     * data. While the copy still holds the blob that signed
+     * ([isStillStored]), every such row whose record that changes (a refusal
+     * record, a "left unchecked" record, or no stored copy named) is
+     * recorded as a persist round that verified the copy would leave it: both
+     * records cleared and, where none is named, this copy named. Then each
+     * such key's pending entry is cleared as a repair clears it, as far as it
+     * stands for a verdict up to this verification (see
+     * [PendingKeyDelta.ClearRecordedUpTo]), in the published map and in any
+     * open round, so the restart reconstruction and the live state agree the
+     * key needs no repair.
+     *
+     * A row of another key type with the same data keeps its record (Rust's
+     * answer was for this type), and a copy written since the signature,
+     * which Rust has not seen, changes nothing. Wired from `KeystoreSigner`'s
+     * identity-key bookkeeping via `PlatformWalletManager`, only for a
+     * signature with the copy stored under the requested bytes themselves
+     * (never one through a `registerAlias` mapping or by a bound signer), and
+     * after the signature was completed.
+     *
+     * Costs one indexed read, and a look at the live map, when no such row
+     * needs anything (the usual case). Otherwise the check of the copy, the
+     * column-scoped update of those rows, and the clear run in one hold of the
+     * callback exclusion, one step against a persist round's write of these
+     * rows, a repair's, and [recordSigningKeyRefused]; the verification point
+     * is taken inside it.
+     */
+    internal suspend fun recordSigningKeyAccepted(
+        pubkeyHex: String,
+        keyType: Int,
+        isStillStored: suspend () -> Boolean,
+    ) {
+        val publicKeyData = pubkeyHex.hexToByteArray()
+        val keyTypeText = keyType.toString()
+        val dao = database.publicKeyDao()
+        val listed = _pendingIdentityKeys.value.values.any { it.publicKeyHex == pubkeyHex && it.keyType == keyType }
+        if (!listed && dao.getIdsAwaitingVerification(publicKeyData, keyTypeText).isEmpty()) return
+        withCallbackExclusion {
+            val verifiedAt = pendingKeyRecordSequence.incrementAndGet()
+            if (!isStillStored()) return@withCallbackExclusion
+            val recorded = database.withTransaction {
+                val ids = dao.getIdsAwaitingVerification(publicKeyData, keyTypeText)
+                if (ids.isNotEmpty()) {
+                    dao.recordVerifiedAtSigning(
+                        ids,
+                        IdentityKeyPrivateKeyDeriver.PRIVKEY_IDENTIFIER_PREFIX + pubkeyHex,
+                    )
+                }
+                ids.size
+            }
+            if (recorded > 0) {
+                Log.i(
+                    TAG,
+                    "stored copy ${pubkeyHex.take(16)}… signed as the key type $keyType key: " +
+                        "$recorded row(s) recorded as verified",
+                )
+            }
+            val published = _pendingIdentityKeys.value.keys
+            for (row in dao.getByPublicKeyDataAndKeyType(publicKeyData, keyTypeText)) {
+                val key = keyRowOf(row) ?: continue
+                durableVerdicts[key] = DurableVerdict(verifiedAt, refused = false)
+                // The key's own record, and any entry of the same key that a
+                // record of another wallet names.
+                val refs = published.filterTo(mutableSetOf()) {
+                    it.identityIdBase58 == key.identityIdBase58 && it.keyId == key.keyId && it.keyType == key.keyType
+                }
+                repairRefOf(row)?.let(refs::add)
+                for (ref in refs) markIdentityKeyRepaired(ref, recordedUpTo = verifiedAt)
             }
         }
-        reconstructPendingIdentityKeysFromPersistence(
-            isPrivateKeyDecryptable = isPrivateKeyDecryptable,
-            reason = "signing key permanently invalidated",
-        )
     }
 
     /**
      * Rebuild [pendingIdentityKeys] from persistence after a process restart
      * (dashpay/platform#4060 finding 5) — the in-memory map is process-
      * lifetime only, but the durable `public_keys` rows carry the derivation
-     * breadcrumbs. A row is (re-)seeded when it has breadcrumbs AND its
-     * private half is unusable: either no keychain identifier was ever
-     * recorded (the derive failed at persist time), or the identifier exists
-     * but [isPrivateKeyDecryptable] (the CHEAP capability check — no
-     * decrypt, no prompt, no key generation) rejects the stored blob — the
-     * second disjunct resurrects the repair slot for blobs stranded by a
-     * Keystore keypair replacement, not just never-derived ones. Read-only
-     * keys are never seeded (they are not ours to derive).
+     * breadcrumbs and each key's own repair record. One record per row
+     * ([IdentityKeyRef]: the row's identity's wallet, its identity, key id and
+     * key type), decided from that row alone; two rows with the same public
+     * key data are two keys, each seeded or not on its own. A row with
+     * breadcrumbs is decided by its own record, in this order:
+     *  - Rust refused the key's stored copy, at persist time or at sign time
+     *    ([PublicKeyEntity.privateKeyRefused]): seeded, whatever is stored
+     *    for its data now. A later write of the shared copy for another key
+     *    with the same data (an `EDDSA_25519_HASH160` key verified over an
+     *    `ECDSA_HASH160` key's 20 bytes) never accepted a private key for
+     *    this one;
+     *  - the row names a stored entry (a keychain identifier), or its record
+     *    says the persist path left its stored copy unchecked
+     *    ([PublicKeyEntity.privateKeyLeftUnchecked]: Rust could not check it,
+     *    or the device was locked or wanted a user authentication): seeded
+     *    only when [isStoredPrivateKeyUsable] says the copy is not there or
+     *    cannot be read (production: `WalletStorage.isStoredCopyDecryptable`,
+     *    the CHEAP capability check with no decrypt, no prompt and no key
+     *    generation). This resurrects the repair slot for blobs stranded by a
+     *    Keystore keypair replacement. The persist path keeps a key it left
+     *    unchecked as it was, neither usable nor needing a repair, and so
+     *    does the reconstruction; the next update or sign that reads the copy
+     *    decides. The persist path writes that record only for a key that
+     *    asked for no repair, so a key pending repair is pending again here,
+     *    however many updates could not read its copy meanwhile;
+     *  - otherwise (the derive failed at persist time, or the signer's
+     *    invalidation bookkeeping cleared the identifier): seeded.
      *
-     * Seeding is ONE atomic [MutableStateFlow.update]; live entries (from
-     * callbacks that already fired this process) are never overwritten —
-     * their reason/timestamp are fresher. Publishes immediately: no round is
-     * open at load time, same as [markIdentityKeyRepaired].
+     * The repair state of a key is never inferred from what WalletStorage
+     * records about the stored copy (its `privkeyrejectedtypes.` marker):
+     * that marker belongs to the copy, and a write of the copy for another
+     * key clears it, while the key's own record does not change. The probe
+     * asks only whether the copy is there and readable, so a row whose copy
+     * could not be read at its last update keeps the state it had too. A row
+     * whose key type does not read back names no identity key and is skipped
+     * (logged). A key's on-chain `readOnly` flag does not exclude it: a
+     * read-only key still signs, and the breadcrumb, not the flag, says the
+     * wallet holds its slot.
+     *
+     * The rows are read and the result published under the callback
+     * exclusion, which every round's commit publishes its staged pending
+     * changes under, so a seed is decided from the rows as they are when it
+     * is published: a clear a committed round published before it is never
+     * undone by it. Seeding is ONE atomic [MutableStateFlow.update]; live
+     * entries (from callbacks that already fired this process) are never
+     * overwritten — their reason/timestamp are fresher. Publishes
+     * immediately, as [markIdentityKeyRepaired] does. Each seeded entry
+     * carries [reasonFor] its row.
      *
      * Called by `PlatformWalletManager.loadPersistedWallets` after the Room
      * rows are loaded, before the manager is handed to the host; the wallet
      * scoping comes from each row's identity (network + wallet id), matching
-     * this handler's [network] when set.
+     * this handler's [network] when set. Never call it while holding the
+     * callback exclusion.
      */
     internal suspend fun reconstructPendingIdentityKeysFromPersistence(
-        isPrivateKeyDecryptable: suspend (pubkeyHex: String) -> Boolean,
+        isStoredPrivateKeyUsable: suspend (pubkeyHex: String) -> Boolean,
         nowMs: Long = System.currentTimeMillis(),
-        reason: String = "reconstructed from persistence after restart",
-    ) {
+        reasonFor: (PublicKeyEntity) -> String = { REASON_RECONSTRUCTED },
+    ) = withCallbackExclusion {
         val rows = database.publicKeyDao().getWithDerivationBreadcrumbs()
-        if (rows.isEmpty()) return
         val entries = mutableListOf<PendingIdentityKey>()
         for (row in rows) {
-            if (row.readOnly) continue
-            val identityIndex = row.derivationIdentityIndex ?: continue
-            val keyIndex = row.derivationKeyIndex ?: continue
-            val identityIdData = row.identityIdData ?: continue
-            val identity = database.identityDao().getByIdentityId(identityIdData) ?: continue
-            val networkRaw = network?.ffiValue
-            if (networkRaw != null && identity.networkRaw != networkRaw) continue
-            val walletId = identity.walletId ?: continue
-            val pubkeyHex = row.publicKeyData.toHex()
-            val usable = row.privateKeyKeychainIdentifier != null &&
-                try {
-                    isPrivateKeyDecryptable(pubkeyHex)
-                } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
-                    // The probe is suspend; runCatching turned its cancellation
-                    // into `false`, marking the row pending and returning
-                    // normally so callers (loadPersistedWallets, invalidation
-                    // bookkeeping) never observed the cancellation. Rethrow to
-                    // preserve structured concurrency; only genuine probe
-                    // failures become an unusable result (dashpay/platform#4183).
-                    throw cancellation
-                } catch (_: Throwable) {
-                    false
+            val entry = repairRecordOf(row, reasonFor(row), nowMs) ?: continue
+            val needsNoRepair = try {
+                when {
+                    // Rust refused this key's stored copy: a repair is asked
+                    // for, whatever the copy holds now.
+                    row.privateKeyRefused -> false
+                    // The row names its copy, or the persist path left the
+                    // copy unchecked (not usable, but not asking for a repair
+                    // either): asks for none while the copy is there and
+                    // readable.
+                    row.privateKeyKeychainIdentifier != null || row.privateKeyLeftUnchecked ->
+                        isStoredPrivateKeyUsable(entry.publicKeyHex)
+                    else -> false
                 }
-            if (usable) continue
-            entries += PendingIdentityKey(
-                walletIdHex = walletId.toHex(),
-                identityIdBase58 = row.identityId,
-                keyId = row.keyId,
-                publicKeyHex = pubkeyHex,
-                identityIndex = identityIndex,
-                keyIndex = keyIndex,
-                reason = reason,
-                failedAtMs = nowMs,
-            )
+            } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+                // The probe is suspend; runCatching turned its cancellation
+                // into `false`, marking the row pending and returning
+                // normally so callers (loadPersistedWallets, invalidation
+                // bookkeeping) never observed the cancellation. Rethrow to
+                // preserve structured concurrency; only genuine probe
+                // failures become an unusable result (dashpay/platform#4183).
+                throw cancellation
+            } catch (_: Throwable) {
+                false
+            }
+            if (needsNoRepair) continue
+            // A copy of what the row says: it stands for the last verdict
+            // this process wrote on the row, or for none, so a verification
+            // after that verdict drops it.
+            entries += entry.also { seeded ->
+                seeded.recordedAtSequence = keyRowOf(row)?.let { durableVerdicts[it]?.recordedAt } ?: 0L
+            }
         }
+        seedPendingIdentityKeys(entries)
+    }
+
+    /**
+     * The identity key [row] is, as its repair record names it: the wallet
+     * whose slot derives it ([PublicKeyEntity.derivationWalletId]; for a row
+     * that names none, its identity's wallet), its identity, key id and key
+     * type. Null for a row whose identity is not stored on this handler's
+     * [network] (when set), whose wallet is not known (its derivation wallet
+     * is gone from the device, or neither names one), or whose key type does
+     * not read back.
+     */
+    private suspend fun repairRefOf(row: PublicKeyEntity): IdentityKeyRef? {
+        val identityIdData = row.identityIdData ?: return null
+        val identity = database.identityDao().getByIdentityId(identityIdData) ?: return null
+        val networkRaw = network?.ffiValue
+        if (networkRaw != null && identity.networkRaw != networkRaw) return null
+        val derivationWalletId = row.derivationWalletId
+        val walletId = if (derivationWalletId != null) {
+            derivationWalletId.takeIf { database.walletDao().getByWalletId(it) != null } ?: return null
+        } else {
+            identity.walletId ?: return null
+        }
+        val keyType = row.keyType.toIntOrNull() ?: return null
+        return IdentityKeyRef(walletId.toHex(), row.identityId, row.keyId, keyType)
+    }
+
+    /**
+     * The repair record [row] would be published as, with [reason] and
+     * [nowMs], when it names an identity key the wallet holds a slot for: a
+     * row with derivation breadcrumbs that [repairRefOf] names (a row whose
+     * key type does not read back is logged and skipped). Null otherwise. Its
+     * place in the staging order is the caller's to set.
+     */
+    private suspend fun repairRecordOf(row: PublicKeyEntity, reason: String, nowMs: Long): PendingIdentityKey? {
+        val identityIndex = row.derivationIdentityIndex ?: return null
+        val keyIndex = row.derivationKeyIndex ?: return null
+        val keyType = row.keyType.toIntOrNull()
+        if (keyType == null) {
+            Log.w(
+                TAG,
+                "key ${row.keyId} of identity ${row.identityId}: its key type " +
+                    "'${row.keyType}' does not read back; no repair record rebuilt for it",
+            )
+            return null
+        }
+        val ref = repairRefOf(row) ?: return null
+        return PendingIdentityKey(
+            walletIdHex = ref.walletIdHex,
+            identityIdBase58 = row.identityId,
+            keyId = row.keyId,
+            keyType = keyType,
+            publicKeyHex = row.publicKeyData.toHex(),
+            identityIndex = identityIndex,
+            keyIndex = keyIndex,
+            reason = reason,
+            failedAtMs = nowMs,
+        )
+    }
+
+    /**
+     * Publish [entries] in ONE atomic map update, each only for a key with no
+     * entry yet: a live entry is never overwritten. Caller holds the callback
+     * exclusion.
+     */
+    private fun seedPendingIdentityKeys(entries: List<PendingIdentityKey>) {
         if (entries.isEmpty()) return
         _pendingIdentityKeys.update { map ->
-            entries.fold(map) { acc, entry ->
-                if (entry.publicKeyHex in acc) acc else acc + (entry.publicKeyHex to entry)
+            if (entries.all { it.ref in map }) {
+                map
+            } else {
+                LinkedHashMap(map).also { seeded ->
+                    for (entry in entries) seeded.putIfAbsent(entry.ref, entry)
+                }
             }
         }
     }
@@ -6113,6 +7005,15 @@ class PlatformWalletPersistenceHandler(
 
         private const val TAG = "DashPersistence"
 
+        /** Why a key the restart reconstruction finds needing a repair is pending. */
+        internal const val REASON_RECONSTRUCTED = "reconstructed from persistence after restart"
+
+        /** Why a key whose stored copy Rust refused at signing is pending. */
+        internal const val REASON_REFUSED_AT_SIGNING = "Rust refused the stored private key at signing"
+
+        /** Why a key whose stored copy could no longer be decrypted at signing is pending. */
+        internal const val REASON_INVALIDATED_AT_SIGNING = "signing key permanently invalidated"
+
         /**
          * Slice size for the sweep pass's `IN (:chunk)` statements: well
          * under the 999-variable ceiling API 29's framework SQLite still
@@ -6183,7 +7084,7 @@ class PlatformWalletPersistenceHandler(
  * [PlatformWalletPersistenceHandler.onPersistIdentityKeyUpsert].
  *
  * The persist callback carries only a derivation breadcrumb; this
- * collaborator turns that into the ready 32-byte scalar (via a single
+ * collaborator turns that into the ready private key (via a single
  * Rust FFI entry point — no derivation logic in Kotlin) and encrypts it
  * into Keystore-backed storage. Injected so the handler stays free of
  * native/Keystore coupling and unit tests can supply a fake.
@@ -6194,39 +7095,59 @@ class PlatformWalletPersistenceHandler(
  */
 interface PrivateKeyDeriver {
     /**
-     * Derive the 32-byte scalar for the identity key at
-     * ([identityIndex], [keyIndex]) on the wallet named by [walletId] and
-     * store it under the key's public-key hex — ATOMICALLY with the
-     * "did this already exist" check ([DerivedKeyStoreResult.wasNewlyCreated]),
-     * so a sibling wallet's concurrent store of the same alias can't land
-     * between a separate check and this store and be mis-classified.
+     * Make sure a usable private key is stored for the identity key of
+     * [keyType] whose data is [publicKeyData], whose wallet slot is
+     * ([identityIndex], [keyIndex]) on the wallet named by [walletId], and
+     * return its storage identifier. The production deriver first has Rust
+     * derive the key of [keyType] at the slot with [publicKeyData] as the
+     * expected data; the key Rust hands back is the key's, so it is stored,
+     * replacing any entry. When Rust derives another key there (or the
+     * derive fails), an entry already stored is reported usable only when
+     * Rust accepts its private key for the key's type and data; an entry
+     * Rust refuses, or one that cannot be read or checked now, is left as it
+     * is and NOT reported usable (this throws). On the production deriver's
+     * [org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryUnresolvedException]
+     * (the entry could not be read or checked: no verdict) the persist
+     * callback keeps the key's previous state, its row's identifier and its
+     * pending repair entry or none, and records on the key's own row whether
+     * the entry was left for a later check; on any other failure it records
+     * the key as pending repair. The deriver keeps no state about the
+     * identity key itself. "Did an entry already exist" is
+     * decided ATOMICALLY with the store
+     * ([DerivedKeyStoreResult.wasNewlyCreated]), so a sibling wallet's
+     * concurrent store of the same alias can't land between a separate
+     * check and this store and be mis-classified, and a replaced entry is
+     * never reported newly created.
      * Returns `null` if the key could not be derived/stored (leaving it
-     * watch-only).
+     * watch-only), or throws: the persist callback treats both alike (but
+     * for the unresolved signal above), and the repair path propagates the
+     * throw. A key Rust derives at the slot
+     * that is not the key whose data is [publicKeyData] is never stored; the
+     * production deriver throws
+     * [org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException]
+     * for it when nothing is stored for the key.
      *
-     * @param publicKeyData the on-chain public-key data — the compressed
-     *   pubkey, or the 20-byte HASH160 for a HASH160 key type — used as the
-     *   storage key so the signer can locate the scalar.
-     * @param keyType the DPP `KeyType` discriminant of this key. Only the
-     *   [force] repair path consults it: it tells the pubkey-ownership check
-     *   whether [publicKeyData] is the raw derived pubkey or its HASH160, so a
-     *   HASH160-type key (`ECDSA_HASH160` = 2, `EDDSA_25519_HASH160` = 4) is
-     *   verified by hashing the derived pubkey rather than comparing raw bytes
-     *   that can never match (dashpay/platform#4183 review). Defaults to
-     *   `ECDSA_SECP256K1` (0) for the non-repair store path, which does no
-     *   pubkey comparison.
-     * @param force when true, skip the "already usable" short-circuit and
-     *   REPLACE the stored entry unconditionally — the repair path
-     *   (dashpay/platform#4060 finding 6), where a shape+fingerprint-valid
-     *   but undecryptable blob must not suppress the re-derive. The
-     *   persistence-callback call site keeps the default `false` (idempotent
-     *   upserts must not re-derive on every sync).
+     * @param publicKeyData the key's data as the identity holds it (the
+     *   compressed pubkey, its 20-byte HASH160, a post-quantum public key or
+     *   its hash) — the storage key the signer locates the private key by,
+     *   and the data Rust checks the derived key against.
+     * @param keyType the DPP `KeyType` discriminant of this key, read from
+     *   the key's row: Rust derives the key as the wallet derives that type
+     *   (the ECDSA identity path, or the hardened tree for a post-quantum
+     *   signature type), on both the store and the [force] repair path.
+     * @param force when true, never fall back to the stored entry: the key
+     *   Rust derives and checks REPLACES it, and a derive failure throws:
+     *   the repair path (dashpay/platform#4060 finding 6), which exists to
+     *   re-derive. The persistence-callback call site keeps the default
+     *   `false`, where an entry Rust accepts (an imported key the slot does
+     *   not derive) is kept.
      */
     fun deriveAndStore(
         walletId: ByteArray,
         publicKeyData: ByteArray,
         identityIndex: Int,
         keyIndex: Int,
-        keyType: Int = 0,
+        keyType: Int,
         force: Boolean = false,
     ): DerivedKeyStoreResult?
 
@@ -6236,8 +7157,9 @@ interface PrivateKeyDeriver {
      * check — the rollback counterpart of [deriveAndStore], used when a
      * changeset round that wrote aliases fails (their rows never commit,
      * so the ciphertext would otherwise be stranded undiscoverably). A
-     * sibling wallet can have already called [WalletStorage.storeIfAbsent]
-     * and adopted one of these (shared, deterministic) aliases while its
+     * sibling wallet can have already called
+     * [WalletStorage.storeVerifiedPrivateKey] or
+     * [WalletStorage.checkStoredPrivateKey] and adopted one of these (shared, deterministic) aliases while its
      * own row is still uncommitted — checking ownership and deleting in
      * one atomic step (not two separate calls) is what stops that
      * sibling's adopted key from being deleted anyway in the window
@@ -6251,11 +7173,11 @@ interface PrivateKeyDeriver {
  * Outcome of [PrivateKeyDeriver.deriveAndStore].
  *
  * @param identifier the stored identifier (to record on the persisted row).
- * @param wasNewlyCreated false if a scalar already existed under
+ * @param wasNewlyCreated false if an entry already existed under
  *   [identifier]'s alias (under any owner) at the time of the atomic
  *   check-and-store — distinguishes a round that CREATES an alias
- *   (rollback must delete it) from one that confirms/overwrites an
- *   already-valid scalar (rollback must leave it alone).
+ *   (rollback must delete it) from one that confirms, adopts or replaces
+ *   an existing entry (rollback must leave it alone).
  */
 data class DerivedKeyStoreResult(val identifier: String, val wasNewlyCreated: Boolean)
 

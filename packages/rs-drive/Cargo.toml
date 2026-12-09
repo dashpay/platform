@@ -125,6 +125,7 @@ server = [
   "arc-swap",
   "moka",
   "dpp/validation",
+  "dpp/legacy-schema-validation",
   "dpp/platform-value-json",
   "dpp/all-system_contracts",
   "dpp/state-transitions",

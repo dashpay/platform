@@ -2951,6 +2951,7 @@ mod swept_transaction_projection_tests {
 
     use super::*;
     use dashcore::{BlockHash, Txid};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::transaction_checking::BlockInfo;
     use key_wallet::WalletCoreBalance;
     use key_wallet_manager::WalletManager;
@@ -2987,7 +2988,7 @@ mod swept_transaction_projection_tests {
         let mut record = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -3273,7 +3274,7 @@ mod sent_payment_verdict_tests {
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{BlockInfo, TransactionType};
-    use key_wallet::WalletCoreBalance;
+    use key_wallet::{ChildIndex, WalletCoreBalance};
 
     use crate::changeset::traits::PlatformWalletPersistence;
     use crate::test_support::{funded_wallet_manager, NoopTestPersister};
@@ -3394,7 +3395,7 @@ mod sent_payment_verdict_tests {
         let record = TransactionRecord::new(
             sent_transaction(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -3576,7 +3577,7 @@ mod sent_payment_verdict_tests {
         let record = TransactionRecord::new(
             sent_transaction(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -3733,7 +3734,7 @@ mod sent_payment_verdict_tests {
         let record = TransactionRecord::new(
             sent_transaction(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -3793,7 +3794,7 @@ mod contact_watch_only_projection_tests {
     use key_wallet::transaction_checking::BlockInfo;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-    use key_wallet::{Network, Wallet, WalletCoreBalance};
+    use key_wallet::{ChildIndex, Network, Wallet, WalletCoreBalance};
     use key_wallet_manager::WalletManager;
 
     const WALLET_ID: WalletId = [9u8; 32];
@@ -3822,21 +3823,21 @@ mod contact_watch_only_projection_tests {
 
     fn bip44_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
 
     fn bip32_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP32Account,
         }
     }
 
     fn contact_external_account() -> AccountType {
         AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [1u8; 32],
             friend_identity_id: [2u8; 32],
         }
@@ -4056,7 +4057,7 @@ mod contact_watch_only_projection_tests {
         let receival_slice = record(
             &tx,
             AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [1u8; 32],
                 friend_identity_id: [2u8; 32],
             },
@@ -4252,7 +4253,7 @@ mod contact_watch_only_projection_tests {
         let received = record(
             &tx,
             AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [1u8; 32],
                 friend_identity_id: [2u8; 32],
             },
@@ -4385,7 +4386,9 @@ mod contact_watch_only_projection_tests {
         // counterparty payments.
         let funding_slice = record(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             TransactionDirection::Outgoing,
             vec![our_input()],
             vec![
@@ -4517,7 +4520,9 @@ mod contact_watch_only_projection_tests {
         let tx = tx_with(&[(&our_receive_address(), MOVED)]);
         let funding_slice = record(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             TransactionDirection::Outgoing,
             vec![our_input()],
             // The sibling account's address is not this account's —
@@ -4563,7 +4568,9 @@ mod contact_watch_only_projection_tests {
         let tx = tx_with(&[(&our_receive_address(), FUNDING - 500)]);
         let slice_a = record_with(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             in_block(1_000),
             TransactionType::CoinJoin,
             TransactionDirection::CoinJoin,
@@ -4778,7 +4785,7 @@ mod contact_watch_only_projection_tests {
         let external = contact_address;
         let (ours, our_change) = (our_receive_address(), our_change_address());
         let second_account = || AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let slice = |tx: &Transaction,
@@ -4858,7 +4865,7 @@ mod contact_watch_only_projection_tests {
         let (_, contact_funding, contact_watch_only) = contact_payment_records();
         let from_contact = tx_with(&[(&ours, PAID)]);
         let dashpay_receiving = AccountType::DashpayReceivingFunds {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [2u8; 32],
             friend_identity_id: [1u8; 32],
         };
@@ -4939,7 +4946,9 @@ mod contact_watch_only_projection_tests {
                 "coinjoin",
                 single(slice(
                     &mix,
-                    AccountType::CoinJoin { index: 0 },
+                    AccountType::CoinJoin {
+                        index: ChildIndex::ZERO,
+                    },
                     CoinJoinTx,
                     CoinJoin,
                     vec![our_input()],
@@ -5079,7 +5088,9 @@ mod contact_watch_only_projection_tests {
         );
         let funding_slice = record(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             TransactionDirection::Outgoing,
             vec![our_input()],
             vec![output(0, OutputRole::Sent, &our_change_address(), CHANGE)],
@@ -5097,7 +5108,9 @@ mod contact_watch_only_projection_tests {
         );
         assert_eq!(
             records[0].account_type,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO
+            },
             "funding metadata still comes from the funding slice"
         );
         assert_eq!(records[1].txid, unrelated_tx.txid());
@@ -5125,7 +5138,7 @@ mod contact_watch_only_projection_tests {
                 .wallet
                 .accounts
                 .standard_bip32_accounts
-                .get(&0)
+                .get(&ChildIndex::ZERO)
                 .expect("bip32 account")
                 .account_xpub;
             ctx.managed_wallet
@@ -5637,7 +5650,7 @@ mod contact_watch_only_projection_tests {
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip32 account")
             .account_xpub;
         ctx.managed_wallet
@@ -5873,12 +5886,13 @@ mod usage_delta_tests {
     use super::*;
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
 
     fn bip44_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
@@ -6116,6 +6130,7 @@ mod tests {
     fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
         use dashcore::{OutPoint, Transaction, TxIn, Txid};
         use key_wallet::account::{AccountType, StandardAccountType};
+        use key_wallet::bip32::ChildIndex;
         use key_wallet::managed_account::transaction_record::{
             InputDetail, TransactionDirection, TransactionRecord,
         };
@@ -6155,7 +6170,7 @@ mod tests {
         let record = TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -10197,7 +10212,7 @@ mod utxo_credit_verdict_tests {
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
-    use key_wallet::WalletCoreBalance;
+    use key_wallet::{ChildIndex, WalletCoreBalance};
     use key_wallet_manager::WalletManager;
 
     fn in_block(height: u32) -> TransactionContext {
@@ -10553,7 +10568,7 @@ mod utxo_credit_verdict_tests {
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&ChildIndex::ZERO)
                     .unwrap()
                     .utxos
                     .insert(
@@ -10864,6 +10879,7 @@ mod no_change_asset_lock_block_projection_tests {
     use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
     use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{InputDetail, TransactionDirection};
     use key_wallet::test_utils::TestWalletContext;
@@ -11154,7 +11170,7 @@ mod no_change_asset_lock_block_projection_tests {
         let mut lock = no_change_lock().await;
         let mut watch_only = held_funding_slice(&lock.managed_wallet, &lock.txid);
         watch_only.account_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [7u8; 32],
             friend_identity_id: [8u8; 32],
         };

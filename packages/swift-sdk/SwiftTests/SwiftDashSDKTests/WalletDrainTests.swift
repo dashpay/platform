@@ -10,12 +10,14 @@ final class WalletDrainTests: XCTestCase {
         ffi.candidate_balance_duffs = .max
         ffi.estimated_l1_fee_duffs = .max
         ffi.estimated_recipient_credits = .max
+        ffi.estimated_lock_duffs = .max
         let preview = try WalletDrainPreview(ffi: ffi)
         XCTAssertEqual(preview.status, .inputLimitMayBeExceeded)
         XCTAssertEqual(preview.candidateInputCount, 501)
         XCTAssertEqual(preview.candidateBalanceDuffs, .max)
         XCTAssertNil(preview.estimatedL1FeeDuffs)
         XCTAssertNil(preview.estimatedRecipientCredits)
+        XCTAssertNil(preview.estimatedLockDuffs)
     }
 
     func testShouldPreserveExactOutpointAndErrorForPendingOperation() {
@@ -49,7 +51,7 @@ final class WalletDrainTests: XCTestCase {
 
     func testShouldPreserveTypedInputCapRefusal() {
         let error = PlatformWalletError(code: .errorAssetLockTooManyInputs, message: "101 exceeds 100")
-        guard case .assetLockTooManyInputs(let detail) = error else {
+        guard case .assetLockTooManyInputs(let detail, _) = error else {
             return XCTFail("input-cap refusal lost its typed case")
         }
         XCTAssertEqual(detail, "101 exceeds 100")

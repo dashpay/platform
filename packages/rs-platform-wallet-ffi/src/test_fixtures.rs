@@ -69,6 +69,87 @@ pub(crate) fn mock_manager_over(
     PlatformWalletManager::new(Arc::new(sdk), Arc::new(persister), Arc::new(events))
 }
 
+/// A host signer that signs nothing: every signature request completes
+/// with an error and `can_sign_with` answers `false`. For tests whose call
+/// must stop before anything is signed but still holds a real signer
+/// handle. Destroy it with `rs_sdk_ffi::dash_sdk_signer_destroy`.
+pub(crate) fn refusing_signer() -> *mut rs_sdk_ffi::SignerHandle {
+    unsafe extern "C" fn sign(
+        _signer: *const std::ffi::c_void,
+        _pubkey: *const u8,
+        _pubkey_len: usize,
+        _key_type: u8,
+        _data: *const u8,
+        _data_len: usize,
+        completion_ctx: *mut std::ffi::c_void,
+        completion: rs_sdk_ffi::SignCompletionCallback,
+    ) {
+        completion(completion_ctx, std::ptr::null(), 0, 1, std::ptr::null());
+    }
+    unsafe extern "C" fn can_sign(
+        _signer: *const std::ffi::c_void,
+        _pubkey: *const u8,
+        _pubkey_len: usize,
+        _key_type: u8,
+    ) -> bool {
+        false
+    }
+    unsafe { rs_sdk_ffi::dash_sdk_signer_create(sign, can_sign, None) }
+}
+
+/// A mnemonic resolver that answers every wallet id with
+/// [`TEST_PLATFORM_WALLET_MNEMONIC`](platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC).
+/// Destroy it with `rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy`.
+pub(crate) fn test_mnemonic_resolver() -> *mut rs_sdk_ffi::MnemonicResolverHandle {
+    unsafe extern "C" fn resolve(
+        _ctx: *const std::ffi::c_void,
+        _wallet_id_bytes: *const u8,
+        out_buf: *mut c_char,
+        out_capacity: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        let phrase = platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC.as_bytes();
+        if phrase.len() + 1 > out_capacity {
+            return rs_sdk_ffi::mnemonic_resolver_result::BUFFER_TOO_SMALL;
+        }
+        std::ptr::copy_nonoverlapping(phrase.as_ptr() as *const c_char, out_buf, phrase.len());
+        *out_buf.add(phrase.len()) = 0;
+        *out_len = phrase.len();
+        rs_sdk_ffi::mnemonic_resolver_result::SUCCESS
+    }
+    unsafe {
+        rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+            std::ptr::null_mut(),
+            resolve,
+            noop_resolver_destroy,
+        )
+    }
+}
+
+/// A mnemonic resolver that reports no mnemonic stored
+/// (`mnemonic_resolver_result::NOT_FOUND`) for every wallet id. Destroy it
+/// with `rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy`.
+pub(crate) fn missing_mnemonic_resolver() -> *mut rs_sdk_ffi::MnemonicResolverHandle {
+    unsafe extern "C" fn resolve(
+        _ctx: *const std::ffi::c_void,
+        _wallet_id_bytes: *const u8,
+        _out_buf: *mut c_char,
+        _out_capacity: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        rs_sdk_ffi::mnemonic_resolver_result::NOT_FOUND
+    }
+    unsafe {
+        rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+            std::ptr::null_mut(),
+            resolve,
+            noop_resolver_destroy,
+        )
+    }
+}
+
+unsafe extern "C" fn noop_resolver_destroy(_ctx: *mut std::ffi::c_void) {}
+
 /// Runs `call` with a dangling out pointer and returns the C string it wrote,
 /// or `None` for a null one, or the failure code. A failure must leave the
 /// pointer null.

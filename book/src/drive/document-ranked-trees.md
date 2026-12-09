@@ -374,7 +374,7 @@ The restaurants fixture is the reference. Its `review` doctype ranks restaurants
     ],
     "properties": {
       "restaurantId": { "type": "string", "minLength": 1, "maxLength": 32, "position": 0 },
-      "grade": { "type": "integer", "minimum": 0, "maximum": 100, "position": 1 }
+      "grade": { "type": "u8", "minimum": 0, "maximum": 100, "position": 1 }
     },
     "required": ["restaurantId", "grade"],
     "additionalProperties": false

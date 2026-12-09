@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -128,7 +129,12 @@ where
             // masternode identities.
             for update in updated_mns.iter() {
                 let (pro_tx_hash, state_diff) = update;
-                if let Some(new_withdrawal_address) = state_diff.payout_address {
+                // Inert for every protocol version selecting this generation: the 20 bytes of
+                // a payout address are what Core's RPC client gave here before it gave the
+                // address.
+                if let Some(new_withdrawal_address) =
+                    payout_hash(state_diff.payout_address.as_ref())
+                {
                     let owner_identifier: [u8; 32] = pro_tx_hash.to_byte_array();
                     self.update_owner_withdrawal_address(
                         owner_identifier,
@@ -163,7 +169,10 @@ where
                     self.update_operator_identity(
                         pro_tx_hash,
                         state_diff.pub_key_operator.as_ref(),
-                        state_diff.operator_payout_address,
+                        state_diff
+                            .operator_payout_address
+                            .as_ref()
+                            .map(|payout| payout_hash(payout.as_ref())),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,
@@ -208,13 +217,14 @@ where
         drive_operations: &mut Vec<DriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // Inert for every protocol version selecting this generation: it reads the 20 bytes of
+        // the address, which are what Core's RPC client gave here before it gave the address,
+        // and Core prints an address with every entry of a payout list. An entry without one
+        // has no TRANSFER authority.
         let authorized_address = match payouts {
-            [payout]
-                if payout.script
-                    == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(payout.address)) =>
-            {
-                Some(payout.address)
-            }
+            [payout] => payout_hash(payout.address.as_ref()).filter(|address| {
+                payout.script == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(*address))
+            }),
             _ => None,
         };
         let keys = self

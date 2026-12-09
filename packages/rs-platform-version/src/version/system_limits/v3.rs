@@ -14,6 +14,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_batch_size: 0,
     estimated_contract_max_serialized_size: 16384,
     max_field_value_size: 5120, //5 KiB
+    max_elected_moderated_field_value_size: None,
     // Use the protocol's existing data-contract schema-depth ceiling as the conservative
     // instance budget, bounding pre-schema work well above known document requirements.
     max_document_value_depth: Some(256),
@@ -25,6 +26,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096,
     max_schema_pattern_case_folded_code_points: 4096,
     max_compiled_contract_size: None,
+    max_expanded_definitions_size: None,
     max_private_document_entry_size: None,
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
@@ -44,11 +46,13 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.
     max_transitions_in_documents_batch: 1,
     withdrawal_transactions_per_block_limit: 4,
+    withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,
     max_withdrawal_amount: 50_000_000_000_000, //500 Dash
     daily_withdrawal_limit_percent: None,      // relative daily withdrawal limit arrives in v14
     core_credit_pool_unlock_limit_percent: None,
     core_credit_pool_unlock_limit_floor: None,
+    large_withdrawal_min_total_credits: None, // large withdrawals are held to Platform's total credits from v16
     core_credit_pool_window_blocks: None,
     regtest_core_credit_pool_window_blocks: None,
     min_withdrawal_amount: 1_000_000, //1000 duffs (raised from 190 in v12)
@@ -129,4 +133,9 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
     max_rekey_batch_moves: None,        // read only by the protocol version 14 upgrade
     max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
+    max_permission_rules_per_document_type: 16, // read only by validate_permissions 0
+    max_contract_roles: 16,             // read only by validate_permissions 0
+    max_role_delegation_depth: 4,       // read only by validate_permissions 0
+    max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
+    max_p2pqsh_keys: None,              // read only from protocol version 16
 };

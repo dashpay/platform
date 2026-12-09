@@ -11,7 +11,7 @@ use crate::changeset::ShieldedRecipientRaw;
 use dashcore::Address as DashAddress;
 use dashcore::{OutPoint, Transaction, TxOut};
 use key_wallet::account::AccountType;
-use key_wallet::bip32::DerivationPath;
+use key_wallet::bip32::{ChildIndex, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::ExtendedPubKeySigner;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::{
@@ -29,12 +29,12 @@ use crate::changeset::{
     PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::core::InBroadcastPin;
+use crate::wallet::core::{InBroadcastPin, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
-use super::manager::{AssetLockManager, DEFAULT_FEE_PER_KB};
+use super::manager::AssetLockManager;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationState};
 
@@ -86,6 +86,24 @@ pub enum AssetLockBuildAmount {
     /// Lock exactly this many duffs; funding UTXOs are coin-selected and
     /// change returns to the funding account.
     Exact(u64),
+    /// [`Self::Exact`] that refuses a build whose miner fee is above
+    /// `max_fee_duffs`: the fee the caller showed and the user approved.
+    /// Coin selection decides the inputs, so the fee is known only once the
+    /// lock is built. The funded pipeline
+    /// ([`AssetLockManager::broadcast_funded_asset_lock_with_funding`] and the
+    /// flows on it) abandons an over-ceiling build before it is tracked or
+    /// broadcast, with its reservation released
+    /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). The build-only
+    /// [`AssetLockManager::build_asset_lock_transaction_with_funding`], whose
+    /// result carries no fee, rejects this variant with
+    /// [`PlatformWalletError::InvalidParameter`] before it selects or reserves
+    /// anything; no transaction is built.
+    ExactWithFeeCeiling {
+        /// Amount to lock, in duffs.
+        amount_duffs: u64,
+        /// Highest Core miner fee the build may pay, in duffs.
+        max_fee_duffs: u64,
+    },
     /// Drain the funding account: every final UTXO is consumed and the
     /// lock value is `Σ inputs − fee`, computed by the key-wallet builder
     /// (see `build_asset_lock_with_signer`'s drain mode). Required for
@@ -186,6 +204,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// reservation is left held exactly as before. The internal funded pipeline
     /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced
     /// form instead and carries the pin through to its own broadcast.
+    ///
+    /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
+    /// built transaction by that pipeline and is not run here. A fee ceiling
+    /// is not either, so [`AssetLockBuildAmount::ExactWithFeeCeiling`] is
+    /// refused with [`PlatformWalletError::InvalidParameter`] before anything
+    /// is selected or reserved: this form returns no fee to judge it by.
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
         &self,
@@ -204,7 +228,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         ),
         PlatformWalletError,
     > {
-        let (transaction, path, token, accounts, pin, _funding_pools) = self
+        if let AssetLockBuildAmount::ExactWithFeeCeiling { .. } = amount {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
+            ));
+        }
+        let source_index = asset_lock_child_index(source_index, "funding account index")?;
+        let identity_index = asset_lock_child_index(identity_index, "identity index")?;
+        let (transaction, path, token, accounts, pin, _funding_pools, _fee) = self
             .build_asset_lock_transaction_fenced(
                 amount,
                 funding_sources,
@@ -247,9 +278,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         amount: AssetLockBuildAmount,
         funding_sources: &[AccountTypePreference],
-        source_index: u32,
+        source_index: ChildIndex,
         funding_type: AssetLockFundingType,
-        identity_index: u32,
+        identity_index: ChildIndex,
         signer: &S,
     ) -> Result<
         (
@@ -259,11 +290,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Vec<AccountType>,
             InBroadcastPin,
             Vec<AccountAddressPoolEntry>,
+            u64,
         ),
         PlatformWalletError,
     > {
         let (amount_duffs, drain) = match amount {
-            AssetLockBuildAmount::Exact(v) => (v, false),
+            AssetLockBuildAmount::Exact(v)
+            | AssetLockBuildAmount::ExactWithFeeCeiling {
+                amount_duffs: v, ..
+            } => (v, false),
             // The credit-output value is a placeholder — the key-wallet
             // drain build rewrites it to Σ inputs − fee. The minimum is
             // enforced by `broadcast_funded_asset_lock_with_funding`
@@ -327,7 +362,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 funding_sources,
                 source_index,
                 vec![funding],
-                DEFAULT_FEE_PER_KB,
+                CORE_FEE_RATE_DUFFS_PER_KB,
                 drain,
                 signer,
             )
@@ -340,7 +375,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // computed the positive floor and threads it through
                 // `DrainAll`; use it so the pair describes the real gap.
                 let required = match amount {
-                    AssetLockBuildAmount::Exact(value) => value,
+                    AssetLockBuildAmount::Exact(value)
+                    | AssetLockBuildAmount::ExactWithFeeCeiling {
+                        amount_duffs: value,
+                        ..
+                    } => value,
                     AssetLockBuildAmount::DrainAll { minimum_lock_duffs } => {
                         minimum_lock_duffs.unwrap_or(0)
                     }
@@ -443,6 +482,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             result.funding_accounts,
             in_broadcast_pin,
             funding_pools,
+            result.fee,
         ))
     }
 
@@ -457,7 +497,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     fn peek_next_funding_address(
         wallet_info: &mut ManagedWalletInfo,
         funding_type: AssetLockFundingType,
-        identity_index: u32,
+        identity_index: ChildIndex,
         issuance_floors: &BTreeMap<AccountType, u32>,
     ) -> Result<DashAddress, PlatformWalletError> {
         let managed_account = match funding_type {
@@ -565,7 +605,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     fn release_discarded_funding_index(
         wallet_info: &mut ManagedWalletInfo,
         funding_type: AssetLockFundingType,
-        identity_index: u32,
+        identity_index: ChildIndex,
         path: &DerivationPath,
     ) {
         let account_type = funding_account_type(funding_type, identity_index);
@@ -642,7 +682,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         wallet: &mut Wallet,
         info: &mut PlatformWalletInfo,
-        identity_index: u32,
+        identity_index: ChildIndex,
         signer: &S,
     ) -> Result<(), PlatformWalletError> {
         let account_type = AccountType::IdentityTopUp {
@@ -671,12 +711,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // External-signable wallet (production): no root key at
                 // rest — derive the hardened account xpub through the
                 // external signer, then insert it explicitly.
-                let path = account_type.derivation_path(wallet.network).map_err(|e| {
-                    PlatformWalletError::AssetLockTransaction(format!(
-                        "Failed to compute identity top-up derivation path for index {}: {}",
-                        identity_index, e
-                    ))
-                })?;
+                let path = account_type.derivation_path(wallet.network);
                 let account_xpub = signer.extended_public_key(&path).await.map_err(|e| {
                     PlatformWalletError::AssetLockTransaction(format!(
                         "Failed to derive identity top-up account xpub for index {} via signer: {}",
@@ -877,7 +912,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
         self.create_funded_asset_lock_proof_observed(
-            amount_duffs,
+            AssetLockBuildAmount::Exact(amount_duffs),
             account_index,
             funding_type,
             identity_index,
@@ -890,11 +925,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// [`Self::create_funded_asset_lock_proof`] that reports the built lock's
-    /// outpoint to `on_built` (see [`AssetLockBuiltObserver`]).
+    /// outpoint to `on_built` (see [`AssetLockBuiltObserver`]) and takes the
+    /// amount as an exact [`AssetLockBuildAmount`] form, with or without a
+    /// fee ceiling.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn create_funded_asset_lock_proof_observed<S: ExtendedPubKeySigner>(
         &self,
-        amount_duffs: u64,
+        amount: AssetLockBuildAmount,
         account_index: u32,
         funding_type: AssetLockFundingType,
         identity_index: u32,
@@ -904,7 +941,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
         self.create_funded_asset_lock_proof_pooled(
-            AssetLockBuildAmount::Exact(amount_duffs),
+            amount,
             &ASSET_LOCK_FUNDING_SOURCES,
             account_index,
             funding_type,
@@ -963,7 +1000,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.create_funded_asset_lock_proof_pooled(
             amount,
             &[AccountTypePreference::from(funding_account)],
-            funding_account.account_index(),
+            funding_account.account_index().get(),
             funding_type,
             identity_index,
             shielded_recipient,
@@ -1181,6 +1218,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+        let source_index = asset_lock_child_index(source_index, "funding account index")?;
+        let identity_index = asset_lock_child_index(identity_index, "identity index")?;
         if operation.is_some() {
             self.require_wallet_drain_persistence()?;
         }
@@ -1224,8 +1263,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    exit from here on settles it: released on the aborts that never
         //    reach the broadcaster and leave no row a restart could resume,
         //    and on a definitive rejection; left pending otherwise.
-        let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools) = self
-            .build_asset_lock_transaction_fenced(
+        let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
+            self.build_asset_lock_transaction_fenced(
                 amount,
                 funding_sources,
                 source_index,
@@ -1267,6 +1306,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // input, and a fixed amount held only in many small coins selects as
         // many. An oversized lock is abandoned here rather than stranded on
         // the wire; the caller can consolidate the coins and build again.
+        //
+        // A fixed amount with a fee ceiling is abandoned the same way when the
+        // selection pays more than the ceiling: the user approved a fee, and
+        // this build would charge a higher one.
         let abandon =
             input_cap_violation(&tx, self.sdk.version(), false).or_else(|| match amount {
                 AssetLockBuildAmount::DrainAll {
@@ -1278,7 +1321,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         required: minimum,
                     })
                 }
-                _ => None,
+                AssetLockBuildAmount::ExactWithFeeCeiling { max_fee_duffs, .. }
+                    if fee > max_fee_duffs =>
+                {
+                    Some(PlatformWalletError::AssetLockFeeAboveCeiling {
+                        fee_duffs: fee,
+                        max_fee_duffs,
+                    })
+                }
+                AssetLockBuildAmount::Exact(_)
+                | AssetLockBuildAmount::ExactWithFeeCeiling { .. }
+                | AssetLockBuildAmount::DrainAll { .. } => None,
             });
         if let Some(error) = abandon {
             {
@@ -1433,9 +1486,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             operation_id: operation.map(|context| context.operation_id),
             out_point,
             transaction: tx.clone(),
-            account_index: source_index,
+            account_index: source_index.get(),
             funding_type,
-            identity_index,
+            identity_index: identity_index.get(),
             amount: locked_amount_duffs,
             status: AssetLockStatus::Built,
             proof: None,
@@ -1817,6 +1870,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
+/// `index` as a BIP32 child index. One of 2^31 or above names no account, so
+/// the build is refused before anything is reserved.
+fn asset_lock_child_index(index: u32, name: &str) -> Result<ChildIndex, PlatformWalletError> {
+    ChildIndex::new(index).map_err(|e| {
+        PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
+    })
+}
+
 /// Map a key-wallet [`AssetLockError`] to a [`PlatformWalletError`], promoting
 /// every coin-selection shortfall shape to the typed
 /// [`PlatformWalletError::AssetLockInsufficientFunds`] so callers get one
@@ -1891,10 +1952,11 @@ mod tests {
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
+    use dashcore::consensus::serialize;
     use dashcore::OutPoint;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
-    use key_wallet::bip32::{ChildNumber, DerivationPath};
+    use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -1927,6 +1989,7 @@ mod tests {
     use crate::wallet::asset_lock::tracked::AssetLockStatus;
     use crate::wallet::asset_lock::tracked::TrackedAssetLock;
     use crate::wallet::asset_lock::AssetLockFunding;
+    use crate::wallet::core::core_fee_rate;
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_wallet::PlatformWalletInfo;
     use crate::wallet::platform_wallet::WalletId;
@@ -2000,7 +2063,7 @@ mod tests {
         let next = AssetLockManager::<AlwaysOkBroadcaster>::peek_next_funding_address(
             &mut info,
             AssetLockFundingType::IdentityInvitation,
-            0,
+            ChildIndex::ZERO,
             &stats.funding_issuance_floors,
         );
 
@@ -2513,6 +2576,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 }
             };
             let built = Mutex::new(Vec::new());
@@ -2599,7 +2663,7 @@ mod tests {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("BIP-44 managed account 0")
             .utxos;
         assert_eq!(
@@ -2823,6 +2887,95 @@ mod tests {
         );
     }
 
+    /// A fixed-amount lock whose selection pays more than the fee ceiling is
+    /// abandoned BEFORE tracking or broadcast with the typed fee refusal, which
+    /// carries the fee the build would pay, and its inputs and funding-key index
+    /// come back: the same lock with that fee as its ceiling then builds and
+    /// broadcasts on the first index.
+    #[tokio::test]
+    async fn should_refuse_a_lock_whose_fee_is_above_the_ceiling() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, persistence) =
+            funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        let fund = |max_fee_duffs| {
+            manager.broadcast_funded_asset_lock_with_funding(
+                super::AssetLockBuildAmount::ExactWithFeeCeiling {
+                    amount_duffs: 1_000_000,
+                    max_fee_duffs,
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+                None,
+            )
+        };
+
+        let err = fund(1)
+            .await
+            .expect_err("a fee above the ceiling is refused");
+        let fee_duffs = match err {
+            PlatformWalletError::AssetLockFeeAboveCeiling {
+                fee_duffs,
+                max_fee_duffs: 1,
+            } => fee_duffs,
+            ref other => panic!("expected the fee refusal, got {other:?}"),
+        };
+        assert!(
+            fee_duffs > 1,
+            "the refusal names the fee the build would pay"
+        );
+        assert_eq!(err.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert_eq!(broadcaster.calls(), 0, "nothing reached the wire");
+        assert!(manager.list_tracked_locks().await.is_empty());
+        assert!(persistence.removed_outpoints().is_empty());
+
+        let (path, _) = fund(fee_duffs)
+            .await
+            .expect("the refused build released its inputs, and its fee is now approved");
+        assert_eq!(broadcaster.calls(), 1);
+        assert_eq!(
+            path.into_iter().last(),
+            Some(&ChildNumber::Normal(ChildIndex::ZERO)),
+            "the lock reuses the funding index the refusal handed back"
+        );
+    }
+
+    /// The build-only form returns no fee, so it refuses a fee ceiling before
+    /// selecting anything: the same amount without one then builds.
+    #[tokio::test]
+    async fn should_refuse_a_fee_ceiling_in_the_build_only_form() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, _persistence) =
+            funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        let build = |amount| {
+            manager.build_asset_lock_transaction_with_funding(
+                amount,
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+        };
+
+        let refused = build(super::AssetLockBuildAmount::ExactWithFeeCeiling {
+            amount_duffs: 1_000_000,
+            max_fee_duffs: u64::MAX - 1,
+        })
+        .await;
+        assert!(
+            matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
+            "expected the build-only form to refuse a fee ceiling, got {refused:?}"
+        );
+
+        build(super::AssetLockBuildAmount::Exact(1_000_000))
+            .await
+            .expect("the same amount without a ceiling builds");
+        assert_eq!(broadcaster.calls(), 0);
+    }
+
     /// The built-lock observer sees the new outpoint exactly once, once the
     /// lock is tracked but before its row is stored or anything has reached
     /// the broadcaster, and the outpoint it sees is the one the build returns.
@@ -2950,6 +3103,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 AssetLockFundingType::AssetLockAddressTopUp,
                 0,
@@ -2978,7 +3132,9 @@ mod tests {
         manager
             .resolve_funding_with_is_timeout_fallback(
                 AssetLockFunding::DrainAccountBalance {
-                    account: AssetLockFundingAccount::CoinJoin { account_index: 0 },
+                    account: AssetLockFundingAccount::CoinJoin {
+                        account_index: ChildIndex::ZERO,
+                    },
                     minimum_lock_duffs: Some(1),
                 },
                 AssetLockFundingType::AssetLockShieldedAddressTopUp,
@@ -4759,7 +4915,7 @@ mod tests {
         TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InstantSend(
@@ -5282,7 +5438,7 @@ mod tests {
                 info.core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .transactions_mut()
                     .remove(&transaction.txid());
@@ -5662,7 +5818,7 @@ mod tests {
     #[tokio::test]
     async fn should_wallet_drain_include_dashpay_receiving_funds() {
         let (wallet_manager, wallet_id, _, signer, _) =
-            funded_wallet_manager_with_contact(&[700_000], &[800_000]).await;
+            funded_wallet_manager_with_contact(&[70_000_000], &[80_000_000]).await;
         let (manager, _) = asset_lock_manager_over(
             wallet_manager,
             wallet_id,
@@ -5691,7 +5847,13 @@ mod tests {
             .unwrap();
         assert_eq!(lock.transaction.input.len(), 2);
         assert_eq!(lock.transaction.output.len(), 1);
-        assert!(lock.amount > 1_490_000 && lock.amount < 1_500_000);
+        assert!(lock.amount > 149_000_000 && lock.amount < 150_000_000);
+        let fee = 150_000_000 - lock.amount;
+        let size = serialize(&lock.transaction).len();
+        assert!(
+            fee >= core_fee_rate().calculate_fee(size),
+            "the lock pays the wallet's Core fee rate: fee {fee} for {size} bytes"
+        );
     }
 
     #[tokio::test]
@@ -5700,7 +5862,7 @@ mod tests {
             let (wallet_manager, wallet_id, _, signer) =
                 crate::test_support::funded_wallet_manager_with_outputs(
                     StandardAccountType::BIP44Account,
-                    &vec![10_000; count],
+                    &vec![1_000_000; count],
                 )
                 .await;
             let (manager, _) = asset_lock_manager_over(
@@ -5752,14 +5914,14 @@ mod tests {
         }
     }
 
-    /// A wallet of `coins` coins of 10 000 duffs each, under an asset-lock
+    /// A wallet of `coins` coins of 1 000 000 duffs each, under an asset-lock
     /// manager whose broadcaster counts and accepts every transaction.
     async fn small_coin_asset_lock_manager(
         coins: usize,
     ) -> (Arc<AssetLockManager<CountingOkBroadcaster>>, WalletSigner) {
         let (wallet_manager, wallet_id, _, signer) = funded_wallet_manager_with_outputs(
             StandardAccountType::BIP44Account,
-            &vec![10_000; coins],
+            &vec![1_000_000; coins],
         )
         .await;
         let (manager, _) = asset_lock_manager_over(
@@ -5798,10 +5960,10 @@ mod tests {
     /// broadcast, as an oversized drain is, and its inputs stay spendable.
     #[tokio::test]
     async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
-        // 100 coins of 10 000 duffs cover 1 000 000 only before the fee.
+        // 100 coins of 1 000 000 duffs cover 100 000 000 only before the fee.
         let (manager, signer) = small_coin_asset_lock_manager(120).await;
 
-        let result = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, 32).await;
+        let result = broadcast_exact_registration_lock(&manager, &signer, 100_000_000, 32).await;
 
         assert!(
             matches!(
@@ -5817,7 +5979,7 @@ mod tests {
         assert_eq!(manager.broadcaster.calls(), 0);
         assert!(manager.list_tracked_locks().await.is_empty());
         // The refused build released its inputs: a smaller lock funds.
-        let retry = broadcast_exact_registration_lock(&manager, &signer, 500_000, 33).await;
+        let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 33).await;
         assert!(retry.is_ok(), "{retry:?}");
         assert_eq!(manager.broadcaster.calls(), 1);
     }
@@ -5831,7 +5993,8 @@ mod tests {
         let (manager, signer) = small_coin_asset_lock_manager(120).await;
 
         for tag in 40..48 {
-            let result = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, tag).await;
+            let result =
+                broadcast_exact_registration_lock(&manager, &signer, 100_000_000, tag).await;
             assert!(
                 matches!(
                     result,
@@ -5841,12 +6004,12 @@ mod tests {
             );
         }
 
-        let retry = broadcast_exact_registration_lock(&manager, &signer, 500_000, 48).await;
+        let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 48).await;
         let (path, _) = retry.expect("a lock that fits funds after the refusals");
         assert_eq!(manager.broadcaster.calls(), 1);
         assert_eq!(
             path.into_iter().last(),
-            Some(&ChildNumber::from_normal_idx(0).expect("index 0")),
+            Some(&ChildNumber::Normal(ChildIndex::ZERO)),
             "the lock reuses the funding index the refusals handed back"
         );
     }
@@ -5859,11 +6022,11 @@ mod tests {
     async fn should_hand_back_only_the_refused_funding_index() {
         let (manager, signer) = small_coin_asset_lock_manager(120).await;
 
-        let (published, _) = broadcast_exact_registration_lock(&manager, &signer, 100_000, 60)
+        let (published, _) = broadcast_exact_registration_lock(&manager, &signer, 10_000_000, 60)
             .await
             .expect("a small lock funds from a few coins");
-        // About 109 coins are left: 1 000 000 needs more than 100 of them.
-        let refused = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, 61).await;
+        // About 109 coins are left: 100 000 000 needs more than 100 of them.
+        let refused = broadcast_exact_registration_lock(&manager, &signer, 100_000_000, 61).await;
         assert!(
             matches!(
                 refused,
@@ -5890,17 +6053,17 @@ mod tests {
             assert_eq!(pool.highest_used(), Some(0));
         }
 
-        let (next, _) = broadcast_exact_registration_lock(&manager, &signer, 300_000, 62)
+        let (next, _) = broadcast_exact_registration_lock(&manager, &signer, 30_000_000, 62)
             .await
             .expect("a lock that fits funds after the refusal");
         let index = |path: &DerivationPath| path.into_iter().last().copied();
         assert_eq!(
             index(&published),
-            Some(ChildNumber::from_normal_idx(0).expect("index 0"))
+            Some(ChildNumber::Normal(ChildIndex::ZERO))
         );
         assert_eq!(
             index(&next),
-            Some(ChildNumber::from_normal_idx(1).expect("index 1"))
+            Some(ChildNumber::Normal(ChildIndex::new_const(1)))
         );
     }
 
@@ -5908,10 +6071,10 @@ mod tests {
     /// so it is built and broadcast.
     #[tokio::test]
     async fn should_broadcast_a_fixed_amount_lock_of_exactly_100_inputs() {
-        // 99 coins hold 990 000 duffs, short of 980 000 plus a 100-input fee.
+        // 99 coins hold 99 000 000 duffs, short of 98 000 000 plus a 100-input fee.
         let (manager, signer) = small_coin_asset_lock_manager(100).await;
 
-        let result = broadcast_exact_registration_lock(&manager, &signer, 980_000, 50).await;
+        let result = broadcast_exact_registration_lock(&manager, &signer, 98_000_000, 50).await;
 
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(manager.broadcaster.calls(), 1);
@@ -6869,7 +7032,7 @@ mod tests {
         *persistence.record.lock().unwrap() = Some(TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InstantSend(InstantLock::default()),

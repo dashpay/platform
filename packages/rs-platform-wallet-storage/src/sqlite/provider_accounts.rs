@@ -8,12 +8,6 @@ pub(super) enum PlatformNodePoolError {
     /// The wallet has no managed provider-platform account.
     #[error("wallet has no managed provider platform account")]
     NoManagedAccount,
-    /// The provider-platform account path cannot be constructed for the network.
-    #[error("provider platform account derivation path is invalid")]
-    InvalidAccountPath {
-        #[source]
-        source: key_wallet::error::Error,
-    },
     /// The managed provider-platform account lacks its hardened-only pool.
     #[error("provider platform account has no AbsentHardened pool")]
     MissingHardenedPool,
@@ -49,16 +43,15 @@ pub(super) fn insert_platform_node_pool_entry(
     let Some(account) = wallet_info.accounts.provider_platform_keys.as_mut() else {
         return Err(PlatformNodePoolError::NoManagedAccount);
     };
-    let account_path = AccountType::ProviderPlatformKeys
-        .derivation_path(network)
-        .map_err(|source| PlatformNodePoolError::InvalidAccountPath { source })?;
+    let account_path = AccountType::ProviderPlatformKeys.derivation_path(network);
     let pool = account
         .managed_account_type_mut()
         .address_pools_mut()
         .into_iter()
         .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
         .ok_or(PlatformNodePoolError::MissingHardenedPool)?;
-    let child = key_wallet::bip32::ChildNumber::from_hardened_idx(index)
+    let child = key_wallet::bip32::ChildIndex::new(index)
+        .map(key_wallet::bip32::ChildNumber::Hardened)
         .map_err(key_wallet::error::Error::Bip32)
         .map_err(|source| PlatformNodePoolError::InvalidChildIndex { index, source })?;
     let mut children: Vec<key_wallet::bip32::ChildNumber> = account_path.as_ref().to_vec();

@@ -4,6 +4,8 @@ mod basic_structure;
 mod contract_group_tests;
 #[cfg(test)]
 mod contract_structure_error_tests;
+#[cfg(test)]
+mod document_permissions_tests;
 mod gained_requirements;
 mod identity_nonce;
 mod state;
@@ -338,10 +340,15 @@ mod tests {
     /// return a deterministic result without panicking: from protocol version 15, whose
     /// registration holds an object's members to integer positions, the create's basic structure
     /// refuses it.
+    ///
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: a float
+    /// `position` lives only in a schema. From protocol version 16 a transition carries typed
+    /// definitions, whose `position` is an integer, so no transition can carry this schema.
     #[tokio::test]
     async fn nested_float_position_does_not_halt_block_execution() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
         let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(platform_version.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
         let platform_state = platform.state.load();
@@ -5884,7 +5891,7 @@ mod tests {
         use dpp::data_contract::errors::DataContractError;
         use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
         use dpp::platform_value::string_encoding::Encoding;
-        use dpp::tests::json_document::json_document_to_json_value;
+        use dpp::tests::json_document::{json_document_to_json_value, written_for_protocol_version};
         use drive::util::storage_flags::StorageFlags;
         use drive::util::test_helpers::setup_contract;
         use serde_json::json;
@@ -5977,6 +5984,10 @@ mod tests {
                 platform_version,
             )
             .expect("expected to get json based contract");
+            // The fixtures say `"type": "integer"`; a contract registered from protocol
+            // version 16 names the type each integer property is stored as
+            let data_contract = written_for_protocol_version(data_contract, platform_version)
+                .expect("expected the contract to name its integer types");
 
             let data_contract_create_transition =
                 DataContractCreateTransition::new_from_data_contract(

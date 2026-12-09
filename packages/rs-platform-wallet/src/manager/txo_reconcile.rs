@@ -1176,6 +1176,7 @@ mod tests {
     use dashcore::ephemerealdata::chain_lock::ChainLock;
     use dashcore::{OutPoint, Txid};
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet_manager::WalletInterface;
     use tokio::time::timeout;
@@ -1325,7 +1326,7 @@ mod tests {
         script.extend([0x88, 0xac]);
         WalletUtxoRow {
             account_type: AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             outpoint: OutPoint {

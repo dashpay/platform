@@ -1459,25 +1459,28 @@ impl PlatformWalletPersistence for SqlitePersister {
         // invitations, account pools, tracked asset locks,
         // deferred-contact-crypto queue rows, and locked outpoints (applied
         // by `core_state::apply`, handed back by `load_state`).
-        // Do NOT attest WALLET_RESTORE (and therefore not provider restore):
-        // token balances and the DashPay overlay have no load readers, so a
-        // full restore remains lossy. Shielded viewing keys are native when
-        // compiled in; notes, nullifiers, and sync state use ShieldedStore.
-        // WALLET_DRAIN folds in WALLET_RESTORE, so it stays unattested too.
+        // WALLET_RESTORE covers the Core snapshot; auxiliary token, profile,
+        // invitation, and deferred-contact readback remains separate.
+        // Conflict cleanup can remove asset-lock operation evidence. Until it
+        // preserves that evidence, do not attest ASSET_LOCK_OPERATION_IDS:
+        // absence cannot safely mean NotSent, so wallet draining stays disabled.
         let capabilities = PersistenceCapabilities::ATOMIC_CHANGESETS
+            .union(PersistenceCapabilities::WALLET_RESTORE)
             .union(PersistenceCapabilities::INVITATIONS)
             .union(PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES)
             .union(PersistenceCapabilities::UNSIGNED_TOKEN_STORAGE)
             .union(PersistenceCapabilities::PENDING_CONTACT_CRYPTO)
             .union(PersistenceCapabilities::DPNS_NAME_STATES)
             .union(PersistenceCapabilities::TRACKED_ASSET_LOCKS)
-            .union(PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS)
             .union(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)
             .union(PersistenceCapabilities::TRACKED_MASTERNODES)
             .union(PersistenceCapabilities::CORE_SWEEP_REMOVAL)
             .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
             .union(PersistenceCapabilities::OUTPOINT_LOCKS)
-            .union(PersistenceCapabilities::CORE_CHAIN_TRUNCATION);
+            .union(PersistenceCapabilities::CORE_CHAIN_TRUNCATION)
+            // `platform_addrs::apply` writes the `P2pqkh` entries and
+            // `platform_addrs::load_all` hands every row back.
+            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
         #[cfg(feature = "shielded")]
         {
             capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS)
@@ -1591,6 +1594,42 @@ impl PlatformWalletPersistence for SqlitePersister {
         self.flush_inner(&wallet_id)
     }
 
+    /// Drops the wallet's platform address balance rows and sync watermark
+    /// and blanks the proven state of its `P2pqkh` rows, whole or not at
+    /// all, under one hold of the connection.
+    ///
+    /// Two steps, in this order:
+    ///
+    /// 1. Whatever is buffered for the wallet is committed, as `flush`
+    ///    commits it. Those writes are from before the reset; on disk
+    ///    first, they are under it. If this fails, the reset is not
+    ///    attempted and the failure is the answer: the buffered writes are
+    ///    kept or dropped by the rules of a failed flush, and none of them
+    ///    carries a reset.
+    /// 2. The reset runs in a transaction of its own. If it fails, the
+    ///    transaction is rolled back, nothing of it is buffered, and the
+    ///    rows are as they were.
+    ///
+    /// The connection is held from the first step to the end of the
+    /// second, so no flush and no commit of this persister can run between
+    /// the two: every write buffered before the call is on disk under the
+    /// reset or was not written at all.
+    ///
+    /// A `store` in manual flush mode does not take the connection. One
+    /// made while the reset runs is buffered and written by a later flush,
+    /// after the reset. It was handed in during the call, not before it;
+    /// ordering such a write with the reset is the caller's. The wallet
+    /// does it with its own lock, which it holds across the reset and
+    /// across every platform address write.
+    fn reset_platform_address_state(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
+        self.ensure_writable("reset_platform_address_state")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        self.flush_locked(&mut conn, &wallet_id)?;
+        reset_platform_address_state_in_one_tx(&mut conn, &wallet_id)
+            .map_err(PersistenceError::from)
+    }
+
     /// In both flush modes: the connection every drain takes is held from
     /// the merge to the end of the commit
     /// ([`stage_and_commit`](Self::stage_and_commit)).
@@ -1670,11 +1709,13 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// and counted on [`last_load_degradation`](Self::last_load_degradation)
     /// instead, and the persister is read-only for the rest of its life.
     ///
-    /// Two sites degrade in **both** policies because their signal cannot
-    /// distinguish corruption from a healthy wallet: a used address whose
-    /// owner is not one of this wallet's funds accounts, and a restored
-    /// address that does not resolve against its account xpub. Both re-warm
-    /// on the next sync and the balance total is exact regardless.
+    /// Four sites degrade in **both** policies: `OrphanedUtxoOwner` for
+    /// unavailable owners, `UnresolvedUtxoAddress` for addresses unresolved
+    /// against funding accounts, `PoolRowBeyondDerivationBudget` for pool
+    /// rows above the bounded derivation range, and `UnrestoredPoolReservation`
+    /// for reservations no restored pool took back. Used or reserved
+    /// one-time funding keys that cannot be restored instead fail the wallet
+    /// (abort under Strict, drop the wallet under Recovery), preventing reuse.
     ///
     /// **Query budget.** Platform addresses load via grouped bulk scans
     /// (constant), but the keyless per-wallet payload is a fan-out: one
@@ -1730,7 +1771,7 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// # }
     /// ```
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        let conn = self.conn().map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
         let ctx = LoadCtx::new(self.config.load_policy);
         // Cleared up front so a failed load never leaves the previous load's
         // snapshot behind, masquerading as this one's verdict.
@@ -1781,7 +1822,7 @@ impl PlatformWalletPersistence for SqlitePersister {
             if unreadable.contains(&wallet_id) {
                 continue;
             }
-            match load_one_wallet(&conn, wallet_id, &ctx) {
+            match load_one_wallet(&mut conn, wallet_id, &ctx) {
                 Ok(wallet_state) => {
                     state.wallets.insert(wallet_id, wallet_state);
                 }
@@ -1895,11 +1936,12 @@ fn populated_field_count(cs: &PendingWrites) -> usize {
 /// Extracted from `load()`'s loop so the loop has somewhere to put a
 /// boundary: every `?` in here ends this wallet, not the file.
 fn load_one_wallet(
-    conn: &Connection,
+    conn: &mut Connection,
     wallet_id: WalletId,
     ctx: &LoadCtx,
 ) -> Result<platform_wallet::changeset::ClientWalletStartState, PersistenceError> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
+    let tx = conn
+        .transaction()
         .map_err(WalletStorageError::from)
         .map_err(PersistenceError::from)?;
     let state = load_wallet_snapshot(&tx, wallet_id, ctx)?;
@@ -2032,12 +2074,7 @@ fn load_wallet_snapshot(
             key_wallet::account::account_collection::AccountCollection::new(),
         )
     } else {
-        build_wallet(network, wallet_id, &account_manifest).map_err(|e| {
-            PersistenceError::backend(format!(
-                "watch-only wallet rebuild failed for {}: {e}",
-                hex::encode(wallet_id)
-            ))
-        })?
+        build_wallet(network, wallet_id, &account_manifest).map_err(PersistenceError::from)?
     };
     // TODO(insert-wallet-id-recompute): confirm whether key_wallet's
     // insert_wallet recomputes wallet_id — see PR's existing Deferred
@@ -2049,9 +2086,23 @@ fn load_wallet_snapshot(
         &wallet,
         birth_height,
     );
+    // Pools come back first, so the used-address projection below marks the
+    // restored entries too: a stored row can still say "available" for an
+    // address that has since been funded. The platform-node reader stays
+    // ahead of `restore_pools` because it rewrites its entries' state from
+    // `used` alone, and `restore_pools` overlays their reservations.
+    if account_manifest
+        .provider
+        .iter()
+        .any(|entry| entry.account_type == key_wallet::account::AccountType::ProviderPlatformKeys)
+    {
+        restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
+            .map_err(PersistenceError::from)?;
+    }
+    schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)
+        .map_err(PersistenceError::from)?;
     // Provider key-material accounts hold no funds, so only the ECDSA
-    // half feeds the UTXO/balance projection here. The platform-node
-    // pre-derived-key pool is restored separately below.
+    // half feeds the UTXO/balance projection here.
     apply_persisted_core_state(
         &mut wallet_info,
         &account_manifest.ecdsa,
@@ -2060,25 +2111,7 @@ fn load_wallet_snapshot(
         &used_core_addresses,
         ctx,
     )
-    .map_err(|e| {
-        PersistenceError::backend(format!(
-            "core-state rehydration failed for {}: {e}",
-            hex::encode(wallet_id)
-        ))
-    })?;
-    if account_manifest
-        .provider
-        .iter()
-        .any(|entry| entry.account_type == key_wallet::account::AccountType::ProviderPlatformKeys)
-    {
-        restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
-            .map_err(|e| {
-                PersistenceError::backend(format!(
-                    "platform-node pool rehydration failed for {}: {e}",
-                    hex::encode(wallet_id)
-                ))
-            })?;
-    }
+    .map_err(PersistenceError::from)?;
     Ok(platform_wallet::changeset::ClientWalletStartState {
         wallet,
         wallet_info,
@@ -2093,8 +2126,8 @@ fn load_wallet_snapshot(
         // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
         // pre-record behaviour here (a rewind per launch, never lossy).
         dashpay_backfill: Default::default(),
-        // This backend restores pools through `apply_persisted_core_state`,
-        // which reports no unreachable funding rows.
+        // `core_pool::restore_pools` fails the wallet on unreachable used or
+        // reserved one-time funding rows, so no issuance floor is needed.
         funding_issuance_floors: Default::default(),
     })
 }
@@ -2116,6 +2149,7 @@ fn record_wallet_degradation(
         crate::sqlite::load_ctx::SiteCoords {
             wallet_id: Some(wallet_id),
             account_type: &"wallet",
+            contact: None,
             affected: 1,
             detail: Some(&cause),
         },
@@ -2123,7 +2157,17 @@ fn record_wallet_degradation(
             wallet_id,
             cause: original.to_string(),
         },
-    )?;
+    )
+    // Strict: the caller propagates its original error, and a typed cause
+    // rarely names the wallet it came from, so this is where it is named.
+    // The error text is left out: a cause can name addresses and accounts.
+    .inspect_err(|_| {
+        tracing::error!(
+            wallet_id = %hex::encode(wallet_id),
+            error_kind = cause,
+            "strict load: a wallet could not be rebuilt, so the load fails"
+        );
+    })?;
     ctx.note_wallet_degraded(wallet_id, cause);
     Ok(())
 }
@@ -2370,6 +2414,18 @@ fn merged_identities(
 /// classification + buffer restore happen one level up. Takes the
 /// already-locked connection so the caller can span the take/write
 /// window with a single lock.
+/// The platform address reset of `wallet_id`, in one transaction: committed
+/// whole, or rolled back when the transaction is dropped on an error.
+fn reset_platform_address_state_in_one_tx(
+    conn: &mut Connection,
+    wallet_id: &WalletId,
+) -> Result<(), WalletStorageError> {
+    let tx = conn.transaction()?;
+    schema::platform_addrs::reset(&tx, wallet_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn write_changeset_in_one_tx(
     conn: &mut Connection,
     wallet_id: &WalletId,
@@ -2640,6 +2696,7 @@ mod tests {
             "ignored_senders",
             "platform_address_sync",
             "platform_addresses",
+            "platform_p2pqkh_addresses",
             "wallets",
         ];
         // Not rehydrated by `load()`, but read on demand by a production

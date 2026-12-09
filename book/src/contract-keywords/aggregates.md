@@ -17,8 +17,8 @@ Every total is updated by every write that touches it, so each flag adds to the 
   ],
   "properties": {
     "recipient": { "type": "identifier", "position": 0 },
-    "amount": { "type": "integer", "minimum": 1, "maximum": 4294967295, "position": 1 },
-    "day": { "type": "integer", "minimum": 0, "maximum": 4294967295, "position": 2 }
+    "amount": { "type": "u32", "minimum": 1, "maximum": 4294967295, "position": 1 },
+    "day": { "type": "u32", "minimum": 0, "maximum": 4294967295, "position": 2 }
   },
   "required": ["recipient", "amount", "day"],
   "additionalProperties": false

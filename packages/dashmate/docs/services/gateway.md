@@ -198,6 +198,11 @@ transport_socket:
   typed_config:
     common_tls_context:
       alpn_protocols: [ "h2, http/1.1" ]  # Support both HTTP/2 and HTTP/1.1
+      tls_params:
+        ecdh_curves:
+          - X25519MLKEM768
+          - X25519
+          - P-256
       tls_certificates:
         - certificate_chain:
             filename: "/etc/ssl/bundle.crt"

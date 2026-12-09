@@ -163,11 +163,11 @@ abstract class NativePersistenceBridge {
         const val PRIVATE_CLEARED_IDENTITY_ENTRY_SIZE: Int = 32
 
         /**
-         * `PersistenceCapabilities::CORE_CHAIN_TRUNCATION` (bit 17,
-         * `0x20000`). The one Kotlin home of this bit, like
+         * `PersistenceCapabilities::CORE_CHAIN_TRUNCATION` (bit 18,
+         * `0x40000`). The one Kotlin home of this bit, like
          * [CAPABILITY_CORE_SWEEP_REMOVAL].
          */
-        const val CAPABILITY_CORE_CHAIN_TRUNCATION: Long = 0x20000
+        const val CAPABILITY_CORE_CHAIN_TRUNCATION: Long = 0x40000
     }
 
     /**

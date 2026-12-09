@@ -18,10 +18,14 @@
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.DecisionProposalsNative`.
 
 use crate::results::{take_error, unwrap_string};
-use crate::support::{guard, net_from_ord, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, net_from_ord, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
+    throw_sdk_exception, JCStringError,
+};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     platform_wallet_decision_proposal_create, platform_wallet_decision_proposal_edit,
@@ -55,18 +59,15 @@ pub(crate) fn read_optional_cstring(
     if s.is_null() {
         return Some(None);
     }
-    let raw: String = match env.get_string(s) {
-        Ok(js) => js.into(),
-        Err(_) => {
-            let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, &format!("{field} string was invalid"));
-            return None;
-        }
-    };
-    match CString::new(raw) {
+    match read_jcstring(env, s) {
         Ok(c) => Some(Some(c)),
-        Err(_) => {
+        Err(JCStringError::InteriorNul) => {
             throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
+            None
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
             None
         }
     }
@@ -205,8 +206,8 @@ pub(crate) fn is_byte_array_of_len(env: &mut JNIEnv, arr: &JByteArray, len: i32)
 
 /// The confirmed document JSON a platform wallet write handed over through its
 /// `out_document_json`, copied into a Rust string before the C string is freed with
-/// `platform_wallet_string_free`. Throws and returns `None` when a successful call left it
-/// null.
+/// `platform_wallet_string_free`. Throws the handback failure and returns `None` when a
+/// successful call left it null: the write already went through.
 ///
 /// # Safety
 /// `json` must be null or a string the platform wallet allocated and nothing else frees.
@@ -216,16 +217,41 @@ pub(crate) unsafe fn take_wallet_json(
     call: &str,
 ) -> Option<String> {
     if json.is_null() {
-        throw_sdk_exception(
+        throw_handback_failure(
             env,
-            99,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
             &format!("{call} returned success but no document JSON"),
         );
         return None;
     }
+    Some(copy_wallet_json(json))
+}
+
+/// [`take_wallet_json`] for a call that pays nothing (a preview, a read): a successful
+/// call that left the JSON null is an ordinary output error, with no payment class.
+///
+/// # Safety
+/// As for [`take_wallet_json`].
+pub(crate) unsafe fn take_unpaid_wallet_json(
+    env: &mut JNIEnv,
+    json: *mut c_char,
+    call: &str,
+) -> Option<String> {
+    if json.is_null() {
+        throw_sdk_exception(env, 99, &format!("{call} returned success but no JSON"));
+        return None;
+    }
+    Some(copy_wallet_json(json))
+}
+
+/// Copy `json` into a Rust string and free it.
+///
+/// # Safety
+/// `json` must be a non-null string the platform wallet allocated and nothing else frees.
+unsafe fn copy_wallet_json(json: *mut c_char) -> String {
     let copied = CStr::from_ptr(json).to_string_lossy().into_owned();
     platform_wallet_string_free(json);
-    Some(copied)
+    copied
 }
 
 // ── Constants ────────────────────────────────────────────────────────────
@@ -377,17 +403,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
         if env.set_byte_array_region(&out_proposal_id, 0, &id).is_err() {
             // Unreachable after the check above; kept as a backstop that says the proposal
             // exists, so a caller does not retry a paid create.
-            let _ = env.exception_clear();
-            throw_sdk_exception(
+            throw_handback_failure(
                 env,
-                99,
+                PlatformWalletFFIResultCode::ErrorSerialization,
                 "the decision proposal was created, but its id could not be returned",
             );
             return ptr::null_mut();
         }
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -463,9 +486,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
         else {
             return ptr::null_mut();
         };
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
