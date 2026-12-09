@@ -3,7 +3,7 @@
 //! The signed fixture uses the public test key [0x19; 32] and SIGHASH_ALL;
 //! signature preservation is tested independently of chain/quorum validity.
 
-use crate::common::{ensure_wallet_meta, fresh_persister, wid};
+use crate::common::{ensure_wallet_meta, secure_tempdir, wid};
 use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSignature};
 use dashcore::sighash::SighashCache;
 use dashcore::{consensus, Address, Network, OutPoint, Txid};
@@ -34,16 +34,20 @@ fn migrated_fixture(
     TransactionRecord,
     TransactionRecord,
 ) {
-    let (persister, temp, path) = fresh_persister();
+    let temp = secure_tempdir().unwrap();
+    let path = temp.path().join("wallet.db");
     let wallet = wid(0x79);
-    ensure_wallet_meta(&persister, &wallet);
     let mut records = Vec::new();
     {
-        let conn = persister.lock_conn_for_test();
-        conn.execute_batch(
-            "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
-             DROP TABLE core_locked_outpoints; \
-             DELETE FROM refinery_schema_history WHERE version >= 21;",
+        // The schema before V022, the migration that repairs these records.
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        migrations::runner()
+            .set_target(refinery::Target::Version(21))
+            .run(&mut conn)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.as_slice()],
         )
         .unwrap();
         for line in fixture.lines() {
@@ -72,9 +76,8 @@ fn migrated_fixture(
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
     }
-    drop(persister);
     let migrated = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
     {
         let conn = migrated.lock_conn_for_test();
