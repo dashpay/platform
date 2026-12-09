@@ -1,8 +1,13 @@
 use dash_sdk::query_types::{ShieldedAnchors, TokenShieldedPoolQuery};
 use dash_sdk::SdkBuilder;
 use dashcore::Network;
+use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+use dpp::data_contract::associated_token::token_configuration::v1::TokenConfigurationV1;
 use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
-use dpp::data_contract::DataContract;
+use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
+use dpp::data_contract::change_control_rules::v0::ChangeControlRulesV0;
+use dpp::data_contract::change_control_rules::ChangeControlRules;
+use dpp::data_contract::{DataContract, TokenConfiguration};
 use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
 
 use super::*;
@@ -184,6 +189,7 @@ fn transfer_kind() -> IdentitySpendKind {
         operation: TOKEN_TRANSFER_OPERATION,
         max_notes: max_transfer_notes,
         evidence: SpendEvidence::SpentNullifiers,
+        admit: None,
     }
 }
 
@@ -1239,5 +1245,181 @@ async fn should_not_count_a_sending_that_never_left_the_wallet() {
         records(&store).await[0].rebroadcasts,
         1,
         "a sending that may have reached a node is one of the bounded tries"
+    );
+}
+
+/// The spender's token with its pool, whose manual burning rule authorizes `burners`.
+fn burn_contract(burners: AuthorizedActionTakers) -> DataContract {
+    let mut configuration = TokenConfigurationV0::default_most_restrictive();
+    configuration.manual_burning_rules = ChangeControlRules::V0(ChangeControlRulesV0 {
+        authorized_to_make_change: burners,
+        admin_action_takers: AuthorizedActionTakers::NoOne,
+        changing_authorized_action_takers_to_no_one_allowed: false,
+        changing_admin_action_takers_to_no_one_allowed: false,
+        self_changing_admin_action_takers_allowed: false,
+    });
+    let DataContract::V1(mut contract) = token_contract(true) else {
+        panic!("a v1 contract");
+    };
+    contract.tokens = BTreeMap::from([(
+        0,
+        TokenConfiguration::V1(TokenConfigurationV1::from_v0(configuration, true)),
+    )]);
+    DataContract::V1(contract)
+}
+
+/// A network that serves the spender's token with `burners` as those its manual burning
+/// rule authorizes.
+fn serving_a_token_burned_by(burners: AuthorizedActionTakers) -> Answers {
+    Answers {
+        contract: Some(burn_contract(burners)),
+        ..serving(u64::MAX)
+    }
+}
+
+/// A burn of `amount` refused before its build: the refusal as the operation reported it,
+/// which sent nothing and holds no note.
+async fn refused_burn(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<TestTables>,
+    amount: TokenAmount,
+) -> PlatformWalletError {
+    let keys = OrchardKeySet::from_seed(&[7u8; 64], Network::Testnet, 0).expect("keys");
+    let signing_key = crate::wallet::shielded::token_pool_identity::tests::authentication_key();
+    let signer = simple_signer::signer::SimpleSigner::default();
+
+    let error = token_burn_from_pool_from_identity(
+        sdk,
+        store,
+        &spender(),
+        &keys,
+        &signing_key,
+        amount,
+        &signer,
+        &UnreachableProver,
+    )
+    .await
+    .expect_err("refused before the build");
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(held_notes(store).await, 0);
+    assert!(records(store).await.is_empty());
+    match error {
+        PlatformWalletError::RefusedBeforeDispatch { source } => *source,
+        other => other,
+    }
+}
+
+#[test]
+fn should_fit_no_more_notes_in_a_burn_than_in_a_transfer() {
+    let v14 = PlatformVersion::get(TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION)
+        .expect("the activation version");
+    let latest = PlatformVersion::latest();
+
+    let at_activation = max_burn_notes(v14).expect("a limit");
+
+    assert!(
+        at_activation >= 2,
+        "a burn of two notes fits: {at_activation}"
+    );
+    assert!(at_activation <= max_transfer_notes(v14).expect("a limit"));
+    assert_eq!(
+        max_burn_notes(latest).expect("a limit"),
+        max_bundle_actions(latest),
+        "only the action cap binds now"
+    );
+    let size =
+        |notes: usize| burn_batch_wire_size(token_pool_spend_token_actions(notes)).expect("a size");
+    assert!(validate_state_transition_size(size(at_activation), v14).is_ok());
+    assert!(validate_state_transition_size(size(at_activation + 1), v14).is_err());
+    assert!(
+        size(2) > transfer_batch_wire_size(token_pool_spend_token_actions(2)).expect("a size"),
+        "a burn also carries its amount"
+    );
+}
+
+#[tokio::test]
+async fn should_refuse_a_burn_by_an_identity_the_burning_rule_does_not_authorize() {
+    for burners in [
+        AuthorizedActionTakers::NoOne,
+        AuthorizedActionTakers::ContractOwner,
+        AuthorizedActionTakers::Identity(Identifier::from([0x72; 32])),
+        AuthorizedActionTakers::MainGroup,
+    ] {
+        let store = TestTables::new();
+        insert_notes(&store, &[note(0, 10)]).await;
+        let sdk = sdk_with(
+            PlatformVersion::latest(),
+            serving_a_token_burned_by(burners),
+        )
+        .await;
+
+        let error = refused_burn(&sdk, &store, 5).await;
+
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::TokenBurnFromPoolNotPermitted { token_id, identity_id, .. }
+                    if token_id == spender().token_id()
+                        && identity_id == Identifier::from(IDENTITY)
+            ),
+            "{burners:?}: got {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_burn_the_notes_do_not_cover_once_the_burning_rule_admits_the_identity() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        serving_a_token_burned_by(AuthorizedActionTakers::Identity(Identifier::from(IDENTITY))),
+    )
+    .await;
+
+    let error = refused_burn(&sdk, &store, 11).await;
+
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+        ),
+        "got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_refuse_a_burn_above_the_most_one_transition_takes_out_of_a_pool() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(PlatformVersion::latest(), Answers::default()).await;
+
+    let error = refused_burn(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1).await;
+
+    assert!(
+        matches!(error, PlatformWalletError::InvalidParameter(_)),
+        "got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_leave_a_transfer_to_a_holder_the_burning_rule_does_not_authorize() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        serving_a_token_burned_by(AuthorizedActionTakers::NoOne),
+    )
+    .await;
+
+    let error = refused_spend(&sdk, &store, 11).await;
+
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+        ),
+        "got {error:?}"
     );
 }

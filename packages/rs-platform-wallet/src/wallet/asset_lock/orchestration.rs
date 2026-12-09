@@ -888,6 +888,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenShieldedPoolDisabled { .. }
         | E::TokenConfigurationUnavailable { .. }
         | E::TokenMintToPoolNotPermitted { .. }
+        | E::TokenBurnFromPoolNotPermitted { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress

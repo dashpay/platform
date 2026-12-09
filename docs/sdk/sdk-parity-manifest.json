@@ -172,6 +172,7 @@
     "platform_wallet_manager_shielded_token_mint_to_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "platform_wallet_manager_shielded_token_transfer_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
     "platform_wallet_manager_shielded_token_unshield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+    "platform_wallet_manager_shielded_token_burn_from_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
     "dashpay_profile_payment_address_from_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "dashpay_profile_payment_address_to_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
@@ -6049,6 +6050,102 @@
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
           "id": "should_answer_an_unknown_manager_for_an_unshield_from_identity",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "shielded.token_burn_from_pool_from_identity",
+      "title": "Burn a token from the token's shielded pool, with the fee paid by the identity that burns",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_token_burn_from_pool_from_identity"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity wraps the FFI entry point and passes the amount to Rust as given. The platform-wallet operation (wallet/shielded/token_pool_identity_spend.rs) runs the steps the identity-paid transfer runs (the network's protocol version, the token's shielded pool, the notes one batch carries, the identity's credits, the record that keeps the notes held until a shielded sync settles the spend), reads from the token's verified configuration whether its manual burning rule lets the identity burn by itself, bounds the amount to the most one transition takes out of a token pool, proves with the account's Orchard keys, signs with the identity's AUTHENTICATION key at CRITICAL level and broadcasts a batch holding TokenTransition::BurnFromPool. The SwiftExampleApp Shielded Tokens row has a Burn form. Partial: a burn the token's rule gives to a group is not supported (neither proposing one nor co-signing: the other signers would need the proposer's bundle, which Platform does not serve), so no public note can be sent either; no Shielded Activity entry is written, there is no fee quote, and the flow has not been run against a network (SH-34)."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for platform_wallet_manager_shielded_token_burn_from_pool_from_identity. Port PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedSync.swift and the SwiftExampleApp ShieldedTokenBurnSheet (Core/Views/ShieldedTokenPoolsView.swift), reusing the shared Rust operation unchanged."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-34",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTokenBurnFromPoolGuardTests.swift",
+          "id": "testIdentityIdNot32BytesThrowsInvalidParameter",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ShieldedTokenBurnFromPoolGuardTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_fit_no_more_notes_in_a_burn_than_in_a_transfer",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_a_burn_by_an_identity_the_burning_rule_does_not_authorize",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_a_burn_the_notes_do_not_cover_once_the_burning_rule_admits_the_identity",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_a_burn_above_the_most_one_transition_takes_out_of_a_pool",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_leave_a_transfer_to_a_holder_the_burning_rule_does_not_authorize",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+          "id": "should_refuse_null_pointers_of_a_burn_from_pool",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+          "id": "should_answer_an_unknown_manager_for_a_burn_from_pool",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
           "covers_restart": false
         }

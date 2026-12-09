@@ -86,6 +86,22 @@ pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> Result<(), Pl
     Ok(())
 }
 
+/// Refuse a `TokenTransition::BurnFromPool` amount its basic structure validation refuses:
+/// zero, or above [`MAX_DISTRIBUTION_PARAM`], the bound an unshield is held to
+/// ([`ensure_token_unshield_amount`], whose reading of it this takes). Store- and
+/// network-free, so a burn is refused with it before anything is reserved or proved.
+pub(crate) fn ensure_token_burn_from_pool_amount(
+    amount: TokenAmount,
+) -> Result<(), PlatformWalletError> {
+    if !TokenUnshieldWithShieldedFeeTransitionV0::is_valid_amount(amount) {
+        return Err(PlatformWalletError::InvalidParameter(format!(
+            "a token burn from its pool destroys from 1 to {MAX_DISTRIBUTION_PARAM} tokens, not \
+             {amount}"
+        )));
+    }
+    Ok(())
+}
+
 /// The serialized size of a `TokenPurchaseFromShieldedPool` whose fee bundle has `fee_actions`
 /// actions, with every variable field at its largest: the two bundles' actions and proofs (each
 /// of the canonical length Orchard gives a proof over its actions, [`Proof::expected_proof_size`])
