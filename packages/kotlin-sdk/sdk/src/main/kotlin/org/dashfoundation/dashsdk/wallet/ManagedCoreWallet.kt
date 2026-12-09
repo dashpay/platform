@@ -116,58 +116,67 @@ class ManagedCoreWallet internal constructor(handle: Long) : AutoCloseable {
      * (`packages/swift-sdk/.../CoreWallet/ManagedCoreWallet.swift`).
      *
      * This is the gross figure, for display. Entering it as an amount fails,
-     * because a build needs `amount + fee`: a Max control must use
-     * [pooledMaxSendable]. Reservations held by in-flight builds are not
-     * subtracted.
+     * because a build needs `amount + fee`. Reservations held by in-flight
+     * builds are not subtracted.
+     *
+     * A negative [accountIndex] is rejected with
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.InvalidParameter].
      */
     fun pooledSpendableBalance(
         accountType: CoreTransactionBuilder.AccountType =
             CoreTransactionBuilder.AccountType.ALL_SPENDABLE,
         accountIndex: Int = 0,
-    ): Long {
-        require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
-        return mapNativeErrors {
-            WalletManagerNative.coreWalletPooledSpendableBalance(
-                handle,
-                accountType.ffiValue,
-                accountIndex,
-            )
-        }
+    ): Long = mapNativeErrors {
+        WalletManagerNative.coreWalletPooledSpendableBalance(
+            handle,
+            accountType.ffiValue,
+            accountIndex,
+        )
     }
 
     /**
-     * The largest amount a build funded by [accountType] could pay out, net
-     * of the fee spending it costs: the figure a Max / "send all" control
-     * must use. Port of Swift's
+     * An estimate of the largest amount a **plain send** funded by
+     * [accountType] could pay out: one P2PKH output, no change, no memo and
+     * no special payload. Port of Swift's
      * `ManagedCoreWallet.pooledMaxSendable(accountType:accountIndex:feeRateSatPerKb:)`.
      *
-     * Rust prices the fee off the inputs spending everything would take, so
-     * the host needs no fee reserve of its own. It caps the pool at the
-     * builder's input limit and returns 0 when the net amount would be dust.
+     * Rust prices the fee off the inputs spending everything would take, caps
+     * the pool at the builder's input limit and returns 0 when the net amount
+     * would be dust. It does not subtract reservations held by in-flight
+     * builds, so a build can still come up short while another one is pending.
+     *
+     * Do not use it as the amount for other transaction shapes, which cost
+     * more bytes than it prices:
+     * - A MAYAChain deposit carries an OP_RETURN memo. Build it with
+     *   [ManagedPlatformWallet.buildSignedPayment] and
+     *   [CoreTransactionBuilder.SelectionStrategy.ALL], and read the amount
+     *   actually sent from
+     *   [ManagedPlatformWallet.SignedCoreTransaction.deliverableAmountDuffs].
+     * - Asset locks (shielding, identity funding, credit purchases) carry a
+     *   special payload and take only confirmed or InstantSend-locked
+     *   inputs. To shield everything, use
+     *   [shieldedWalletDrainPreview] and [shieldedFundFromWalletDrain].
      *
      * [feeRateSatPerKb] defaults to 0, meaning the rate a new builder starts
      * at ([CoreTransactionBuilder.defaultFeeRateSatPerKb]), which is what the
      * SDK's own sends pay. Pass another rate only for a build that pays that
      * rate, or the answer will not match what the build charges.
+     *
+     * A negative [accountIndex] or [feeRateSatPerKb] is rejected with
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.InvalidParameter].
      */
     fun pooledMaxSendable(
         accountType: CoreTransactionBuilder.AccountType =
             CoreTransactionBuilder.AccountType.ALL_SPENDABLE,
         accountIndex: Int = 0,
         feeRateSatPerKb: Long = 0,
-    ): Long {
-        require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
-        require(feeRateSatPerKb >= 0) {
-            "feeRateSatPerKb must not be negative, got $feeRateSatPerKb"
-        }
-        return mapNativeErrors {
-            WalletManagerNative.coreWalletPooledMaxSendable(
-                handle,
-                accountType.ffiValue,
-                accountIndex,
-                feeRateSatPerKb,
-            )
-        }
+    ): Long = mapNativeErrors {
+        WalletManagerNative.coreWalletPooledMaxSendable(
+            handle,
+            accountType.ffiValue,
+            accountIndex,
+            feeRateSatPerKb,
+        )
     }
 
     /**

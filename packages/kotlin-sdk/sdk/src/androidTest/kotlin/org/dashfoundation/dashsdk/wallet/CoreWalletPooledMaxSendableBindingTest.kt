@@ -30,7 +30,8 @@ import org.junit.runner.RunWith
  * platform-wallet code range. The messages double as argument-order pins.
  *
  * The consumer half drives the public [ManagedCoreWallet] methods on an
- * unfunded offline wallet, where both answers are 0. That a funded
+ * unfunded offline wallet: both answers are 0, a missing account and
+ * negative arguments surface as typed [DashSdkError]s. That a funded
  * `pooledMaxSendable()` amount builds at the default rate, the input cap and
  * the dust floor are covered by the Rust `pooled_max_sendable_*` tests in
  * `rs-platform-wallet/src/wallet/core/transaction.rs`.
@@ -101,8 +102,8 @@ class CoreWalletPooledMaxSendableBindingTest {
         }
     }
 
-    @Test
-    fun shouldReportZeroForAnUnfundedWalletThroughThePublicApi() = runBlocking {
+    /** Runs [block] on the Core wallet of a fresh, unfunded, offline testnet wallet. */
+    private fun withUnfundedCoreWallet(block: (ManagedCoreWallet) -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = DashDatabase.createInMemory(context)
         val sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
@@ -115,24 +116,55 @@ class CoreWalletPooledMaxSendableBindingTest {
                 )
                 val wallet = manager.wallet(forWalletId = created.walletId)
                 assertNotNull("created wallet is addressable", wallet)
-                wallet!!.coreWallet().use { core ->
-                    assertEquals(0L, core.pooledSpendableBalance())
-                    assertEquals(0L, core.pooledMaxSendable())
-                    assertEquals(
-                        0L,
-                        core.pooledMaxSendable(
-                            feeRateSatPerKb = CoreTransactionBuilder.defaultFeeRateSatPerKb,
-                        ),
-                    )
-                    assertEquals(
-                        0L,
-                        core.pooledSpendableBalance(CoreTransactionBuilder.AccountType.BIP44),
-                    )
-                }
+                wallet!!.coreWallet().use(block)
             }
         } finally {
             runCatching { db.close() }
             runCatching { sdk.close() }
+        }
+    }
+
+    @Test
+    fun shouldReportZeroForAnUnfundedWalletThroughThePublicApi() = withUnfundedCoreWallet { core ->
+        assertEquals(0L, core.pooledSpendableBalance())
+        assertEquals(0L, core.pooledMaxSendable())
+        assertEquals(
+            0L,
+            core.pooledMaxSendable(feeRateSatPerKb = CoreTransactionBuilder.defaultFeeRateSatPerKb),
+        )
+        assertEquals(0L, core.pooledSpendableBalance(CoreTransactionBuilder.AccountType.BIP44))
+    }
+
+    @Test
+    fun shouldMapAMissingAccountToATypedPlatformWalletError() = withUnfundedCoreWallet { core ->
+        // A single named account is resolved strictly in Rust: BIP44 index 9
+        // was never created, so both reads must fail, and the failure must
+        // reach the caller mapped (not as a raw DashSDKException or a 0).
+        val bip44 = CoreTransactionBuilder.AccountType.BIP44
+        for ((name, call) in listOf<Pair<String, () -> Long>>(
+            "pooledSpendableBalance" to { core.pooledSpendableBalance(bip44, accountIndex = 9) },
+            "pooledMaxSendable" to { core.pooledMaxSendable(bip44, accountIndex = 9) },
+        )) {
+            val error = runCatching { call() }.exceptionOrNull()
+            assertTrue(
+                "$name on a missing account must throw DashSdkError.PlatformWallet, got: $error",
+                error is DashSdkError.PlatformWallet,
+            )
+        }
+    }
+
+    @Test
+    fun shouldMapNegativeArgumentsToInvalidParameter() = withUnfundedCoreWallet { core ->
+        for ((name, call) in listOf<Pair<String, () -> Long>>(
+            "pooledSpendableBalance(accountIndex = -1)" to { core.pooledSpendableBalance(accountIndex = -1) },
+            "pooledMaxSendable(accountIndex = -1)" to { core.pooledMaxSendable(accountIndex = -1) },
+            "pooledMaxSendable(feeRateSatPerKb = -1)" to { core.pooledMaxSendable(feeRateSatPerKb = -1) },
+        )) {
+            val error = runCatching { call() }.exceptionOrNull()
+            assertTrue(
+                "$name must throw DashSdkError.InvalidParameter, got: $error",
+                error is DashSdkError.InvalidParameter,
+            )
         }
     }
 }
