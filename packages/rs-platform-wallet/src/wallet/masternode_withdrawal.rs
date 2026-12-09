@@ -66,6 +66,7 @@ use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::changeset::PlatformWalletPersistence;
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::manager::PlatformWalletManager;
+use crate::masternode::key_reference::is_enabled_hash160_key;
 use crate::wallet::core::is_signable_funding_account;
 use crate::wallet::core_address_key::{p2pkh_address, CoreAddressKeyError, MasterKeyProvider};
 use crate::wallet::identity::network::{credit_signing_key, first_available, SignerRef};
@@ -569,9 +570,10 @@ fn select_withdrawal_key<'a>(
         MasternodeWithdrawalKey::Owner => Purpose::OWNER,
         MasternodeWithdrawalKey::Transfer => Purpose::TRANSFER,
     };
-    let eligible = identity.public_keys().values().filter(|key| {
-        key.purpose() == purpose && key.key_type() == KeyType::ECDSA_HASH160 && !key.is_disabled()
-    });
+    let eligible = identity
+        .public_keys()
+        .values()
+        .filter(|key| is_enabled_hash160_key(key, purpose));
     match first_available(eligible, &SignerRef(signer)) {
         Ok(Some(key)) => Ok(key),
         Ok(None) => Err(PlatformWalletError::MasternodeWithdrawalKeyAbsent {
