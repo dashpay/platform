@@ -32,7 +32,7 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 /// v3 (protocol version 14) admits the keyword, so no earlier document type keeps such a field
 /// and nothing is read or stamped.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn judge_moderator_field_write(
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) fn judge_moderator_field_write(
     drive: &Drive,
     contract: &DataContract,
     result: &mut ConsensusValidationResult<BatchedTransitionAction>,

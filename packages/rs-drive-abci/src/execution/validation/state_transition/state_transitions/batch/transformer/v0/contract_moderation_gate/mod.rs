@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -17,6 +18,7 @@ use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use std::collections::{BTreeMap, BTreeSet};
 use v0::BatchTransitionContractModerationGateV0;
+use v1::BatchTransitionContractModerationGateV1;
 
 /// What the gate hands back when it refuses part or all of a signer's transitions, or lets a
 /// barred signer's replaces through to be judged as retractions.
@@ -31,9 +33,11 @@ pub(super) struct ContractModerationRefusal<'a> {
     /// the types the block does not cover. They carry on through the transformer.
     pub passed: BTreeMap<&'a String, Vec<&'a DocumentTransition>>,
     /// The signer's bar (`ContractUserBannedError` or `ContractUserSuspendedError`) when the
-    /// gate let one of its replaces through as a retraction: the transformer refuses with it
-    /// each such replace whose written document does not meet its type's `retractedWhen`.
-    pub retraction_bar: Option<ConsensusError>,
+    /// gate let one of its replaces through as a retraction, or, from generation 1, one of its
+    /// deletions on a document type with permissions: the transformer refuses with it each
+    /// such replace whose written document does not meet its type's `retractedWhen`, and
+    /// carries it on a deletion for its state validation.
+    pub bar: Option<ConsensusError>,
 }
 
 /// The contract moderation gate of the batch transformer (protocol version 14).
@@ -111,9 +115,22 @@ impl BatchTransitionContractModerationGate for BatchTransition {
                 transaction,
                 platform_version,
             ),
+            // Generation 0, a barred signer's deletion on a type with permissions carrying the
+            // bar on (protocol version 16)
+            Some(1) => Self::contract_moderation_gate_v1(
+                drive,
+                block_info,
+                contract,
+                owner_id,
+                document_transitions,
+                lapsed_suspensions,
+                execution_context,
+                transaction,
+                platform_version,
+            ),
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: contract_moderation_gate".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -137,7 +154,8 @@ impl BatchTransitionContractModerationGate for BatchTransition {
             .contract_moderation_gate
         {
             None => Ok(None),
-            Some(0) => Self::contract_moderation_counterparty_gate_v0(
+            // Generation 1 judges a counterparty as generation 0 does
+            Some(0 | 1) => Self::contract_moderation_counterparty_gate_v0(
                 drive,
                 block_info,
                 contract,
@@ -150,7 +168,7 @@ impl BatchTransitionContractModerationGate for BatchTransition {
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: contract_moderation_counterparty_gate"
                     .to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -389,7 +407,7 @@ mod tests {
         let refused_actions = refused.data.as_deref().unwrap_or_default();
         assert_eq!(refused_actions.len(), 2);
         assert_eq!(refused.errors.len(), 2);
-        assert!(refusal.retraction_bar.is_none());
+        assert!(refusal.bar.is_none());
         let bumped_nonces: BTreeSet<u64> = refused_actions
             .iter()
             .map(|action| match action {
@@ -605,10 +623,7 @@ mod tests {
             .map(|transition| transition.base().identity_contract_nonce())
             .collect();
         assert_eq!(passed, vec![1]);
-        assert_eq!(
-            outcome.retraction_bar.as_ref().map(|bar| bar.code()),
-            Some(41107)
-        );
+        assert_eq!(outcome.bar.as_ref().map(|bar| bar.code()), Some(41107));
 
         let document_transitions = by_type(&transitions[..1]);
         let outcome = gate(
@@ -620,10 +635,7 @@ mod tests {
         );
         assert!(outcome.refused.is_none());
         assert_eq!(outcome.passed.values().flatten().count(), 1);
-        assert_eq!(
-            outcome.retraction_bar.as_ref().map(|bar| bar.code()),
-            Some(41107)
-        );
+        assert_eq!(outcome.bar.as_ref().map(|bar| bar.code()), Some(41107));
     }
 
     /// An elected contract whose interim names nobody: a create on the moderated type is

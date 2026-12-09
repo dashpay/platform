@@ -356,14 +356,16 @@ fn read_property_constraint_aggregates(
 }
 
 /// Reads from state the `countOf` and `sumOf` totals the `deleteConstraints` rules of the
-/// document type `document_type_name` read, for its owner's delete of `stored`, whose
+/// document type `document_type_name` read, for a delete of `stored`, whose
 /// properties are `stored_data` (one map value, which the caller judges the rules on too), each
 /// as it will be once the document is gone: the total the count or sum tree keeps now, less
 /// what `stored` adds to it. A filter reads its values (its id, its owner, its properties) from
 /// `stored`. The reads are billed to `execution_context`.
 ///
-/// Only document delete state validation 1 calls it (protocol version 14), after the stored
-/// document is fetched and its owner checked; a type without delete rules reads nothing.
+/// Delete state validation calls it once the stored document is fetched and the delete is
+/// allowed: by the owner check (generation 1, protocol version 14), or by the type's permissions
+/// for whoever deletes (generation 2, protocol version 16). A type without delete rules reads
+/// nothing.
 ///
 /// Delete state validation reads committed state, and the batch's transitions are all
 /// validated before any is applied, so these totals leave out the batch's own earlier writes.

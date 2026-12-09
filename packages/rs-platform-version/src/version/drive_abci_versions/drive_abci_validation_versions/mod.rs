@@ -267,6 +267,8 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///   and the shared transformer does exactly what it did before it.
     /// - `Some(0)` (protocol version 14+): the gate runs for a contract whose config declares
     ///   moderation.
+    /// - `Some(1)` (protocol version 16+): generation 0, a barred signer's deletion on a document
+    ///   type with permissions carrying the bar on, for delete state validation to judge.
     pub contract_moderation_gate: OptionalFeatureVersion,
     /// Versions the
     /// `fetch_documents_for_transitions_knowing_contract_and_document_type`
