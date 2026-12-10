@@ -10,6 +10,8 @@
 //!   voted on one switch, and how.
 //! - [`Sdk::emergency_switch_vote`] builds the vote an evonode casts with
 //!   [`PutVote`](crate::platform::transition::vote::PutVote).
+//! - [`Sdk::stopped_key_types`] gives the identity key types a switch stops, for a client that
+//!   picks its signing key itself: [`StoppedKeyTypes`].
 
 use crate::platform::{Fetch, Query, QuerySettings};
 use crate::{Error, Sdk};
@@ -19,6 +21,9 @@ use dapi_grpc::platform::v0::{
     get_emergency_switch_flips_request, get_emergency_switches_request,
     GetEmergencySwitchFlipsRequest, GetEmergencySwitchesRequest, ResponseMetadata,
 };
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
+use dpp::identity::KeyType;
 use dpp::prelude::TimestampMillis;
 use dpp::version::feature_initial_protocol_versions::EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
@@ -31,11 +36,21 @@ use dpp::voting::votes::Vote;
 pub use drive_proof_verifier::types::emergency_switches::{
     EmergencySwitchFlips, EmergencySwitchStatuses,
 };
+use rs_dapi_client::RequestSettings;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
+use web_time::Instant;
 
 /// How many flips a page holds when the query states no limit. A proof is verified against the
 /// limit it was made with, so the SDK always states one; this is the default query limit of a
 /// node.
 pub const DEFAULT_EMERGENCY_SWITCH_FLIPS_LIMIT: u16 = 100;
+
+/// How many more times the read of the switches that follows a refusal is tried when it
+/// fails. The caller gets its refusal only after that read, and the read is best effort (the
+/// next refusal reads again), so it does not spend the SDK's whole retry budget on nodes
+/// that do not answer: at the default request timeout, two tries end within 20 seconds.
+const READ_AFTER_REFUSAL_RETRIES: usize = 1;
 
 /// The query of where each emergency switch stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -156,6 +171,88 @@ impl EmergencySwitchSnapshot {
     pub fn switches(&self) -> &[EmergencySwitchSnapshotEntry] {
         &self.switches
     }
+
+    /// The identity key types a switch stops at the time of the block that answered.
+    pub fn stopped_key_types(&self) -> StoppedKeyTypes {
+        self.stopped_key_types_at(self.block_time_ms)
+    }
+
+    /// The identity key types a switch stops in a block of time `time_ms`, by the statuses of
+    /// this snapshot.
+    fn stopped_key_types_at(&self, time_ms: TimestampMillis) -> StoppedKeyTypes {
+        StoppedKeyTypes::new(KeyType::all_key_types().into_iter().filter(|key_type| {
+            let switch = EmergencySwitch::for_key_type(*key_type);
+            self.switches
+                .iter()
+                .any(|entry| entry.switch == switch && entry.status.blocks_at(time_ms))
+        }))
+    }
+}
+
+/// The identity key types an emergency switch stops: Platform refuses a state transition
+/// signed with a key of one of them, without charging for it.
+///
+/// A client that picks its signing key itself takes a key of one of these types only when no
+/// key of another type can sign, so an identity that also holds a key of another type signs
+/// with that one. The rules that pick a key take this from their caller and read nothing:
+/// [`Sdk::stopped_key_types`] gives what the SDK knows, and
+/// [`EmergencySwitchSnapshot::stopped_key_types`] what a snapshot the caller fetched says.
+/// The default stops no key type. Two values that stop the same key types are equal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoppedKeyTypes(BTreeSet<KeyType>);
+
+impl StoppedKeyTypes {
+    /// These key types, stopped, in any order and named once or more.
+    pub fn new(stopped: impl IntoIterator<Item = KeyType>) -> Self {
+        StoppedKeyTypes(stopped.into_iter().collect())
+    }
+
+    /// No key type stopped.
+    pub fn none() -> Self {
+        StoppedKeyTypes::default()
+    }
+
+    /// Whether a switch stops keys of `key_type`.
+    pub fn contains(&self, key_type: KeyType) -> bool {
+        self.0.contains(&key_type)
+    }
+
+    /// Whether no key type is stopped.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Where the emergency switches stood when the SDK last read them
+/// ([`Sdk::emergency_switch_snapshot`]), and when that was: what [`Sdk::stopped_key_types`]
+/// answers from. Empty until the first read.
+#[derive(Debug, Default)]
+pub(crate) struct LastSwitchesRead(Mutex<Option<(EmergencySwitchSnapshot, Instant)>>);
+
+impl LastSwitchesRead {
+    /// Keeps `snapshot`, read just now, unless a snapshot of a later block is held.
+    fn keep(&self, snapshot: EmergencySwitchSnapshot) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if held
+            .as_ref()
+            .is_none_or(|(kept, _)| kept.block_height <= snapshot.block_height)
+        {
+            *held = Some((snapshot, Instant::now()));
+        }
+    }
+
+    /// The key types stopped now, by the snapshot held. The chain's time now is taken as the
+    /// block time of the snapshot plus the time passed since it was read, on a monotonic
+    /// clock, so a pause ends here without another read, whatever the wall clock says.
+    fn stopped_key_types(&self) -> StoppedKeyTypes {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref()
+            .map(|(snapshot, read_at)| {
+                let passed_ms = u64::try_from(read_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                snapshot.stopped_key_types_at(snapshot.block_time_ms.saturating_add(passed_ms))
+            })
+            .unwrap_or_default()
+    }
 }
 
 impl EmergencySwitchSnapshotEntry {
@@ -249,11 +346,91 @@ impl Sdk {
     /// when the read started.
     ///
     /// Fails on a network that does not serve emergency switches yet (protocol version 16).
+    ///
+    /// The SDK keeps the snapshot of the latest block it read this way, for
+    /// [`Sdk::stopped_key_types`].
     pub async fn emergency_switch_snapshot(&self) -> Result<EmergencySwitchSnapshot, Error> {
-        let (statuses, metadata) =
-            EmergencySwitchStatuses::fetch_with_metadata(self, EmergencySwitchStatusesQuery, None)
-                .await?;
-        EmergencySwitchSnapshot::new(statuses, &metadata)
+        self.read_emergency_switches(None).await
+    }
+
+    /// [`Self::emergency_switch_snapshot`], under the caller's request `settings` (the SDK's
+    /// own when `None`).
+    async fn read_emergency_switches(
+        &self,
+        settings: Option<RequestSettings>,
+    ) -> Result<EmergencySwitchSnapshot, Error> {
+        let (statuses, metadata) = EmergencySwitchStatuses::fetch_with_metadata(
+            self,
+            EmergencySwitchStatusesQuery,
+            settings,
+        )
+        .await?;
+        let snapshot = EmergencySwitchSnapshot::new(statuses, &metadata)?;
+        self.last_switches_read.keep(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// The identity key types an emergency switch stops now, as far as this SDK knows, for
+    /// the rules that pick a signing key (as
+    /// [`update_signing_key`](crate::platform::transition::update_identity::update_signing_key)
+    /// does). It reads nothing.
+    ///
+    /// The SDK knows of none until it has read where the switches stand
+    /// ([`Sdk::emergency_switch_snapshot`]). It does not read them before each state
+    /// transition: it reads them, with a proof, when a state transition it broadcast is
+    /// refused by the switch of a key type, by the node that took it or in the result it
+    /// waited for. From a read on, this answers from it: a key
+    /// type that is off stays stopped, and a paused one until its pause ends, by the block
+    /// time of the read and the time passed since. Every such refusal reads again, so a
+    /// switch flipped later, or a pause made longer, costs one more refused state
+    /// transition. So does a pause this SDK counts as ended before the nodes do: check tx
+    /// decides a pause at the time of the last block, which stands still while no block is
+    /// committed. What the refusal claims is not used: only the proved read is.
+    ///
+    /// The first state transition signed with a key of a stopped type is therefore still
+    /// refused, in each run of a client that has not read the switches itself. The refusal
+    /// is not charged. The same call made again picks another key when the read that
+    /// followed the refusal succeeded and the signer holds another key that may sign the
+    /// operation, of a type that is not stopped; when the read failed, the call may be
+    /// refused again, and the SDK then reads again. An SDK
+    /// that does not verify proofs does not make the read, which is a proved one, so a
+    /// refusal teaches it no stopped type. Clones of an SDK share what was read.
+    pub fn stopped_key_types(&self) -> StoppedKeyTypes {
+        self.last_switches_read.stopped_key_types()
+    }
+
+    /// Reads where the emergency switches stand when `error`, the failure of a broadcast or
+    /// of the wait for its result, is a refusal by the switch of a key type, for
+    /// [`Sdk::stopped_key_types`]. A
+    /// refusal by another switch reads nothing: no other key would be accepted. A read that
+    /// fails is dropped, and the next such refusal reads again.
+    ///
+    /// An SDK that does not verify proofs ([`SdkBuilder::with_proofs`](crate::SdkBuilder::with_proofs)`(false)`)
+    /// reads nothing: the read is a proved one, which such an SDK cannot make, and a node
+    /// that answers it without a proof must not be taken for a faulty one.
+    pub(crate) async fn read_switches_after_refusal(&self, error: &Error) {
+        if !self.prove() {
+            return;
+        }
+        let Some(ConsensusError::StateError(
+            StateError::StateTransitionRefusedByEmergencySwitchError(refusal),
+        )) = error.consensus_error()
+        else {
+            return;
+        };
+        let gates_a_key_type = KeyType::all_key_types()
+            .into_iter()
+            .any(|key_type| EmergencySwitch::for_key_type(key_type) == refusal.switch());
+        if !gates_a_key_type {
+            return;
+        }
+        let settings = RequestSettings {
+            retries: Some(READ_AFTER_REFUSAL_RETRIES),
+            ..Default::default()
+        };
+        if let Err(error) = self.read_emergency_switches(Some(settings)).await {
+            tracing::warn!(%error, "could not read the emergency switches after a refusal");
+        }
     }
 
     /// The vote an evonode casts to flip `switch` (`flipped` true) or to withdraw its flip
@@ -292,7 +469,23 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
+    use crate::platform::transition::broadcast::WaitForOutcome;
+    use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use crate::platform::transition::put_settings::PutSettings;
     use crate::SdkBuilder;
+    use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+        self, wait_for_state_transition_result_response_v0, WaitForStateTransitionResultResponseV0,
+    };
+    use dapi_grpc::platform::v0::{
+        StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
+        WaitForStateTransitionResultResponse,
+    };
+    use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
+    use dpp::serialization::PlatformSerializableWithPlatformVersion;
+    use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+    use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+    use dpp::state_transition::StateTransition;
+    use rs_dapi_client::ExecutionResponse;
 
     fn flips_request(
         query: impl Query<GetEmergencySwitchFlipsRequest>,
@@ -436,6 +629,218 @@ mod tests {
             paused.effect_at(1_800_000_000_000)
         );
     }
+
+    /// A mock SDK whose next read of the switches answers, in a block of time `time_ms`, that
+    /// a quarter of the evonodes flipped `switch` in that block: its one hour pause runs.
+    async fn sdk_answering_a_pause_of(switch: EmergencySwitch, time_ms: u64) -> Sdk {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("expected a mock sdk");
+        let paused = EmergencySwitchStatus::default()
+            .advance(1, 4, time_ms, PlatformVersion::latest())
+            .expect("advances");
+        sdk.mock()
+            .set_response_height(1234)
+            .set_response_time_ms(time_ms);
+        sdk.mock()
+            .expect_fetch(
+                EmergencySwitchStatusesQuery,
+                Some(EmergencySwitchStatuses([(switch, paused)].into())),
+            )
+            .await
+            .expect("expected to set the expectation");
+        sdk
+    }
+
+    fn refusal_by(switch: EmergencySwitch) -> Error {
+        ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
+            switch,
+            Some(1_800_003_600_000),
+        ))
+        .into()
+    }
+
+    /// Nothing is read, and no key type is stopped, until a node refuses a state transition
+    /// by the switch of a key type; the read that follows says which key types are stopped.
+    /// A clone of the SDK shares it.
+    #[tokio::test]
+    async fn should_read_the_switches_once_a_node_refuses_by_the_switch_of_a_key_type() {
+        let sdk =
+            sdk_answering_a_pause_of(EmergencySwitch::KeyTypeEcdsaSecp256k1, 1_800_000_000_000)
+                .await;
+        assert!(sdk.stopped_key_types().is_empty());
+
+        sdk.read_switches_after_refusal(&refusal_by(EmergencySwitch::KeyTypeEcdsaSecp256k1))
+            .await;
+
+        let stopped = sdk.clone().stopped_key_types();
+        assert_eq!(stopped, StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1]));
+        assert!(stopped.contains(KeyType::ECDSA_SECP256K1));
+        assert!(!stopped.contains(KeyType::ML_DSA_65));
+    }
+
+    /// A refusal by a switch that gates no key type, and a failure that is no refusal by a
+    /// switch, read nothing: the mock would answer the read, and nothing was kept.
+    #[tokio::test]
+    async fn should_not_read_the_switches_for_another_refusal() {
+        let sdk =
+            sdk_answering_a_pause_of(EmergencySwitch::KeyTypeEcdsaSecp256k1, 1_800_000_000_000)
+                .await;
+        for failure in [
+            refusal_by(EmergencySwitch::StopTransfersToCore),
+            Error::Generic("the node is busy".to_string()),
+        ] {
+            sdk.read_switches_after_refusal(&failure).await;
+            assert!(sdk.stopped_key_types().is_empty(), "{failure:?}");
+        }
+    }
+
+    /// A read that fails is dropped: the refusal stays the caller's result, and nothing is
+    /// stopped.
+    #[tokio::test]
+    async fn should_stop_nothing_when_the_read_after_a_refusal_fails() {
+        let sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("expected a mock sdk");
+        sdk.read_switches_after_refusal(&refusal_by(EmergencySwitch::KeyTypeEcdsaSecp256k1))
+            .await;
+        assert!(sdk.stopped_key_types().is_empty());
+    }
+
+    /// The refusal can also come in the result the SDK waits for, when the switch flipped
+    /// after check tx took the state transition: the wait reads the switches too, and gives
+    /// the refusal back.
+    #[tokio::test]
+    async fn should_read_the_switches_when_the_awaited_result_is_such_a_refusal() {
+        let sdk =
+            sdk_answering_a_pause_of(EmergencySwitch::KeyTypeEcdsaSecp256k1, 1_800_000_000_000)
+                .await;
+        let transition = StateTransition::IdentityCreditTransfer(
+            IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
+                amount: 11,
+                ..Default::default()
+            }),
+        );
+        let refusal = ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
+            EmergencySwitch::KeyTypeEcdsaSecp256k1,
+            Some(1_800_003_600_000),
+        ));
+        let result = WaitForStateTransitionResultResponse {
+            version: Some(wait_for_state_transition_result_response::Version::V0(
+                WaitForStateTransitionResultResponseV0 {
+                    result: Some(wait_for_state_transition_result_response_v0::Result::Error(
+                        StateTransitionBroadcastErrorProto {
+                            code: 41400,
+                            message: "refused by an emergency switch".to_string(),
+                            data: refusal
+                                .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+                                .expect("expected the refusal to serialize"),
+                        },
+                    )),
+                    metadata: Some(ResponseMetadata::default()),
+                    ..Default::default()
+                },
+            )),
+        };
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(
+                &transition
+                    .wait_for_state_transition_result_request()
+                    .expect("expected a wait request"),
+                &Ok(ExecutionResponse {
+                    inner: result,
+                    address: "http://127.0.0.1:9000".parse().expect("an address"),
+                    retries: 0,
+                }),
+            )
+            .expect("expected to set the expectation");
+        assert!(sdk.stopped_key_types().is_empty());
+
+        let failure = transition
+            .wait_for_outcome_with_metadata(
+                &sdk,
+                Some(PutSettings {
+                    request_settings: RequestSettings {
+                        retries: Some(0),
+                        ..Default::default()
+                    },
+                    // The read is made after the wait's time limit, not inside it.
+                    wait_timeout: Some(std::time::Duration::from_secs(5)),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect_err("expected the refusal");
+        assert_eq!(failure.consensus_error(), Some(&refusal));
+        assert_eq!(
+            sdk.stopped_key_types(),
+            StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1])
+        );
+    }
+
+    /// An SDK that does not verify proofs cannot make the proved read, so it does not try:
+    /// the mock would answer the read, and nothing was kept.
+    #[tokio::test]
+    async fn should_not_read_the_switches_on_an_sdk_that_does_not_verify_proofs() {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .with_proofs(false)
+            .build()
+            .expect("expected a mock sdk");
+        sdk.mock()
+            .expect_fetch(
+                EmergencySwitchStatusesQuery,
+                Some(EmergencySwitchStatuses(
+                    [(
+                        EmergencySwitch::KeyTypeEcdsaSecp256k1,
+                        EmergencySwitchStatus::default()
+                            .advance(1, 4, 1_800_000_000_000, PlatformVersion::latest())
+                            .expect("advances"),
+                    )]
+                    .into(),
+                )),
+            )
+            .await
+            .expect("expected to set the expectation");
+        sdk.read_switches_after_refusal(&refusal_by(EmergencySwitch::KeyTypeEcdsaSecp256k1))
+            .await;
+        assert!(sdk.stopped_key_types().is_empty());
+    }
+
+    /// A snapshot the caller reads itself is remembered too, and a snapshot of an earlier
+    /// block does not replace one of a later block.
+    #[tokio::test]
+    async fn should_answer_from_the_latest_block_read() {
+        let sdk =
+            sdk_answering_a_pause_of(EmergencySwitch::KeyTypeMlDsa44, 1_800_000_000_000).await;
+        let read = sdk.emergency_switch_snapshot().await.expect("a snapshot");
+        assert_eq!(
+            sdk.stopped_key_types(),
+            StoppedKeyTypes::new([KeyType::ML_DSA_44])
+        );
+        assert_eq!(sdk.stopped_key_types(), read.stopped_key_types());
+
+        assert_eq!(read.block_height(), 1234);
+        let earlier = EmergencySwitchSnapshot::new(
+            None,
+            &ResponseMetadata {
+                height: 1233,
+                time_ms: 1_799_999_999_000,
+                protocol_version: PlatformVersion::latest().protocol_version,
+                ..Default::default()
+            },
+        )
+        .expect("a known version");
+        sdk.last_switches_read.keep(earlier);
+        assert_eq!(
+            sdk.stopped_key_types(),
+            StoppedKeyTypes::new([KeyType::ML_DSA_44])
+        );
+    }
 }
 
 /// [`EmergencySwitchSnapshot::new`], which needs no SDK.
@@ -507,6 +912,83 @@ mod snapshot_tests {
             .iter()
             .map(EmergencySwitchSnapshotEntry::switch)
             .collect()
+    }
+
+    /// A paused key type is stopped until the block time its pause ends at, and from that
+    /// time on it is not; one that is off stays stopped. A switch that gates no key type
+    /// stops none, and neither does a snapshot of a protocol version without switches.
+    #[test]
+    fn should_stop_a_paused_key_type_until_its_pause_ends_and_an_off_one_for_good() {
+        let paused = paused_status();
+        let until_ms = paused.paused_until_ms().expect("a pause runs");
+        let snapshot = snapshot_of(EmergencySwitch::KeyTypeMlDsa65, &paused, BLOCK_TIME_MS);
+        let ml_dsa_65 = StoppedKeyTypes::new([KeyType::ML_DSA_65]);
+        assert_eq!(snapshot.stopped_key_types(), ml_dsa_65);
+        assert_eq!(snapshot.stopped_key_types_at(until_ms - 1), ml_dsa_65);
+        assert!(snapshot.stopped_key_types_at(until_ms).is_empty());
+
+        let (off, off_at) = off_status();
+        let snapshot = snapshot_of(EmergencySwitch::KeyTypeMlDsa65, &off, off_at);
+        assert_eq!(snapshot.stopped_key_types_at(u64::MAX), ml_dsa_65);
+
+        let snapshot = snapshot_of(EmergencySwitch::StopTransfersToCore, &paused, BLOCK_TIME_MS);
+        assert!(snapshot.stopped_key_types().is_empty());
+
+        let below = EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION - 1;
+        let before_switches = EmergencySwitchSnapshot::new(
+            Some(EmergencySwitchStatuses(
+                [(EmergencySwitch::KeyTypeMlDsa65, paused)].into(),
+            )),
+            &metadata(below, BLOCK_TIME_MS),
+        )
+        .expect("a known version");
+        assert!(before_switches.stopped_key_types().is_empty());
+    }
+
+    /// The stopped key types are a set: the order they are named in, and naming one twice,
+    /// change nothing.
+    #[test]
+    fn should_hold_the_stopped_key_types_as_a_set() {
+        let stopped = StoppedKeyTypes::new([
+            KeyType::ML_DSA_65,
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ML_DSA_65,
+        ]);
+        assert_eq!(
+            stopped,
+            StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65])
+        );
+        assert!(stopped.contains(KeyType::ML_DSA_65));
+        assert!(!stopped.contains(KeyType::ML_DSA_44));
+    }
+
+    /// What the SDK keeps is read against the chain's time now: the block time of the read
+    /// plus the time passed since, so a pause that ended meanwhile no longer stops its type.
+    #[test]
+    fn should_end_a_kept_pause_by_the_time_passed_since_the_read() {
+        let paused = paused_status();
+        let until_ms = paused.paused_until_ms().expect("a pause runs");
+        let kept = LastSwitchesRead::default();
+        assert!(kept.stopped_key_types().is_empty());
+
+        kept.keep(snapshot_of(
+            EmergencySwitch::KeyTypeEcdsaSecp256k1,
+            &paused,
+            BLOCK_TIME_MS,
+        ));
+        assert_eq!(
+            kept.stopped_key_types(),
+            StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1])
+        );
+
+        // Read in the pause's last millisecond: a few milliseconds later it has ended.
+        kept.keep(snapshot_of(
+            EmergencySwitch::KeyTypeEcdsaSecp256k1,
+            &paused,
+            until_ms - 1,
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(kept.stopped_key_types().is_empty());
     }
 
     #[test]

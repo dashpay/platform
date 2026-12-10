@@ -162,7 +162,7 @@ impl IdentityWallet {
         // A missing master key is refused here, before a nonce is read.
         let signer = &SigningAttempts::new(signer);
         let select_master_key = || -> Result<IdentityPublicKey, PlatformWalletError> {
-            master_signing_key(&identity, signer)?
+            master_signing_key(&identity, signer, &self.sdk.stopped_key_types())?
                 .cloned()
                 .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
                     identity_id: *identity_id,
@@ -564,6 +564,7 @@ mod update_identity_tests {
     use crate::changeset::PlatformWalletPersistence;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::PlatformWallet;
+    use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{KeyType, SecurityLevel};
@@ -968,7 +969,7 @@ mod update_identity_tests {
         let any_key = KeyFilter(|_: &IdentityPublicKey| true);
 
         let identity = identity_of(vec![disabled_ecdsa, master(5, KeyType::ML_DSA_65)]);
-        let chosen = master_signing_key(&identity, &any_key)
+        let chosen = master_signing_key(&identity, &any_key, &StoppedKeyTypes::none())
             .unwrap()
             .map(|key| key.id());
         assert_eq!(chosen, Some(5));
@@ -977,7 +978,7 @@ mod update_identity_tests {
             master(0, KeyType::ECDSA_SECP256K1),
             master(5, KeyType::SLH_DSA_SHA2_128S),
         ]);
-        let chosen = master_signing_key(&identity, &any_key)
+        let chosen = master_signing_key(&identity, &any_key, &StoppedKeyTypes::none())
             .unwrap()
             .map(|key| key.id());
         assert_eq!(chosen, Some(0));
@@ -989,7 +990,7 @@ mod update_identity_tests {
             asked.fetch_add(1, Ordering::Relaxed);
             false
         });
-        let error = master_signing_key(&identity, &no_key).unwrap_err();
+        let error = master_signing_key(&identity, &no_key, &StoppedKeyTypes::none()).unwrap_err();
         assert_eq!(asked.load(Ordering::Relaxed), 2);
         assert!(
             error

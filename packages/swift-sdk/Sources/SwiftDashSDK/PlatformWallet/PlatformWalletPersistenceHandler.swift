@@ -9554,8 +9554,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         copyBytes(address, into: &row.core_payment_address)
                         row.core_payment_address_present = true
                     }
-                    if let address = addresses?.platformPaymentAddress, address.count == 21 {
-                        copyBytes(address, into: &row.platform_payment_address)
+                    // 21 bytes for a P2PKH or P2SH address, 33 for a
+                    // post-quantum one; the wallet judges the bytes on restore.
+                    if let address = addresses?.platformPaymentAddress,
+                       let len = copyPlatformPaymentAddress(address, into: &row.platform_payment_address) {
+                        row.platform_payment_address_len = len
                         row.platform_payment_address_present = true
                     }
                     if let address = addresses?.shieldedAddress, address.count == 43 {
@@ -10918,7 +10921,11 @@ private func persistIdentitiesCallback(
                     avatarHash: avatarHash,
                     avatarFingerprint: avatarFingerprint,
                     corePaymentAddress: e.dashpay_profile_core_payment_address_present ? Swift.withUnsafeBytes(of: e.dashpay_profile_core_payment_address) { Data($0) } : nil,
-                    platformPaymentAddress: e.dashpay_profile_platform_payment_address_present ? Swift.withUnsafeBytes(of: e.dashpay_profile_platform_payment_address) { Data($0) } : nil,
+                    platformPaymentAddress: e.dashpay_profile_platform_payment_address_present
+                        ? platformPaymentAddressData(
+                            e.dashpay_profile_platform_payment_address,
+                            len: e.dashpay_profile_platform_payment_address_len)
+                        : nil,
                     shieldedAddress: e.dashpay_profile_shielded_address_present ? Swift.withUnsafeBytes(of: e.dashpay_profile_shielded_address) { Data($0) } : nil
                 )
             } else {
@@ -10957,7 +10964,11 @@ private func persistIdentitiesCallback(
                             avatarHash: avatarHash,
                             avatarFingerprint: avatarFingerprint,
                             corePaymentAddress: row.core_payment_address_present ? Swift.withUnsafeBytes(of: row.core_payment_address) { Data($0) } : nil,
-                            platformPaymentAddress: row.platform_payment_address_present ? Swift.withUnsafeBytes(of: row.platform_payment_address) { Data($0) } : nil,
+                            platformPaymentAddress: row.platform_payment_address_present
+                                ? platformPaymentAddressData(
+                                    row.platform_payment_address,
+                                    len: row.platform_payment_address_len)
+                                : nil,
                             shieldedAddress: row.shielded_address_present ? Swift.withUnsafeBytes(of: row.shielded_address) { Data($0) } : nil,
                             checkedAtMs: row.checked_at_ms
                         )

@@ -414,6 +414,7 @@ private fun KeyType.displayName(): String = when (this) {
     KeyType.ECDSA_P384 -> "ECDSA P-384"
     KeyType.ML_DSA_65_ECDSA_P384 -> "ML-DSA-65 ECDSA P-384"
     KeyType.ML_DSA_44 -> "ML-DSA-44"
+    KeyType.ML_KEM_768_ECDH_P384 -> "ML-KEM-768 ECDH P-384"
 }
 
 private fun KeyPurpose.displayName(): String = when (this) {

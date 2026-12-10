@@ -110,10 +110,15 @@ pub enum EmergencySwitch {
     /// refused. It is a switch of its own: the switch of `ML_DSA_65`, the larger parameter set
     /// of the same scheme, does not reach it.
     KeyTypeMlDsa44 = 16,
+    /// Identity keys of type `ML_KEM_768_ECDH_P384`, which sign no state transition: adding one
+    /// is refused. Keys already registered stay readable; encrypting to one is done by clients
+    /// and is not gated. It is a switch of its own: the switches of `ML_KEM_768` and
+    /// `ECDSA_P384` do not reach it.
+    KeyTypeMlKem768EcdhP384 = 17,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 17] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 18] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -131,6 +136,7 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 17] = [
     EmergencySwitch::KeyTypeEcdsaP384,
     EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
     EmergencySwitch::KeyTypeMlDsa44,
+    EmergencySwitch::KeyTypeMlKem768EcdhP384,
 ];
 
 impl EmergencySwitch {
@@ -192,6 +198,7 @@ impl EmergencySwitch {
             KeyType::ECDSA_P384 => EmergencySwitch::KeyTypeEcdsaP384,
             KeyType::ML_DSA_65_ECDSA_P384 => EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
             KeyType::ML_DSA_44 => EmergencySwitch::KeyTypeMlDsa44,
+            KeyType::ML_KEM_768_ECDH_P384 => EmergencySwitch::KeyTypeMlKem768EcdhP384,
         }
     }
 }
@@ -216,6 +223,7 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeEcdsaP384 => "KeyTypeEcdsaP384",
             EmergencySwitch::KeyTypeMlDsa65EcdsaP384 => "KeyTypeMlDsa65EcdsaP384",
             EmergencySwitch::KeyTypeMlDsa44 => "KeyTypeMlDsa44",
+            EmergencySwitch::KeyTypeMlKem768EcdhP384 => "KeyTypeMlKem768EcdhP384",
         };
         write!(f, "{}", name)
     }
