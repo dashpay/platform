@@ -1102,203 +1102,84 @@ fn should_refuse_to_name_a_sender_once_the_owner_may_have_changed() {
     );
 }
 
-/// The `contactRequest` type of the latest dashpay, whose three encrypted properties declare
-/// `encryptedFor`, as a type of the contract `contract_id`.
-fn dashpay_contact_request_of(contract_id: Identifier) -> DocumentType {
-    let platform_version = PlatformVersion::latest();
-    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
-        .expect("the dashpay contract loads");
-    let schema = dashpay
-        .document_type_for_name("contactRequest")
-        .expect("dashpay has contactRequest")
-        .schema()
-        .clone();
-    DocumentType::try_from_schema(
-        contract_id,
-        dashpay.system_version_type(),
-        dashpay.config().version(),
-        "contactRequest",
-        schema,
-        None,
-        &BTreeMap::new(),
-        dashpay.config(),
-        false,
-        &mut vec![],
-        platform_version,
-    )
-    .expect("the contactRequest type parses")
-}
-
-/// From protocol version 16 a dashpay contact request that carries `kemCiphertext` is a hybrid
-/// request. Its encrypted properties keep their `encryptedFor` declaration, which names the
-/// secp256k1 key exchange, but their key comes from a key encapsulation. Run on one, these
-/// helpers would use the wrong key: decrypting would fail the padding check or, about once in
-/// 256 attempts, return garbage, and encrypting would write a property its reader cannot read.
-/// So each of them refuses it by name before it uses a key, and reads and writes a classical
-/// request as before.
+/// From protocol version 16 dashpay has a hybrid contact request, the document type
+/// `contactRequestV2`, whose encrypted properties are keyed by an ML-KEM-768 and ECDH P-384 key
+/// encapsulation and by no secp256k1 key. The type declares no `encryptedFor` on them, since
+/// the keyword's one scheme is the secp256k1 key exchange, so these helpers find nothing to go
+/// by and say so before they use a key. They never run the secp256k1 exchange on a hybrid
+/// request, and they read a `contactRequest` as before.
 #[test]
-fn should_refuse_a_hybrid_dashpay_contact_request_before_using_any_key() {
+fn should_find_no_declaration_on_a_hybrid_dashpay_contact_request() {
     let dashpay = load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest())
         .expect("the dashpay contract loads");
-    let contact_request = dashpay
-        .document_type_for_name("contactRequest")
-        .expect("dashpay has contactRequest");
-    let (sender_private_key, sender_public_key) = key_pair(0xC0);
-    let (recipient_private_key, recipient_public_key) = key_pair(0x0D);
-    let keys = keys_between(&sender_private_key, 0x0D);
-    let xpub = dashpay_vector_xpub();
-    let sender = identity(
-        1,
-        vec![key(
-            keys.sender_key_id,
-            Purpose::ENCRYPTION,
-            None,
-            &sender_public_key,
-        )],
-    );
-    let recipient = identity(
-        9,
-        vec![key(
-            keys.recipient_key_id,
-            Purpose::DECRYPTION,
-            None,
-            &recipient_public_key,
-        )],
-    );
-
-    // A classical request, written and read by the declaration
-    let mut classical = BTreeMap::from([(
-        "toUserId".to_string(),
-        Value::Identifier(Identifier::from([9; 32]).to_buffer()),
-    )]);
-    encrypt_property(
-        contact_request,
-        "encryptedPublicKey",
-        &xpub,
-        &keys,
-        &mut classical,
-    )
-    .expect("a classical request is written");
-    assert_eq!(
-        decrypt_property(
-            contact_request,
-            "encryptedPublicKey",
-            &classical,
-            &recipient_private_key,
-            &sender_public_key,
-        )
-        .expect("a classical request is read"),
-        xpub
-    );
-
-    // The same properties with the key encapsulation's ciphertext beside them
-    let mut hybrid = classical.clone();
-    hybrid.insert("kemCiphertext".to_string(), Value::Bytes(vec![0x4b; 1137]));
-    hybrid.insert("senderRecovery".to_string(), Value::Bytes(vec![0x5c; 60]));
-    let refused = |result: Result<(), EncryptedForError>| {
-        let error = result.expect_err("a hybrid request is refused");
-        assert_eq!(
-            error,
-            EncryptedForError::HybridContactRequest {
-                path: "encryptedPublicKey".to_string()
-            }
-        );
-        let message = error.to_string();
-        assert!(message.contains("kemCiphertext"), "{message}");
-        assert!(message.contains("hybrid request"), "{message}");
-    };
-
-    refused(
-        decrypt_property(
-            contact_request,
-            "encryptedPublicKey",
-            &hybrid,
-            &recipient_private_key,
-            &sender_public_key,
-        )
-        .map(|_| ()),
-    );
-    let document = Document::V0(DocumentV0 {
-        owner_id: Identifier::from([1; 32]),
-        properties: hybrid.clone(),
-        ..Default::default()
-    });
-    refused(
-        EncryptedPropertyEnvelope::read(contact_request, "encryptedPublicKey", &document)
-            .map(|_| ()),
-    );
-    let before = hybrid.clone();
-    refused(encrypt_property(
-        contact_request,
-        "encryptedPublicKey",
-        &xpub,
-        &keys,
-        &mut hybrid,
-    ));
-    refused(
-        encrypt_property_for(
-            contact_request,
-            "encryptedPublicKey",
-            &xpub,
-            &sender,
-            &sender_private_key,
-            &recipient,
-            &mut hybrid,
-        )
-        .map(|_| ()),
-    );
-    assert_eq!(
-        hybrid, before,
-        "a refused write leaves the request as it was"
-    );
-
-    // The envelope of the classical request is read as before
-    let document = Document::V0(DocumentV0 {
-        owner_id: Identifier::from([1; 32]),
-        properties: classical,
-        ..Default::default()
-    });
-    let envelope =
-        EncryptedPropertyEnvelope::read(contact_request, "encryptedPublicKey", &document)
-            .expect("the envelope of a classical request");
-    assert_eq!(envelope.sender_key_id, keys.sender_key_id);
-    assert_eq!(envelope.recipient_key_id, keys.recipient_key_id);
-}
-
-/// The refusal is dashpay's alone: a `contactRequest` type of another contract, with a
-/// `kemCiphertext` property of its own, is read by its declaration.
-#[test]
-fn should_read_another_contracts_contact_request_that_carries_a_kem_ciphertext() {
-    let document_type = dashpay_contact_request_of(Identifier::from([4; 32]));
+    let hybrid_type = dashpay
+        .document_type_for_name("contactRequestV2")
+        .expect("dashpay has contactRequestV2");
     let (sender_private_key, sender_public_key) = key_pair(0xC0);
     let (recipient_private_key, _) = key_pair(0x0D);
+    let keys = keys_between(&sender_private_key, 0x0D);
     let xpub = dashpay_vector_xpub();
 
-    let mut properties = BTreeMap::from([
-        (
-            "toUserId".to_string(),
-            Value::Identifier(Identifier::from([9; 32]).to_buffer()),
-        ),
-        ("kemCiphertext".to_string(), Value::Bytes(vec![0x4b; 1137])),
-        ("senderRecovery".to_string(), Value::Bytes(vec![0x5c; 60])),
-    ]);
-    encrypt_property(
-        document_type.as_ref(),
+    for property in [
         "encryptedPublicKey",
-        &xpub,
-        &keys_between(&sender_private_key, 0x0D),
-        &mut properties,
-    )
-    .expect("another contract's type is written by its declaration");
-    assert_eq!(
-        decrypt_property(
-            document_type.as_ref(),
-            "encryptedPublicKey",
-            &properties,
-            &recipient_private_key,
-            &sender_public_key,
+        "encryptedAccountLabel",
+        "encryptedShieldedAddress",
+    ] {
+        let not_declared = EncryptedForError::NotDeclared {
+            document_type: "contactRequestV2".to_string(),
+            property: property.to_string(),
+        };
+        assert_eq!(
+            encrypted_for_declaration(hybrid_type, property),
+            Err(not_declared.clone()),
+            "{property}"
+        );
+
+        let mut properties = BTreeMap::from([
+            (
+                "toUserId".to_string(),
+                Value::Identifier(Identifier::from([9; 32]).to_buffer()),
+            ),
+            (property.to_string(), Value::Bytes(vec![0x11; 96])),
+            ("kemCiphertext".to_string(), Value::Bytes(vec![0x4b; 1137])),
+            ("senderRecovery".to_string(), Value::Bytes(vec![0x5c; 60])),
+        ]);
+        let before = properties.clone();
+        assert_eq!(
+            decrypt_property(
+                hybrid_type,
+                property,
+                &properties,
+                &recipient_private_key,
+                &sender_public_key,
+            ),
+            Err(not_declared.clone()),
+            "{property}"
+        );
+        let document = Document::V0(DocumentV0 {
+            owner_id: Identifier::from([1; 32]),
+            properties: properties.clone(),
+            ..Default::default()
+        });
+        assert_eq!(
+            EncryptedPropertyEnvelope::read(hybrid_type, property, &document).map(|_| ()),
+            Err(not_declared.clone()),
+            "{property}"
+        );
+        assert_eq!(
+            encrypt_property(hybrid_type, property, &xpub, &keys, &mut properties),
+            Err(not_declared),
+            "{property}"
+        );
+        assert_eq!(properties, before, "{property}: nothing is written");
+
+        // `contactRequest` declares the secp256k1 key exchange on the same property
+        assert!(encrypted_for_declaration(
+            dashpay
+                .document_type_for_name("contactRequest")
+                .expect("dashpay has contactRequest"),
+            property
         )
-        .expect("another contract's type is read by its declaration"),
-        xpub
-    );
+        .is_ok());
+    }
 }

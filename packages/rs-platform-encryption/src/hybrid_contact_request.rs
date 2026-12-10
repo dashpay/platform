@@ -1,7 +1,7 @@
 //! The key of a hybrid DashPay contact request and its `senderRecovery` field.
 //!
-//! A hybrid contact request (DashPay v4, protocol version 16) is encrypted to the recipient's
-//! `ML_KEM_768_ECDH_P384` identity key. The sender encapsulates to that key, which gives the
+//! A hybrid contact request (a `contactRequestV2` document of DashPay v4, from protocol version
+//! 16) is encrypted to the recipient's `ML_KEM_768_ECDH_P384` identity key. The sender encapsulates to that key, which gives the
 //! 1,137-byte `kemCiphertext` the request carries and a 32-byte shared secret `ss`. This module
 //! holds what is built around the encapsulation and nothing of the encapsulation itself, which
 //! comes from `dashcore-crypto` through `dpp::util::ml_kem_768_ecdh_p384`: the caller runs it and

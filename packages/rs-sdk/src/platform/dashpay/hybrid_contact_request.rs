@@ -4,14 +4,17 @@
 //! secp256k1 key exchange between a key of the sender and a key of the recipient. Whoever can
 //! recover a secp256k1 private key from its public key reads it.
 //!
-//! From protocol version 16 a request can be a hybrid one (DashPay v4). The sender encapsulates
-//! to the recipient's `ML_KEM_768_ECDH_P384` identity key, the composite of ML-KEM-768 and ECDH
-//! on P-384, and the request carries two more properties:
+//! From protocol version 16 DashPay (v4) has a hybrid contact request, a document type of its
+//! own, `contactRequestV2`. The sender encapsulates to the recipient's `ML_KEM_768_ECDH_P384`
+//! identity key, the composite of ML-KEM-768 and ECDH on P-384, and the request has every
+//! property of a `contactRequest` and two more, both required:
 //!
 //! * `kemCiphertext`, the 1,137-byte ciphertext of that encapsulation, and
 //! * `senderRecovery`, the 32-byte secret of the encapsulation encrypted to the sender, 60
 //!   bytes, because a key encapsulation leaves the sender nothing to compute the secret from
 //!   again.
+//!
+//! `contactRequest` does not change, and a wallet lists its contacts from both types.
 //!
 //! The request key, made from the secret, the ciphertext and the two identity ids, takes the
 //! place of the DIP-15 shared key: `encryptedPublicKey`, `encryptedAccountLabel` and
@@ -21,7 +24,8 @@
 //! key and `senderKeyIndex` the sender's own, the key the recipient encrypts its answer to; no
 //! secp256k1 key takes part.
 //!
-//! * [`ContactRequestKind`] says which kind a stored request is.
+//! * [`ContactRequestKind`] says which kind a stored request is, and names the document type
+//!   of each kind.
 //! * [`hybrid_contact_request_key_for_recipient`] decapsulates with the recipient's private
 //!   key; [`hybrid_contact_request_key_from_shared_secret`] is for a recipient whose key never
 //!   leaves a signer.
@@ -36,7 +40,6 @@
 //!
 //! [`EcdhProvider::KeyEncapsulation`]: super::EcdhProvider::KeyEncapsulation
 
-use super::dashpay_contract_id;
 use crate::Error;
 use dpp::dashcore::key::rand::RngCore;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -60,18 +63,22 @@ use std::collections::BTreeMap;
 use std::fmt;
 use zeroize::Zeroizing;
 
-/// The DashPay document type of a contact request.
+/// The DashPay document type of a classical contact request.
 pub(super) const CONTACT_REQUEST: &str = "contactRequest";
 
-/// The `contactRequest` property that carries the ciphertext of a hybrid request's key
-/// encapsulation. A request that carries it is a hybrid request.
+/// The DashPay document type of a hybrid contact request. DashPay has it from v4, at protocol
+/// version 16.
+pub const HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME: &str = "contactRequestV2";
+
+/// The property of a hybrid request that carries the ciphertext of its key encapsulation. The
+/// hybrid type requires it and `contactRequest` does not take it.
 pub(super) const KEM_CIPHERTEXT: &str = "kemCiphertext";
 
-/// The `contactRequest` property that carries the secret of a hybrid request's key
-/// encapsulation, encrypted to the sender.
+/// The property of a hybrid request that carries the secret of its key encapsulation,
+/// encrypted to the sender.
 pub(super) const SENDER_RECOVERY: &str = "senderRecovery";
 
-/// The `contactRequest` property that names the recipient.
+/// The property of a request of either type that names the recipient.
 const TO_USER_ID: &str = "toUserId";
 
 // `platform_encryption` fixes the sizes of the two properties it builds on; they are the sizes
@@ -80,25 +87,38 @@ const _: () = assert!(CONTACT_REQUEST_KEM_CIPHERTEXT_LEN == ml_kem_768_ecdh_p384
 const _: () =
     assert!(CONTACT_REQUEST_KEM_SHARED_SECRET_LEN == ml_kem_768_ecdh_p384::SHARED_SECRET_SIZE);
 
-/// How the encrypted properties of a contact request are keyed.
+/// How the encrypted properties of a contact request are keyed. Each kind is a document type
+/// of DashPay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContactRequestKind {
-    /// Under the DIP-15 shared key: the secp256k1 key exchange of the sender's key
-    /// `senderKeyIndex` and the recipient's key `recipientKeyIndex`.
+    /// A `contactRequest`, under the DIP-15 shared key: the secp256k1 key exchange of the
+    /// sender's key `senderKeyIndex` and the recipient's key `recipientKeyIndex`.
     Classical,
-    /// Under the request key of an ML-KEM-768 and ECDH P-384 key encapsulation to the
-    /// recipient's key `recipientKeyIndex`, whose ciphertext the request carries.
+    /// A `contactRequestV2`, under the request key of an ML-KEM-768 and ECDH P-384 key
+    /// encapsulation to the recipient's key `recipientKeyIndex`, whose ciphertext the request
+    /// carries.
     Hybrid,
 }
 
 impl ContactRequestKind {
-    /// The kind of the contact request `document`: hybrid when it carries `kemCiphertext`.
+    /// The DashPay document type the requests of this kind are documents of, which a query
+    /// for them names.
+    pub fn document_type_name(self) -> &'static str {
+        match self {
+            ContactRequestKind::Classical => CONTACT_REQUEST,
+            ContactRequestKind::Hybrid => HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+        }
+    }
+
+    /// The kind of the contact request `document`, for a caller that holds a request and not
+    /// the name of the type it was read as: hybrid when it carries `kemCiphertext`.
     pub fn of(document: &Document) -> Self {
         Self::of_properties(document.properties())
     }
 
     /// The kind of the contact request whose properties these are: hybrid when they hold
-    /// `kemCiphertext`. This is the one place that tells the two kinds apart.
+    /// `kemCiphertext`, which the hybrid type requires and `contactRequest` does not take, so
+    /// the properties of a stored request tell its type.
     pub fn of_properties(properties: &BTreeMap<String, Value>) -> Self {
         if properties.contains_key(KEM_CIPHERTEXT) {
             ContactRequestKind::Hybrid
@@ -108,35 +128,21 @@ impl ContactRequestKind {
     }
 }
 
-/// Whether the contact requests of `dashpay`, a DashPay contract, can be hybrid ones: its
-/// `contactRequest` type has the two properties a hybrid request carries. They come with
-/// DashPay v4 at protocol version 16.
+/// Whether `dashpay`, a DashPay contract, has hybrid contact requests: the document type
+/// `contactRequestV2` with the two properties a hybrid request carries. It comes with DashPay
+/// v4 at protocol version 16.
 ///
-/// The schema is asked here alone, so the SDK, which refuses to build a hybrid request against
-/// a contract without the properties, and a wallet that reads the network's contract to choose
-/// the kind of request it sends cannot come to differ on what the properties are.
+/// The contract is asked here alone, so the SDK, which refuses to build a hybrid request
+/// against a contract without the type, and a wallet that reads the network's contract to
+/// choose the kind of request it sends cannot come to differ on what the type is.
 pub fn dashpay_contact_requests_can_be_hybrid(dashpay: &DataContract) -> bool {
     dashpay
-        .document_type_for_name(CONTACT_REQUEST)
+        .document_type_for_name(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
         .is_ok_and(carries_hybrid_properties)
 }
 
-/// Whether `properties` are those of a hybrid contact request of the DashPay contract, read as
-/// a document of `document_type`.
-///
-/// For the readers that go by a property's `encryptedFor` declaration: the encrypted
-/// properties of a contact request declare the secp256k1 key exchange, which is not what keys
-/// a hybrid request, so those readers refuse one and leave it to the functions here.
-pub(crate) fn is_hybrid_dashpay_contact_request(
-    document_type: DocumentTypeRef,
-    properties: &BTreeMap<String, Value>,
-) -> bool {
-    document_type.name() == CONTACT_REQUEST
-        && dashpay_contract_id().is_ok_and(|id| id == document_type.data_contract_id())
-        && ContactRequestKind::of_properties(properties) == ContactRequestKind::Hybrid
-}
-
-/// Whether `contact_request_document_type` has the two properties of a hybrid request.
+/// Whether `contact_request_document_type` has the two properties of a hybrid request: it is
+/// the hybrid type, since `contactRequest` has neither.
 pub(super) fn carries_hybrid_properties(contact_request_document_type: DocumentTypeRef) -> bool {
     let properties = contact_request_document_type.properties();
     properties.contains_key(KEM_CIPHERTEXT) && properties.contains_key(SENDER_RECOVERY)
@@ -412,9 +418,10 @@ pub(super) fn hybrid_request_keying(
 ) -> Result<HybridRequestKeying, Error> {
     if !carries_hybrid_properties(contact_request_document_type) {
         return Err(Error::Generic(format!(
-            "the DashPay contract this contact request was prepared against has no \
-             {KEM_CIPHERTEXT} and {SENDER_RECOVERY} on contact requests; they are added at \
-             protocol version 16. Prepare the request again"
+            "this contact request was prepared as a {}, which has no {KEM_CIPHERTEXT} and \
+             {SENDER_RECOVERY}; a hybrid request is a {HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}, \
+             prepared with prepare_hybrid_contact_request",
+            contact_request_document_type.name()
         )));
     }
     hybrid_key(sender, sender_key_id, "sender")?;
@@ -611,8 +618,8 @@ mod tests {
         let contract = latest_dashpay();
         hybrid_request_keying(
             contract
-                .document_type_for_name(CONTACT_REQUEST)
-                .expect("contactRequest"),
+                .document_type_for_name(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+                .expect("contactRequestV2"),
             &sender(),
             SENDER_KEY_ID,
             &recipient(),
@@ -929,8 +936,8 @@ mod tests {
     fn should_refuse_to_key_a_request_that_names_a_key_of_another_kind() {
         let contract = latest_dashpay();
         let contact_request = contract
-            .document_type_for_name(CONTACT_REQUEST)
-            .expect("contactRequest");
+            .document_type_for_name(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+            .expect("contactRequestV2");
         let hybrid_data = hybrid_decryption_key(0, 7).data().to_vec();
         let disabled = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: RECIPIENT_KEY_ID,
@@ -1023,55 +1030,83 @@ mod tests {
         assert!(refusal.contains("has no key 99"), "{refusal}");
     }
 
-    /// The contact requests of DashPay v4, at protocol version 16, have the two properties;
-    /// those of DashPay v3 do not, and a hybrid request is not keyed against it.
+    /// DashPay v4, at protocol version 16, has the hybrid type; DashPay v3 does not. A hybrid
+    /// request is keyed only as a document of that type: not as a `contactRequest`, of
+    /// either version, which has no property for the ciphertext.
     #[test]
-    fn should_key_a_hybrid_request_only_where_contact_requests_carry_its_properties() {
-        assert!(dashpay_contact_requests_can_be_hybrid(&latest_dashpay()));
+    fn should_key_a_hybrid_request_only_as_a_document_of_the_hybrid_type() {
+        let latest = latest_dashpay();
+        assert!(dashpay_contact_requests_can_be_hybrid(&latest));
         let v3 = dashpay(15);
         assert!(!dashpay_contact_requests_can_be_hybrid(&v3));
+        assert!(v3
+            .document_type_for_name(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+            .is_err());
 
-        let refusal = hybrid_request_keying(
-            v3.document_type_for_name(CONTACT_REQUEST)
-                .expect("contactRequest"),
-            &sender(),
-            SENDER_KEY_ID,
-            &recipient(),
-            RECIPIENT_KEY_ID,
-            &secret(),
-            &mut Counting(0),
-        )
-        .err()
-        .expect("DashPay v3 has no hybrid properties")
-        .to_string();
-        assert!(refusal.contains(KEM_CIPHERTEXT), "{refusal}");
+        for contract in [&latest, &v3] {
+            let refusal = hybrid_request_keying(
+                contract
+                    .document_type_for_name(CONTACT_REQUEST)
+                    .expect("contactRequest"),
+                &sender(),
+                SENDER_KEY_ID,
+                &recipient(),
+                RECIPIENT_KEY_ID,
+                &secret(),
+                &mut Counting(0),
+            )
+            .err()
+            .expect("contactRequest has no hybrid properties")
+            .to_string();
+            assert!(refusal.contains(KEM_CIPHERTEXT), "{refusal}");
+            assert!(
+                refusal.contains("prepare_hybrid_contact_request"),
+                "{refusal}"
+            );
+        }
     }
 
-    /// Only a contact request of the DashPay contract that carries `kemCiphertext` is one the
-    /// `encryptedFor` readers leave alone: not a classical request, and not a document of
-    /// another type.
+    /// Each kind names its document type, and the properties of a stored request tell its
+    /// kind: the hybrid type requires `kemCiphertext` and `contactRequest` does not take it.
     #[test]
-    fn should_recognise_only_a_hybrid_contact_request_of_dashpay() {
+    fn should_name_the_document_type_of_each_kind() {
+        assert_eq!(
+            ContactRequestKind::Classical.document_type_name(),
+            "contactRequest"
+        );
+        assert_eq!(
+            ContactRequestKind::Hybrid.document_type_name(),
+            "contactRequestV2"
+        );
+
         let contract = latest_dashpay();
-        let contact_request = contract
-            .document_type_for_name(CONTACT_REQUEST)
-            .expect("contactRequest");
+        for (kind, takes_ciphertext) in [
+            (ContactRequestKind::Classical, false),
+            (ContactRequestKind::Hybrid, true),
+        ] {
+            let document_type = contract
+                .document_type_for_name(kind.document_type_name())
+                .expect("DashPay v4 has both types");
+            assert_eq!(
+                document_type.properties().contains_key(KEM_CIPHERTEXT),
+                takes_ciphertext
+            );
+            assert_eq!(
+                document_type
+                    .required_fields()
+                    .contains(&KEM_CIPHERTEXT.to_string()),
+                takes_ciphertext
+            );
+        }
+
         let keying = keying(&mut Counting(0));
         let hybrid = stored_request(&keying, &[4u8; 69]);
-        let classical = with_property(hybrid.clone(), KEM_CIPHERTEXT, None);
-
-        assert!(is_hybrid_dashpay_contact_request(
-            contact_request,
-            hybrid.properties()
-        ));
-        assert!(!is_hybrid_dashpay_contact_request(
-            contact_request,
-            classical.properties()
-        ));
-        assert!(!is_hybrid_dashpay_contact_request(
-            contract.document_type_for_name("profile").expect("profile"),
-            hybrid.properties()
-        ));
+        assert_eq!(ContactRequestKind::of(&hybrid), ContactRequestKind::Hybrid);
+        let classical = with_property(hybrid, KEM_CIPHERTEXT, None);
+        assert_eq!(
+            ContactRequestKind::of(&classical),
+            ContactRequestKind::Classical
+        );
     }
 
     /// The secret and the key never reach a log.

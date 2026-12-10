@@ -9,18 +9,30 @@
 //! newest ones. Returning `Ok` means pagination ran to exhaustion without
 //! error — the caller may then advance its high-water cursor; any page error
 //! propagates as `Err`, leaving the caller's cursor untouched.
+//!
+//! From protocol version 16 DashPay has two document types of contact request,
+//! `contactRequest` and the hybrid `contactRequestV2` (see [`ContactRequestKind`]). A query
+//! names one type, so each kind has its own helpers and its own high-water cursor:
+//! [`Sdk::fetch_sent_contact_requests_resumable`] and
+//! [`Sdk::fetch_sent_hybrid_contact_requests_resumable`], and the same two for received
+//! requests. A wallet lists its contacts from both.
 
+use super::hybrid_contact_request::{dashpay_contact_requests_can_be_hybrid, ContactRequestKind};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::platform_value::platform_value;
 use dpp::prelude::Identifier;
+use dpp::version::feature_initial_protocol_versions::DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION;
 use drive::query::{OrderClause, WhereClause, WhereOperator};
 use drive_proof_verifier::types::Documents;
+use std::sync::Arc;
 
 /// Result of a contact request query containing the parsed documents
 pub type ContactRequestDocuments = Documents;
@@ -75,7 +87,39 @@ pub struct ResumableContactRequests {
 }
 
 impl Sdk {
-    /// Drain `contactRequest` documents matching `filter_field ==
+    /// The DashPay contract the contact requests of `kind` are read with, or `None` when it
+    /// has no requests of that kind.
+    ///
+    /// For hybrid requests that is a contract with the hybrid document type, which DashPay
+    /// has from protocol version 16. An SDK that runs an earlier version has none to read. An
+    /// SDK that runs 16 or later and holds a DashPay without the type holds the one from
+    /// before the upgrade, which a context provider keeps serving, so the network's is read
+    /// again, as it is to prepare a hybrid request.
+    ///
+    /// The network's protocol version is not looked up here: an SDK learns it from any proved
+    /// response. One that has not yet reads no hybrid requests, and reads them on the next
+    /// sweep, which starts from the same cursor.
+    async fn dashpay_contract_for_contact_requests_of(
+        &self,
+        kind: ContactRequestKind,
+    ) -> Result<Option<Arc<DataContract>>, Error> {
+        let contract = self.fetch_dashpay_contract().await?;
+        if kind == ContactRequestKind::Classical
+            || dashpay_contact_requests_can_be_hybrid(&contract)
+        {
+            return Ok(Some(contract));
+        }
+        if self.protocol_version_number() < DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .refetch_system_data_contract(contract.id())
+            .await?
+            .filter(|contract| dashpay_contact_requests_can_be_hybrid(contract)))
+    }
+
+    /// Drain the contact requests of `kind`, the documents of its type, matching `filter_field ==
     /// identity_id` (and, if `after_created_at` is set, `$createdAt >
     /// after_created_at`), paginating with a `StartAfter` document-id cursor
     /// until a short/empty page proves exhaustion **or** `max_pages` (at
@@ -88,12 +132,16 @@ impl Sdk {
     /// high-water cursor resumes the remainder on the next sweep.
     async fn fetch_contact_requests_paginated(
         &self,
+        kind: ContactRequestKind,
         filter_field: &str,
         identity_id: Identifier,
         after_created_at: Option<u64>,
         max_pages: u32,
     ) -> Result<ContactRequestDocuments, Error> {
-        let dashpay_contract = self.fetch_dashpay_contract().await?;
+        let Some(dashpay_contract) = self.dashpay_contract_for_contact_requests_of(kind).await?
+        else {
+            return Ok(Default::default());
+        };
 
         let mut where_clauses = vec![WhereClause {
             field: filter_field.to_string(),
@@ -116,7 +164,7 @@ impl Sdk {
             let query = DocumentQuery {
                 select: drive::query::SelectProjection::documents(),
                 data_contract: dashpay_contract.clone(),
-                document_type_name: "contactRequest".to_string(),
+                document_type_name: kind.document_type_name().to_string(),
                 where_clauses: where_clauses.clone(),
                 time_range_clauses: vec![],
                 integer_range_clauses: vec![],
@@ -186,6 +234,7 @@ impl Sdk {
         after_created_at: Option<u64>,
     ) -> Result<ContactRequestDocuments, Error> {
         self.fetch_contact_requests_paginated(
+            ContactRequestKind::Classical,
             "$ownerId",
             identity_id,
             after_created_at,
@@ -202,6 +251,7 @@ impl Sdk {
         after_created_at: Option<u64>,
     ) -> Result<ContactRequestDocuments, Error> {
         self.fetch_contact_requests_paginated(
+            ContactRequestKind::Classical,
             "toUserId",
             identity_id,
             after_created_at,
@@ -217,8 +267,13 @@ impl Sdk {
         identity_id: Identifier,
         after_created_at: Option<u64>,
     ) -> Result<ResumableContactRequests, Error> {
-        self.fetch_contact_requests_resumable("$ownerId", identity_id, after_created_at)
-            .await
+        self.fetch_contact_requests_resumable(
+            ContactRequestKind::Classical,
+            "$ownerId",
+            identity_id,
+            after_created_at,
+        )
+        .await
     }
 
     /// [`Self::fetch_received_contact_requests`], cut back to what a caller
@@ -228,12 +283,58 @@ impl Sdk {
         identity_id: Identifier,
         after_created_at: Option<u64>,
     ) -> Result<ResumableContactRequests, Error> {
-        self.fetch_contact_requests_resumable("toUserId", identity_id, after_created_at)
-            .await
+        self.fetch_contact_requests_resumable(
+            ContactRequestKind::Classical,
+            "toUserId",
+            identity_id,
+            after_created_at,
+        )
+        .await
+    }
+
+    /// [`Self::fetch_sent_contact_requests_resumable`] for the hybrid contact requests
+    /// `identity_id` sent, the documents of the type `contactRequestV2`. Their `$createdAt`
+    /// cursor is their own, apart from the one of the classical requests.
+    ///
+    /// On a network before protocol version 16, which has no such type, nothing is read and
+    /// the result is empty and complete.
+    pub async fn fetch_sent_hybrid_contact_requests_resumable(
+        &self,
+        identity_id: Identifier,
+        after_created_at: Option<u64>,
+    ) -> Result<ResumableContactRequests, Error> {
+        self.fetch_contact_requests_resumable(
+            ContactRequestKind::Hybrid,
+            "$ownerId",
+            identity_id,
+            after_created_at,
+        )
+        .await
+    }
+
+    /// [`Self::fetch_received_contact_requests_resumable`] for the hybrid contact requests
+    /// `identity_id` received, the documents of the type `contactRequestV2`. Their
+    /// `$createdAt` cursor is their own, apart from the one of the classical requests.
+    ///
+    /// On a network before protocol version 16, which has no such type, nothing is read and
+    /// the result is empty and complete.
+    pub async fn fetch_received_hybrid_contact_requests_resumable(
+        &self,
+        identity_id: Identifier,
+        after_created_at: Option<u64>,
+    ) -> Result<ResumableContactRequests, Error> {
+        self.fetch_contact_requests_resumable(
+            ContactRequestKind::Hybrid,
+            "toUserId",
+            identity_id,
+            after_created_at,
+        )
+        .await
     }
 
     async fn fetch_contact_requests_resumable(
         &self,
+        kind: ContactRequestKind,
         filter_field: &str,
         identity_id: Identifier,
         after_created_at: Option<u64>,
@@ -249,6 +350,7 @@ impl Sdk {
         };
         let documents = self
             .fetch_contact_requests_paginated(
+                kind,
                 filter_field,
                 identity_id,
                 after_created_at,
@@ -563,6 +665,77 @@ mod tests {
                 CONTACT_REQUEST_PAGE_SIZE as usize - 1
             );
             assert!(!resumable.complete);
+        }
+
+        /// The hybrid contact requests are the documents of another type, `contactRequestV2`,
+        /// so they are read by a query of their own: the mock answers that query alone, and a
+        /// query for `contactRequest` documents would fail the sweep. The classical helper
+        /// keeps asking for `contactRequest`.
+        #[tokio::test]
+        async fn should_read_hybrid_contact_requests_from_their_own_document_type() {
+            let version = PlatformVersion::latest();
+            let contract = Arc::new(
+                load_system_data_contract(SystemDataContract::Dashpay, version)
+                    .expect("expected the dashpay contract"),
+            );
+            let recipient = Identifier::new([7; 32]);
+            let hybrid_query = DocumentQuery {
+                document_type_name: "contactRequestV2".to_string(),
+                ..received_page_query(&contract, recipient, None)
+            };
+
+            let mut sdk: Sdk = SdkBuilder::new_mock()
+                .with_version(version)
+                .with_context_provider(DashpayOnlyContextProvider(Arc::clone(&contract)))
+                .build()
+                .expect("expected a mock sdk");
+            sdk.mock()
+                .expect_fetch_many::<Identifier, Document, _, ContactRequestDocuments>(
+                    hybrid_query,
+                    Some(sweep(0..3)),
+                )
+                .await
+                .expect("expected to register the hybrid page");
+
+            let hybrid = sdk
+                .fetch_received_hybrid_contact_requests_resumable(recipient, None)
+                .await
+                .expect("expected the hybrid requests");
+            assert_eq!(hybrid.documents.len(), 3);
+            assert!(hybrid.complete);
+
+            sdk.fetch_received_contact_requests_resumable(recipient, None)
+                .await
+                .expect_err("the classical requests are another query, which is not staged");
+        }
+
+        /// Before protocol version 16 DashPay has no hybrid type. An SDK at such a version
+        /// reads nothing for the hybrid requests and makes no request: the mock has no answer
+        /// staged, so any request would fail.
+        #[tokio::test]
+        async fn should_read_no_hybrid_contact_requests_before_protocol_version_16() {
+            let version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let contract = Arc::new(
+                load_system_data_contract(SystemDataContract::Dashpay, version)
+                    .expect("expected the dashpay contract"),
+            );
+            let sdk: Sdk = SdkBuilder::new_mock()
+                .with_version(version)
+                .with_context_provider(DashpayOnlyContextProvider(Arc::clone(&contract)))
+                .build()
+                .expect("expected a mock sdk");
+            let identity_id = Identifier::new([7; 32]);
+
+            for resumable in [
+                sdk.fetch_received_hybrid_contact_requests_resumable(identity_id, None)
+                    .await,
+                sdk.fetch_sent_hybrid_contact_requests_resumable(identity_id, Some(5))
+                    .await,
+            ] {
+                let resumable = resumable.expect("expected an empty answer without a request");
+                assert!(resumable.documents.is_empty());
+                assert!(resumable.complete);
+            }
         }
     }
 }

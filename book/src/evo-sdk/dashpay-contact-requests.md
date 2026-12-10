@@ -190,9 +190,10 @@ they have not been reviewed by a cryptographer.
 
 ### In the Rust SDK
 
-`dash_sdk::platform::dashpay` builds and reads both kinds. A request is built as
-a hybrid one when it is given the key encapsulation provider, and the two keys
-it names must then be `ML_KEM_768_ECDH_P384` decryption keys:
+`dash_sdk::platform::dashpay` builds and reads both kinds. A request prepared
+with `prepare_hybrid_contact_request` is built as a `contactRequestV2` document.
+It is keyed by the key encapsulation provider, and the two keys it names must be
+`ML_KEM_768_ECDH_P384` decryption keys:
 
 ```rust
 use dash_sdk::platform::dashpay::{EcdhProvider, SenderRecovery};
@@ -210,12 +211,37 @@ let signed = sdk
 
 `SenderRecovery::Key` takes the recovery key `rk` of the pair in place of the
 secret, for a wallet that keeps the secret away from the SDK. A classical
-request is built as before, with `EcdhProvider::ClientSide` or `SdkSide`. A
-provider that does not match the type of the recipient key is refused before
-anything is built.
+request is built as before, with `prepare_contact_request` and
+`EcdhProvider::ClientSide` or `SdkSide`. A provider that does not match the kind
+the request was prepared as, or the type of the recipient key, is refused before
+anything is built: a hybrid request without its two properties would be refused
+by consensus after the fee is charged.
 
-To read a request, ask which kind it is, derive its key, and decrypt the fields
-with `platform_encryption` as for a classical request:
+The prepared request names its document type
+(`PreparedContactRequest::contact_request_document_type`), which the key that
+signs the document must be allowed to sign: an authentication key bound to
+`contactRequest` does not sign a `contactRequestV2`.
+
+A query names one document type, so the hybrid requests of an identity are read
+by helpers of their own, each with its own `$createdAt` cursor:
+
+```rust
+use dash_sdk::platform::dashpay::ContactRequestKind;
+
+let classical = sdk.fetch_received_contact_requests_resumable(me, classical_cursor).await?;
+let hybrid = sdk.fetch_received_hybrid_contact_requests_resumable(me, hybrid_cursor).await?;
+// and fetch_sent_contact_requests_resumable, fetch_sent_hybrid_contact_requests_resumable
+
+assert_eq!(ContactRequestKind::Hybrid.document_type_name(), "contactRequestV2");
+```
+
+On a network before protocol version 16 the hybrid helpers read nothing and
+return an empty, complete result.
+
+To read a request, take its kind, derive its key, and decrypt the fields with
+`platform_encryption` as for a classical request. `ContactRequestKind::of` tells
+the kind of a request in hand from its properties, for code that no longer
+knows which query returned it:
 
 ```rust
 use dash_sdk::platform::dashpay::{
@@ -248,9 +274,10 @@ which a reader checks for both kinds. `senderRecovery` is authenticated: a wrong
 recovery secret is refused and never gives a wrong key.
 
 The generic `encryptedFor` helpers (`dash_sdk::platform::encrypted_for`, and
-`sdk.encryptedFor` in the JavaScript SDK, which calls them) go by the
-declaration, which names the secp256k1 key exchange. They refuse a hybrid
-request with an error that says so, before they use a key.
+`sdk.encryptedFor` in the JavaScript SDK, which calls them) go by a property's
+declaration. The hybrid type declares none, so they report that the property
+declares no `encryptedFor` (`EncryptedForError::NotDeclared`) before they use a
+key, and never run the secp256k1 key exchange on a hybrid request.
 
 The JavaScript SDK does not build or read hybrid requests yet, and neither do
 the wallet library and the mobile SDKs.
