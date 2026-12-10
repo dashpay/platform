@@ -6,7 +6,9 @@ use drive::dpp::identity::TimestampMillis;
 use dpp::block::block_info::BlockInfo;
 use dpp::prelude::CoreBlockHeight;
 use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
+use dpp::version::feature_initial_protocol_versions::{
+    KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION, TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+};
 use dpp::version::PlatformVersion;
 use drive::dpp::system_data_contracts::SystemDataContract;
 use drive::query::TransactionArg;
@@ -96,6 +98,16 @@ impl<C> Platform<C> {
             system_data_contract_types.insert(
                 SystemDataContract::DecisionProposals,
                 system_data_contracts.load_decision_proposals(platform_version)?,
+            );
+        }
+
+        // The key exchange contract activates with protocol version 16, the same way: a chain
+        // born at 16 registers it at genesis, an older chain gets it from
+        // `transition_to_version_16`.
+        if platform_version.protocol_version >= KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION {
+            system_data_contract_types.insert(
+                SystemDataContract::KeyExchange,
+                system_data_contracts.load_key_exchange(platform_version)?,
             );
         }
 

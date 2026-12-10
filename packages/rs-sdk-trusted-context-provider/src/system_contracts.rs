@@ -16,6 +16,7 @@ use dpp::prelude::{DataContract, Identifier};
     feature = "moderation-charters-contract",
     feature = "decision-proposals-contract",
     feature = "token-market-contract",
+    feature = "key-exchange-contract",
     feature = "all-system-contracts"
 ))]
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -26,6 +27,8 @@ use dpp::version::feature_initial_protocol_versions::APP_CONNECT_CONTRACT_INITIA
     feature = "all-system-contracts"
 ))]
 use dpp::version::feature_initial_protocol_versions::DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION;
+#[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
+use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
 #[cfg(any(
     feature = "moderation-charters-contract",
     feature = "all-system-contracts"
@@ -63,6 +66,7 @@ pub(crate) fn is_inactive_system_contract(
         feature = "moderation-charters-contract",
         feature = "decision-proposals-contract",
         feature = "token-market-contract",
+        feature = "key-exchange-contract",
         feature = "all-system-contracts"
     )),
     allow(unused_variables)
@@ -84,6 +88,7 @@ pub(crate) fn system_data_contract(
         feature = "moderation-charters-contract",
         feature = "decision-proposals-contract",
         feature = "token-market-contract",
+        feature = "key-exchange-contract",
         feature = "all-system-contracts"
     ))]
     {
@@ -230,6 +235,21 @@ pub(crate) fn system_data_contract(
                     e
                 ))
             });
+        }
+
+        #[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
+        // Below protocol version 16 the key exchange contract is absent.
+        if *id == SystemDataContract::KeyExchange.id()
+            && platform_version.protocol_version >= KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION
+        {
+            return load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
+                .map(|contract| Some(Arc::new(contract)))
+                .map_err(|e| {
+                    ContextProviderError::Generic(format!(
+                        "Failed to load KeyExchange contract: {}",
+                        e
+                    ))
+                });
         }
 
         #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]

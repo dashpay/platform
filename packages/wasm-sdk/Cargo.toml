@@ -18,6 +18,7 @@ default = [
   "moderation-charters-contract",
   "decision-proposals-contract",
   "token-market-contract",
+  "key-exchange-contract",
 ]
 
 mocks = ["dash-sdk/mocks"]
@@ -64,6 +65,10 @@ decision-proposals-contract = [
 token-market-contract = [
   "dash-sdk/token-market-contract",
   "rs-sdk-trusted-context-provider/token-market-contract",
+]
+key-exchange-contract = [
+  "dash-sdk/key-exchange-contract",
+  "rs-sdk-trusted-context-provider/key-exchange-contract",
 ]
 
 token_reward_explanations = ["dash-sdk/token_reward_explanations"]
