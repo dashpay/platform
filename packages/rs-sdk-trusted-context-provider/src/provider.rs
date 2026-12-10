@@ -2810,6 +2810,63 @@ pub(crate) mod tests {
         }
     }
 
+    /// The key exchange contract does not exist before protocol version 16, so no source
+    /// may serve one under its id there, in any build: not the provider's own known
+    /// contracts, already holding one, and not a fallback provider asked after them.
+    #[test]
+    fn should_refuse_a_key_exchange_contract_from_the_cache_or_the_fallback_before_protocol_16() {
+        use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+        use dpp::version::PlatformVersion;
+
+        let id = SystemDataContract::KeyExchange.id();
+        let pv15 = PlatformVersion::get(15).unwrap();
+        let pv16 = &dpp::version::v16::PLATFORM_V16;
+        let mut preloaded = ServesEveryContract
+            .get_data_contract(&id, pv16)
+            .expect("the contract to preload")
+            .expect("the contract to preload")
+            .as_ref()
+            .clone();
+        preloaded.set_version(7);
+
+        // A numeric loopback URL avoids DNS; contract lookups make no HTTP requests.
+        let with_cache = TrustedHttpContextProvider::new_with_url(
+            Network::Testnet,
+            "https://127.0.0.1".to_string(),
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .unwrap()
+        .with_known_contracts(vec![preloaded]);
+        assert!(with_cache
+            .get_data_contract(&id, pv15)
+            .expect("a pre-activation lookup must not error")
+            .is_none());
+        // From 16 the contract the cache holds is the one served
+        assert_eq!(
+            with_cache
+                .get_data_contract(&id, pv16)
+                .expect("the lookup must succeed from protocol version 16")
+                .map(|contract| contract.version()),
+            Some(7)
+        );
+
+        let with_fallback = TrustedHttpContextProvider::new_with_url(
+            Network::Testnet,
+            "https://127.0.0.1".to_string(),
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .unwrap()
+        .with_fallback_provider(ServesEveryContract);
+        assert!(with_fallback
+            .get_data_contract(&id, pv15)
+            .expect("a pre-activation lookup must not error")
+            .is_none());
+        assert!(with_fallback
+            .get_data_contract(&id, pv16)
+            .expect("the lookup must succeed from protocol version 16")
+            .is_some());
+    }
+
     /// The token market contract does not exist before protocol version 17,
     /// so no source may serve one under its id there: a fallback provider
     /// asked after the local contracts must not be able to supply it either.
