@@ -325,6 +325,21 @@ kind. Below protocol version 16 nothing changes. From 16:
   whose ciphertext the wallet no longer holds is left for a later sweep and its
   channel is not marked broken.
 
+- The live stream watches both document types, so an incoming hybrid request
+  wakes the sync as a classical one does. A document filter names one type, so
+  the watch covers half as many identities as it did.
+
+The key a hybrid request names is an `ML_KEM_768_ECDH_P384` DECRYPTION key of
+MEDIUM security level, bound to DashPay's `contactRequestV2` documents and
+derived in the hardened tree at the slot of its key id
+(`platform_wallet::dashpay_hybrid_key`). A host registers it after the
+identity's other keys, and adds it with an identity update to an identity that
+predates it; `IdentityWallet::identity_needs_dashpay_hybrid_key` tells which
+identities still lack it. Its private key is not stored: the wallet's signer
+derives it from the seed when it opens a request, so the key must be registered
+under the key id it was derived for. The funding minimum of a new identity with
+its DashPay keys counts it.
+
 `ContactRequest` keeps `kem_ciphertext` and `sender_recovery`, which the SQLite
 store persists. The FFI persistence structs, and so the Swift and Kotlin
 stores, do not carry them yet: on those hosts a hybrid request does not survive
