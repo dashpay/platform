@@ -27,7 +27,6 @@ use dpp::version::feature_initial_protocol_versions::APP_CONNECT_CONTRACT_INITIA
     feature = "all-system-contracts"
 ))]
 use dpp::version::feature_initial_protocol_versions::DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION;
-#[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
 use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
 #[cfg(any(
     feature = "moderation-charters-contract",
@@ -39,16 +38,20 @@ use dpp::version::PlatformVersion;
 use std::sync::Arc;
 
 /// Whether `id` names a system data contract that does not exist yet at
-/// `platform_version`: the token market contract before protocol version 17. A
-/// provider serves no contract under such an id, neither one preloaded into its
-/// known contracts nor one its build loads, whichever contract features it has, so
-/// each provider asks this before its known contracts.
+/// `platform_version`: the key exchange contract before protocol version 16 and the
+/// token market contract before protocol version 17. A provider serves no contract
+/// under such an id, neither one preloaded into its known contracts nor one its build
+/// loads, whichever contract features it has, so each provider asks this before its
+/// known contracts.
 pub(crate) fn is_inactive_system_contract(
     id: &Identifier,
     platform_version: &PlatformVersion,
 ) -> bool {
-    *id == data_contracts::SystemDataContract::TokenMarket.id()
-        && platform_version.protocol_version < TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION
+    let protocol_version = platform_version.protocol_version;
+    (*id == data_contracts::SystemDataContract::KeyExchange.id()
+        && protocol_version < KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION)
+        || (*id == data_contracts::SystemDataContract::TokenMarket.id()
+            && protocol_version < TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
 }
 
 /// The system data contract with this id, if its cargo feature is enabled and
@@ -238,9 +241,10 @@ pub(crate) fn system_data_contract(
         }
 
         #[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
-        // Below protocol version 16 the key exchange contract is absent.
+        // Below protocol version 16 the key exchange contract is absent
+        // (`is_inactive_system_contract`).
         if *id == SystemDataContract::KeyExchange.id()
-            && platform_version.protocol_version >= KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION
+            && !is_inactive_system_contract(id, platform_version)
         {
             return load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
                 .map(|contract| Some(Arc::new(contract)))
@@ -296,6 +300,41 @@ mod tests {
         assert!(system_data_contract(&id, token_marketplace_version())
             .expect("the load succeeds at protocol version 17")
             .is_some());
+    }
+
+    /// The shared loader serves the key exchange contract only from protocol version 16,
+    /// whatever its caller checked: before, none, without an error.
+    #[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
+    #[test]
+    fn should_load_no_key_exchange_contract_before_protocol_16() {
+        let id = data_contracts::SystemDataContract::KeyExchange.id();
+        assert!(
+            system_data_contract(&id, PlatformVersion::get(15).expect("protocol version 15"))
+                .expect("a pre-activation load does not error")
+                .is_none()
+        );
+        assert!(system_data_contract(&id, &dpp::version::v16::PLATFORM_V16)
+            .expect("the load succeeds at protocol version 16")
+            .is_some());
+    }
+
+    #[test]
+    fn should_mark_the_key_exchange_inactive_before_protocol_16() {
+        let key_exchange = data_contracts::SystemDataContract::KeyExchange.id();
+        for protocol_version in [14, 15] {
+            assert!(is_inactive_system_contract(
+                &key_exchange,
+                PlatformVersion::get(protocol_version).expect("the protocol version")
+            ));
+        }
+        assert!(!is_inactive_system_contract(
+            &key_exchange,
+            &dpp::version::v16::PLATFORM_V16
+        ));
+        assert!(!is_inactive_system_contract(
+            &key_exchange,
+            token_marketplace_version()
+        ));
     }
 
     #[test]
