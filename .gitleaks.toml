@@ -368,6 +368,18 @@ regexTarget = "match"
 paths = ['''^packages/wasm-sdk/tests/unit/identity-keys\.spec\.ts$''']
 regexes = ['''^PINNED_PRIVATE_KEY[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
 
+[[rules.allowlists]]
+description = "ML-KEM-768 + ECDH P-384 test public key: the compressed P-384 point of a fixed scalar"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlKem/index\.(?:ts|js)$''']
+regexes = ['''^mlKem768EncapsulationKeyHex,\r?\n[ \t]+'03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8'$''']
+
+[[rules.allowlists]]
+description = "The ML_KEM_768_ECDH_P384 key type name"
+regexTarget = "secret"
+regexes = ['''^ML_KEM_768_ECDH_P384$''']
+
 [[rules]]
 id = "private-key"
 
