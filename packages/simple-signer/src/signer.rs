@@ -244,13 +244,13 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
         identity_public_key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        // An ML-KEM key encapsulates and cannot sign: refused before any private key is
-        // looked up, as the signer holds none for it.
-        if identity_public_key
-            .key_type()
-            .ml_kem_parameter_set()
-            .is_some()
-        {
+        // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a P-384
+        // key exchange: refused before any private key is looked up, as the signer holds none
+        // for it.
+        if matches!(
+            identity_public_key.key_type(),
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384
+        ) {
             return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
             ));
@@ -350,8 +350,9 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             KeyType::BIP13_SCRIPT_HASH => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
             )),
-            // An ML-KEM key encapsulates and cannot sign
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
                 ))
@@ -404,8 +405,9 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
             }
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
-                // ML-KEM keys cannot sign, so they give no address witness
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
+                // ML-KEM keys cannot sign, alone or in a composite, so they give no address
+                // witness
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
@@ -588,11 +590,15 @@ mod tests {
         signer
     }
 
-    /// An ML-KEM key cannot sign, and the signer says so whether or not it was handed a
-    /// private key under that key.
+    /// An ML-KEM key cannot sign, by itself or in the composite with a P-384 key exchange, and
+    /// the signer says so whether or not it was handed a private key under that key.
     #[test]
     fn should_refuse_to_sign_with_an_ml_kem_key() {
-        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+        for key_type in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ML_KEM_768_ECDH_P384,
+        ] {
             let key = key_of(key_type, vec![7; key_type.default_size()]);
             let mut signer = signer_holding_a_private_key();
             for _ in 0..2 {

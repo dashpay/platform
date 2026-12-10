@@ -9,6 +9,7 @@ A secp256k1 key (`ECDSA_SECP256K1`, `ECDSA_HASH160`) is derived with BIP32 at th
 | `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256` | 32 bytes, the seed of the key pair |
 | `ML_KEM_768`, `ML_KEM_1024` | 64 bytes, the seed `d \|\| z` of the key pair; an ML-KEM key decrypts and never signs |
 | `ML_DSA_65_ECDSA_P384` | 80 bytes, the ML-DSA-65 seed followed by the P-384 scalar |
+| `ML_KEM_768_ECDH_P384` | 112 bytes, the ML-KEM seed `d \|\| z` followed by the P-384 scalar; it decrypts and never signs |
 
 A standalone `ECDSA_P384` key is derived in another tree, which this method does not reach: it rejects that key type, as it rejects BLS.
 

@@ -2022,11 +2022,12 @@ mod tests {
     // -----------------------------------------------------------------
 
     use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+        ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
+        PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::test_support::{
         cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at,
-        AlwaysRejectedBroadcaster, NoopTestPersister,
+        AlwaysRejectedBroadcaster, DurabilityTestPersister, FlushAnswer, NoopTestPersister,
     };
     use crate::wallet::asset_lock::manager::AssetLockManager;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -2035,6 +2036,7 @@ mod tests {
     use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
@@ -2434,6 +2436,143 @@ mod tests {
         }
     }
 
+    /// The fixture's lock on `persister`, with a ChainLock proof of it.
+    async fn recoverable_lock_on(
+        persister: &Arc<DurabilityTestPersister>,
+    ) -> (InstantReconciliationContext, AssetLockProof) {
+        let ctx = instant_reconciliation_context_with(
+            Arc::clone(persister) as Arc<dyn PlatformWalletPersistence>
+        )
+        .await;
+        let chain_proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 42,
+            out_point: ctx.out_point,
+        });
+        (ctx, chain_proof)
+    }
+
+    async fn tracked_lock(ctx: &InstantReconciliationContext) -> TrackedAssetLock {
+        ctx.wallet_manager
+            .read()
+            .await
+            .get_wallet_info(&ctx.wallet_id)
+            .expect("wallet")
+            .tracked_asset_locks
+            .get(&ctx.out_point)
+            .expect("tracked lock")
+            .clone()
+    }
+
+    /// A flush that succeeds over a buffer another drain emptied wrote no
+    /// recovery marker, and none is left to write: memory goes back to the
+    /// row the disk still has.
+    #[tokio::test]
+    async fn should_roll_back_a_recovered_lock_another_flush_dropped() {
+        let persister = Arc::new(DurabilityTestPersister::buffered(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.answer_flushes_with(FlushAnswer::FindsTheBufferDropped);
+
+        let dropped = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(dropped, Err(PlatformWalletError::Persistence(_))));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
+    }
+
+    #[tokio::test]
+    async fn should_roll_back_a_recovered_lock_whose_flush_failed_for_good() {
+        let persister = Arc::new(DurabilityTestPersister::buffered(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
+
+        let failed = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(failed, Err(PlatformWalletError::Persistence(_))));
+        assert_eq!(
+            tracked_lock(&ctx).await.status,
+            AssetLockStatus::InstantSendLocked
+        );
+    }
+
+    /// A transient failure keeps the marker buffered for a later flush, so
+    /// memory keeps it too.
+    #[tokio::test]
+    async fn should_keep_a_recovered_lock_after_a_transient_flush_failure() {
+        let persister = Arc::new(DurabilityTestPersister::buffered(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Transient));
+
+        let failed = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof.clone())
+            .await;
+
+        assert!(matches!(failed, Err(PlatformWalletError::Persistence(_))));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+        assert_eq!(lock.proof, Some(chain_proof));
+    }
+
+    /// A one-step store refused before staging left nothing for a later
+    /// commit to write, even when the refusal is transient: memory goes back
+    /// to the row the disk still has.
+    #[tokio::test]
+    async fn should_roll_back_a_recovered_lock_refused_before_staging() {
+        let persister = Arc::new(DurabilityTestPersister::one_step(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.refuse_before_staging_with(PersistenceErrorKind::Transient);
+
+        let refused = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(refused, Err(PlatformWalletError::Persistence(_))));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
+    }
+
+    /// Where the store is the commit the flush only notifies the host: it
+    /// is still made, and its failure is reported without taking the marker
+    /// back.
+    #[tokio::test]
+    async fn should_notify_the_host_and_keep_the_lock_when_the_store_commits_inline() {
+        let persister = Arc::new(DurabilityTestPersister::inline(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        let flushes_before = persister.flush_count();
+        persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
+
+        let notified = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(notified, Err(PlatformWalletError::Persistence(_))));
+        assert_eq!(persister.flush_count(), flushes_before + 1);
+        assert_eq!(
+            tracked_lock(&ctx).await.status,
+            AssetLockStatus::RecoveredFromChain
+        );
+    }
+
     /// The unauthenticated code-24 consensus response that puts
     /// `reconcile_asset_lock_submit_result` on the reconciliation path.
     fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
@@ -2455,8 +2594,6 @@ mod tests {
     /// through the funded-lock seam.
     #[tokio::test]
     async fn should_name_no_lock_after_platform_evidence_of_a_spend() {
-        use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-
         let ctx = instant_reconciliation_context_with(Arc::new(FailingLookupPersister)).await;
         let chain_proof = AssetLockProof::Chain(ChainAssetLockProof {
             core_chain_locked_height: 42,

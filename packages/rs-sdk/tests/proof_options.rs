@@ -19,6 +19,7 @@ use dpp::address_funds::PlatformAddress;
 use dpp::dashcore::ProTxHash;
 use dpp::data_contract::DataContractFactory;
 use dpp::platform_value::platform_value;
+use dpp::version::v15::PROTOCOL_VERSION_15;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use drive::query::document_history_drive_query::DocumentHistoryFilter;
@@ -775,7 +776,7 @@ fn should_preserve_proved_non_unique_key_request_as_v1() {
         let settings = QuerySettings {
             request_settings: &request_settings,
             protocol_version: PlatformVersion::latest(),
-            verified_protocol_version: PlatformVersion::latest().protocol_version,
+            verified_protocol_version: PROTOCOL_VERSION_15,
             prove,
         };
         let query = NonUniquePublicKeyHashQuery {
@@ -798,6 +799,43 @@ fn should_preserve_proved_non_unique_key_request_as_v1() {
         assert!(v1.prove);
         assert_eq!(v1.public_key_hash, vec![3; 20]);
         assert_eq!(v1.start_after, Some(vec![2; 32]));
+    }
+}
+
+/// Once the network has proven the protocol version that serves V2, the proved lookup is
+/// V2: it keeps its proof flag and cursor and names no keys, which asks for the first page
+/// of all keys. An unproved one is still refused locally.
+#[test]
+fn should_preserve_proved_non_unique_key_request_as_v2() {
+    let request_settings = RequestSettings::default();
+    for prove in [true, false] {
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::latest(),
+            verified_protocol_version: PlatformVersion::latest().protocol_version,
+            prove,
+        };
+        let query = NonUniquePublicKeyHashQuery {
+            key_hash: [3; 20],
+            after: Some([2; 32]),
+        };
+        let result = <_ as Query<IdentityRequest>>::query(&query, &settings);
+        if !prove {
+            assert_config(result.unwrap_err(), UNPROVED_MESSAGE);
+            continue;
+        }
+        let IdentityRequest::GetIdentityByNonUniquePublicKeyHash(request) = result.unwrap() else {
+            panic!("expected identity request variant")
+        };
+        let Some(proto::get_identity_by_non_unique_public_key_hash_request::Version::V2(v2)) =
+            request.version
+        else {
+            panic!("expected V2 request")
+        };
+        assert!(v2.prove);
+        assert_eq!(v2.public_key_hash, vec![3; 20]);
+        assert_eq!(v2.start_after, Some(vec![2; 32]));
+        assert_eq!(v2.keys, None);
     }
 }
 

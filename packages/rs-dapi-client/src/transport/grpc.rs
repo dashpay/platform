@@ -178,6 +178,27 @@ pub fn older_query_version_refusal(
 /// The text comes from tonic 0.14's `codec::decode`; re-check it on tonic upgrades.
 const DECOMPRESS_LIMIT_ERROR: &str = "Error decompressing: size limit";
 
+/// Start of the status tonic returns when an uncompressed message is longer than the
+/// `max_decoding_message_size` of whoever decodes it. The text comes from tonic 0.14's
+/// `codec::decode`; re-check it on tonic upgrades.
+const DECODE_LIMIT_ERROR: &str = "Error, decoded message length too large";
+
+/// Whether `status` is tonic's refusal of a message over a size limit, met while decoding or
+/// decompressing it.
+///
+/// The status does not say who decoded: this client reading the response, or an endpoint on
+/// the way reading the request or a response from further up, whose status is passed on as
+/// it is. So a larger limit on this client does not always get an answer. A request with a
+/// smaller answer does, wherever the response was too large.
+pub fn exceeds_message_size_limit(status: &dapi_grpc::tonic::Status) -> bool {
+    use dapi_grpc::tonic::Code::{OutOfRange, ResourceExhausted};
+    match status.code() {
+        OutOfRange => status.message().starts_with(DECODE_LIMIT_ERROR),
+        ResourceExhausted => status.message().starts_with(DECOMPRESS_LIMIT_ERROR),
+        _ => false,
+    }
+}
+
 impl CanRetry for dapi_grpc::tonic::Status {
     fn can_retry(&self) -> bool {
         // A failing SOCKS5 proxy fails every node alike: retrying elsewhere
@@ -435,6 +456,13 @@ const STREAMING_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LARGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned. V1 is answered with
+        // the keys the request selects, at most 100, where V0 is answered with every key:
+        // an answer to V0 can pass tonic's default of 4 MiB, which refuses it.
+        Some(platform_proto::get_identity_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityRequest,
     platform_proto::GetIdentityResponse,
     PlatformGrpcClient,
@@ -687,6 +715,11 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::get_identity_by_public_key_hash_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_by_public_key_hash_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityByPublicKeyHashRequest,
     platform_proto::GetIdentityByPublicKeyHashResponse,
     PlatformGrpcClient,
@@ -771,6 +804,11 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::get_identity_keys_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_keys_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityKeysRequest,
     platform_proto::GetIdentityKeysResponse,
     PlatformGrpcClient,
@@ -1215,6 +1253,8 @@ impl_transport_request_grpc!(
     needs_protocol_version: |request| match &request.version {
         // A node before protocol 14 refuses V1 with UNKNOWN, which gets it banned.
         Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_0),
+        // A node before protocol 16 refuses V2 the same way.
+        Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V2(_)) => Some(PROTOCOL_VERSION_OF_5_2),
         Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V0(_)) | None => None,
     };
     platform_proto::GetIdentityByNonUniquePublicKeyHashRequest,
