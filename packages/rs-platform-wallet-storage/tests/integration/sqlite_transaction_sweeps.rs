@@ -18,8 +18,8 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use key_wallet::Utxo;
-use platform_wallet::changeset::changeset::SweepBatch;
-use platform_wallet::changeset::CoreChangeSet;
+use platform_wallet::changeset::changeset::{ChainTruncation, SweepBatch, UtxoCreditVerdict};
+use platform_wallet::changeset::{CoreChangeSet, Merge};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::sqlite::schema::{blob, core_state};
 use rusqlite::params;
@@ -172,6 +172,7 @@ fn sweep_only_changeset_deletes_loser_row_and_its_outputs() {
                 superseded_by: Txid::from_byte_array([0x11; 32]),
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -212,6 +213,7 @@ fn sweeping_an_unknown_txid_is_a_no_op() {
             superseded_by: Txid::from_byte_array([0x21; 32]),
             winner_mined_height: Some(WINNER_HEIGHT),
             released_outpoints: vec![],
+            winner_dropped: false,
         }],
         ..Default::default()
     };
@@ -307,6 +309,7 @@ fn the_released_set_frees_exactly_the_inputs_it_names() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![exclusive_input],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -390,6 +393,7 @@ fn an_absent_winner_still_keeps_its_own_input_spent() {
                 superseded_by: unrecorded_winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![loser_exclusive],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -486,6 +490,7 @@ fn a_released_coin_a_surviving_record_reclaims_stays_spent() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![freed_coin],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -602,6 +607,7 @@ fn a_release_naming_a_coin_a_stored_finalized_record_claims_is_refused() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![settled_coin, losers_own_coin],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -725,6 +731,7 @@ fn a_stale_mempool_claimant_does_not_veto_an_authoritative_release() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![coin],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -794,6 +801,7 @@ fn a_corrupt_stored_claimant_fails_the_sweep_round_closed() {
             superseded_by: winner_txid,
             winner_mined_height: Some(WINNER_HEIGHT),
             released_outpoints: vec![coin],
+            winner_dropped: false,
         }],
         ..Default::default()
     };
@@ -930,6 +938,7 @@ fn a_swept_key_disagreeing_with_its_stored_record_fails_the_round_closed() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![settled_coin],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1031,6 +1040,7 @@ fn sweeping_a_transaction_deletes_its_instant_lock() {
                 superseded_by: Txid::from_byte_array([0x61; 32]),
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1123,6 +1133,7 @@ fn a_later_sweep_keeping_a_coin_spent_overrides_an_earlier_release() {
                     superseded_by: Txid::from_byte_array([0x7a; 32]),
                     winner_mined_height: Some(WINNER_HEIGHT),
                     released_outpoints: vec![contested],
+                    winner_dropped: false,
                 },
                 // The second winner consumed the coin, so this sweep frees
                 // nothing — and that has to override the release above.
@@ -1131,6 +1142,7 @@ fn a_later_sweep_keeping_a_coin_spent_overrides_an_earlier_release() {
                     superseded_by: Txid::from_byte_array([0x7b; 32]),
                     winner_mined_height: Some(WINNER_HEIGHT),
                     released_outpoints: vec![],
+                    winner_dropped: false,
                 },
             ],
             ..Default::default()
@@ -1205,6 +1217,7 @@ fn a_held_input_with_no_utxo_row_survives_restart_and_stays_spent_when_funded() 
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1314,6 +1327,7 @@ fn a_chained_sweep_before_funding_still_frees_an_earlier_tombstone_on_release() 
                 superseded_by: second_loser,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1346,6 +1360,7 @@ fn a_chained_sweep_before_funding_still_frees_an_earlier_tombstone_on_release() 
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![unfunded_input],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1438,6 +1453,7 @@ fn a_chained_sweep_before_funding_repoints_an_earlier_tombstone_to_the_new_winne
                 superseded_by: second_loser,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1461,6 +1477,7 @@ fn a_chained_sweep_before_funding_repoints_an_earlier_tombstone_to_the_new_winne
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1574,6 +1591,7 @@ fn a_multi_wallet_chained_sweep_before_funding_reconciles_each_wallets_own_tombs
                 superseded_by: shared_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1605,6 +1623,7 @@ fn a_multi_wallet_chained_sweep_before_funding_reconciles_each_wallets_own_tombs
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![p1],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1649,6 +1668,7 @@ fn a_multi_wallet_chained_sweep_before_funding_reconciles_each_wallets_own_tombs
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1763,6 +1783,7 @@ fn sweep_of_a_shared_loser_txid_is_independent_per_wallet() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![coin],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1810,6 +1831,7 @@ fn sweep_of_a_shared_loser_txid_is_independent_per_wallet() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -1918,6 +1940,7 @@ fn sweep_deletion_is_durable_even_when_the_other_wallets_callback_never_arrives(
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -2035,6 +2058,7 @@ fn a_record_reinstating_a_swept_txid_in_a_later_round_is_accepted_and_durable() 
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -2152,6 +2176,7 @@ fn a_release_applies_even_when_the_swept_txid_has_no_row() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -2178,6 +2203,7 @@ fn a_release_applies_even_when_the_swept_txid_has_no_row() {
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![p],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -2267,6 +2293,7 @@ fn a_batch_sweeping_parent_and_child_leaves_no_placeholder_for_the_parents_outpu
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -2365,6 +2392,7 @@ fn a_co_swept_parent_with_no_row_still_has_its_output_removed() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -2470,6 +2498,7 @@ fn a_co_swept_parent_known_only_through_the_childs_spend_is_still_removed() {
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -2588,6 +2617,7 @@ fn seed_tombstone(
             superseded_by: winner,
             winner_mined_height,
             released_outpoints: vec![],
+            winner_dropped: false,
         }],
         ..Default::default()
     };
@@ -3018,6 +3048,7 @@ fn a_release_frees_a_materialised_claim_in_place() {
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![p],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3127,6 +3158,7 @@ fn a_repointed_tombstone_is_restamped_to_the_later_winners_height() {
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT + 50),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3187,6 +3219,7 @@ fn a_mempool_repointed_tombstone_keeps_its_block_context_stamp() {
                 superseded_by: final_winner,
                 winner_mined_height: None,
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3255,6 +3288,7 @@ fn an_unstamped_tombstone_restamped_by_a_block_context_sweep_becomes_collectible
                 superseded_by: final_winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3317,6 +3351,7 @@ fn a_materialised_coin_the_wallet_re_delivers_unspent_is_released_from_its_hold(
                 superseded_by: winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3402,6 +3437,7 @@ fn a_placeholder_stays_held_after_the_trigger_nulls_its_link() {
                 superseded_by: winner,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3423,6 +3459,7 @@ fn a_placeholder_stays_held_after_the_trigger_nulls_its_link() {
                 superseded_by: second_winner,
                 winner_mined_height: Some(WINNER_HEIGHT + 5),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3499,6 +3536,7 @@ fn a_placeholder_with_a_nulled_link_is_still_collected_at_its_stamp() {
                 superseded_by,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3619,6 +3657,7 @@ fn a_release_naming_an_output_of_a_co_swept_parent_deletes_it_rather_than_freein
                 superseded_by: winner_txid,
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![parent_output],
+                winner_dropped: false,
             }],
             ..Default::default()
         };
@@ -3677,6 +3716,7 @@ fn a_record_and_its_sweep_in_one_round_end_with_the_transaction_gone() {
             superseded_by: winner,
             winner_mined_height: Some(WINNER_HEIGHT),
             released_outpoints: vec![],
+            winner_dropped: false,
         }],
         ..Default::default()
     };
@@ -3799,6 +3839,7 @@ fn should_remove_a_swept_height_only_transaction_and_its_outputs() {
                 superseded_by: Txid::from_byte_array([0x97; 32]),
                 winner_mined_height: Some(WINNER_HEIGHT),
                 released_outpoints: vec![],
+                winner_dropped: false,
             }],
             ..Default::default()
         },
@@ -3814,4 +3855,107 @@ fn should_remove_a_swept_height_only_transaction_and_its_outputs() {
         )
         .unwrap();
     assert_eq!(count, 0);
+}
+
+/// A fork drops a sweep's winner and a parent whose output a kept
+/// InstantSend-locked child spends; the parent is mined again with that
+/// output uncredited. One merged round stores the output spent, as the
+/// rounds applied one by one do: the merged sweep releases only coins the
+/// wallet credits again.
+#[test]
+fn should_keep_an_uncredited_remined_output_spent_when_a_merged_sweep_lost_its_winner() {
+    fn coin_unspent_after(merged: bool, w_byte: u8) -> bool {
+        let (persister, _tmp, _path) = fresh_persister();
+        let w: WalletId = wid(w_byte);
+        ensure_wallet_meta(&persister, &w);
+        let addr = p2pkh(0x3C);
+
+        let parent = tx_record(
+            0xC1,
+            vec![],
+            vec![TxOut {
+                value: 7_000,
+                script_pubkey: addr.script_pubkey(),
+            }],
+        );
+        let parent_txid = parent.txid;
+        let coin = OutPoint::new(parent_txid, 0);
+        let child = tx_record(
+            0xC2,
+            vec![coin],
+            vec![TxOut {
+                value: 6_000,
+                script_pubkey: addr.script_pubkey(),
+            }],
+        );
+        let child_txid = child.txid;
+        // An unrelated conflict whose winner sits in the dropped block.
+        let loser = tx_record(
+            0xC3,
+            vec![OutPoint::new(Txid::from_byte_array([0xCF; 32]), 0)],
+            vec![],
+        );
+        let loser_txid = loser.txid;
+        let winner_txid = Txid::from_byte_array([0xCE; 32]);
+
+        let mut conn = persister.lock_conn_for_test();
+        derive_address(&conn, &w, 0, &addr);
+        {
+            let tx = conn.transaction().unwrap();
+            let cs = CoreChangeSet {
+                records: vec![parent.clone(), child, loser],
+                new_utxos: vec![make_utxo(&addr, parent_txid, 0, 7_000)],
+                spent_utxos: vec![make_utxo(&addr, parent_txid, 0, 7_000)],
+                ..Default::default()
+            };
+            core_state::apply(&tx, &w, &cs).unwrap();
+            tx.commit().unwrap();
+        }
+
+        let sweep = CoreChangeSet {
+            sweeps: vec![SweepBatch {
+                txids: vec![loser_txid],
+                superseded_by: winner_txid,
+                winner_mined_height: Some(WINNER_HEIGHT),
+                released_outpoints: vec![],
+                winner_dropped: false,
+            }],
+            ..Default::default()
+        };
+        let truncation = CoreChangeSet {
+            truncations: vec![ChainTruncation {
+                height: 300,
+                txids: vec![winner_txid, parent_txid],
+                unconfirmed_txids: vec![child_txid],
+                restored_outpoints: vec![],
+            }],
+            ..Default::default()
+        };
+        let remined = CoreChangeSet {
+            records: vec![parent],
+            new_utxos: vec![make_utxo(&addr, parent_txid, 0, 7_000)],
+            utxo_credit_verdicts: std::collections::BTreeMap::from([(
+                coin,
+                UtxoCreditVerdict::Uncredited,
+            )]),
+            ..Default::default()
+        };
+        let rounds = if merged {
+            let mut one = sweep;
+            one.merge(truncation);
+            one.merge(remined);
+            vec![one]
+        } else {
+            vec![sweep, truncation, remined]
+        };
+        for cs in rounds {
+            let tx = conn.transaction().unwrap();
+            core_state::apply(&tx, &w, &cs).unwrap();
+            tx.commit().unwrap();
+        }
+        unspent(&conn, &w).contains(&coin)
+    }
+
+    assert!(!coin_unspent_after(false, 0xC0), "round by round");
+    assert!(!coin_unspent_after(true, 0xC4), "one merged round");
 }

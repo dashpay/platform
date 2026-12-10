@@ -174,6 +174,7 @@ class PlatformWalletPersistenceHandlerTest {
         winner: ByteArray,
         released: List<ByteArray>,
         winnerMinedHeight: Int,
+        winnerDropped: Boolean = false,
     ): Int = h.onWalletChangesetTransactionsSwept(
         wallet,
         losers.fold(ByteArray(0)) { acc, txid -> acc + txid },
@@ -183,6 +184,7 @@ class PlatformWalletPersistenceHandlerTest {
         released.size,
         winnerMinedHeight >= 0,
         if (winnerMinedHeight >= 0) winnerMinedHeight else 0,
+        winnerDropped,
     )
 
     /** One committed round carrying a single sweep batch. */
@@ -241,8 +243,8 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(1, handler.persistenceCapabilitiesVersion())
         // The private contact request scan state is bit 15 (0x8000), the
         // asset-lock shielded recipients bit 14 (0x4000), the asset-lock
-        // operation ids bit 13 (0x2000).
-        assertEquals(0xebbfL, handler.persistenceCapabilitiesBits())
+        // operation ids bit 13 (0x2000) and chain truncation bit 18 (0x40000).
+        assertEquals(0x4ebbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
@@ -261,6 +263,11 @@ class PlatformWalletPersistenceHandlerTest {
         )
         assertTrue(
             diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS),
+        )
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.CORE_CHAIN_TRUNCATION))
+        assertEquals(
+            NativePersistenceBridge.CAPABILITY_CORE_CHAIN_TRUNCATION,
+            PlatformWalletPersistenceCapabilities.CORE_CHAIN_TRUNCATION,
         )
     }
 
@@ -5993,6 +6000,39 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
+    fun shouldKeepNoHoldOfASweepWhoseWinnerALaterTruncationDropped() = runTest {
+        // Folded into one round with the truncation that later dropped its
+        // winner's block, the sweep keeps no hold: the funding found
+        // afterwards lands unspent, as when the two are stored round by round.
+        seedWalletWithAddress(walletId, "yFundAddr")
+        val fundingTxid = ByteArray(32) { 61 }
+        val sweptTxid = ByteArray(32) { 62 }
+        handler.onChangesetBegin(walletId)
+        recordTransaction(
+            handler,
+            walletId, sweptTxid, ByteArray(10) { 5 }, 0, 0, ByteArray(32),
+            0, 1, "Standard", 0, -50_000, 0, false, "", 1_700_000_050,
+            makeOutpoint(fundingTxid, 0), 1,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        handler.onChangesetBegin(walletId)
+        assertEquals(0, sweep(handler, walletId, listOf(sweptTxid), ByteArray(32) { 64 }, emptyList(), 400, true))
+        handler.onChangesetEnd(walletId, success = true)
+        handler.onChangesetBegin(walletId)
+        handler.onWalletChangesetUtxoAdded(
+            walletId, fundingTxid, 0, 50_000, "yFundAddr", ByteArray(25) { 6 },
+            100, false, true, false, false,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertNull("the loser is gone", db.transactionDao().getByTxid(sweptTxid))
+        val coin = db.txoDao().getByOutpoint(makeOutpoint(fundingTxid, 0))
+        assertNotNull(coin)
+        assertFalse("no hold of the dropped winner survives", coin!!.isSpent)
+    }
+
+    @Test
     fun sweptSpendBeforeFundingSurvivesRestartAndStaysSpentWhenFunded() = runTest {
         // The loser can be persisted before its own funding output ever is
         // (see spendBeforeFundingReconcilesViaPendingInputAndExcludesFromRestore
@@ -8908,6 +8948,305 @@ class PlatformWalletPersistenceHandlerTest {
             listOf("Alice"),
             db.dpnsNameDao().getAllByIdentity(identityId).map { it.label },
         )
+    }
+
+    // ── Chain truncations ─────────────────────────────────────────────
+
+    /**
+     * The truncation slot as the JNI trampoline packs it: each list as one
+     * flat array plus its count.
+     */
+    private fun truncate(
+        h: PlatformWalletPersistenceHandler,
+        height: Int,
+        removed: List<ByteArray> = emptyList(),
+        unconfirmed: List<ByteArray> = emptyList(),
+        restored: List<ByteArray> = emptyList(),
+        wallet: ByteArray = walletId,
+    ): Int = h.onWalletChangesetChainTruncated(
+        wallet,
+        height,
+        removed.fold(ByteArray(0)) { acc, txid -> acc + txid },
+        removed.size,
+        unconfirmed.fold(ByteArray(0)) { acc, txid -> acc + txid },
+        unconfirmed.size,
+        restored.fold(ByteArray(0)) { acc, outpoint -> acc + outpoint },
+        restored.size,
+    )
+
+    /**
+     * Stage [txid] mined at [height], spending [inputs] and paying output 0
+     * back to the wallet's address. The caller brackets the round.
+     */
+    private fun stageMinedSpend(txid: ByteArray, height: Int, blockHash: ByteArray, vararg inputs: ByteArray) {
+        recordTransaction(
+            handler,
+            walletId, txid, ByteArray(10) { 5 }, 2, height, blockHash,
+            1_700_000_100, 1, "Standard", 0, -50_000, 0, false, "", 1_700_000_050,
+            inputs.fold(ByteArray(0)) { acc, op -> acc + op }, inputs.size,
+        )
+        handler.onWalletChangesetUtxoAdded(
+            walletId, txid, 0, 50_000, "yUtxoAddr", ByteArray(25) { 6 },
+            height, false, true, false, false,
+        )
+    }
+
+    /**
+     * A funded coin at height 100 and a spend of it mined at 101 that pays
+     * change back, with the wallet synced to 101. Returns the coin's and
+     * the change's outpoints.
+     */
+    private suspend fun seedSpendMinedAboveTheFork(spend: ByteArray): Pair<ByteArray, ByteArray> {
+        val coin = seedFundedCoin(ByteArray(32) { 0x50 })
+        handler.onChangesetBegin(walletId)
+        stageMinedSpend(spend, 101, ByteArray(32) { 8 }, coin)
+        handler.onChangesetEnd(walletId, success = true)
+        headerRound(handler, synced = 101)
+        assertTrue(db.txoDao().getByOutpoint(coin)!!.isSpent)
+        return coin to makeOutpoint(spend, 0)
+    }
+
+    @Test
+    fun shouldRemoveATransactionOfADroppedBlockAndRestoreTheCoinItSpent() = runTest {
+        val spend = ByteArray(32) { 0x51 }
+        val (coin, change) = seedSpendMinedAboveTheFork(spend)
+
+        handler.onChangesetBegin(walletId)
+        assertEquals(0, truncate(handler, height = 100, removed = listOf(spend), restored = listOf(coin)))
+        assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+
+        assertNull(db.transactionDao().getByTxid(spend))
+        assertNull("the removed transaction's own output is gone", db.txoDao().getByOutpoint(change))
+        val restored = db.txoDao().getByOutpoint(coin)!!
+        assertFalse(restored.isSpent)
+        assertNull(restored.spendingTxid)
+        assertEquals(100, db.walletDao().getByWalletId(walletId)!!.syncedHeight)
+        val reloaded = newHandler().onLoadWalletList().single()
+        assertEquals("the restored coin is spendable after a restart", 1, reloaded.utxos.size)
+        assertEquals(100, reloaded.syncedHeight)
+    }
+
+    @Test
+    fun shouldKeepAnInstantLockedTransactionUnconfirmedWhenItsBlockIsDropped() = runTest {
+        val spend = ByteArray(32) { 0x52 }
+        val (coin, change) = seedSpendMinedAboveTheFork(spend)
+
+        handler.onChangesetBegin(walletId)
+        assertEquals(0, truncate(handler, height = 100, unconfirmed = listOf(spend)))
+        assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+
+        val kept = db.transactionDao().getByTxid(spend)!!
+        assertEquals("unconfirmed, and still InstantSend-locked", 1, kept.context)
+        assertEquals(0, kept.blockHeight)
+        assertNull(kept.blockHash)
+        val output = db.txoDao().getByOutpoint(change)!!
+        assertFalse(output.isConfirmed)
+        assertTrue(output.isInstantLocked)
+        assertEquals(0, output.height)
+        assertTrue("what it spent stays spent", db.txoDao().getByOutpoint(coin)!!.isSpent)
+        assertEquals(100, db.walletDao().getByWalletId(walletId)!!.syncedHeight)
+    }
+
+    @Test
+    fun shouldStoreATransactionOnceInItsNewBlockWhenTheSameRoundMinesItAgain() = runTest {
+        val spend = ByteArray(32) { 0x53 }
+        val (coin, change) = seedSpendMinedAboveTheFork(spend)
+        val newBlock = ByteArray(32) { 9 }
+
+        // Native order: the truncation first, then the round as the wallet
+        // holds it after the fork. Applied in that order the removal cannot
+        // take the rows the new block wrote.
+        handler.onChangesetBegin(walletId)
+        truncate(handler, height = 100, removed = listOf(spend), restored = listOf(coin))
+        stageMinedSpend(spend, 101, newBlock, coin)
+        handler.onWalletChangesetHeader(walletId, true, 101, false, 0, 0, 0, 0, ByteArray(0))
+        assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+
+        val mined = db.transactionDao().getByTxid(spend)!!
+        assertEquals(101, mined.blockHeight)
+        assertTrue(newBlock.contentEquals(mined.blockHash))
+        assertNotNull(db.txoDao().getByOutpoint(change))
+        val spent = db.txoDao().getByOutpoint(coin)!!
+        assertTrue("spent again, by the transaction in its new block", spent.isSpent)
+        assertTrue(spend.contentEquals(spent.spendingTxid))
+        assertEquals(101, db.walletDao().getByWalletId(walletId)!!.syncedHeight)
+    }
+
+    @Test
+    fun shouldLeaveASyncedHeightBelowTheForkAlone() = runTest {
+        seedFundedCoin(ByteArray(32) { 0x54 })
+        headerRound(handler, synced = 90)
+
+        handler.onChangesetBegin(walletId)
+        truncate(handler, height = 100)
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertEquals(90, db.walletDao().getByWalletId(walletId)!!.syncedHeight)
+    }
+
+    @Test
+    fun shouldDropASweepHoldWhoseWinnersBlockTheForkDropped() = runTest {
+        // A hold on a coin never seen funded goes with its winner's dropped
+        // block, or a funding found later lands spent. A hold whose winner
+        // the fork keeps, and an unstamped one, stay.
+        seedFundedCoin(ByteArray(32) { 0x56 })
+        db.documentDao().insertPendingInputs(
+            listOf<Pair<Int?, Byte>>(101 to 0x61, 100 to 0x62, null to 0x63).map { (stamp, byte) ->
+                PendingInputEntity(
+                    outpoint = makeOutpoint(ByteArray(32) { byte }, 0),
+                    inputIndex = 0,
+                    spendingTxid = ByteArray(32) { 0x70 },
+                    walletId = walletId,
+                    isSweptTombstone = true,
+                    winnerMinedHeight = stamp,
+                )
+            },
+        )
+
+        handler.onChangesetBegin(walletId)
+        assertEquals(0, truncate(handler, height = 100))
+        assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+
+        assertEquals(
+            setOf(100, null),
+            db.documentDao().observePendingInputsByWallet(walletId).first()
+                .map { it.winnerMinedHeight }
+                .toSet(),
+        )
+    }
+
+    @Test
+    fun shouldRollATruncationBackWithItsRound() = runTest {
+        val spend = ByteArray(32) { 0x55 }
+        val (coin, change) = seedSpendMinedAboveTheFork(spend)
+
+        handler.onChangesetBegin(walletId)
+        truncate(handler, height = 100, removed = listOf(spend), restored = listOf(coin))
+        handler.onChangesetEnd(walletId, success = false)
+
+        assertNotNull(db.transactionDao().getByTxid(spend))
+        assertNotNull(db.txoDao().getByOutpoint(change))
+        assertTrue(db.txoDao().getByOutpoint(coin)!!.isSpent)
+        assertEquals(101, db.walletDao().getByWalletId(walletId)!!.syncedHeight)
+    }
+
+    @Test
+    fun shouldFailTheRoundOnATruncationWhoseArraysDisagreeWithTheirCounts() = runTest {
+        seedFundedCoin(ByteArray(32) { 0x56 })
+
+        handler.onChangesetBegin(walletId)
+        val code = handler.onWalletChangesetChainTruncated(
+            walletId, 100, ByteArray(31), 1, ByteArray(0), 0, ByteArray(0), 0,
+        )
+
+        assertTrue("a packing drift must not be read as an empty truncation", code != 0)
+        handler.onChangesetEnd(walletId, success = false)
+    }
+
+    // A transaction two wallets share: one row, a coin for each.
+
+    private val sharingWalletA = ByteArray(32) { 0x61 }
+    private val sharingWalletB = ByteArray(32) { 0x62 }
+    private val sharedTxid = ByteArray(32) { 0x63 }
+
+    /** Stage [sharedTxid] mined at [height] with [wallet]'s own output [vout]. The caller brackets the round. */
+    private fun stageSharedOutput(wallet: ByteArray, vout: Int, address: String, height: Int, blockHash: ByteArray) {
+        recordTransaction(
+            handler,
+            wallet, sharedTxid, ByteArray(10) { 5 }, 2, height, blockHash,
+            1_700_000_100, 0, "Standard", 0, 50_000, 0, false, "", 1_700_000_050,
+            ByteArray(0), 0,
+        )
+        handler.onWalletChangesetUtxoAdded(
+            wallet, sharedTxid, vout, 50_000, address, ByteArray(25) { 6 },
+            height, false, true, false, false,
+        )
+    }
+
+    /** Two wallets, and [sharedTxid] mined at 101 paying output 0 to A and output 1 to B. */
+    private suspend fun seedTransactionSharedByTwoWallets() {
+        seedWalletWithAddress(sharingWalletA, "yWalletA", xpubFill = 30)
+        seedWalletWithAddress(sharingWalletB, "yWalletB", xpubFill = 31)
+        for ((wallet, vout, address) in sharedOutputs) {
+            handler.onChangesetBegin(wallet)
+            stageSharedOutput(wallet, vout, address, 101, ByteArray(32) { 8 })
+            assertEquals(0, handler.onChangesetEnd(wallet, success = true))
+        }
+    }
+
+    private val sharedOutputs = listOf(Triple(sharingWalletA, 0, "yWalletA"), Triple(sharingWalletB, 1, "yWalletB"))
+
+    /**
+     * Each wallet's whole backlog in a round of its own, A's first: the
+     * truncation, then the transaction in its new block with that wallet's
+     * output.
+     */
+    private fun truncateAndMineAgainForEachWallet(removed: List<ByteArray>, unconfirmed: List<ByteArray>) {
+        for ((wallet, vout, address) in sharedOutputs) {
+            handler.onChangesetBegin(wallet)
+            assertEquals(0, truncate(handler, 100, removed, unconfirmed, wallet = wallet))
+            stageSharedOutput(wallet, vout, address, 102, ByteArray(32) { 9 })
+            assertEquals(0, handler.onChangesetEnd(wallet, success = true))
+        }
+    }
+
+    @Test
+    fun shouldKeepAnotherWalletsReMinedOutputWhenItsOwnTruncationArrivesLater() = runTest {
+        seedTransactionSharedByTwoWallets()
+
+        truncateAndMineAgainForEachWallet(removed = listOf(sharedTxid), unconfirmed = emptyList())
+
+        val first = db.txoDao().getByOutpoint(makeOutpoint(sharedTxid, 0))
+        assertNotNull("wallet A's coin went missing when wallet B's truncation arrived", first)
+        assertEquals("wallet A's coin lost its new block", 102, first!!.height)
+        val second = db.txoDao().getByOutpoint(makeOutpoint(sharedTxid, 1))
+        assertNotNull("wallet B's coin went missing", second)
+        assertEquals("wallet B's coin lost its new block", 102, second!!.height)
+        assertEquals(102, db.transactionDao().getByTxid(sharedTxid)!!.blockHeight)
+    }
+
+    @Test
+    fun shouldKeepAnotherWalletsReMinedOutputConfirmedWhenItsOwnTruncationKeepsTheTransaction() = runTest {
+        seedTransactionSharedByTwoWallets()
+
+        truncateAndMineAgainForEachWallet(removed = emptyList(), unconfirmed = listOf(sharedTxid))
+
+        val first = db.txoDao().getByOutpoint(makeOutpoint(sharedTxid, 0))
+        assertNotNull("wallet A's coin went missing", first)
+        assertTrue(
+            "wallet A's coin was returned to unconfirmed by wallet B's truncation",
+            first!!.isConfirmed,
+        )
+        assertEquals("wallet A's coin lost its new block", 102, first.height)
+        val second = db.txoDao().getByOutpoint(makeOutpoint(sharedTxid, 1))
+        assertNotNull("wallet B's coin went missing", second)
+        assertTrue("wallet B's coin stayed unconfirmed after its own round mined it", second!!.isConfirmed)
+        val row = db.transactionDao().getByTxid(sharedTxid)!!
+        assertEquals(2, row.context)
+        assertEquals(102, row.blockHeight)
+    }
+
+    @Test
+    fun shouldLeaveASharedTransactionWhileAnotherWalletStillHoldsACoinFromIt() = runTest {
+        seedTransactionSharedByTwoWallets()
+
+        handler.onChangesetBegin(sharingWalletA)
+        assertEquals(0, truncate(handler, 100, removed = listOf(sharedTxid), wallet = sharingWalletA))
+        assertEquals(0, handler.onChangesetEnd(sharingWalletA, success = true))
+
+        assertNull("the truncating wallet's own coin is gone", db.txoDao().getByOutpoint(makeOutpoint(sharedTxid, 0)))
+        assertNotNull(
+            "wallet B's coin went missing before its own truncation arrived",
+            db.txoDao().getByOutpoint(makeOutpoint(sharedTxid, 1)),
+        )
+        assertNotNull("the row stays while a wallet has a part in it", db.transactionDao().getByTxid(sharedTxid))
+
+        handler.onChangesetBegin(sharingWalletB)
+        assertEquals(0, truncate(handler, 100, removed = listOf(sharedTxid), wallet = sharingWalletB))
+        assertEquals(0, handler.onChangesetEnd(sharingWalletB, success = true))
+
+        assertNull(db.txoDao().getByOutpoint(makeOutpoint(sharedTxid, 1)))
+        assertNull("and goes once no wallet does", db.transactionDao().getByTxid(sharedTxid))
     }
 
     // ── Bounded tombstone lifetime ────────────────────────────────────
@@ -11914,6 +12253,50 @@ class PlatformWalletPersistenceHandlerTest {
         verdictRound { stageBornSpentUtxo(handler, bornSpentFundingTxid) }
         assertFalse(db.txoDao().getByOutpoint(outpoint)!!.isSpent)
         assertEquals(1, handler.onLoadWalletList().single().utxos.size)
+    }
+
+    // A coin this store holds spent without a spender link — written so by
+    // a credit verdict at save time, or flipped by the reconcile pass — has
+    // only the truncation to undo that write when a fork drops its spender:
+    // `restoredOutpoints` releases it by outpoint, link or not.
+
+    @Test
+    fun shouldRestoreACoinBornSpentWhenATruncationHandsItBack() = runTest {
+        seedWalletWithAddress(walletId, bornSpentAddress)
+        val outpoint = makeOutpoint(bornSpentFundingTxid, 0)
+        verdictRound {
+            stageVerdicts(handler, CreditVerdict(bornSpentFundingTxid, 0, observedSpent, 2_402_896))
+            stageBornSpentUtxo(handler, bornSpentFundingTxid)
+        }
+        assertTrue(db.txoDao().getByOutpoint(outpoint)!!.isSpent)
+
+        verdictRound {
+            assertEquals(0, truncate(handler, height = 2_400_000, restored = listOf(outpoint)))
+        }
+
+        assertFalse(db.txoDao().getByOutpoint(outpoint)!!.isSpent)
+        assertEquals(
+            "the coin is spendable after a restart",
+            listOf(0),
+            newHandler().onLoadWalletList().single().utxos.map { it.vout },
+        )
+    }
+
+    @Test
+    fun shouldRestoreACoinTheReconcileFlippedWhenATruncationHandsItBack() = runTest {
+        seedReconcileWallet()
+        val txid = ByteArray(32) { 0x74 }
+        seedUnspentTxo(txid)
+        val report = handler.reconcileWith(FakeEngine(inventoryJson(spent = listOf(txid to 0))))
+        assertEquals(1, report.flipped)
+        assertTrue(storedIsSpent(txid))
+
+        verdictRound {
+            assertEquals(0, truncate(handler, height = 2_400_000, restored = listOf(makeOutpoint(txid, 0))))
+        }
+
+        assertFalse(storedIsSpent(txid))
+        assertEquals("the coin is spendable after a restart", 1, restoredUtxoCount(newHandler()))
     }
 
     @Test

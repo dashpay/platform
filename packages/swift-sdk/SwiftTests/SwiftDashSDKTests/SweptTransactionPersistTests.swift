@@ -198,6 +198,7 @@ final class SweptTransactionPersistTests: XCTestCase {
         /// undefaulted so every test states which world it is in.
         var winnerMinedHeight: UInt32?
         var released: [(txid: Data, vout: UInt32)] = []
+        var winnerDropped = false
     }
 
     /// Drive a changeset of sweep batches through the same entry point the
@@ -319,6 +320,7 @@ final class SweptTransactionPersistTests: XCTestCase {
             // own mined block.
             entry.has_winner_mined_height = batch.winnerMinedHeight != nil
             entry.winner_mined_height = batch.winnerMinedHeight ?? 0
+            entry.winner_dropped = batch.winnerDropped
             ffiBatches.append(entry)
         }
 
@@ -1668,6 +1670,34 @@ final class SweptTransactionPersistTests: XCTestCase {
                 + "and the funding UTXO's own arrival"
         )
         XCTAssertEqual(coin.supersededByTxid, winnerTxid)
+    }
+
+    /// A sweep folded into one round with the truncation that later dropped
+    /// its winner's block keeps no hold: the funding found afterwards lands
+    /// unspent, as when the two are stored round by round.
+    func testASweepWhoseWinnerALaterTruncationDroppedKeepsNoHold() throws {
+        let (handler, container) = try makeHandler()
+        let context = ModelContext(container)
+        context.insert(PersistentWallet(walletId: walletId, network: .testnet))
+        let swept = loserRow(txid: sweptTxid, spending: [(txid: fundingTxid, vout: 0)])
+        context.insert(swept)
+        context.insert(PersistentPendingInput(
+            outpoint: PersistentTxo.makeOutpoint(txid: fundingTxid, vout: 0),
+            inputIndex: 0,
+            spendingTxid: sweptTxid,
+            spendingTransaction: swept,
+            walletId: walletId
+        ))
+        try context.save()
+
+        XCTAssertTrue(sweep(handler, [
+            Batch(losers: [sweptTxid], winner: winnerTxid, winnerMinedHeight: 400, winnerDropped: true),
+        ]))
+        deliverFundingUtxo(handler, vout: 0, amount: 100_000)
+
+        XCTAssertNil(transaction(container, txid: sweptTxid), "the loser is gone")
+        let coin = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
+        XCTAssertFalse(coin.isSpent, "no hold of the dropped winner survives")
     }
 
     /// Records precede sweeps within a round, so a wallet-relevant winner

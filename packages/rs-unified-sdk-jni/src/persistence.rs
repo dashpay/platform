@@ -54,11 +54,11 @@ use jni::JNIEnv;
 use platform_wallet_ffi::{platform_address_buffer, platform_address_bytes};
 use platform_wallet_ffi::{
     AccountAddressPoolFFI, AccountChangeSetFFI, AccountSpecFFI, AddressBalanceEntryFFI,
-    AssetLockEntryFFI, ContactIgnoredSenderFFI, ContactProfileRestoreEntryFFI, ContactRequestFFI,
-    ContactRequestRemovalFFI, CoreAddressEntryFFI, DashPayBackfillCoveredContactFFI,
-    DpnsNameStateFFI, IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
-    IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI, OutPointFFI,
-    PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
+    AssetLockEntryFFI, ChainTruncationFFI, ContactIgnoredSenderFFI, ContactProfileRestoreEntryFFI,
+    ContactRequestFFI, ContactRequestRemovalFFI, CoreAddressEntryFFI,
+    DashPayBackfillCoveredContactFFI, DpnsNameStateFFI, IdentityEntryFFI, IdentityKeyEntryFFI,
+    IdentityKeyRemovalFFI, IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI,
+    OutPointFFI, PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
     TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI,
@@ -247,6 +247,12 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// existed.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
     extension_for(BridgeOverrides {
+        truncations: bridge_overrides(
+            env,
+            bridge,
+            "onWalletChangesetChainTruncated",
+            WALLET_CHANGESET_TRUNCATION_DESCRIPTOR,
+        ),
         sweeps: bridge_overrides(
             env,
             bridge,
@@ -368,6 +374,8 @@ fn gate_account_writers(vtable: &mut PersistenceCallbacks, registrations: bool, 
 /// supplies its own body for (see [`bridge_overrides`]).
 #[derive(Debug, Clone, Copy)]
 struct BridgeOverrides {
+    /// `onWalletChangesetChainTruncated`.
+    truncations: bool,
     /// `onWalletChangesetTransactionsSwept`.
     sweeps: bool,
     /// `onWalletChangesetHeader`, which carries the scan cursor.
@@ -395,6 +403,11 @@ struct BridgeOverrides {
 /// [`build_extension`]).
 fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
     PersistenceCallbacksExtension {
+        on_persist_wallet_changeset_truncations_fn: if overrides.truncations {
+            Some(tramp_persist_wallet_changeset_truncations)
+        } else {
+            None
+        },
         on_persist_dpns_name_states_fn: Some(tramp_persist_dpns_name_states),
         on_persist_wallet_changeset_sweeps_fn: if overrides.sweeps {
             Some(tramp_persist_wallet_changeset_sweeps)
@@ -1076,7 +1089,8 @@ unsafe extern "C" fn tramp_persist_wallet_changeset_sweeps(
 
 /// Descriptor of `NativePersistenceBridge.onWalletChangesetTransactionsSwept`:
 /// `(walletId, txids, txidCount, supersededBy, releasedOutpoints,
-/// releasedOutpointCount, hasWinnerMinedHeight, winnerMinedHeight)`. Txids
+/// releasedOutpointCount, hasWinnerMinedHeight, winnerMinedHeight,
+/// winnerDropped)`. Txids
 /// and released outpoints are shipped as ONE flat `byte[]` each (32·N and
 /// 36·N bytes) plus a count — the same packing `persist_changeset_transaction`
 /// uses for `inputOutpoints`, sliced with `copyOfRange` on the Kotlin side
@@ -1085,7 +1099,7 @@ unsafe extern "C" fn tramp_persist_wallet_changeset_sweeps(
 /// inside the atomic persistence callback. The single winner rides as one
 /// 32-byte array, and the winner's mined height as a `(Z, I)` pair like the
 /// header's `(hasSyncedHeight, syncedHeight)`, not a sentinel.
-const WALLET_CHANGESET_SWEEPS_DESCRIPTOR: &str = "([B[BI[B[BIZI)I";
+const WALLET_CHANGESET_SWEEPS_DESCRIPTOR: &str = "([B[BI[B[BIZIZ)I";
 
 /// `onWalletChangesetHeader`'s descriptor, shared by the `call_method` site,
 /// the descriptor table and the override probe that gates the DashPay
@@ -1147,6 +1161,78 @@ unsafe fn persist_changeset_sweep_batch(
             } else {
                 0
             }),
+            JValue::Bool(batch.winner_dropped as u8),
+        ],
+    )?
+    .i()
+}
+
+/// Extension-callback trampoline for the round's chain truncations, fired
+/// before every other core callback of the round (see
+/// `PersistWalletChangesetTruncationsFn`). One bridge call per truncation,
+/// in order, each in its own local frame like the sweep batches.
+unsafe extern "C" fn tramp_persist_wallet_changeset_truncations(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    truncations: *const ChainTruncationFFI,
+    truncations_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        for truncation in slice_or_empty(truncations, truncations_count) {
+            let code = env.with_local_frame(8, |env| {
+                persist_changeset_truncation(env, bridge, &wid, truncation)
+            })?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+        Ok(0)
+    })
+}
+
+/// Descriptor of `NativePersistenceBridge.onWalletChangesetChainTruncated`:
+/// `(walletId, height, txids, txidCount, unconfirmedTxids,
+/// unconfirmedTxidCount, restoredOutpoints, restoredOutpointCount)`. Txids
+/// and outpoints ride as one flat `byte[]` each (32·N and 36·N bytes) plus
+/// a count, the packing the sweep descriptor uses.
+const WALLET_CHANGESET_TRUNCATION_DESCRIPTOR: &str = "([BI[BI[BI[BI)I";
+
+unsafe fn persist_changeset_truncation(
+    env: &mut JNIEnv,
+    bridge: &JObject,
+    wid: &JByteArray,
+    truncation: &ChainTruncationFFI,
+) -> Result<i32, jni::errors::Error> {
+    let txids = slice_or_empty(truncation.txids, truncation.txids_count);
+    let txids_arr = env.byte_array_from_slice(txids.as_flattened())?;
+    let unconfirmed = slice_or_empty(
+        truncation.unconfirmed_txids,
+        truncation.unconfirmed_txids_count,
+    );
+    let unconfirmed_arr = env.byte_array_from_slice(unconfirmed.as_flattened())?;
+    let restored = slice_or_empty(
+        truncation.restored_outpoints,
+        truncation.restored_outpoints_count,
+    );
+    let mut packed_restored = Vec::with_capacity(restored.len() * 36);
+    for outpoint in restored {
+        packed_restored.extend_from_slice(&pack_outpoint_key(outpoint));
+    }
+    let restored_arr = env.byte_array_from_slice(&packed_restored)?;
+    env.call_method(
+        bridge,
+        "onWalletChangesetChainTruncated",
+        WALLET_CHANGESET_TRUNCATION_DESCRIPTOR,
+        &[
+            wid.into(),
+            JValue::Int(jint_height(truncation.height)?),
+            (&txids_arr).into(),
+            JValue::Int(txids.len() as i32),
+            (&unconfirmed_arr).into(),
+            JValue::Int(unconfirmed.len() as i32),
+            (&restored_arr).into(),
+            JValue::Int(restored.len() as i32),
         ],
     )?
     .i()
@@ -5670,6 +5756,13 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onWalletChangesetTransactionsSwept",
         WALLET_CHANGESET_SWEEPS_DESCRIPTOR,
     ),
+    // Fires only on a reorg, so a drifted descriptor would otherwise
+    // surface on the first real one. Bound to the same constant as the
+    // `call_method` site in `persist_changeset_truncation`.
+    (
+        "onWalletChangesetChainTruncated",
+        WALLET_CHANGESET_TRUNCATION_DESCRIPTOR,
+    ),
     // Same drift risk as the sweeps descriptor above: this slot fires on
     // chainlock-advancing rounds only, so a stale descriptor would surface
     // exactly when the first real chainlock crossed. Must track the
@@ -5954,6 +6047,7 @@ mod tests {
             (true, true, true),
         ] {
             let extension = extension_for(BridgeOverrides {
+                truncations: false,
                 sweeps: false,
                 header,
                 backfill,
@@ -5968,6 +6062,7 @@ mod tests {
             );
         }
         let sweeps_only = extension_for(BridgeOverrides {
+            truncations: false,
             sweeps: true,
             header: false,
             backfill: false,
@@ -5979,6 +6074,29 @@ mod tests {
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
     }
 
+    #[test]
+    fn should_wire_truncations_only_for_a_bridge_that_overrides_the_callback() {
+        for truncations in [false, true] {
+            let extension = extension_for(BridgeOverrides {
+                truncations,
+                sweeps: false,
+                header: false,
+                backfill: false,
+                private_contact_scan_state: false,
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
+            });
+            assert_eq!(
+                extension
+                    .on_persist_wallet_changeset_truncations_fn
+                    .is_some(),
+                truncations
+            );
+            assert!(extension.on_persist_wallet_changeset_sweeps_fn.is_none());
+            assert!(extension.on_persist_wallet_dashpay_backfill_fn.is_none());
+        }
+    }
+
     /// The scan-state trio is wired only for a bridge that implements both
     /// its store and its load; one that inherits either gets none of it, so
     /// `FFIPersister` does not attest the capability and each launch reads
@@ -5987,6 +6105,7 @@ mod tests {
     fn the_scan_state_slots_are_wired_only_for_a_bridge_that_stores_and_loads_it() {
         for wired in [false, true] {
             let extension = extension_for(BridgeOverrides {
+                truncations: false,
                 sweeps: false,
                 header: false,
                 backfill: false,
@@ -6053,6 +6172,7 @@ mod tests {
     fn should_wire_the_operation_id_slots_only_for_a_bridge_that_stores_and_loads_them() {
         for wired in [false, true] {
             let extension = extension_for(BridgeOverrides {
+                truncations: false,
                 sweeps: false,
                 header: false,
                 backfill: false,
@@ -6101,6 +6221,7 @@ mod tests {
     fn should_wire_the_shielded_recipient_slots_only_for_a_bridge_that_stores_and_loads_them() {
         for wired in [false, true] {
             let extension = extension_for(BridgeOverrides {
+                truncations: false,
                 sweeps: false,
                 header: false,
                 backfill: false,
@@ -6263,9 +6384,21 @@ mod tests {
     #[test]
     fn sweeps_callback_descriptor_ships_flat_arrays_and_an_explicit_height_pair() {
         // walletId, packed txids + count, winner, packed released outpoints
-        // + count, (hasWinnerMinedHeight, winnerMinedHeight) — must match
+        // + count, (hasWinnerMinedHeight, winnerMinedHeight), winnerDropped — must match
         // `NativePersistenceBridge.onWalletChangesetTransactionsSwept`.
-        assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZI)I");
+        assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZIZ)I");
+    }
+
+    #[test]
+    fn should_ship_a_truncation_as_a_height_and_three_counted_flat_arrays() {
+        // walletId, height, then (packed bytes, count) for removed txids,
+        // kept-unconfirmed txids and restored outpoints — must match
+        // `NativePersistenceBridge.onWalletChangesetChainTruncated`.
+        assert_eq!(WALLET_CHANGESET_TRUNCATION_DESCRIPTOR, "([BI[BI[BI[BI)I");
+        assert!(BRIDGE_METHOD_TABLE.contains(&(
+            "onWalletChangesetChainTruncated",
+            WALLET_CHANGESET_TRUNCATION_DESCRIPTOR
+        )));
     }
 
     #[test]
