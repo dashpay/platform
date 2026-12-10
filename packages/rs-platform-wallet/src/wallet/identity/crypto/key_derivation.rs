@@ -28,8 +28,8 @@ pub enum IdentityKeyDerivation {
 /// as an Ed25519 seed. Every other key type is derived where dpp's rule for the trees that
 /// derive from the seed alone (`KeyType::seed_derivation_tree`, which the JavaScript wallets
 /// follow too) places it: the hardened tree for `ML_DSA_65`, `ML_KEM_768`, `ML_KEM_1024`,
-/// `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` and `ML_DSA_44`, each under
-/// its own number, and the P-384 tree for `ECDSA_P384`. The wallet derives no BLS identity key
+/// `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44` and
+/// `ML_KEM_768_ECDH_P384`, each under its own number, and the P-384 tree for `ECDSA_P384`. The wallet derives no BLS identity key
 /// (BIP32 on the BLS curve is a different derivation from the secp256k1 one) and no script hash
 /// key. The match is exhaustive on purpose: a key type added later does not compile until it is
 /// placed.
@@ -47,7 +47,8 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::ECDSA_P384
-        | KeyType::ML_DSA_65_ECDSA_P384 => key_type.seed_derivation_tree().map(|tree| match tree {
+        | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_KEM_768_ECDH_P384 => key_type.seed_derivation_tree().map(|tree| match tree {
             SeedDerivationTree::Hardened(hardened_type) => {
                 IdentityKeyDerivation::Hardened(hardened_type)
             }

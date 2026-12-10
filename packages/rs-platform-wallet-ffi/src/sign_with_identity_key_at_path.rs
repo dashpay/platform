@@ -386,7 +386,8 @@ mod tests {
             KeyType::ML_KEM_768 as u8,
             KeyType::ECDSA_P384 as u8,
             KeyType::ML_DSA_65_ECDSA_P384 as u8,
-            13,
+            KeyType::ML_KEM_768_ECDH_P384 as u8,
+            14,
             0xFF,
         ] {
             assert_eq!(
@@ -400,6 +401,7 @@ mod tests {
             KeyType::ML_KEM_1024,
             KeyType::ECDSA_P384,
             KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_KEM_768_ECDH_P384,
         ] {
             let key = derived(key_type, 0, 1);
             let own_path = path_of(key_type, 0, 1);

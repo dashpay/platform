@@ -125,6 +125,25 @@ const ADDITIONS: &[(&str, Verdict)] = &[
         "rpc subscribeToStateTransitions SubscribeToStateTransitionsRequest",
         Verdict::Gate(16),
     ),
+    // Added in 5.2: the identity requests that say which keys they want, and the keys
+    // request that pages all keys with a proof. A node before protocol 16 refuses them,
+    // which gets it banned.
+    (
+        "field GetIdentityRequest.v1 = 2 GetIdentityRequest.GetIdentityRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityKeysRequest.v1 = 2 GetIdentityKeysRequest.GetIdentityKeysRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityByPublicKeyHashRequest.v1 = 2 GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityByNonUniquePublicKeyHashRequest.v2 = 3 GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2",
+        Verdict::Gate(16),
+    ),
     (
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.prove_state_before_block = 4 bool",
         Verdict::NoGate("a node that drops it answers with a proof of current state and no state_before_block, which the result allows"),

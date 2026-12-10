@@ -4,6 +4,7 @@ use super::document::{check_document_signing_key, document_signing_key};
 use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
 
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::fee::Credits;
 
 use dpp::identity::accessors::IdentityGettersV0;
@@ -35,12 +36,14 @@ fn dpns_registration_signing_key<'a>(
     signer: &impl Signer<IdentityPublicKey>,
     requirement: SecurityLevel,
     dpns_contract_id: Identifier,
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     document_signing_key(
         identity,
         signer,
         requirement,
         dpns_registration_scope(dpns_contract_id),
+        stopped,
     )
 }
 
@@ -281,6 +284,7 @@ impl IdentityWallet {
                 &attempts,
                 requirement,
                 registration.dpns_contract_id(),
+                &self.sdk.stopped_key_types(),
             )?
             .cloned()
             .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
@@ -663,6 +667,7 @@ mod signing_key_tests {
             &KeyFilter(|_| true),
             SecurityLevel::HIGH,
             dpns,
+            &StoppedKeyTypes::none(),
         )
         .unwrap();
         assert_eq!(

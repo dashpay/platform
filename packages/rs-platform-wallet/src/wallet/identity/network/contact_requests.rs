@@ -42,6 +42,7 @@ use crate::broadcast_outcome::{
 };
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
 use dash_sdk::platform::dashpay::{PrivateContactRequest, SignedContactRequest};
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 #[cfg(test)]
@@ -1274,6 +1275,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &identity,
                 &attempts,
                 prepared.contact_request_document_type(),
+                &self.sdk.stopped_key_types(),
             )?
             .cloned()
             .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
@@ -2726,6 +2728,7 @@ fn contact_request_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     contact_request: DocumentTypeRef<'_>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     document_signing_key(
         identity,
@@ -2734,6 +2737,7 @@ fn contact_request_signing_key<'a>(
         SigningScope::DocumentCreate {
             document_type: contact_request,
         },
+        stopped,
     )
 }
 
@@ -8891,9 +8895,14 @@ mod contact_request_key_tests {
             .document_type_for_name("contactRequest")
             .expect("the contactRequest type");
         let pick = |identity: &Identity| {
-            contact_request_signing_key(identity, &KeyFilter(|_| true), contact_request)
-                .unwrap()
-                .map(|key| key.id())
+            contact_request_signing_key(
+                identity,
+                &KeyFilter(|_| true),
+                contact_request,
+                &StoppedKeyTypes::none(),
+            )
+            .unwrap()
+            .map(|key| key.id())
         };
         assert_eq!(
             pick(&identity(vec![

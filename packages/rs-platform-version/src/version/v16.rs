@@ -6,10 +6,12 @@ use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VE
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
+use crate::version::drive_abci_versions::drive_abci_query_versions::v4::DRIVE_ABCI_QUERY_VERSIONS_V4;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
+use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
 use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
@@ -660,12 +662,110 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
 ///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
 ///       data) are charged to nobody, as before.
+///
+/// 21. **An identity request says which keys it wants**: an identity holds any number of keys,
+///     and a key of this version is up to 2,001 bytes, so an answer holding every key can be
+///     larger than a client accepts. From this version `getIdentity` and
+///     `getIdentityByPublicKeyHash` accept request V1 and `getIdentityByNonUniquePublicKeyHash`
+///     request V2 (`DRIVE_ABCI_QUERY_VERSIONS_V4`), answered with the identity's balance and
+///     revision and the keys the request selects. This changes no state and no block: it is a
+///     query, proof and client change.
+///     - A request selects named key ids, the last key of a purpose and security level (the
+///       last entry of that kind in the identity's key index, a disabled key included), and
+///       the current key bound to a contract or to one of its document types, at most
+///       `max_returned_elements` (100) in all; or the first page of all keys, the first
+///       `max_returned_elements` in storage order. Storage order is key id order for ids
+///       below 128 only.
+///     - `getIdentityKeys` accepts request V1, which names the key a page of all keys starts
+///       after and is answered with a proof of that page and of the identity's revision.
+///     - `fetch_identity_with_keys` `Some(0)` and `prove_identity_with_keys` `Some(0)`
+///       (`DRIVE_VERSION_V11`) read and prove it, the proof as one GroveDB proof, and
+///       `verify_identity_with_keys` `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) verifies
+///       it. A page that is full names the key to continue after; a shorter one proves that
+///       no key follows.
+///     - The earlier request versions are still accepted and still answered with the whole
+///       identity, as a client that has not yet verified an answer of this version sends them.
+///
+/// 22. **A DashPay profile publishes a post-quantum Platform address**:
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract v4, loaded at genesis from
+///     this version and written over v3 by the upgrade to it (`transition_to_version_16`), as
+///     the upgrade to 15 wrote v3: without the contract update checks and without storage
+///     flags. Only `profile` changes. Since note 13 the Platform address a v3 profile
+///     publishes, a `P2pkh` or a `P2sh` one, can no longer be paid.
+///     - `postQuantumPlatformPaymentAddress` is a new property of 33 bytes, last in position:
+///       the storage form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address
+///       (note 12). The `postQuantumPlatformPaymentAddressType` rule holds the type byte to 2
+///       or 3 when the profile carries the property; any other is
+///       `DocumentPropertyConstraintViolatedError` (10422), paid, and a value that is not 33
+///       bytes is refused by the property's schema.
+///     - `platformPaymentAddress` keeps its name, its position and its 21 bytes, so a profile
+///       stored before this version reads back as it was written and nothing stored is
+///       rewritten. The `platformPaymentAddressKept` rule takes the place of v3's
+///       `platformPaymentAddressType`: a replace carries the address the stored profile
+///       holds, byte for byte, or none. A create that carries one, and a replace that adds
+///       or changes one, is refused (10422). An address already published stays until its
+///       owner removes it.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
+///       them. The contract has no data trigger, as from protocol version 15.
+///     - No fee number changes. The rule reads the stored profile a replace has fetched
+///       already, so it adds no state read.
+///
+/// 23. **ML_KEM_768_ECDH_P384 identity keys**: the composite of an ML-KEM-768 key and a P-384
+///     key exchange, the key encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of the
+///     IETF Composite ML-KEM specification (draft-ietf-lamps-pq-composite-kem), exists from
+///     this version (`ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION`). The secret it shares
+///     stays hidden while either scheme holds. Like note 4 it names no table of its own: the
+///     key type is refused while a transition is decoded before this version. It is held to
+///     the rules of an ML-KEM key (note 5).
+///     - `KeyType::ML_KEM_768_ECDH_P384` is 13, which is also the branch of the hardened tree
+///       a wallet derives the key under. Its data is 1,233 bytes: the 1,184 byte ML-KEM-768
+///       encapsulation key, then the 49 byte compressed P-384 point. The specification writes
+///       the point uncompressed; the encoding differs only there, as that of an
+///       ML_DSA_65_ECDSA_P384 key does (note 16), and the shared secret is the specified one.
+///       It is one key type and not an ML_KEM_768 key beside an ECDSA_P384 key: the
+///       specification forbids using either half by itself or in another key.
+///     - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///       this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///     - Key structure validation 1 refuses a key of the type registered for a purpose other
+///       than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540), and key data that is not an encapsulation key: another size, a first half
+///       that fails the encapsulation key check of FIPS 203 section 7.2, or a second half that
+///       is no compressed point of the curve, checked in that order
+///       (`InvalidIdentityPublicKeyDataError`, 10511). Key structure validation 2 (note 15)
+///       allows it: it is a post-quantum key.
+///     - The key signs nothing. It carries no proof of possession: a signature beside one is
+///       refused (`SignatureShouldNotBePresentError`, 20008). A transition that names one as
+///       its signing key is refused unpaid (`InvalidIdentityPublicKeyTypeError`, 20001).
+///     - Without a proof of possession the type is not unique, as an ML-KEM key type is not:
+///       any number of identities may register the same key, which is found by its hash among
+///       the non-unique key hashes. An update adding a key the identity already holds is
+///       refused with a fee by identity update state validation 2
+///       (`DuplicatedIdentityPublicKeyStateError`, 40206).
+///     - `KeyType::signature_verify_cost` is 0: there is no signature to check. Adding a key
+///       is charged for the bytes it stores and for the hash it is found by, which the node
+///       computes from the key's 1,233 bytes (`insert_reference_to_non_unique_key` 1):
+///       106,000 credits at the hashing rates of the fee schedule, 6,000 and 5,000 for each
+///       of 20 blocks of 64 bytes. No fee number is added or changed. Checking the key data
+///       takes about 18 microseconds, 16 of them for the point, where an ECDSA_P384 signature
+///       check priced at 400,000 credits takes about 350 on the same machine; it is not
+///       charged by itself, as the check of an ML-KEM key and the point check of an
+///       ECDSA_P384 key are not.
+///     - No limit changes. A key fits the 4,096 bytes one stored key may take, and a
+///       transition adding the six keys `max_public_keys_in_creation` allows carries 7,398
+///       bytes of key data.
+///     - The key type has its own emergency switch, `KeyTypeMlKem768EcdhP384`, id 17 (note
+///       2), which refuses adding a key of the type; the switches of ML_KEM_768 and
+///       ECDSA_P384 do not reach it. Keys already registered stay readable, and encrypting to
+///       one happens in clients, outside consensus.
+///     - It is not a key type of platform addresses (note 12): it signs nothing.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
@@ -677,6 +777,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

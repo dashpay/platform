@@ -116,8 +116,8 @@ class KeystoreSignerInstrumentedTest {
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
             // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-            // ML_KEM_1024, ECDSA_P384, ML_DSA_65_ECDSA_P384.
-            for (keyType in listOf(1, 3, 4, 6, 7, 10, 11)) {
+            // ML_KEM_1024, ECDSA_P384, ML_DSA_65_ECDSA_P384, ML_KEM_768_ECDH_P384.
+            for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 13)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
@@ -324,14 +324,15 @@ class KeystoreSignerInstrumentedTest {
      * Every key type the wallet derives beyond the 32-byte ones goes through
      * [WalletStorage] as Rust gives it: ML_KEM_768 and ML_KEM_1024 (a 64-byte
      * seed), ECDSA_P384 (a 48-byte scalar), ML_DSA_65_ECDSA_P384 (80 bytes:
-     * the ML-DSA-65 seed, then the P-384 scalar) and ML_DSA_44 (a 32-byte
-     * seed). Each is stored, read back byte for byte, reported recoverable, and
+     * the ML-DSA-65 seed, then the P-384 scalar), ML_DSA_44 (a 32-byte
+     * seed) and ML_KEM_768_ECDH_P384 (112 bytes: the ML-KEM seed, then the
+     * P-384 scalar). Each is stored, read back byte for byte, reported recoverable, and
      * matched to its key by Rust ([WalletStorage.checkStoredPrivateKey] with
      * [SignerNative.identityPrivateKeyMatch]). The signer signs the ML_DSA_44
      * key from its stored seed, a 2,420-byte signature, and neither offers nor
-     * signs the others: Rust does not sign an ML-KEM key, nor an ECDSA_P384 or
-     * ML_DSA_65_ECDSA_P384 key from a stored private key, so it refuses them
-     * before anything is decrypted.
+     * signs the others: Rust does not sign an ML-KEM or ML_KEM_768_ECDH_P384
+     * key, nor an ECDSA_P384 or ML_DSA_65_ECDSA_P384 key from a stored private
+     * key, so it refuses them before anything is decrypted.
      */
     @Test
     fun storesEveryDerivedPrivateKeySizeAndSignsOnlyTheTypesRustSigns() = runBlocking {
@@ -353,7 +354,7 @@ class KeystoreSignerInstrumentedTest {
         val resolver = MnemonicNative.createResolver(bridge)
         val payload = ByteArray(40) { 3 }
         // Key type to its private key's size, as dpp's `KeyType::private_key_size` gives it.
-        val sizes = mapOf(6 to 64, 7 to 64, 10 to 48, 11 to 80, 12 to 32)
+        val sizes = mapOf(6 to 64, 7 to 64, 10 to 48, 11 to 80, 12 to 32, 13 to 112)
         try {
             for ((keyType, privateKeySize) in sizes) {
                 val pair = IdentityNative.deriveIdentityKeyOfTypeWithResolver(

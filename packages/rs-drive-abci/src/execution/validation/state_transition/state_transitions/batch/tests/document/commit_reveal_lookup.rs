@@ -48,6 +48,8 @@ mod commit_reveal_lookup_tests {
     use dpp::prelude::{DataContract, IdentityNonce};
     use dpp::tests::json_document::json_document_to_json_value;
     use dpp::state_transition::StateTransition;
+    use dpp::tokens::calculate_token_id;
+    use crate::execution::validation::state_transition::tests::add_tokens_to_identity;
     use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
     use dpp::tokens::token_payment_info::TokenPaymentInfo;
@@ -4052,6 +4054,106 @@ mod commit_reveal_lookup_tests {
         assert_eq!(
             fixture.check_tx_at(&reveal, Recheck).0,
             vec![IDENTITY_INSUFFICIENT_BALANCE]
+        );
+    }
+
+    /// A `domain` whose creation costs a token and whose contract owner pays its gas
+    /// (`gasFeesPaidBy: 1`), the token burned.
+    fn domain_gas_sponsored_by_contract_owner(contract: &mut serde_json::Value) {
+        contract["tokens"] = serde_json::json!({
+            "0": {
+                "$formatVersion": "0",
+                "conventions": {
+                    "$formatVersion": "0",
+                    "localizations": {
+                        "en": {
+                            "$formatVersion": "0",
+                            "shouldCapitalize": true,
+                            "pluralForm": "tickets",
+                            "singularForm": "ticket"
+                        }
+                    },
+                    "decimals": 0
+                },
+                "maxSupply": null
+            }
+        });
+        contract["documentSchemas"]["domain"]["tokenCost"] = serde_json::json!({
+            "create": { "tokenPosition": 0, "amount": 1, "effect": 1, "gasFeesPaidBy": 1 }
+        });
+    }
+
+    /// A signer who cannot pay the fee floor relies on the contract owner to pay the gas of
+    /// their reveal, so check tx validates its state, judged at the block it would join: the
+    /// next one. A reveal of a commitment made in the platform's last block is old enough
+    /// there, and it stays old enough on every recheck at the same committed state, so the
+    /// mempool keeps what the next block accepts.
+    #[tokio::test]
+    async fn should_keep_a_sponsored_reveal_valid_for_the_next_block_on_recheck() {
+        let mut fixture = CommitRevealFixture::new_with(domain_gas_sponsored_by_contract_owner);
+        let platform_version = fixture.platform_version;
+
+        // The contract owner, who pays the gas
+        let (mut owner, _, _) = setup_identity_without_adding_it(4719, dash_to_credits!(0.5));
+        owner.set_id(fixture.contract.owner_id());
+        fixture
+            .platform
+            .drive
+            .add_new_identity(
+                owner,
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to add the contract owner");
+
+        let salt = [0x11; 32];
+        fixture
+            .commit(Who::Alice, salt, "al1ce.dash", COMMIT_HEIGHT)
+            .await;
+        let last = block(COMMIT_HEIGHT);
+        fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
+
+        // Alice holds the token the reveal costs, and no credits
+        let token_id: Identifier = calculate_token_id(fixture.contract.id().as_bytes(), 0).into();
+        add_tokens_to_identity(&fixture.platform, token_id, fixture.id(Who::Alice), 1);
+        fixture.set_balance(Who::Alice, 0);
+
+        let contract = fixture.contract.clone();
+        let (_, reveal) = fixture
+            .creation_transition(
+                &contract,
+                Who::Alice,
+                "domain",
+                &subdomain("Alice", "al1ce", "dash", salt),
+                &[],
+                Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                    payment_token_contract_id: None,
+                    token_contract_position: 0,
+                    minimum_token_cost: None,
+                    maximum_token_cost: Some(1),
+                    gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+                })),
+            )
+            .await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check admits the reveal, old enough for the next block"
+        );
+        assert_eq!(
+            fixture.check_tx_at(&reveal, Recheck).0,
+            Vec::<u32>::new(),
+            "a recheck at the same committed state keeps it"
+        );
+
+        // The next block accepts it, its contract owner paying the gas
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
     }
 

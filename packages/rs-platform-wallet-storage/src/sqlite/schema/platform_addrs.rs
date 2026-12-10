@@ -233,36 +233,32 @@ pub struct PlatformAddressRow {
     pub funds: AddressFunds,
 }
 
-#[cfg(any(test, feature = "__test-helpers"))]
+/// Decode every address row for one wallet, including unregistered accounts.
 pub fn list_per_wallet(
     conn: &Connection,
     wallet_id: &WalletId,
 ) -> Result<Vec<PlatformAddressRow>, WalletStorageError> {
     let mut stmt = conn.prepare(
-        "SELECT account_index, address_index, address, balance, nonce, as_of_height \
+        "SELECT account_index, address_index, length(address), address, balance, nonce, as_of_height \
          FROM platform_addresses WHERE wallet_id = ?1 \
          ORDER BY account_index, address_index, address",
     )?;
-    let rows = stmt.query_map(params![wallet_id.as_slice()], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, Vec<u8>>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, i64>(4)?,
-            row.get::<_, i64>(5)?,
-        ))
-    })?;
+    let mut rows = stmt.query(params![wallet_id.as_slice()])?;
     let mut out = Vec::new();
-    for r in rows {
-        let (account_index, address_index, address_bytes, balance, nonce, as_of_height) = r?;
+    while let Some(row) = rows.next()? {
+        blob::check_fixed_width(
+            row.get::<_, i64>(2)?,
+            20,
+            "platform_addresses.address is not 20 bytes",
+        )?;
+        let address_bytes: Vec<u8> = row.get(3)?;
         out.push(decode_address_row(
-            account_index,
-            address_index,
+            row.get(0)?,
+            row.get(1)?,
             &address_bytes,
-            balance,
-            nonce,
-            as_of_height,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
         )?);
     }
     Ok(out)
@@ -317,14 +313,19 @@ fn account_state_from_rows(
 /// Build `PlatformAddressSyncStartState` for one wallet: its sync
 /// cursor plus the per-account committed state
 /// reconstructed from registrations + address rows.
-///
-/// `load()` uses the grouped [`load_all`] path; this per-wallet form is
-/// retained for this crate's integration tests.
 #[cfg(any(test, feature = "__test-helpers"))]
 pub fn load_state(
     conn: &Connection,
     wallet_id: &WalletId,
 ) -> Result<PlatformAddressSyncStartState, WalletStorageError> {
+    load_entry(conn, wallet_id).map(|(state, _)| state)
+}
+
+/// Read one wallet inside the caller's snapshot, retaining the raw address count.
+pub(crate) fn load_entry(
+    conn: &Connection,
+    wallet_id: &WalletId,
+) -> Result<LoadAllEntry, WalletStorageError> {
     let row: Option<(i64, i64, i64)> = conn
         .query_row(
             "SELECT sync_height, sync_timestamp, last_known_recent_block \
@@ -343,17 +344,65 @@ pub fn load_state(
     };
     let registrations = accounts::list_platform_payment_registrations(conn, wallet_id)?;
     let address_rows = list_per_wallet(conn, wallet_id)?;
-    let p2pqkh = all_p2pqkh_rows(conn)?
+    let p2pqkh = p2pqkh_rows(conn, Some(wallet_id))?
         .remove(wallet_id)
         .transpose()?
         .unwrap_or_default();
-    Ok(PlatformAddressSyncStartState {
-        per_account: build_per_account(&registrations, &address_rows),
-        p2pqkh,
-        sync_height: h,
-        sync_timestamp: t,
-        last_known_recent_block: r,
-    })
+    let address_row_count = address_rows.len() + p2pqkh.len();
+    Ok((
+        PlatformAddressSyncStartState {
+            per_account: build_per_account(&registrations, &address_rows),
+            p2pqkh,
+            sync_height: h,
+            sync_timestamp: t,
+            last_known_recent_block: r,
+        },
+        address_row_count,
+    ))
+}
+
+/// Reject unattributable corrupt IDs before per-wallet isolation skips them.
+pub(crate) fn validate_wallet_ids(conn: &Connection) -> Result<(), WalletStorageError> {
+    for (sql, column) in [
+        (
+            "SELECT length(wallet_id), wallet_id FROM platform_address_sync \
+             WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
+            "platform_addresses.wallet_id",
+        ),
+        (
+            "SELECT length(wallet_id), wallet_id FROM platform_addresses \
+             WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
+            "platform_addresses.wallet_id",
+        ),
+        (
+            "SELECT length(wallet_id), wallet_id FROM platform_p2pqkh_addresses \
+             WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
+            "platform_addresses.wallet_id",
+        ),
+        (
+            "SELECT length(wallet_id), wallet_id FROM account_registrations \
+             WHERE account_type = 'platform_payment' \
+             AND (length(wallet_id) != 32 OR typeof(wallet_id) != 'blob') LIMIT 1",
+            "account_registrations.wallet_id",
+        ),
+    ] {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let mut rows = stmt.query([])?;
+        if let Some(row) = rows.next()? {
+            let length: i64 = row.get(0)?;
+            if column == "account_registrations.wallet_id" {
+                blob::check_fixed_width(length, 32, column)?;
+            } else if length != 32 {
+                return Err(WalletStorageError::InvalidWalletIdLength {
+                    column,
+                    actual: usize::try_from(length).unwrap_or(usize::MAX),
+                });
+            }
+            let bytes: Vec<u8> = row.get(1)?;
+            super::id32(column, &bytes)?;
+        }
+    }
+    Ok(())
 }
 
 /// Total `platform_addresses` row count per wallet — used by tests
@@ -372,7 +421,7 @@ pub fn count_per_wallet(
     Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
-/// One row of [`load_all`] aggregated state per wallet:
+/// One wallet's Platform address state, as [`load_entry`] reads it:
 /// `(sync_state, address_row_count)`.
 ///
 /// `address_row_count` is the number of `platform_addresses` and
@@ -406,7 +455,7 @@ fn fail_wallet<T>(out: &mut PerWallet<T>, wallet_id: WalletId, err: WalletStorag
     }
 }
 
-/// Bulk reader for `load()`. Cost is a fixed number of grouped scans —
+/// Bulk reader. Cost is a fixed number of grouped scans —
 /// one over `platform_address_sync`, one over `platform_addresses`, one
 /// over `platform_p2pqkh_addresses`, and one over the `platform_payment`
 /// `account_registrations` — regardless of wallet count, rather than a
@@ -417,11 +466,12 @@ fn fail_wallet<T>(out: &mut PerWallet<T>, wallet_id: WalletId, err: WalletStorag
 /// `wallet_id` is absent from `wallet_metadata` are intentionally NOT
 /// surfaced. Native foreign keys prevent such orphans; a future re-wire
 /// that needs them must restore the id-union over the area tables.
+#[cfg(any(test, feature = "__test-helpers"))]
 pub fn load_all(conn: &Connection) -> Result<PerWallet<LoadAllEntry>, WalletStorageError> {
     let mut sync_by_wallet = all_sync_state(conn)?;
     let mut addresses_by_wallet = all_address_rows(conn)?;
     let mut registrations_by_wallet = accounts::all_platform_payment_registrations(conn)?;
-    let mut p2pqkh_by_wallet = all_p2pqkh_rows(conn)?;
+    let mut p2pqkh_by_wallet = p2pqkh_rows(conn, None)?;
 
     let mut out: PerWallet<LoadAllEntry> = BTreeMap::new();
     for wallet_id in crate::sqlite::schema::wallets::list_ids(conn)? {
@@ -466,6 +516,7 @@ pub fn load_all(conn: &Connection) -> Result<PerWallet<LoadAllEntry>, WalletStor
 
 /// One grouped scan of `platform_address_sync` → `(sync_height,
 /// sync_timestamp, last_known_recent_block)` per wallet.
+#[cfg(any(test, feature = "__test-helpers"))]
 fn all_sync_state(conn: &Connection) -> Result<PerWallet<(u64, u64, u64)>, WalletStorageError> {
     let mut stmt = conn.prepare(
         "SELECT wallet_id, sync_height, sync_timestamp, last_known_recent_block \
@@ -504,6 +555,7 @@ fn all_sync_state(conn: &Connection) -> Result<PerWallet<(u64, u64, u64)>, Walle
 
 /// One grouped scan of `platform_addresses` → the decoded rows per
 /// wallet, ordered for stable per-account grouping.
+#[cfg(any(test, feature = "__test-helpers"))]
 fn all_address_rows(
     conn: &Connection,
 ) -> Result<PerWallet<Vec<PlatformAddressRow>>, WalletStorageError> {
@@ -557,22 +609,36 @@ fn all_address_rows(
 }
 
 /// One grouped scan of `platform_p2pqkh_addresses` → each wallet's
-/// [`P2pqkhAddressBook`].
+/// [`P2pqkhAddressBook`]; `only` restricts the scan to one wallet.
 ///
 /// A row that cannot be read fails its whole wallet, as a
 /// `platform_addresses` row does: these rows carry a balance too, and a
 /// skipped one would quietly lower what the wallet reports. It fails that
 /// wallet only: the other wallets of the file load.
-fn all_p2pqkh_rows(conn: &Connection) -> Result<PerWallet<P2pqkhAddressBook>, WalletStorageError> {
+fn p2pqkh_rows(
+    conn: &Connection,
+    only: Option<&WalletId>,
+) -> Result<PerWallet<P2pqkhAddressBook>, WalletStorageError> {
     // length(address) is read before the address (O(1)) so a wrong-width
     // address blob is caught before materializing the Vec.
-    let mut stmt = conn.prepare(
-        "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address), \
-                address, balance, nonce, as_of_height, used \
-         FROM platform_p2pqkh_addresses \
-         ORDER BY wallet_id, account_index, key_class, key_type, address_index",
-    )?;
-    let mut rows = stmt.query([])?;
+    let mut stmt = conn.prepare(match only {
+        None => {
+            "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address), \
+                    address, balance, nonce, as_of_height, used \
+             FROM platform_p2pqkh_addresses \
+             ORDER BY wallet_id, account_index, key_class, key_type, address_index"
+        }
+        Some(_) => {
+            "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address), \
+                    address, balance, nonce, as_of_height, used \
+             FROM platform_p2pqkh_addresses WHERE wallet_id = ?1 \
+             ORDER BY account_index, key_class, key_type, address_index"
+        }
+    })?;
+    let mut rows = match only {
+        None => stmt.query([])?,
+        Some(wallet_id) => stmt.query(params![wallet_id.as_slice()])?,
+    };
     let mut out: PerWallet<P2pqkhAddressBook> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         // Only the id is read before the row has an owner: an unattributable
