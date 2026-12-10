@@ -287,6 +287,31 @@ mod tests {
         );
     }
 
+    /// The key exchange contract does not exist before protocol version 16. A contract
+    /// already held under that id, as a client built for 16 preloads it, is not served to a
+    /// lookup at protocol version 15, and is served from 16.
+    #[test]
+    fn should_refuse_a_preloaded_key_exchange_contract_before_protocol_16() {
+        let resolver = LocalContextResolver::new();
+        let mut contract = app_contract();
+        let id = SystemDataContract::KeyExchange.id();
+        contract.set_id(id);
+        resolver.add_known_data_contract(Arc::new(contract));
+        let pv15 = PlatformVersion::get(15).expect("protocol version 15");
+
+        assert!(resolver.data_contract(&id, pv15).unwrap().is_none());
+        assert!(ContractSource::get_data_contract(&resolver, &id, pv15)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            resolver
+                .data_contract(&id, &dpp::version::v16::PLATFORM_V16)
+                .unwrap()
+                .map(|contract| contract.id()),
+            Some(id)
+        );
+    }
+
     #[test]
     fn should_keep_a_newer_contract_when_an_older_one_is_offered() {
         let resolver = LocalContextResolver::new();

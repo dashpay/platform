@@ -98,8 +98,27 @@ describe('Key Exchange Contract', () => {
       expect(error.params.additionalProperties).to.deep.equal(['senderKeyIndex']);
     });
 
+    [31, 33].forEach((length) => {
+      it(`should refuse a toUserId of ${length} bytes`, async () => {
+        const raw = await rawKeyExchange();
+        raw.toUserId = crypto.randomBytes(length);
+
+        // An identifier property is converted when the document is created, so
+        // a value that is not 32 bytes throws there and never reaches the
+        // schema validation.
+        let error;
+        try {
+          dpp.document.create(dataContract, identityId, 'keyExchange', raw);
+        } catch (e) {
+          error = e;
+        }
+
+        expect(error).to.exist();
+        expect(String(error)).to.contain('not 32 bytes long');
+      });
+    });
+
     [
-      ['toUserId', 32],
       ['kemCiphertext', 1137],
       ['senderRecovery', 60],
     ].forEach(([property, length]) => {
