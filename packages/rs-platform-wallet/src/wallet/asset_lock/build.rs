@@ -2190,23 +2190,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     )
                     .await;
                     // Rejected, and its row durably gone: nothing can send the
-                    // lock, so its funding index goes back too. Under the
-                    // build→persist gate, as on the pre-broadcast exits: a
-                    // build that ran while this lock was out snapshotted every
-                    // funding pool with the index still used, and stores that
-                    // snapshot before it lets the gate go. Released before
-                    // that store, the index would be marked used again on disk
-                    // and skipped after a restart. Lock order is the one every
-                    // build takes: this gate, then the manager.
-                    let build_persist_guard = self.build_persist_serial.lock().await;
-                    self.hand_back_unsent_funding_index(
-                        &in_broadcast_pin,
-                        funding_type,
-                        identity_index,
-                        &path,
-                    )
-                    .await;
-                    drop(build_persist_guard);
+                    // lock, so its funding index goes back too. Only after a
+                    // durable removal (a drain or a recorded-identity
+                    // top-up): every other type's removal is only queued, as
+                    // on `v5.2-dev`, so its row may come back after a restart,
+                    // and a handed-back index would let the next lock share
+                    // its funding address. Those keep the index used, as on
+                    // `v5.2-dev`.
+                    //
+                    // Under the build→persist gate, as on the pre-broadcast
+                    // exits: a build that ran while this lock was out
+                    // snapshotted every funding pool with the index still
+                    // used, and stores that snapshot before it lets the gate
+                    // go. Released before that store, the index would be
+                    // marked used again on disk and skipped after a restart.
+                    // Lock order is the one every build takes: this gate,
+                    // then the manager.
+                    if removal_must_be_durable {
+                        let build_persist_guard = self.build_persist_serial.lock().await;
+                        self.hand_back_unsent_funding_index(
+                            &in_broadcast_pin,
+                            funding_type,
+                            identity_index,
+                            &path,
+                        )
+                        .await;
+                        drop(build_persist_guard);
+                    }
                     in_broadcast_pin.settle_released();
                 } else {
                     // An untrack guard fired: the row advanced past `Built`, or
@@ -5347,6 +5357,11 @@ mod tests {
             persistence.stored.lock().unwrap().len(),
             "the removal was committed at its store, not left queued"
         );
+        assert_eq!(
+            persistence.released.lock().unwrap().len(),
+            1,
+            "a durably removed lock hands its funding index back"
+        );
 
         // A buffered backend whose flush of the removal fails may not have
         // committed it. The row's flush is the first; the removal's is the
@@ -5542,6 +5557,14 @@ mod tests {
                     "{funding_type:?}: nothing is put back"
                 );
                 assert_eq!(broadcaster.calls(), 1, "{funding_type:?}: sent once");
+                // Its removal is only queued, so the row may come back after
+                // a restart: the funding index stays used, as on `v5.2-dev`,
+                // and the next lock cannot share its funding address.
+                assert!(
+                    persistence.released.lock().unwrap().is_empty(),
+                    "{funding_type:?}, flush fails={flush_fails}: the funding index is not \
+                     handed back after a best-effort removal"
+                );
             }
         }
     }
@@ -5838,9 +5861,12 @@ mod tests {
     /// build→persist gate. A build that ran while the lock was out holds the
     /// gate until it has stored its funding-pool snapshot, which still shows
     /// the index used; released before that store, the index would be marked
-    /// used again on disk.
+    /// used again on disk. (Only a durably removed lock hands its index back,
+    /// so the lock here records its identity.)
     #[tokio::test]
     async fn should_release_a_rejected_lock_funding_index_only_under_the_build_persist_gate() {
+        use crate::changeset::AssetLockRecipient;
+
         let entered = Arc::new(tokio::sync::Barrier::new(2));
         let release = Arc::new(tokio::sync::Barrier::new(2));
         let persistence = Arc::new(CapturingPersistence {
@@ -5860,9 +5886,11 @@ mod tests {
             super::AssetLockBuildAmount::Exact(1_000_000),
             &ASSET_LOCK_FUNDING_SOURCES,
             0,
-            AssetLockFundingType::IdentityTopUp,
+            AssetLockFundingType::IdentityTopUpNotBound,
             0,
-            None,
+            Some(AssetLockRecipient::Identity(
+                dpp::prelude::Identifier::from([0x45; 32]),
+            )),
             &signer,
             None,
             None,
@@ -5895,9 +5923,11 @@ mod tests {
         );
     }
 
-    /// A lock Core rejects before sending, whose row is then durably gone,
-    /// hands its funding index back, whatever its funding type, in memory and
-    /// in the backend: however many are rejected, the next lock that goes out
+    /// A lock Core rejects before sending, whose row is then durably gone (a
+    /// top-up recording its identity), hands its funding index back, in
+    /// memory and in the backend. Other types' removal is only queued, so
+    /// they keep the index used (see
+    /// `should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identity`): however many are rejected, the next lock that goes out
     /// signs with the first funding address, so rejections cannot use up the
     /// pool, nor push a restarted wallet's next lock past the addresses a
     /// restore from the seed scans.
@@ -5907,13 +5937,10 @@ mod tests {
         use key_wallet::bip32::ChildNumber;
 
         let identity = dpp::prelude::Identifier::from([0x46; 32]);
-        for (funding_type, recipient) in [
-            (AssetLockFundingType::IdentityTopUp, None),
-            (
-                AssetLockFundingType::IdentityTopUpNotBound,
-                Some(AssetLockRecipient::Identity(identity)),
-            ),
-        ] {
+        for (funding_type, recipient) in [(
+            AssetLockFundingType::IdentityTopUpNotBound,
+            Some(AssetLockRecipient::Identity(identity)),
+        )] {
             let persistence = Arc::new(CapturingPersistence {
                 records_identity_recipients: true,
                 commits_inline: true,
