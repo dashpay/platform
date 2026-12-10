@@ -2099,7 +2099,6 @@ mod tests {
         mgr.configure_shielded(dir.path().join("tree.sqlite"))
             .await
             .expect("configured");
-        let _ = mgr.shutdown().await;
         let slot = Arc::clone(&mgr.shielded_coordinator);
         let released = Arc::downgrade(slot.read().await.as_ref().expect("configured"));
         let reading = slot.read().await;
