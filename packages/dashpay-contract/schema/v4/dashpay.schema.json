@@ -335,8 +335,6 @@
   "contactRequestV2": {
     "documentsMutable": false,
     "canBeDeleted": false,
-    "requiresIdentityEncryptionBoundedKey": 2,
-    "requiresIdentityDecryptionBoundedKey": 2,
     "type": "object",
     "indices": [
       {
@@ -408,60 +406,63 @@
         "maxItems": 96,
         "position": 1
       },
-      "senderKeyIndex": {
-        "type": "integer",
-        "minimum": 0,
-        "maximum": 4294967295,
-        "position": 2
-      },
-      "recipientKeyIndex": {
-        "type": "integer",
-        "minimum": 0,
-        "maximum": 4294967295,
-        "position": 3
-      },
       "accountReference": {
         "type": "integer",
         "minimum": 0,
-        "position": 4
+        "position": 2
       },
       "encryptedAccountLabel": {
         "type": "array",
         "byteArray": true,
         "minItems": 48,
         "maxItems": 80,
-        "position": 5
+        "position": 3
       },
       "autoAcceptProof": {
         "type": "array",
         "byteArray": true,
         "minItems": 38,
         "maxItems": 102,
-        "position": 6
+        "position": 4
       },
       "encryptedShieldedAddress": {
         "type": "array",
         "byteArray": true,
         "minItems": 64,
         "maxItems": 80,
-        "position": 7,
+        "position": 5,
         "description": "Sender's per-contact shielded payment address (43 bytes), encrypted to the contact with the request key"
       },
-      "kemCiphertext": {
+      "keyExchangeId": {
         "type": "array",
         "byteArray": true,
-        "minItems": 1137,
-        "maxItems": 1137,
-        "position": 8,
-        "description": "ML-KEM-768 + ECDH P-384 ciphertext to the recipient's key, which the request key comes from"
-      },
-      "senderRecovery": {
-        "type": "array",
-        "byteArray": true,
-        "minItems": 60,
-        "maxItems": 60,
-        "position": 9,
-        "description": "The encapsulated secret, encrypted to the sender"
+        "minItems": 32,
+        "maxItems": 32,
+        "position": 6,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "refersTo": {
+          "anyOf": [
+            {
+              "type": "permanentDocument",
+              "contractId": "8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu",
+              "documentType": "keyExchange",
+              "where": {
+                "$ownerId": "$ownerId",
+                "toUserId": "toUserId"
+              }
+            },
+            {
+              "type": "permanentDocument",
+              "contractId": "8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu",
+              "documentType": "keyExchange",
+              "where": {
+                "$ownerId": "toUserId",
+                "toUserId": "$ownerId"
+              }
+            }
+          ]
+        },
+        "description": "The key exchange between the two identities, written by either of them, whose secret the request key comes from"
       }
     },
     "required": [
@@ -469,11 +470,8 @@
       "$createdAtCoreBlockHeight",
       "toUserId",
       "encryptedPublicKey",
-      "senderKeyIndex",
-      "recipientKeyIndex",
       "accountReference",
-      "kemCiphertext",
-      "senderRecovery"
+      "keyExchangeId"
     ],
     "additionalProperties": false
   },

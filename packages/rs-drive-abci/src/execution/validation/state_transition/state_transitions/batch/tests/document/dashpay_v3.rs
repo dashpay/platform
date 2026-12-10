@@ -145,11 +145,11 @@ pub(super) mod dashpay_v3_tests {
             self.contact_request_of("contactRequest", to_user_id, label_length, 2)
         }
 
-        /// A request of the document type `document_type_name`, `contactRequest` or the
-        /// hybrid `contactRequestV2`, from the sender to `to_user_id`, to be created under
-        /// `nonce`. Its account label is `label_length` bytes. The random fill gives every
-        /// property the type declares, so a hybrid request has its two required properties
-        /// at their sizes.
+        /// A request of the document type `document_type_name`, `contactRequest` or
+        /// `contactRequestV2`, from the sender to `to_user_id`, to be created under `nonce`.
+        /// Its account label is `label_length` bytes. The random fill gives every property
+        /// the type declares: a `contactRequestV2` gets a random `keyExchangeId`, which a
+        /// test replaces with the id of an exchange in state, and has no key indexes.
         pub(in super::super) fn contact_request_of(
             &self,
             document_type_name: &str,
@@ -159,8 +159,10 @@ pub(super) mod dashpay_v3_tests {
         ) -> (Document, Bytes32) {
             let (mut document, entropy) = self.random_document(document_type_name, 437, nonce);
             document.set("toUserId", Value::Identifier(to_user_id.to_buffer()));
-            document.set("senderKeyIndex", Value::U32(1));
-            document.set("recipientKeyIndex", Value::U32(1));
+            if document.get("senderKeyIndex").is_some() {
+                document.set("senderKeyIndex", Value::U32(1));
+                document.set("recipientKeyIndex", Value::U32(1));
+            }
             document.set("accountReference", Value::U32(0));
             document.set("encryptedPublicKey", Value::Bytes(vec![7u8; 96]));
             document.set(
@@ -171,6 +173,82 @@ pub(super) mod dashpay_v3_tests {
             // length from 64 to 80: left out unless a test sets it.
             document.remove("encryptedShieldedAddress");
             (document, entropy)
+        }
+
+        /// The key exchange system contract of this fixture's protocol version, which has it
+        /// from 16.
+        pub(in super::super) fn key_exchange_contract(&self) -> Arc<DataContract> {
+            self.platform
+                .drive
+                .cache
+                .system_data_contracts
+                .load_key_exchange(self.platform_version)
+                .expect("expected the key exchange system contract")
+        }
+
+        /// Stores a `keyExchange` document `owner` wrote to `to_user_id` in state, as a
+        /// block that created it left it, and returns its id. Its ciphertext and recovery
+        /// field are `seed` bytes of the sizes the type requires: consensus reads neither.
+        pub(in super::super) fn store_key_exchange(
+            &self,
+            owner: Identifier,
+            to_user_id: Identifier,
+            seed: u8,
+        ) -> Identifier {
+            use dpp::document::DocumentV0;
+            use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+            use drive::util::object_size_info::{
+                DocumentAndContractInfo, DocumentInfo, OwnedDocumentInfo,
+            };
+            use std::collections::BTreeMap;
+
+            let contract = self.key_exchange_contract();
+            let document_type = contract
+                .document_type_for_name(key_exchange::NAME)
+                .expect("expected the keyExchange document type");
+            let document = Document::V0(DocumentV0 {
+                id: Identifier::from([seed; 32]),
+                owner_id: owner,
+                properties: BTreeMap::from([
+                    (
+                        key_exchange::properties::TO_USER_ID.to_string(),
+                        Value::Identifier(to_user_id.to_buffer()),
+                    ),
+                    (
+                        key_exchange::properties::RECIPIENT_KEY_INDEX.to_string(),
+                        Value::U32(1),
+                    ),
+                    (
+                        key_exchange::properties::KEM_CIPHERTEXT.to_string(),
+                        Value::Bytes(vec![seed; key_exchange::KEM_CIPHERTEXT_LENGTH]),
+                    ),
+                    (
+                        key_exchange::properties::SENDER_RECOVERY.to_string(),
+                        Value::Bytes(vec![seed; key_exchange::SENDER_RECOVERY_LENGTH]),
+                    ),
+                ]),
+                created_at: Some(1_700_000_000_000),
+                ..Default::default()
+            });
+            self.platform
+                .drive
+                .add_document_for_contract(
+                    DocumentAndContractInfo {
+                        owned_document_info: OwnedDocumentInfo {
+                            document_info: DocumentInfo::DocumentRefInfo((&document, None)),
+                            owner_id: None,
+                        },
+                        contract: &contract,
+                        document_type,
+                    },
+                    false,
+                    BlockInfo::default(),
+                    true,
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to store the key exchange");
+            document.id()
         }
 
         /// A profile of the sender whose two payment addresses are valid, to be
