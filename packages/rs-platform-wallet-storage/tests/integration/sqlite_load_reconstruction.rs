@@ -371,6 +371,8 @@ fn tc043_non_wired_up_persisted_but_not_returned() {
                 core_height_created_at: 0,
                 created_at: 0,
                 encrypted_shielded_address: None,
+                kem_ciphertext: None,
+                sender_recovery: None,
             },
         },
     );
@@ -490,6 +492,8 @@ fn contact_request_entry(sender: u8, recipient: u8) -> ContactRequestEntry {
             core_height_created_at: 100,
             created_at: 0,
             encrypted_shielded_address: None,
+            kem_ciphertext: None,
+            sender_recovery: None,
         },
     }
 }

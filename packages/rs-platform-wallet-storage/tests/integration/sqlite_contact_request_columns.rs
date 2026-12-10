@@ -55,11 +55,21 @@ fn request(sender: Identifier, recipient: Identifier) -> ContactRequest {
         core_height_created_at: 200,
         created_at: 1_700_000_000_000,
         encrypted_shielded_address: None,
+        kem_ciphertext: None,
+        sender_recovery: None,
     }
 }
 
 fn with_address(mut request: ContactRequest, fill: u8) -> ContactRequest {
     request.encrypted_shielded_address = Some(vec![fill; 64]);
+    request
+}
+
+/// `request` as a hybrid contact request, a `contactRequestV2` document: with the
+/// ciphertext its key comes from and the secret sealed to its sender, at their sizes.
+fn hybrid(mut request: ContactRequest, fill: u8) -> ContactRequest {
+    request.kem_ciphertext = Some(vec![fill; 1137]);
+    request.sender_recovery = Some(vec![fill.wrapping_add(1); 60]);
     request
 }
 
@@ -320,6 +330,142 @@ fn should_keep_every_field_of_a_stored_contact_request() {
     let stored = &state.established[&sent_key()];
     assert_eq!(stored.outgoing_request, outgoing);
     assert_eq!(stored.incoming_request, incoming);
+}
+
+/// A hybrid request is stored with its two more fields on either side, in a pending
+/// request and in an established contact: without them it could not be read again.
+#[test]
+fn should_keep_the_hybrid_fields_of_a_stored_contact_request() {
+    let outgoing = hybrid(with_address(request(owner(), contact()), 0x3c), 0x51);
+    let incoming = hybrid(with_address(request(contact(), owner()), 0x4d), 0x61);
+    assert!(outgoing.is_hybrid() && incoming.is_hybrid());
+
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            sent_requests: BTreeMap::from([(
+                sent_key(),
+                ContactRequestEntry {
+                    request: outgoing.clone(),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(load(&conn).sent_requests[&sent_key()].request, outgoing);
+
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            incoming_requests: BTreeMap::from([(
+                received_key(),
+                ContactRequestEntry {
+                    request: incoming.clone(),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        load(&conn).incoming_requests[&received_key()].request,
+        incoming
+    );
+
+    // An established contact of one hybrid request and one classical one: each side keeps
+    // its own.
+    let classical = with_address(request(contact(), owner()), 0x4d);
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            established: BTreeMap::from([(
+                sent_key(),
+                established(outgoing.clone(), classical.clone()),
+            )]),
+            ..Default::default()
+        },
+    );
+    let state = load(&conn);
+    let stored = &state.established[&sent_key()];
+    assert_eq!(stored.outgoing_request, outgoing);
+    assert_eq!(stored.incoming_request, classical);
+    assert!(!stored.incoming_request.is_hybrid());
+
+    // A classical request that replaces a hybrid one leaves neither field behind.
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            established: BTreeMap::from([(
+                sent_key(),
+                established(request(owner(), contact()), classical.clone()),
+            )]),
+            ..Default::default()
+        },
+    );
+    let state = load(&conn);
+    assert_eq!(
+        state.established[&sent_key()].outgoing_request,
+        request(owner(), contact())
+    );
+}
+
+/// A request stored before V026 added the two hybrid columns is a classical one, and loads
+/// as one once the columns exist.
+#[test]
+fn should_load_a_contact_request_stored_before_v026_as_a_classical_one() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    migrations::runner()
+        .set_target(refinery::Target::Version(25))
+        .run(&mut conn)
+        .unwrap();
+    insert_wallet(&conn);
+    let columns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('contacts') \
+             WHERE name LIKE '%kem_ciphertext' OR name LIKE '%sender_recovery'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 0, "the schema before V026 has no hybrid column");
+    conn.execute(
+        "INSERT INTO contacts \
+             (wallet_id, owner_id, contact_id, state, \
+              incoming_sender_id, incoming_recipient_id, incoming_sender_key_index, \
+              incoming_recipient_key_index, incoming_account_reference, \
+              incoming_encrypted_public_key, incoming_core_height_created_at, \
+              incoming_created_at) \
+         VALUES (?1, ?2, ?3, 'received', ?4, ?5, 3, 4, 5, ?6, 200, 1700000000000)",
+        params![
+            WALLET_ID.as_slice(),
+            owner().as_slice(),
+            contact().as_slice(),
+            contact().as_slice(),
+            owner().as_slice(),
+            vec![0x07u8; 96],
+        ],
+    )
+    .unwrap();
+
+    migrations::run(&mut conn).unwrap();
+
+    let columns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('contacts') \
+             WHERE name LIKE '%kem_ciphertext' OR name LIKE '%sender_recovery'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 4, "V026 adds two columns to each side");
+    let stored = &load(&conn).incoming_requests[&received_key()].request;
+    assert!(!stored.is_hybrid());
+    assert_eq!(stored.kem_ciphertext, None);
+    assert_eq!(stored.sender_recovery, None);
+    assert_eq!(stored.encrypted_public_key, vec![0x07; 96]);
 }
 
 /// A request that replaces a stored one replaces every column of its side:

@@ -300,6 +300,8 @@ fn seed_base_shaped_rows(conn: &rusqlite::Connection) {
         core_height_created_at: 200,
         created_at: 0,
         encrypted_shielded_address: None,
+        kem_ciphertext: None,
+        sender_recovery: None,
     };
     // The base writer predates V024, which stores a request as a bincode
     // record in one column.

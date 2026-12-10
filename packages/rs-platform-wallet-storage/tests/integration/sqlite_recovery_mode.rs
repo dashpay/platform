@@ -1494,6 +1494,8 @@ fn a_torn_contact_blob_costs_the_contact_not_the_wallet() {
                 core_height_created_at: 0,
                 created_at: 0,
                 encrypted_shielded_address: None,
+                kem_ciphertext: None,
+                sender_recovery: None,
             },
         };
         let readable = dpp::prelude::Identifier::from([0x71; 32]);
