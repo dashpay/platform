@@ -609,7 +609,10 @@ impl Sdk {
     /// Preparation fails if the resolved document type cannot carry the address.
     ///
     /// A request that will be a hybrid one is prepared with
-    /// [`Sdk::prepare_hybrid_contact_request`].
+    /// [`Sdk::prepare_hybrid_contact_request`]. From protocol version 16 it has to be: the
+    /// network's DashPay keeps the `contactRequest` type for the requests already stored and
+    /// takes no new one (`creationRestrictionMode` 2), so consensus refuses a request
+    /// prepared here after the fee is charged. This method does not check for that yet.
     pub async fn prepare_contact_request(
         &self,
         shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
@@ -700,7 +703,8 @@ impl Sdk {
                 "this contact request was prepared as a hybrid one, a \
                  {HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}, which the key encapsulation \
                  provider keys (EcdhProvider::key_encapsulation); prepare it with \
-                 prepare_contact_request to send a classical request"
+                 prepare_contact_request to send a classical request, which a network takes \
+                 below protocol version 16"
             )));
         }
         // Another SDK may have prepared the request: this one must run a version with the

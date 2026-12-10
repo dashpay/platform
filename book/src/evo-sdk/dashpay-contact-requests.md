@@ -220,12 +220,17 @@ let signed = sdk
 ```
 
 `SenderRecovery::Key` takes the recovery key `rk` of the pair in place of the
-secret, for a wallet that keeps the secret away from the SDK. A classical
-request is built as before, with `prepare_contact_request` and
-`EcdhProvider::ClientSide` or `SdkSide`. A provider that does not match the kind
-the request was prepared as, or the type of the recipient key, is refused before
-anything is built: a hybrid request without its two properties would be refused
-by consensus after the fee is charged.
+secret, for a wallet that keeps the secret away from the SDK. A provider that
+does not match the kind the request was prepared as, or the type of the
+recipient key, is refused before anything is built: a hybrid request without its
+two properties would be refused by consensus after the fee is charged.
+
+A classical request is built with `prepare_contact_request` and
+`EcdhProvider::ClientSide` or `SdkSide`, for a network below protocol version
+16. From 16 the network's DashPay takes no new `contactRequest`, and consensus
+refuses such a request after the fee is charged. The SDK does not stop one yet:
+a caller checks the network's protocol version, or the `creationRestrictionMode`
+of the contract's `contactRequest` type, and prepares a hybrid request there.
 
 The prepared request names its document type
 (`PreparedContactRequest::contact_request_document_type`), which the key that
@@ -238,6 +243,7 @@ by helpers of their own, each with its own `$createdAt` cursor:
 ```rust
 use dash_sdk::platform::dashpay::ContactRequestKind;
 
+// The requests stored before protocol version 16, which stay readable.
 let classical = sdk.fetch_received_contact_requests_resumable(me, classical_cursor).await?;
 let hybrid = sdk.fetch_received_hybrid_contact_requests_resumable(me, hybrid_cursor).await?;
 // and fetch_sent_contact_requests_resumable, fetch_sent_hybrid_contact_requests_resumable
