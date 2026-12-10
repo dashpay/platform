@@ -579,6 +579,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
                     continue;
                 };
+                let before = managed.dashpay().contact_profiles.clone();
                 let mut owner_changed = 0u32;
                 for (contact_id, profile) in owner_results {
                     if apply_fetched_profile(
@@ -590,24 +591,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         owner_changed += 1;
                     }
                 }
-                written += owner_changed;
                 // Persist one changeset per owner, only when a profile changed:
                 // every profile is refetched every sweep, so a store per fetch
                 // would rewrite the unchanged cache every sweep. A
                 // timestamp-only bump stays in memory; nothing reads a durable
-                // `checked_at_ms` to skip a fetch. A failed store heals itself:
-                // a restart loads the old profile, and the first sweep sees the
-                // change again and stores it.
+                // `checked_at_ms` to skip a fetch.
                 if owner_changed == 0 {
                     continue;
                 }
+                // A failed store rolls the cache back to what is persisted, so
+                // the next sweep sees the change again and retries the store.
                 if let Err(e) = self.persister.store(managed.snapshot_changeset().into()) {
+                    *managed.dashpay_contact_profiles_mut() = before;
                     tracing::warn!(
                         owner = %owner_id,
                         error = %e,
                         "Failed to persist contact profiles; will retry next sweep"
                     );
+                    continue;
                 }
+                written += owner_changed;
             }
         }
 
@@ -1033,10 +1036,12 @@ mod tests {
     }
 
     /// Every sweep refetches every contact's profile, so a rename shows on
-    /// the next sweep even when the contact was checked a moment ago, and a
-    /// sweep that changes no profile stores nothing.
+    /// the next sweep even when the contact was checked a moment ago; a
+    /// refused store leaves the cache as persisted, so the next sweep stores
+    /// the rename again; and a sweep that changes no profile stores nothing.
     #[tokio::test]
     async fn should_refetch_a_just_checked_contact_and_store_only_a_change() {
+        use crate::changeset::PersistenceErrorKind;
         use crate::test_support::RecordingPersister;
         use crate::wallet::identity::{ContactRequest, EstablishedContact};
         use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
@@ -1154,20 +1159,30 @@ mod tests {
         };
 
         let stores_before = recording.stored().len();
+        recording.fail_next_store(PersistenceErrorKind::Transient);
+        let refused = wallet.identity().dashpay().sync_contact_profiles().await;
+        assert_eq!(refused.unwrap(), 0, "a refused store changes nothing");
+        assert_eq!(
+            cached().await,
+            Some(named("Bob")),
+            "the cache stays as persisted"
+        );
+        assert_eq!(recording.stored().len(), stores_before + 1);
+
         let changed = wallet.identity().dashpay().sync_contact_profiles().await;
         assert_eq!(changed.unwrap(), 1, "the just-checked contact is refetched");
         assert_eq!(cached().await, Some(named("Bobby")));
         assert_eq!(
             recording.stored().len(),
-            stores_before + 1,
-            "a rename is stored"
+            stores_before + 2,
+            "the rename is stored again"
         );
 
         let unchanged = wallet.identity().dashpay().sync_contact_profiles().await;
         assert_eq!(unchanged.unwrap(), 0);
         assert_eq!(
             recording.stored().len(),
-            stores_before + 1,
+            stores_before + 2,
             "a sweep that changes no profile stores nothing"
         );
     }
