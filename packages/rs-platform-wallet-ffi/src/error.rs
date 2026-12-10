@@ -200,9 +200,10 @@ pub enum PlatformWalletFFIResultCode {
     /// asset-lock funding) failed with an AMBIGUOUS outcome — the transaction
     /// may already be on the network (transport timeout after delivery,
     /// partial peer send, or an internal multi-node retry whose earlier
-    /// attempt may have delivered), or an asset lock Core rejected whose
-    /// tracked row could not be removed durably, so the row may come back
-    /// after a restart and be resumed. The wallet intentionally KEEPS the spent
+    /// attempt may have delivered), or a rejected drain or unbound identity
+    /// top-up lock recording its identity whose tracked row could not be
+    /// removed durably, so the row may come back after a restart and be
+    /// resumed. The wallet intentionally KEEPS the spent
     /// inputs' UTXO reservation, so an immediate retry fails at input
     /// selection instead of double-spending; observing the spend reconciles
     /// the outcome. Also covers Platform state transitions whose result
@@ -232,6 +233,13 @@ pub enum PlatformWalletFFIResultCode {
     /// landed, so the re-fetched nonce may sign a second payment.
     ErrorAddressNonceMismatch = 21,
     /// Atomic Core selection found no or insufficient unreserved UTXOs.
+    ///
+    /// Also returned when only coins that are not final yet, neither
+    /// confirmed nor InstantSend-locked, would fund the build
+    /// (`PlatformWalletError::CoreFundsAwaitingFinality`). The message then
+    /// reads "Core funds awaiting finality" and names the waiting duffs: the
+    /// same payment can succeed once those coins are final, so the user waits
+    /// and does not need to add funds.
     ErrorCoreInsufficientFunds = 22,
     /// Existing-lock recovery referenced an outpoint not owned/tracked by the wallet.
     ErrorAssetLockNotTracked = 23,
@@ -246,9 +254,11 @@ pub enum PlatformWalletFFIResultCode {
     ErrorAssetLockFundingMismatch = 25,
     /// Maps `PlatformWalletError::TransactionBroadcast`. Core definitively
     /// rejected the transaction, so its UTXO reservation was released and the
-    /// host may safely retry after addressing the rejection reason. For an
-    /// asset lock, only once its tracked row's removal is durable; otherwise
-    /// the outcome is [`Self::ErrorTransactionBroadcastUnconfirmed`] (20).
+    /// host may safely retry after addressing the rejection reason. For a
+    /// drain or an unbound identity top-up lock recording its identity, only
+    /// once its tracked row's removal is durable; otherwise the outcome is
+    /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20). Every other asset
+    /// lock's row removal is only queued, as before #5931 (#6773).
     ErrorTransactionBroadcastRejected = 26,
     /// A quiesce/drain barrier did not complete within its budget: an
     /// in-flight sync pass was still running when a Clear / reset /
@@ -1849,8 +1859,12 @@ impl PlatformWalletFFIResult {
             // classify and retry them identically, so the pooled variant rides
             // the same code rather than forcing every host to learn a second
             // insufficient-funds value.
+            // Funds awaiting finality share the code until hosts get a
+            // dedicated one, as the asset-lock variant shares 29. The message
+            // tells the two apart: it names the waiting duffs.
             PlatformWalletError::CoreInsufficientFunds { .. }
-            | PlatformWalletError::CorePooledInsufficientFunds { .. } => {
+            | PlatformWalletError::CorePooledInsufficientFunds { .. }
+            | PlatformWalletError::CoreFundsAwaitingFinality { .. } => {
                 PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
             }
             PlatformWalletError::AssetLockNotTracked(..) => {
@@ -2861,6 +2875,29 @@ mod tests {
             result.code,
             PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
         );
+    }
+
+    /// Core funds awaiting finality have no code of their own yet and cross as
+    /// the insufficient-funds one. The message is what tells a host to wait,
+    /// so it must cross verbatim with the waiting duffs in it.
+    #[test]
+    fn funds_awaiting_finality_share_the_core_insufficient_funds_code() {
+        let error = PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 };
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("awaiting finality") && rendered.contains("900000"),
+            "the message must say the funds are waiting and how much: {rendered}"
+        );
+
+        let result: PlatformWalletFFIResult = error.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(message, rendered);
     }
 
     /// A caller-argument rejection raised BELOW the FFI boundary must reach the
@@ -5042,6 +5079,7 @@ mod payment_delivery_tests {
                 required: 2,
             },
             PlatformWalletError::AssetLockFundsAwaitingFinality { waiting: 1 },
+            PlatformWalletError::CoreFundsAwaitingFinality { waiting: 1 },
             PlatformWalletError::AssetLockNotTracked(out_point()),
             PlatformWalletError::AssetLockAlreadyConsumed(out_point()),
             PlatformWalletError::FinalityTimeout(out_point()),

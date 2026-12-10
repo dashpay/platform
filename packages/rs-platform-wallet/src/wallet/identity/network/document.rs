@@ -61,6 +61,7 @@ use dash_sdk::platform::documents::transitions::{
     DocumentReplaceResult, DocumentReplaceTransitionBuilder, DocumentSetPriceResult,
     DocumentSetPriceTransitionBuilder, DocumentTransferResult, DocumentTransferTransitionBuilder,
 };
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::put_document::PutDocument;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{ContextProvider, DocumentQuery, Fetch};
@@ -117,12 +118,14 @@ where
 
 /// The key that signs a document batch in `scope` whose document type requires
 /// `requirement`: an AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] at a level
-/// consensus accepts, in [`usable_signing_key`]'s order of preference.
+/// consensus accepts, in [`usable_signing_key`]'s order of preference, where a key of a type
+/// in `stopped` comes last.
 pub(super) fn document_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     requirement: SecurityLevel,
     scope: SigningScope<'_>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     usable_signing_key(
         identity,
@@ -131,6 +134,7 @@ pub(super) fn document_signing_key<'a>(
         &requirement.document_signing_levels(),
         &WALLET_SIGNING_KEY_TYPES,
         scope,
+        stopped,
     )
 }
 
@@ -342,7 +346,8 @@ impl IdentityWallet {
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*signing_identity_id))?
         };
-        let signing_key = document_signing_key(&identity, signer, required_level, scope)?
+        let stopped = self.sdk.stopped_key_types();
+        let signing_key = document_signing_key(&identity, signer, required_level, scope, &stopped)?
             .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
                 identity_id: *signing_identity_id,
                 purposes: vec![Purpose::AUTHENTICATION],
@@ -2290,9 +2295,15 @@ mod tests {
     }
 
     fn pick(identity: &Identity, requirement: SecurityLevel) -> Option<u32> {
-        document_signing_key(identity, &KeyFilter(|_| true), requirement, scope())
-            .unwrap()
-            .map(|key| key.id())
+        document_signing_key(
+            identity,
+            &KeyFilter(|_| true),
+            requirement,
+            scope(),
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .map(|key| key.id())
     }
 
     #[tokio::test]
@@ -2351,6 +2362,7 @@ mod tests {
             SigningScope::DocumentCreate {
                 document_type: profile,
             },
+            &StoppedKeyTypes::none(),
         )
         .expect("the signer reaches the keys")
         .expect("a HASH160 key signs a document write");

@@ -3156,7 +3156,7 @@ mod tests {
             /// keys
             MlDsa65,
             /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
-            /// ML-KEM key type
+            /// key type to encrypt to: an ML-KEM key type, or ML_KEM_768_ECDH_P384
             MlKem(KeyType),
             /// The valid keys, except that the master key and the critical key are
             /// SLH_DSA_SHA2_128S keys
@@ -4076,13 +4076,18 @@ mod tests {
         }
 
         /// An identity is created with ML-KEM keys to encrypt to beside the keys it signs with:
-        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768) or 1,568 bytes
-        /// (ML_KEM_1024), neither with a proof of possession. check_tx admits it, and a block
+        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768), 1,568 bytes
+        /// (ML_KEM_1024) or 1,233 bytes (ML_KEM_768_ECDH_P384, the composite with a P-384 key
+        /// exchange), neither with a proof of possession. check_tx admits it, and a block
         /// creates the identity with both keys.
         #[tokio::test]
         async fn should_create_an_identity_with_ml_kem_keys() {
             let platform_version = PlatformVersion::latest();
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 
@@ -4130,7 +4135,11 @@ mod tests {
         async fn should_refuse_unpaid_an_identity_create_with_ml_kem_keys_before_protocol_version_16(
         ) {
             let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 

@@ -53,6 +53,11 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
     /// Wallet balance breakdown. These are atomic reads — no lock contention.
     public struct WalletBalance {
+        /// The wallet's confirmed balance, for display and accounting. It is
+        /// not what a payment can spend now: it counts the wallet's own change
+        /// in the mempool before that change is confirmed or
+        /// InstantSend-locked, and a payment does not spend such a coin. Gate
+        /// a send on ``ManagedCoreWallet/pooledSpendableBalance(accountType:accountIndex:)``.
         public let spendable: UInt64
         public let unconfirmed: UInt64
         public let immature: UInt64
@@ -982,7 +987,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// Convenience overload — uses the same `KeychainSigner` for both
     /// the identity-key role and the platform-address role. The
     /// trampoline dispatches by `key_type` byte (KeyType discriminants
-    /// 0–12 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
+    /// 0–13 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
     /// hash lookup), so a single Swift signer can serve both. This
     /// matches today's iOS wallet shape; the two-signer overload
     /// above is the building block for future watch-only / hardware
@@ -1875,8 +1880,9 @@ extension ManagedPlatformWallet {
         /// 20-byte HASH160 of an Ed25519 key for `EDDSA_25519_HASH160`, the
         /// public key (or its hash) of a post-quantum key, the encapsulation
         /// key of an ML-KEM key, the compressed point of an `ECDSA_P384` key,
-        /// or the ML-DSA-65 key then the compressed P-384 point of an
-        /// `ML_DSA_65_ECDSA_P384` key.
+        /// the ML-DSA-65 key then the compressed P-384 point of an
+        /// `ML_DSA_65_ECDSA_P384` key, or the ML-KEM-768 encapsulation key
+        /// then the compressed P-384 point of an `ML_KEM_768_ECDH_P384` key.
         ///
         /// A checked derive (`expectedPublicKeyData` given) returns the
         /// expected data verbatim, so an `ECDSA_SECP256K1` key comes back in
@@ -1895,7 +1901,8 @@ extension ManagedPlatformWallet {
         /// bytes for a secp256k1 scalar or an ML-DSA or SLH-DSA seed, 48 for
         /// a P-384 scalar, 64 for an ML-KEM seed, 80 for an
         /// `ML_DSA_65_ECDSA_P384` key (the ML-DSA-65 seed, then the P-384
-        /// scalar). Its length is whatever Rust handed back for the type.
+        /// scalar), 112 for an `ML_KEM_768_ECDH_P384` key (the ML-KEM seed,
+        /// then the P-384 scalar). Its length is whatever Rust handed back for the type.
         /// Sensitive material: persist it into the Keychain and drop the
         /// reference.
         public let privateKeyData: Data

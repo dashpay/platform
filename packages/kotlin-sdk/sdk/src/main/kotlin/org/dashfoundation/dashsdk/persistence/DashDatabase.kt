@@ -234,7 +234,10 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * `corePaymentAddress`, `platformPaymentAddress` and `shieldedAddress`
  * columns to `dashpay_profiles` and `dashpay_contact_profiles`, the payment
  * addresses an own or cached contact profile publishes, in their stored
- * form. Swift keeps them in the `PersistentDashpayPaymentAddresses` sidecar;
+ * form. The Platform address is a BLOB of its own length (21 bytes, or 33
+ * for a post-quantum one from protocol version 16), so the larger size
+ * needed no schema change. Swift keeps them in the
+ * `PersistentDashpayPaymentAddresses` sidecar;
  * here they ride the profile row and commit with it. NULL for every
  * pre-existing row: the profile publishes none until the next profile sync
  * rewrites it. Each cached contact profile's `checkedAtMs` is reset to 0, so

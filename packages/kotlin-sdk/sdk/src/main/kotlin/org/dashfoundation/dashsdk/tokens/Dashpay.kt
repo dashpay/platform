@@ -188,7 +188,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * avatarHash hex, avatarFingerprint hex, and the published
      * corePaymentAddress / platformPaymentAddress / shieldedAddress in their
      * stored form as hex, rendered by [DashPayPaymentAddresses.string]) or
-     * null when there is no cached profile.
+     * null when there is no cached profile. The Platform address is 21 bytes
+     * for a P2PKH or P2SH address and 33 for a post-quantum one.
      */
     suspend fun getProfile(identityId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { TokensNative.getDashPayProfile(walletHandle, identityId) }
