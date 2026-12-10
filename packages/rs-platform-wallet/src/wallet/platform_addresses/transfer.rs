@@ -1050,12 +1050,12 @@ fn smallest_selection_that_fits(
 }
 
 /// Candidates of automatic selection: each an address and its balance.
-type AutoSelectCandidates = Vec<(PlatformAddress, Credits)>;
+pub(super) type AutoSelectCandidates = Vec<(PlatformAddress, Credits)>;
 
 /// `candidates` in groups of inputs that take the same room in a transition: the `P2pkh`
 /// addresses, and the `P2pqkh` addresses of each key type. Each group keeps the order of
 /// `candidates`, the largest balance first.
-fn candidates_by_witness_kind(
+pub(super) fn candidates_by_witness_kind(
     candidates: AutoSelectCandidates,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
 ) -> Vec<AutoSelectCandidates> {
@@ -1072,7 +1072,7 @@ fn candidates_by_witness_kind(
 
 /// Every way of taking some inputs of each kind, `kind_sizes` being how many each kind has,
 /// with at most `max_inputs` in all: for each, how many of each kind.
-fn counts_per_kind(kind_sizes: &[usize], max_inputs: usize) -> Vec<Vec<usize>> {
+pub(super) fn counts_per_kind(kind_sizes: &[usize], max_inputs: usize) -> Vec<Vec<usize>> {
     let mut all: Vec<Vec<usize>> = vec![Vec::new()];
     for kind_size in kind_sizes {
         all = all

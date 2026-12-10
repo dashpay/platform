@@ -20,8 +20,10 @@ use dpp::withdrawal::{
     max_withdrawal_amount_with_core_fee, min_withdrawal_amount_with_core_fee, Pooling,
 };
 
-use super::{address_lookup_batches, checked_sum_credits, InputSelection};
+use super::transfer::{candidates_by_witness_kind, counts_per_kind, AutoSelectCandidates};
+use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits, InputSelection};
 use crate::error::promote_address_nonce_error_or_sdk;
+use crate::wallet::identity::network::{stored_input_key_refusal, NoStoredKeyAddressSigner};
 use crate::wallet::PlatformAddressWallet;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
@@ -102,6 +104,12 @@ impl PlatformAddressWallet {
     /// ([`P2pqkhSeedSigner`](super::P2pqkhSeedSigner), by itself or inside a
     /// [`WithP2pqkhSigner`](super::WithP2pqkhSigner)); with any other signer
     /// the plan is made of `P2pkh` addresses alone.
+    ///
+    /// The automatic selections leave the fee-source input the estimated fee,
+    /// which counts no stored input key. A signer whose `P2pqkh` witness asks
+    /// Platform to store its public key is therefore refused before anything
+    /// is sent; to store keys, name the inputs
+    /// ([`InputSelection::Explicit`]).
     ///
     /// If `platform_version` is `None`, the wallet's SDK version
     /// (`self.sdk.version()`) is used for fee estimation and every
@@ -196,12 +204,21 @@ impl PlatformAddressWallet {
                 // returns (rather than re-deriving inputs/fee here) guarantees
                 // the preflight gate and this spend path can never disagree
                 // about whether — or for how much — the account can withdraw.
+                //
+                // The plan leaves the fee-source input the fee by the estimate,
+                // which counts no stored input key: a `P2pqkh` witness that
+                // asks Platform to store its public key costs far more than
+                // that. So the signer is held to witnesses that store none
+                // (the wallet's own `P2pqkh` signer makes no other), and one
+                // that asks is refused before anything is sent. A caller that
+                // wants keys stored names its inputs and their amounts.
+                let address_signer = NoStoredKeyAddressSigner::new(address_signer);
                 let plan = self
                     .plan_withdrawal(
                         account_index,
                         amount,
                         core_fee_per_byte,
-                        address_signer,
+                        &address_signer,
                         platform_version,
                     )
                     .await?;
@@ -213,11 +230,17 @@ impl PlatformAddressWallet {
                         core_fee_per_byte,
                         Pooling::Never,
                         output_script,
-                        address_signer,
+                        &address_signer,
                         None,
                     )
                     .await
-                    .map_err(promote_address_nonce_error_or_sdk)?
+                    .map_err(|error| {
+                        if address_signer.refused_a_stored_key() {
+                            stored_input_key_refusal()
+                        } else {
+                            promote_address_nonce_error_or_sdk(error)
+                        }
+                    })?
             }
         };
 
@@ -270,8 +293,7 @@ impl PlatformAddressWallet {
         account_index: u32,
         core_fee_per_byte: u32,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
-        let version = self.sdk.version();
-        self.plan_withdrawal_from_p2pkh(account_index, None, core_fee_per_byte, version)
+        self.plan_withdrawal_from_p2pkh(account_index, None, core_fee_per_byte, None)
             .await
     }
 
@@ -313,8 +335,7 @@ impl PlatformAddressWallet {
         amount: Credits,
         core_fee_per_byte: u32,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
-        let version = self.sdk.version();
-        self.plan_withdrawal_from_p2pkh(account_index, Some(amount), core_fee_per_byte, version)
+        self.plan_withdrawal_from_p2pkh(account_index, Some(amount), core_fee_per_byte, None)
             .await
     }
 
@@ -430,43 +451,26 @@ impl PlatformAddressWallet {
         let (candidate_addresses, p2pqkh_key_types) = self
             .spendable_candidate_addresses(account_index, address_signer, explicit_version)
             .await?;
-        // Single source of truth for the planning version: when the caller
-        // pins an explicit `Some(v)` we honor it, but the default is the
-        // wallet's SDK version (`self.sdk.version()`) — NOT
-        // `LATEST_PLATFORM_VERSION`. This is the same network-floored,
-        // protocol-version-tracking accessor that `preflight_withdrawal`,
-        // `min_input_amount`, and `min_output_amount` read, so the preflight
-        // gate and the spend path size every version-keyed value
-        // (min_input_amount, min_withdrawal_amount, max_address_inputs,
-        // max_withdrawal_amount, the size of a transition and
-        // `estimate_min_fee`) against the SAME version. Defaulting to LATEST
-        // here would let the gate and the spend path diverge on a
-        // non-latest-pinned SDK.
-        //
-        // It is read after the candidates were gathered: asking whether the
-        // network has `P2pqkh` addresses brings an SDK that tracks the network
-        // up to its version, so the limits are the network's and not those of
-        // the SDK's starting version.
-        let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
         self.plan_withdrawal_among(
             candidate_addresses,
             &p2pqkh_key_types,
             amount,
             core_fee_per_byte,
-            platform_version,
+            explicit_version,
         )
         .await
     }
 
     /// [`plan_withdrawal`](Self::plan_withdrawal) among the `P2pkh` addresses
-    /// of `account_index` alone, at `platform_version`: the plan of a
-    /// withdrawal whose signer holds no key of a `P2pqkh` address.
+    /// of `account_index` alone: the plan of a withdrawal whose signer holds
+    /// no key of a `P2pqkh` address. Planned at `explicit_version` when the
+    /// caller gave one, and at the SDK's otherwise.
     pub(crate) async fn plan_withdrawal_from_p2pkh(
         &self,
         account_index: u32,
         amount: Option<Credits>,
         core_fee_per_byte: u32,
-        platform_version: &PlatformVersion,
+        explicit_version: Option<&PlatformVersion>,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
         let candidate_addresses = self.candidate_address_set(account_index).await?;
         self.plan_withdrawal_among(
@@ -474,7 +478,7 @@ impl PlatformAddressWallet {
             &BTreeMap::new(),
             amount,
             core_fee_per_byte,
-            platform_version,
+            explicit_version,
         )
         .await
     }
@@ -488,7 +492,7 @@ impl PlatformAddressWallet {
         p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
         amount: Option<Credits>,
         core_fee_per_byte: u32,
-        platform_version: &PlatformVersion,
+        explicit_version: Option<&PlatformVersion>,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
         // Candidate SET only — balances are read fresh from the chain below,
         // NOT from the account cache. The wallet-manager read lock was dropped
@@ -511,7 +515,11 @@ impl PlatformAddressWallet {
         //
         // A node answers for a limited number of addresses in one query, so
         // the candidates are asked for in batches of that many.
-        let lookup_limit = platform_version.drive_abci.query.max_returned_elements as usize;
+        let lookup_limit = explicit_version
+            .unwrap_or_else(|| self.sdk.version())
+            .drive_abci
+            .query
+            .max_returned_elements as usize;
         let mut funded: Vec<(PlatformAddress, Credits)> = Vec::new();
         for batch in address_lookup_batches(candidate_addresses, lookup_limit) {
             let on_chain: dash_sdk::query_types::AddressInfos =
@@ -522,6 +530,25 @@ impl PlatformAddressWallet {
                     .map(|(address, info)| (address, info.map(|i| i.balance).unwrap_or(0))),
             );
         }
+
+        // Single source of truth for the planning version: when the caller
+        // pins an explicit `Some(v)` we honor it, but the default is the
+        // wallet's SDK version (`self.sdk.version()`) — NOT
+        // `LATEST_PLATFORM_VERSION`. This is the same network-floored,
+        // protocol-version-tracking accessor that `min_input_amount` and
+        // `min_output_amount` read, so the preflight gate and the spend path
+        // size every version-keyed value (min_input_amount,
+        // min_withdrawal_amount, max_address_inputs, max_withdrawal_amount,
+        // the size of a transition and `estimate_min_fee`) against the SAME
+        // version. Defaulting to LATEST here would let the gate and the spend
+        // path diverge on a non-latest-pinned SDK.
+        //
+        // It is read after the balances were: their proofs bring an SDK that
+        // tracks the network up to the network's version, so the first plan
+        // of a fresh SDK is made with the network's limits (the most a
+        // withdrawal may carry among them) and not those of the version the
+        // SDK starts at. A pinned SDK stays at its version.
+        let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
 
         // Let the helper apply the per-input-minimum filter and classify the
         // dust-only case. Keeping the filter in a free function mirrors the
@@ -815,15 +842,12 @@ fn reserve_withdrawal_fee_on_largest_input(
     // both plans report the same figure. It can exceed `withdraw_total`: an
     // address holding less than one input adds to the fee lowers the sweep.
     let max_withdrawable = withdrawal_ceiling(
-        &reachable_input_counts(
-            &largest_first(
-                selected.clone(),
-                p2pqkh_key_types,
-                core_fee_per_byte,
-                platform_version,
-            )?,
+        &reachable_selections(
+            selected.clone(),
+            p2pqkh_key_types,
+            core_fee_per_byte,
             platform_version,
-        ),
+        )?,
         max_withdrawal_amount,
     );
 
@@ -898,49 +922,6 @@ fn reserve_withdrawal_fee_on_largest_input(
 /// An amount below the protocol minimum at `core_fee_per_byte`, or above what
 /// the addresses can cover, is refused with
 /// [`PlatformWalletError::WithdrawalAmountOutOfRange`] carrying both bounds.
-/// The addresses of `withdrawable` a single withdrawal may spend, largest
-/// balance first: at most `max_address_inputs` of them, and no more than fit
-/// in the size a state transition may have. The sort is stable and the map
-/// iterates in address order, so equal balances keep a deterministic order.
-///
-/// The size matters for `P2pqkh` addresses, whose witnesses are several
-/// kilobytes each (`p2pqkh_key_types` names the key type of each, which
-/// decides it): about a dozen of them fill a transition, below the input cap.
-/// An address that would take the withdrawal over the size is left out and the
-/// smaller ones after it are still tried, so a `P2pkh` address is not lost to
-/// a larger `P2pqkh` one that does not fit.
-fn largest_first(
-    withdrawable: BTreeMap<PlatformAddress, Credits>,
-    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
-    core_fee_per_byte: u32,
-    platform_version: &PlatformVersion,
-) -> Result<Vec<(PlatformAddress, Credits)>, PlatformWalletError> {
-    let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
-    let mut candidates: Vec<(PlatformAddress, Credits)> = withdrawable.into_iter().collect();
-    candidates.sort_by_key(|candidate| Reverse(candidate.1));
-
-    let mut kept: Vec<(PlatformAddress, Credits)> = Vec::new();
-    let mut kept_inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
-    for (address, balance) in candidates {
-        if kept.len() == max_address_inputs {
-            break;
-        }
-        kept_inputs.insert(address, balance);
-        let size = withdrawal_size_with_full_witnesses(
-            &kept_inputs,
-            p2pqkh_key_types,
-            core_fee_per_byte,
-            platform_version,
-        )?;
-        if validate_state_transition_size(size as u64, platform_version).is_ok() {
-            kept.push((address, balance));
-        } else {
-            kept_inputs.remove(&address);
-        }
-    }
-    Ok(kept)
-}
-
 /// The size, in bytes, the signed withdrawal of `inputs` will have at most, when each input is
 /// spent with its full witness: computed by serializing the transition with a witness of the
 /// right size in place of each signature (`AddressWitness::unsigned_placeholder`), in the form
@@ -1008,48 +989,85 @@ fn withdrawal_size_with_full_witnesses(
         })
 }
 
-/// For each count of inputs taken from the top of `candidates` (largest
-/// first): the count, their balances summed, and the fee a transition with
-/// that many inputs pays. A count is listed only when the largest address can
-/// hold that fee back and still give `min_input_amount`.
-fn reachable_input_counts(
-    candidates: &[(PlatformAddress, Credits)],
+/// A set of addresses one withdrawal can spend from together: the addresses with their
+/// balances, largest first, their balances summed, and the fee a withdrawal from that many
+/// inputs pays.
+type ReachableSelection = (AutoSelectCandidates, Credits, Credits);
+
+/// The selections of `withdrawable` one withdrawal can spend from: each within
+/// `max_address_inputs` and the size a state transition may have, and with a largest address
+/// that can hold the fee back and still give `min_input_amount`.
+///
+/// Inputs of one kind (a `P2pkh` address, or a `P2pqkh` address of one key type, which
+/// `p2pqkh_key_types` names) take the same room in a transition, so of each kind only the
+/// largest balances are worth taking, and a selection is described by how many of each kind it
+/// takes: every such selection is listed. With one kind they are the largest address, the two
+/// largest, and so on. With several, a selection may leave out a larger address whose witness
+/// is larger (an SLH-DSA one beside ML-DSA-65 ones) for smaller ones that fit in its place.
+///
+/// The size matters for `P2pqkh` addresses, whose witnesses are several kilobytes each: about a
+/// dozen ML-DSA-65 ones fill a transition, below the input cap.
+fn reachable_selections(
+    withdrawable: BTreeMap<PlatformAddress, Credits>,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Vec<(usize, Credits, Credits)> {
+) -> Result<Vec<ReachableSelection>, PlatformWalletError> {
+    let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     let min_input_amount = platform_version
         .dpp
         .state_transitions
         .address_funds
         .min_input_amount;
-    let fee_source_balance = candidates.first().map_or(0, |candidate| candidate.1);
 
-    let mut covered: Credits = 0;
-    let mut reachable = Vec::with_capacity(candidates.len());
-    for (index, (_, balance)) in candidates.iter().enumerate() {
-        covered = covered.saturating_add(*balance);
-        let input_count = index + 1;
+    // The sort is stable and the map iterates in address order, so equal balances keep a
+    // deterministic order.
+    let mut candidates: AutoSelectCandidates = withdrawable.into_iter().collect();
+    candidates.sort_by_key(|candidate| Reverse(candidate.1));
+    let kinds = candidates_by_witness_kind(candidates, p2pqkh_key_types);
+    let kind_sizes: Vec<usize> = kinds.iter().map(Vec::len).collect();
+
+    let mut reachable = Vec::new();
+    for taken in counts_per_kind(&kind_sizes, max_address_inputs) {
+        let mut inputs: AutoSelectCandidates = kinds
+            .iter()
+            .zip(&taken)
+            .flat_map(|(kind, count)| kind[..*count].iter().copied())
+            .collect();
+        inputs.sort_by_key(|candidate| Reverse(candidate.1));
+        let Some(&(_, fee_source_balance)) = inputs.first() else {
+            continue;
+        };
         let fee = AddressCreditWithdrawalTransition::estimate_min_fee(
-            input_count,
+            inputs.len(),
             false,
             platform_version,
         );
-        if fee_source_balance.saturating_sub(fee) >= min_input_amount {
-            reachable.push((input_count, covered, fee));
+        if fee_source_balance.saturating_sub(fee) < min_input_amount {
+            continue;
         }
+        let size = withdrawal_size_with_full_witnesses(
+            &inputs.iter().copied().collect(),
+            p2pqkh_key_types,
+            core_fee_per_byte,
+            platform_version,
+        )?;
+        if validate_state_transition_size(size as u64, platform_version).is_err() {
+            continue;
+        }
+        let covered = saturating_sum_credits(inputs.iter().map(|(_, balance)| *balance));
+        reachable.push((inputs, covered, fee));
     }
-    reachable
+    Ok(reachable)
 }
 
-/// The most an account can withdraw in one transition. An address holding
-/// less than one input adds to the fee can lower it, so this is the best
-/// count of [`reachable_input_counts`], not always the last one, and never
+/// The most an account can withdraw in one transition: the most any of its
+/// [`reachable_selections`] gives after its fee. An address holding less than one input adds
+/// to the fee can lower it, so that is not always the selection with the most inputs. Never
 /// more than `max_withdrawal_amount`, the most one withdrawal may reserve
 /// ([`max_withdrawal_amount_for`]): the bound the structure validation holds
 /// the amount to, so the ceiling is an amount the chain accepts and no lower.
-fn withdrawal_ceiling(
-    reachable: &[(usize, Credits, Credits)],
-    max_withdrawal_amount: Credits,
-) -> Credits {
+fn withdrawal_ceiling(reachable: &[ReachableSelection], max_withdrawal_amount: Credits) -> Credits {
     reachable
         .iter()
         .map(|(_, covered, fee)| covered.saturating_sub(*fee))
@@ -1072,27 +1090,25 @@ fn plan_withdrawal_of_amount(
         .min_input_amount;
     let min_withdrawable = min_withdrawal_amount_for(core_fee_per_byte, platform_version);
 
-    let candidates = largest_first(
-        withdrawable,
-        p2pqkh_key_types,
-        core_fee_per_byte,
-        platform_version,
-    )?;
-
-    let Some(&(fee_source, fee_source_balance)) = candidates.first() else {
+    let Some(largest_balance) = withdrawable.values().copied().max() else {
         return Err(PlatformWalletError::AddressOperation(
             "No funded addresses available for withdrawal".to_string(),
         ));
     };
 
-    let reachable = reachable_input_counts(&candidates, platform_version);
+    let reachable = reachable_selections(
+        withdrawable,
+        p2pqkh_key_types,
+        core_fee_per_byte,
+        platform_version,
+    )?;
     if reachable.is_empty() {
         let fee = AddressCreditWithdrawalTransition::estimate_min_fee(1, false, platform_version);
         return Err(PlatformWalletError::AddressOperation(format!(
             "Cannot reserve the withdrawal fee: the largest address holds {} credits, and it \
              must keep the fee of {} on top of giving at least {}. Consolidate funds onto one \
              address before withdrawing.",
-            fee_source_balance, fee, min_input_amount
+            largest_balance, fee, min_input_amount
         )));
     }
     let max_withdrawable = withdrawal_ceiling(
@@ -1115,11 +1131,13 @@ fn plan_withdrawal_of_amount(
         });
     }
 
-    // The fewest inputs that cover the amount and the fee. `amount` is within
-    // the ceiling, so one of the reachable counts covers it.
-    let Some(&(input_count, covered, estimated_fee)) = reachable
+    // The fewest inputs that cover the amount and the fee, and of the
+    // selections with as few, the one holding the most. `amount` is within the
+    // ceiling, so one of the reachable selections covers it.
+    let Some((candidates, covered, estimated_fee)) = reachable
         .iter()
-        .find(|(_, covered, fee)| *covered >= amount.saturating_add(*fee))
+        .filter(|(_, covered, fee)| *covered >= amount.saturating_add(*fee))
+        .min_by_key(|(inputs, covered, _)| (inputs.len(), Reverse(*covered)))
     else {
         return Err(PlatformWalletError::WithdrawalAmountOutOfRange {
             requested: amount,
@@ -1131,8 +1149,14 @@ fn plan_withdrawal_of_amount(
     // Start from every chosen address giving its whole balance, then leave
     // `surplus` behind: on the largest address first, down to the per-input
     // minimum, and the remainder on the smallest ones.
-    let mut inputs: BTreeMap<PlatformAddress, Credits> =
-        candidates.iter().take(input_count).copied().collect();
+    let input_count = candidates.len();
+    let Some(&(fee_source, fee_source_balance)) = candidates.first() else {
+        return Err(PlatformWalletError::AddressOperation(
+            "Internal selection error: a reachable selection has no input".to_string(),
+        ));
+    };
+    let estimated_fee = *estimated_fee;
+    let mut inputs: BTreeMap<PlatformAddress, Credits> = candidates.iter().copied().collect();
     let mut surplus = covered.saturating_sub(amount);
 
     let kept_on_fee_source = surplus.min(fee_source_balance.saturating_sub(min_input_amount));
@@ -1142,7 +1166,7 @@ fn plan_withdrawal_of_amount(
     );
     surplus = surplus.saturating_sub(kept_on_fee_source);
 
-    for (address, balance) in candidates.iter().take(input_count).skip(1).rev() {
+    for (address, balance) in candidates.iter().skip(1).rev() {
         if surplus == 0 {
             break;
         }
@@ -2068,7 +2092,7 @@ mod plan_withdrawal_seam_tests {
         // sized from the CHAIN (100M), not the doubled cache (200M).
         let pv = PlatformVersion::latest();
         let plan = wallet
-            .plan_withdrawal_from_p2pkh(ACCOUNT, None, 1, pv)
+            .plan_withdrawal_from_p2pkh(ACCOUNT, None, 1, Some(pv))
             .await
             .expect("plan must succeed against the on-chain balances");
 
@@ -2209,7 +2233,7 @@ mod plan_withdrawal_seam_tests {
 
         let pv = PlatformVersion::latest();
         let plan = wallet
-            .plan_withdrawal_from_p2pkh(ACCOUNT, None, 1, pv)
+            .plan_withdrawal_from_p2pkh(ACCOUNT, None, 1, Some(pv))
             .await
             .expect("plan must succeed from the hydrated balance map even with an empty pool");
 
@@ -2693,29 +2717,33 @@ mod p2pqkh_withdrawal_tests {
 
     /// At the latest protocol version a withdrawal holds twelve ML-DSA-65 inputs and not
     /// thirteen, where the input cap would allow sixteen. The limit is dpp's, read from the
-    /// version tables, so this pins the count and fails when the limit moves. The addresses
-    /// kept are the largest, and the most an amount may be is what they hold.
+    /// version tables, so this pins the count and fails when the limit moves. The most an
+    /// amount may be is what the twelve largest hold.
     #[test]
     fn should_plan_an_amount_from_no_more_post_quantum_addresses_than_a_withdrawal_holds() {
         let platform_version = PlatformVersion::latest();
         let balances = post_quantum_balances(16);
         let key_types = ml_dsa_65(balances.keys());
 
-        let kept = largest_first(
+        let reachable = reachable_selections(
             balances.clone(),
             &key_types,
             CORE_FEE_PER_BYTE,
             platform_version,
         )
-        .expect("candidates");
+        .expect("selections");
+        let most = reachable
+            .iter()
+            .max_by_key(|(inputs, _, _)| inputs.len())
+            .expect("a selection");
         assert_eq!(
-            kept,
+            most.0,
             (1..=12u8)
                 .map(|index| (p2pqkh(index), u64::from(17 - index) * DASH))
                 .collect::<Vec<_>>()
         );
 
-        let held_by_the_twelve: Credits = kept.iter().map(|(_, balance)| balance).sum();
+        let held_by_the_twelve = most.1;
         let fee = AddressCreditWithdrawalTransition::estimate_min_fee(12, false, platform_version);
         let plan = plan_withdrawal_of_amount(
             balances.clone(),
@@ -2746,34 +2774,90 @@ mod p2pqkh_withdrawal_tests {
         );
     }
 
-    /// A `P2pqkh` address that would take the withdrawal over the size is left out, and a
-    /// smaller `P2pkh` address after it is still a candidate. Sixteen `P2pkh` addresses, the
-    /// input cap, are all kept.
+    /// A `P2pkh` address is still taken beside as many `P2pqkh` addresses as fit, and sixteen
+    /// `P2pkh` addresses, the input cap, are all taken.
     #[test]
-    fn should_keep_a_p2pkh_address_behind_a_post_quantum_one_that_does_not_fit() {
+    fn should_take_a_p2pkh_address_beside_the_post_quantum_ones_that_fit() {
         let platform_version = PlatformVersion::latest();
         let mut balances = post_quantum_balances(13);
         balances.insert(p2pkh(1), DASH / 2);
         let key_types = ml_dsa_65(balances.keys());
 
-        let kept = largest_first(balances, &key_types, CORE_FEE_PER_BYTE, platform_version)
-            .expect("candidates");
+        let reachable =
+            reachable_selections(balances, &key_types, CORE_FEE_PER_BYTE, platform_version)
+                .expect("selections");
+        let (most, _, _) = reachable
+            .iter()
+            .max_by_key(|(_, covered, _)| *covered)
+            .expect("a selection");
 
-        assert_eq!(kept.len(), 13);
-        assert_eq!(kept.iter().filter(|(a, _)| a.is_p2pqkh()).count(), 12);
-        assert_eq!(kept.last(), Some(&(p2pkh(1), DASH / 2)));
-        assert!(!kept.contains(&(p2pqkh(13), DASH)));
+        assert_eq!(most.len(), 13);
+        assert_eq!(most.iter().filter(|(a, _)| a.is_p2pqkh()).count(), 12);
+        assert_eq!(most.last(), Some(&(p2pkh(1), DASH / 2)));
+        assert!(!most.contains(&(p2pqkh(13), DASH)));
 
         let legacy: BTreeMap<PlatformAddress, Credits> =
             (1..=16).map(|index| (p2pkh(index), DASH)).collect();
-        let kept = largest_first(
+        let reachable = reachable_selections(
             legacy,
             &BTreeMap::new(),
             CORE_FEE_PER_BYTE,
             platform_version,
         )
-        .expect("candidates");
-        assert_eq!(kept.len(), 16);
+        .expect("selections");
+        assert_eq!(
+            reachable.iter().map(|(inputs, _, _)| inputs.len()).max(),
+            Some(16)
+        );
+    }
+
+    /// An SLH-DSA witness is half as large again as an ML-DSA-65 one, so the largest address
+    /// being an SLH-DSA one must not cost the withdrawal a twelfth ML-DSA-65 input: with 1.1
+    /// Dash at an SLH-DSA address and one Dash at each of twelve ML-DSA-65 addresses, 11.8
+    /// Dash is withdrawn from the twelve, which fit together where eleven and the SLH-DSA one
+    /// do not, and the ceiling is what the twelve give.
+    #[test]
+    fn should_leave_out_a_larger_address_whose_witness_takes_the_room_of_smaller_ones() {
+        let platform_version = PlatformVersion::latest();
+        let slh_dsa = p2pqkh(100);
+        let mut balances: BTreeMap<PlatformAddress, Credits> =
+            (1..=12).map(|index| (p2pqkh(index), DASH)).collect();
+        let mut key_types = ml_dsa_65(balances.keys());
+        balances.insert(slh_dsa, DASH + DASH / 10);
+        key_types.insert(slh_dsa, KeyType::SLH_DSA_SHA2_128S);
+
+        let with_the_slh_dsa_one: BTreeMap<PlatformAddress, Credits> = balances
+            .iter()
+            .filter(|(address, _)| **address != p2pqkh(12))
+            .map(|(address, balance)| (*address, *balance))
+            .collect();
+        let size = withdrawal_size_with_full_witnesses(
+            &with_the_slh_dsa_one,
+            &key_types,
+            CORE_FEE_PER_BYTE,
+            platform_version,
+        )
+        .expect("a size");
+        assert!(
+            validate_state_transition_size(size as u64, platform_version).is_err(),
+            "eleven ML-DSA-65 inputs and an SLH-DSA one fit in {size} bytes"
+        );
+
+        let amount = 11 * DASH + 8 * (DASH / 10);
+        let plan = plan_withdrawal_of_amount(
+            balances,
+            &key_types,
+            amount,
+            CORE_FEE_PER_BYTE,
+            platform_version,
+        )
+        .expect("the twelve ML-DSA-65 addresses cover it");
+
+        let fee = AddressCreditWithdrawalTransition::estimate_min_fee(12, false, platform_version);
+        assert_eq!(plan.inputs.len(), 12);
+        assert!(!plan.inputs.contains_key(&slh_dsa));
+        assert_eq!(plan.inputs.values().sum::<Credits>(), amount);
+        assert_eq!(plan.max_withdrawable, 12 * DASH - fee);
     }
 
     /// A withdrawal of everything takes every funded address or none: twelve ML-DSA-65
@@ -2893,6 +2977,85 @@ mod p2pqkh_withdrawal_tests {
             .expect("an amount of it");
         assert_eq!(amount.inputs, BTreeMap::from([(addresses[0], 2 * DASH)]));
         assert_eq!(amount.max_withdrawable, 5 * DASH - fee);
+    }
+
+    /// A signer for `P2pqkh` addresses whose every witness asks Platform to store the
+    /// input's public key.
+    #[derive(Debug)]
+    struct StoresItsPublicKeys;
+
+    #[async_trait::async_trait]
+    impl Signer<PlatformAddress> for StoresItsPublicKeys {
+        async fn sign(
+            &self,
+            _: &PlatformAddress,
+            _: &[u8],
+        ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+            Ok(dpp::platform_value::BinaryData::new(vec![1; 65]))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _: &PlatformAddress,
+            _: &[u8],
+        ) -> Result<AddressWitness, dpp::ProtocolError> {
+            let AddressWitness::P2pqkh {
+                key_type,
+                public_key,
+                signature,
+                ..
+            } = AddressWitness::unsigned_placeholder(&p2pqkh(1), Some(KeyType::ML_DSA_65))
+                .expect("a witness of the full size")
+            else {
+                unreachable!("a P2pqkh address has a P2pqkh witness");
+            };
+            Ok(AddressWitness::P2pqkh {
+                key_type,
+                public_key,
+                signature,
+                store_public_key: true,
+            })
+        }
+
+        fn can_sign_with(&self, address: &PlatformAddress) -> bool {
+            address.is_p2pqkh()
+        }
+    }
+
+    /// The plan of an automatic withdrawal leaves the fee-source input the fee without the
+    /// cost of storing a public key, so a signer that asks Platform to store one is refused
+    /// when it signs: the withdrawal ends as not sent, with the reason, and not as a fee the
+    /// network found too low.
+    #[tokio::test]
+    async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key() {
+        let (platform, _) = wallet_on(|addresses| {
+            let mut sdk = cold_mock_sdk_on_network_at(16);
+            answer_funding_the_first(&mut sdk, addresses);
+            answer_funding_the_first(&mut sdk, &addresses[..1]);
+            sdk
+        })
+        .await;
+
+        let error = platform
+            .withdraw(
+                0,
+                InputSelection::Auto,
+                CoreScript::new_p2pkh([7; 20]),
+                CORE_FEE_PER_BYTE,
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                None,
+                &StoresItsPublicKeys,
+            )
+            .await
+            .expect_err("a stored key is not paid for");
+
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(
+            error
+                .to_string()
+                .contains("asked Platform to store an input's public key"),
+            "{error}"
+        );
     }
 
     /// On a network shown below the version that brought `P2pqkh` addresses, for a caller
