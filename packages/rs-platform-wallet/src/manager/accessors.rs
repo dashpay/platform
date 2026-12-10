@@ -1590,35 +1590,13 @@ mod spv_rescan_tests {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::platform_wallet::WalletId;
+
+    use crate::test_support::NoopTestPersister;
     use crate::PlatformWalletManager;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
-
-    pub(super) struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     pub(super) struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
@@ -1630,7 +1608,7 @@ mod spv_rescan_tests {
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
-            Arc::new(NoopPersister),
+            Arc::new(NoopTestPersister),
             event_handler,
         ));
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
@@ -1709,8 +1687,9 @@ fn computed_core_balance(
 
 #[cfg(test)]
 mod computed_balance_tests {
-    use super::spv_rescan_tests::{NoopEventHandler, NoopPersister};
+    use super::spv_rescan_tests::NoopEventHandler;
     use super::*;
+    use crate::test_support::NoopTestPersister;
     use key_wallet::account::StandardAccountType;
     use key_wallet::bip32::ChildIndex;
     use key_wallet_manager::WalletManager;
@@ -1741,12 +1720,12 @@ mod computed_balance_tests {
     /// the fixture's value is moved into the freshly built manager's slot.
     async fn manager_over_funded_fixture(
         funded: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    ) -> Arc<PlatformWalletManager<NoopPersister>> {
+    ) -> Arc<PlatformWalletManager<NoopTestPersister>> {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
-            Arc::new(NoopPersister),
+            Arc::new(NoopTestPersister),
             event_handler,
         ));
         let adopted = std::mem::replace(
@@ -1760,7 +1739,7 @@ mod computed_balance_tests {
     /// `account_balances_blocking` uses `blocking_read`, so it may only be
     /// called off the async runtime's worker.
     async fn account_buckets(
-        manager: &Arc<PlatformWalletManager<NoopPersister>>,
+        manager: &Arc<PlatformWalletManager<NoopTestPersister>>,
         wallet_id: WalletId,
     ) -> (u64, u64, u64, u64) {
         let manager = Arc::clone(manager);

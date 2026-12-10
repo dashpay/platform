@@ -1,0 +1,309 @@
+//! Keeps hand-written persisters out of the crate's tests.
+//!
+//! A test that needs a persister takes one from
+//! [`test_support`](crate::test_support): [`NoopTestPersister`] when nothing
+//! is read back, [`RecordingPersister`] to read what was stored or to make a
+//! store, a write or a load fail, [`GatedPersister`] to hold a write. A copy
+//! written beside the test has to be changed with every change to the trait,
+//! and chooses for itself what a backend attests and when a store is durable.
+//!
+//! The test below counts the implementations of the persistence trait in each
+//! source file outside `test_support` and compares the counts with
+//! [`ALLOWED`].
+//!
+//! [`NoopTestPersister`]: crate::test_support::NoopTestPersister
+//! [`RecordingPersister`]: crate::test_support::RecordingPersister
+//! [`GatedPersister`]: crate::test_support::GatedPersister
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The trait whose implementations are counted.
+const TRAIT_NAME: &str = "PlatformWalletPersistence";
+
+/// The files that may implement the trait, how many times, and why the shared
+/// persisters do not serve there. Paths are relative to the crate.
+const ALLOWED: &[(&str, usize, &str)] = &[
+    (
+        "src/changeset/core_bridge.rs",
+        1,
+        "probes what the bridge asks of a backend that attests capabilities",
+    ),
+    (
+        "src/changeset/flush_ledger.rs",
+        6,
+        "flushes that fail, panic or observe the ledger from inside the flush",
+    ),
+    (
+        "src/changeset/traits.rs",
+        3,
+        "minimal implementations that test the trait's own defaults",
+    ),
+    (
+        "src/manager/load.rs",
+        8,
+        "loads that hand back a prepared wallet or fail",
+    ),
+    (
+        "src/manager/mod.rs",
+        4,
+        "flushes that fail or are overtaken, and a watermark read after release",
+    ),
+    (
+        "src/manager/startup.rs",
+        2,
+        "backends that restore a wallet at startup",
+    ),
+    (
+        "src/manager/wallet_lifecycle.rs",
+        2,
+        "a store that fails by changeset content, and one that races SPV",
+    ),
+    (
+        "src/masternode/tracked.rs",
+        1,
+        "keeps the tracked masternode set",
+    ),
+    (
+        "src/wallet/asset_lock/build.rs",
+        4,
+        "stores parked at a barrier, and transaction record lookups",
+    ),
+    (
+        "src/wallet/asset_lock/funded_lock_tests.rs",
+        1,
+        "refuses only the invitation record",
+    ),
+    (
+        "src/wallet/asset_lock/orchestration.rs",
+        1,
+        "a transaction record lookup that fails",
+    ),
+    (
+        "src/wallet/asset_lock/sync/proof.rs",
+        3,
+        "transaction record lookups that answer or fail",
+    ),
+    (
+        "src/wallet/asset_lock/sync/recovery.rs",
+        1,
+        "a record lookup interleaved with a store",
+    ),
+    (
+        "src/wallet/identity/network/balance.rs",
+        1,
+        "a backend with every durability mode, for the balance write",
+    ),
+    (
+        "src/wallet/identity/network/dpns_marketplace.rs",
+        1,
+        "answers the DPNS name state lookup from what it stored",
+    ),
+    (
+        "src/wallet/identity/network/invitation.rs",
+        2,
+        "a buffer drained by another flush",
+    ),
+    (
+        "src/wallet/identity/network/lagging_fetch_tests.rs",
+        1,
+        "refuses stores over the signing-key store",
+    ),
+    (
+        "src/wallet/identity/network/payments.rs",
+        8,
+        "hosts that reload what they stored, sequence writes or park a store",
+    ),
+    (
+        "src/wallet/identity/network/pending_crypto_tests.rs",
+        1,
+        "runs a check from inside the store",
+    ),
+    (
+        "src/wallet/identity/network/private_contact_requests.rs",
+        5,
+        "backends that attest the private contact scan state and reload it",
+    ),
+    (
+        "src/wallet/identity/network/registration.rs",
+        1,
+        "refuses only identity rows",
+    ),
+    (
+        "src/wallet/identity/network/signing_key.rs",
+        1,
+        "a recorder with identity key lookups, shared by five test modules",
+    ),
+    (
+        "src/wallet/identity/state/manager/lifecycle.rs",
+        1,
+        "fails a set number of stores after a set number of successes",
+    ),
+    (
+        "src/wallet/outpoint_locks.rs",
+        1,
+        "records only the outpoint locks of a changeset",
+    ),
+    (
+        "src/wallet/persister.rs",
+        22,
+        "the no-op persister of a standalone wallet, and the flush races of the wallet persister's own tests",
+    ),
+    (
+        "src/wallet/platform_addresses/lock_order_tests.rs",
+        1,
+        "counts stores under the address lock",
+    ),
+    (
+        "src/wallet/platform_addresses/p2pqkh/wallet_tests.rs",
+        2,
+        "keeps P2PQKH addresses and implements the store-side reset",
+    ),
+    (
+        "src/wallet/platform_addresses/scan_model_tests.rs",
+        1,
+        "the model store of the scan model test",
+    ),
+    (
+        "src/wallet/shielded/cancelled_scan_tests.rs",
+        1,
+        "records only the shielded part of a changeset",
+    ),
+    (
+        "src/wallet/shielded/coordinator.rs",
+        1,
+        "runs a hook from inside the store",
+    ),
+    (
+        "src/wallet/shielded/fund_from_asset_lock.rs",
+        1,
+        "a recorder that attests capabilities and commits inline",
+    ),
+    (
+        "src/wallet/shielded/viewing_key_bind_tests.rs",
+        1,
+        "a recorder that attests the viewing key capabilities",
+    ),
+    (
+        "src/wallet/shielded/wallet_drain_tests.rs",
+        1,
+        "answers transaction record lookups from what it stored",
+    ),
+    (
+        "tests/spv_sync.rs",
+        1,
+        "an integration test, built without `test_support`",
+    ),
+];
+
+/// Every `.rs` file under `directory`, the shared persisters' own files left
+/// out.
+fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !path.ends_with("src/test_support") {
+                rust_files(&path, found);
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs")
+            && !path.ends_with("src/test_support.rs")
+        {
+            found.push(path);
+        }
+    }
+}
+
+/// How many times `source` implements the trait. Counted over the tokens that
+/// whitespace separates, line comments removed, so that neither the layout of
+/// an `impl` header nor a path before the trait's name changes the count.
+fn implementations(source: &str) -> usize {
+    let code: String = source
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tokens: Vec<&str> = code.split_whitespace().collect();
+    let qualified = format!("::{TRAIT_NAME}");
+    tokens
+        .windows(2)
+        .filter(|pair| (pair[0] == TRAIT_NAME || pair[0].ends_with(&qualified)) && pair[1] == "for")
+        .count()
+}
+
+#[test]
+fn should_count_an_implementation_however_it_is_written() {
+    let header = ["impl", TRAIT_NAME, "for", "Plain", "{}"].join(" ");
+    let qualified = format!("impl crate::changeset::{TRAIT_NAME}\n    for Qualified {{}}");
+    let generic = format!("impl<P: {TRAIT_NAME}> {TRAIT_NAME} for Wrapper<P> {{}}");
+    let commented = format!("/// An `impl {TRAIT_NAME} for Example` in a comment.");
+    let bound = format!("fn take<P: {TRAIT_NAME}>(persister: P) {{ for _ in 0..1 {{}} }}");
+
+    assert_eq!(implementations(&header), 1);
+    assert_eq!(implementations(&qualified), 1);
+    assert_eq!(implementations(&generic), 1);
+    assert_eq!(implementations(&commented), 0);
+    assert_eq!(implementations(&bound), 0);
+}
+
+#[test]
+fn should_implement_the_persistence_trait_only_in_the_allowed_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("tests"), &mut files);
+    assert!(!files.is_empty(), "no source file found under {root:?}");
+
+    let mut found = BTreeMap::new();
+    for file in files {
+        let source = fs::read_to_string(&file).expect("a source file is readable");
+        let count = implementations(&source);
+        if count > 0 {
+            let relative = file.strip_prefix(root).expect("the file is in the crate");
+            let name = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            found.insert(name, count);
+        }
+    }
+
+    let mut problems = Vec::new();
+    for (file, count) in &found {
+        match ALLOWED.iter().find(|(allowed, _, _)| allowed == file) {
+            None => problems.push(format!(
+                "{file} implements {TRAIT_NAME} {count} time(s) and is not in the list"
+            )),
+            Some((_, allowed, _)) if count > allowed => problems.push(format!(
+                "{file} implements {TRAIT_NAME} {count} times, and the list allows {allowed}"
+            )),
+            Some((_, allowed, _)) if count < allowed => problems.push(format!(
+                "{file} implements {TRAIT_NAME} {count} time(s) now: lower its number in the \
+                 list from {allowed}"
+            )),
+            Some(_) => {}
+        }
+    }
+    for (file, _, _) in ALLOWED {
+        if !found.contains_key(*file) {
+            problems.push(format!(
+                "{file} no longer implements {TRAIT_NAME}: remove it from the list"
+            ));
+        }
+    }
+
+    assert!(
+        problems.is_empty(),
+        "A test persister was written by hand, or the list of allowed ones is out of date:\n  \
+         {}\n\
+         Use the persisters in `src/test_support` (`NoopTestPersister`, `RecordingPersister`, \
+         `GatedPersister`), adding a general switch there if one is missing. Only when a test \
+         needs a backend they cannot express, add the file and its count to `ALLOWED` in \
+         `src/test_support/persister_doubles_guard.rs`, with the reason.",
+        problems.join("\n  ")
+    );
+}

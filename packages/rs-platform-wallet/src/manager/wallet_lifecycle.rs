@@ -1294,75 +1294,25 @@ mod scoped_wallet_id_tests {
 
 #[cfg(test)]
 mod register_wallet_duplicate_tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     use crate::error::PlatformWalletError;
     use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::platform_wallet::WalletId;
+
+    use crate::test_support::{NoopTestPersister, RecordingPersister};
     use crate::PlatformWalletManager;
 
     // Canonical all-`abandon` BIP-39 test vector.
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
-    /// No-op persister: lifecycle tests don't need the real persistence
-    /// pipeline, just a handle satisfying the constructor.
-    struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
     struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
     impl PlatformEventHandler for NoopEventHandler {}
-
-    /// Persister that records every store round so a test can assert on
-    /// exactly what registration hands the host.
-    #[derive(Default)]
-    struct RecordingPersister {
-        stores: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
-    }
-
-    impl PlatformWalletPersistence for RecordingPersister {
-        fn store(
-            &self,
-            wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.stores.lock().unwrap().push((wallet_id, changeset));
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     /// Registration must not run (or record) an identity scan: the wallet
     /// is downgraded to external-signable before it could, so the scan
@@ -1395,9 +1345,7 @@ mod register_wallet_duplicate_tests {
 
         // Read the verdict out before the await below (no std guard across it).
         let persisted_no_scan = persister
-            .stores
-            .lock()
-            .unwrap()
+            .stored()
             .iter()
             .all(|(_, cs)| cs.identity_scan_state.is_none() && cs.identities.is_none());
         assert!(
@@ -1422,9 +1370,9 @@ mod register_wallet_duplicate_tests {
     /// registration runs no identity discovery, so the first `create`
     /// returns `Ok` without a query, and the second fails at
     /// `WalletManager::insert_wallet` before any.
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
+    fn make_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
+        let persister = Arc::new(NoopTestPersister);
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
     }
@@ -1489,7 +1437,7 @@ mod register_wallet_duplicate_tests {
         let network = Network::Testnet;
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
         let seed_bytes = mnemonic.to_seed("");
-        let create = |manager: Arc<PlatformWalletManager<NoopPersister>>| {
+        let create = |manager: Arc<PlatformWalletManager<NoopTestPersister>>| {
             let seed_bytes = seed_bytes.clone();
             async move {
                 manager
@@ -1557,7 +1505,7 @@ mod register_wallet_duplicate_tests {
         let network = Network::Testnet;
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
         let seed_bytes = mnemonic.to_seed("");
-        let create = |manager: Arc<PlatformWalletManager<NoopPersister>>| {
+        let create = |manager: Arc<PlatformWalletManager<NoopTestPersister>>| {
             let seed_bytes = seed_bytes.clone();
             async move {
                 manager

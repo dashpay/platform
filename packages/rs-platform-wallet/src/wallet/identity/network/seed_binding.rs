@@ -656,11 +656,9 @@ mod tests {
     use key_wallet::Network;
     use zeroize::Zeroizing;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     use crate::error::PlatformWalletError;
     use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::test_support::NoopTestPersister;
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
     use crate::wallet::platform_wallet::WalletId;
     use crate::PlatformWalletManager;
@@ -669,30 +667,13 @@ mod tests {
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
-    struct NoopPersister;
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
     struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
     impl PlatformEventHandler for NoopEventHandler {}
 
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
+    fn make_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
+        let persister = Arc::new(NoopTestPersister);
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
     }
@@ -1089,7 +1070,7 @@ mod tests {
     /// that derives a contact receiving xpub straight from the provider with
     /// no network round trip.
     async fn wallet_with_queued_contact_crypto() -> (
-        Arc<PlatformWalletManager<NoopPersister>>,
+        Arc<PlatformWalletManager<NoopTestPersister>>,
         Arc<crate::PlatformWallet>,
         WalletId,
     ) {
@@ -1101,7 +1082,7 @@ mod tests {
     async fn wallet_with_queued_contact_crypto_from(
         phrase: &str,
     ) -> (
-        Arc<PlatformWalletManager<NoopPersister>>,
+        Arc<PlatformWalletManager<NoopTestPersister>>,
         Arc<crate::PlatformWallet>,
         WalletId,
     ) {
@@ -1163,7 +1144,7 @@ mod tests {
     /// existence check on `(index, us, them)` and NOT on the xpub, so an
     /// account written from the wrong seed is never revisited.
     async fn receiving_account_count(
-        manager: &PlatformWalletManager<NoopPersister>,
+        manager: &PlatformWalletManager<NoopTestPersister>,
         wallet_id: &WalletId,
     ) -> usize {
         let wm = manager.wallet_manager.read().await;
@@ -1446,7 +1427,7 @@ mod tests {
     /// enqueues when it ingests an inbound request carrying an auto-accept
     /// proof.
     async fn enqueue_auto_accept(
-        manager: &PlatformWalletManager<NoopPersister>,
+        manager: &PlatformWalletManager<NoopTestPersister>,
         wallet_id: &WalletId,
         contact: u8,
     ) {
@@ -1474,7 +1455,10 @@ mod tests {
 
     /// Stand-in for a concurrent drain on another task completing its work:
     /// the queue this wallet's next probe will read is empty.
-    async fn empty_the_queue(manager: &PlatformWalletManager<NoopPersister>, wallet_id: &WalletId) {
+    async fn empty_the_queue(
+        manager: &PlatformWalletManager<NoopTestPersister>,
+        wallet_id: &WalletId,
+    ) {
         use dpp::prelude::Identifier;
 
         let mut wm = manager.wallet_manager.write().await;

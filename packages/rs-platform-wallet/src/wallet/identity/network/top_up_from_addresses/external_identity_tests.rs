@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dash_sdk::dapi_client::mock::MockResult;
@@ -51,14 +51,11 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use tokio::sync::{Notify, Semaphore};
 
-use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-};
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::TopUpScope;
 use crate::wallet::persister::NoPlatformPersistence;
-use crate::wallet::platform_wallet::WalletId;
 use crate::{PlatformWallet, PlatformWalletManager};
 
 const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
@@ -910,29 +907,6 @@ async fn should_abandon_a_top_up_signed_while_its_wallet_was_replaced() {
     assert_eq!(fixture.submissions_for([9; 32]).await, (0, 0));
 }
 
-/// Records every store round.
-#[derive(Default)]
-struct RecordingPersister(Mutex<Vec<PlatformWalletChangeSet>>);
-
-impl PlatformWalletPersistence for RecordingPersister {
-    fn store(
-        &self,
-        _: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.0.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
 const NEW_BALANCE: u64 = 777_000;
 const PROOF_HEIGHT: u64 = 4_242;
 
@@ -986,7 +960,7 @@ async fn confirmed_top_up_wallet(
             )
             .unwrap();
     }
-    persister.0.lock().unwrap().clear();
+    persister.clear_stored();
     (manager, wallet, persister, spent)
 }
 
@@ -1032,7 +1006,7 @@ async fn assert_spent_address_reconciled(
         .addresses_with_balances()
         .await
         .contains(&(spent, 5)));
-    let stored = persister.0.lock().unwrap();
+    let stored = persister.stored_changesets();
     let entry = stored
         .iter()
         .filter_map(|changeset| changeset.platform_addresses.as_ref())
@@ -1075,9 +1049,7 @@ async fn should_reconcile_the_spent_addresses_of_a_confirmed_top_up() {
     assert_eq!(new_balance, NEW_BALANCE);
     assert_spent_address_reconciled(&wallet, &persister, spent).await;
     assert!(persister
-        .0
-        .lock()
-        .unwrap()
+        .stored_changesets()
         .iter()
         .all(|changeset| changeset.identities.is_none()));
     assert_eq!(identity_manager_ids(&wallet).await, identities_before);
@@ -1109,9 +1081,7 @@ async fn should_write_a_managed_identitys_balance_back_from_a_confirmed_top_up()
         .balance();
     assert_eq!(cached, NEW_BALANCE);
     assert!(persister
-        .0
-        .lock()
-        .unwrap()
+        .stored_changesets()
         .iter()
         .any(|changeset| changeset.identities.is_some()));
     assert_spent_address_reconciled(&wallet, &persister, spent).await;
