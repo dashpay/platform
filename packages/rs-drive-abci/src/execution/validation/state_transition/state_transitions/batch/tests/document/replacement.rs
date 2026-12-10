@@ -1289,8 +1289,8 @@ mod replacement_tests {
         let dashpay_contract = dashpay.clone();
 
         // From protocol version 16 DashPay v4 takes no new `contactRequest`: its contact
-        // request is `contactRequestV2`, as immutable, which the random fill gives its two
-        // more required properties.
+        // request is `contactRequestV2`, as immutable, which names a key exchange between
+        // its two identities, stored below.
         let contact_request_document_type = dashpay_contract
             .document_type_for_name(if protocol_version >= 16 {
                 "contactRequestV2"
@@ -1326,8 +1326,26 @@ mod replacement_tests {
             "toUserId",
             Value::Identifier(other_identity.id().to_buffer()),
         );
-        document.set("recipientKeyIndex", Value::U32(1));
-        document.set("senderKeyIndex", Value::U32(1));
+        // The key indexes of a `contactRequest`; a `contactRequestV2` names its exchange.
+        let has_key_indexes = document.get("senderKeyIndex").is_some();
+        if has_key_indexes {
+            document.set("recipientKeyIndex", Value::U32(1));
+            document.set("senderKeyIndex", Value::U32(1));
+        } else {
+            document.set(
+                "keyExchangeId",
+                Value::Identifier(
+                    store_key_exchange(
+                        &platform,
+                        identity.id(),
+                        other_identity.id(),
+                        0x4b,
+                        platform_version,
+                    )
+                    .to_buffer(),
+                ),
+            );
+        }
         document.set("accountReference", Value::U32(0));
         // an IV plus whole AES blocks, as the label's `encryptedFor` requires of a
         // `contactRequest` from protocol version 15, and so for the shielded address DashPay
@@ -1340,7 +1358,14 @@ mod replacement_tests {
         let mut altered_document = document.clone();
 
         altered_document.set_revision(Some(1));
-        altered_document.set("senderKeyIndex", Value::U32(2));
+        altered_document.set(
+            if has_key_indexes {
+                "senderKeyIndex"
+            } else {
+                "accountReference"
+            },
+            Value::U32(2),
+        );
 
         let documents_batch_create_transition =
             BatchTransition::new_document_creation_transition_from_document(
@@ -1447,9 +1472,9 @@ mod replacement_tests {
     async fn test_document_replace_on_document_type_that_is_not_mutable() {
         run_document_replace_on_document_type_that_is_not_mutable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            486000, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
+            463340, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
                     // and the 64-byte shielded address DashPay v3 adds; from v16 the request is a
-                    // contactRequestV2, 1,197 bytes longer
+                    // contactRequestV2, which names a key exchange in place of two key indexes
         )
         .await;
     }

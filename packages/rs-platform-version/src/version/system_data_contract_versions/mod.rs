@@ -23,4 +23,7 @@ pub struct SystemDataContractVersions {
     /// The token market contract (protocol version 17): the open listings and offers of the
     /// token marketplace. 0 before it exists.
     pub token_market: FeatureVersion,
+    /// The key exchange contract (protocol version 16): one secret shared by two identities,
+    /// for any application to use. 0 before it exists.
+    pub key_exchange: FeatureVersion,
 }

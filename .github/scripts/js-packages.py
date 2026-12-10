@@ -41,6 +41,7 @@ GROUPS = (
         "@dashevo/moderation-charters-contract",
         "@dashevo/decision-proposals-contract",
         "@dashevo/token-market-contract",
+        "@dashevo/key-exchange-contract",
         "@dashevo/dashpay-contract",
         "@dashevo/masternode-reward-shares-contract",
         "@dashevo/withdrawals-contract",

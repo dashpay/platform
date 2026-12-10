@@ -98,20 +98,20 @@ impl ManagedIdentity {
     }
 
     /// [`Self::prior_sent_account_reference`] when the most recent request we
-    /// sent to `recipient` is of the kind asked for, a hybrid one
-    /// (`contactRequestV2`) or a classical one, and `None` when it is of the
-    /// other kind.
+    /// sent to `recipient` is of the kind asked for, one that names a key
+    /// exchange (`contactRequestV2`) or a classical one, and `None` when it is
+    /// of the other kind.
     ///
     /// The rotation version of a request follows the previous request of its
     /// own kind. A reference of the other kind was masked with another key
-    /// (the sender recovery secret for a hybrid request, the sender's
+    /// (the sender recovery secret for a `contactRequestV2`, the sender's
     /// encryption key for a classical one), so it un-masks to nothing, and it
     /// lives under the other document type's unique index, so it cannot
     /// collide.
     pub fn prior_sent_account_reference_of_kind(
         &self,
         recipient: &Identifier,
-        hybrid: bool,
+        names_key_exchange: bool,
     ) -> Option<u32> {
         self.dashpay
             .sent_contact_requests
@@ -122,7 +122,7 @@ impl ManagedIdentity {
                     .get(recipient)
                     .map(|c| &c.outgoing_request)
             })
-            .filter(|request| request.is_hybrid() == hybrid)
+            .filter(|request| request.names_key_exchange() == names_key_exchange)
             .map(|request| request.account_reference)
     }
 

@@ -1102,17 +1102,17 @@ fn should_refuse_to_name_a_sender_once_the_owner_may_have_changed() {
     );
 }
 
-/// From protocol version 16 dashpay has a hybrid contact request, the document type
-/// `contactRequestV2`, whose encrypted properties are keyed by an ML-KEM-768 and ECDH P-384 key
-/// encapsulation and by no secp256k1 key. The type declares no `encryptedFor` on them, since
-/// the keyword's one scheme is the secp256k1 key exchange, so these helpers find nothing to go
-/// by and say so before they use a key. They never run the secp256k1 exchange on a hybrid
-/// request, and they read a `contactRequest` as before.
+/// From protocol version 16 dashpay has a contact request that names a key exchange, the
+/// document type `contactRequestV2`, whose encrypted properties are keyed by the secret of a
+/// `keyExchange` document and by no secp256k1 key. The type declares no `encryptedFor` on
+/// them, since the keyword's one scheme is the secp256k1 key exchange, so these helpers find
+/// nothing to go by and say so before they use a key. They never run the secp256k1 exchange
+/// on such a request, and they read a `contactRequest` as before.
 #[test]
-fn should_find_no_declaration_on_a_hybrid_dashpay_contact_request() {
+fn should_find_no_declaration_on_a_dashpay_contact_request_v2() {
     let dashpay = load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest())
         .expect("the dashpay contract loads");
-    let hybrid_type = dashpay
+    let v2_type = dashpay
         .document_type_for_name("contactRequestV2")
         .expect("dashpay has contactRequestV2");
     let (sender_private_key, sender_public_key) = key_pair(0xC0);
@@ -1130,7 +1130,7 @@ fn should_find_no_declaration_on_a_hybrid_dashpay_contact_request() {
             property: property.to_string(),
         };
         assert_eq!(
-            encrypted_for_declaration(hybrid_type, property),
+            encrypted_for_declaration(v2_type, property),
             Err(not_declared.clone()),
             "{property}"
         );
@@ -1141,13 +1141,15 @@ fn should_find_no_declaration_on_a_hybrid_dashpay_contact_request() {
                 Value::Identifier(Identifier::from([9; 32]).to_buffer()),
             ),
             (property.to_string(), Value::Bytes(vec![0x11; 96])),
-            ("kemCiphertext".to_string(), Value::Bytes(vec![0x4b; 1137])),
-            ("senderRecovery".to_string(), Value::Bytes(vec![0x5c; 60])),
+            (
+                "keyExchangeId".to_string(),
+                Value::Identifier(Identifier::from([0x4b; 32]).to_buffer()),
+            ),
         ]);
         let before = properties.clone();
         assert_eq!(
             decrypt_property(
-                hybrid_type,
+                v2_type,
                 property,
                 &properties,
                 &recipient_private_key,
@@ -1162,12 +1164,12 @@ fn should_find_no_declaration_on_a_hybrid_dashpay_contact_request() {
             ..Default::default()
         });
         assert_eq!(
-            EncryptedPropertyEnvelope::read(hybrid_type, property, &document).map(|_| ()),
+            EncryptedPropertyEnvelope::read(v2_type, property, &document).map(|_| ()),
             Err(not_declared.clone()),
             "{property}"
         );
         assert_eq!(
-            encrypt_property(hybrid_type, property, &xpub, &keys, &mut properties),
+            encrypt_property(v2_type, property, &xpub, &keys, &mut properties),
             Err(not_declared),
             "{property}"
         );

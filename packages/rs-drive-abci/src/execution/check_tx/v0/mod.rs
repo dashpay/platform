@@ -402,7 +402,9 @@ mod tests {
     use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
     use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
     use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
-    use dpp::system_data_contracts::SystemDataContract::Dashpay;
+    use dpp::system_data_contracts::load_system_data_contract;
+    use dpp::system_data_contracts::SystemDataContract::{Dashpay, KeyExchange};
+    use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
     use platform_version::{TryFromPlatformVersioned, TryIntoPlatformVersioned};
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
@@ -690,13 +692,14 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
+        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            // registering the copy of DashPay v4 costs 0.32 Dash: its hybrid contact request
+            // registering the copy of DashPay v4 costs 0.32 Dash: its `contactRequestV2`
             // type and that type's four indexes are 0.06 Dash of registration fees
             balance: 37_000_000_000, // 0.37 Dash
             revision: 0,
@@ -792,10 +795,10 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the hybrid contact request it gains, the document type `contactRequestV2`:
-            // 917 more bytes as definitions, and the registration fee of one more document
-            // type with a unique index and three others (6_000_000_000)
-            32003852450
+            // and the contact request that names a key exchange, the document type
+            // `contactRequestV2` it gains: its bytes as definitions, and the registration fee
+            // of one more document type with a unique index and three others (6_000_000_000)
+            32003956590
         );
 
         let check_result = platform
@@ -1386,6 +1389,7 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
+        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
@@ -1489,10 +1493,10 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the hybrid contact request it gains, the document type `contactRequestV2`:
-            // 917 more bytes as definitions, and the registration fee of one more document
-            // type with a unique index and three others (6_000_000_000)
-            32007704900
+            // and the contact request that names a key exchange, the document type
+            // `contactRequestV2` it gains: its bytes as definitions, and the registration fee
+            // of one more document type with a unique index and three others (6_000_000_000)
+            32007913180
         );
 
         let check_result = platform
@@ -1920,6 +1924,7 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
+        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
@@ -1993,10 +1998,10 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the hybrid contact request it gains, the document type `contactRequestV2`:
-            // 917 more bytes as definitions, and the registration fee of one more document
-            // type with a unique index and three others (6_000_000_000)
-            32003852450
+            // and the contact request that names a key exchange, the document type
+            // `contactRequestV2` it gains: its bytes as definitions, and the registration fee
+            // of one more document type with a unique index and three others (6_000_000_000)
+            32003956590
         );
 
         platform
@@ -2108,10 +2113,11 @@ mod tests {
             // the DashPay v4 schema this copy holds adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions, read and stored
-            // and the hybrid contact request it gains, the document type `contactRequestV2`:
-            // 917 more bytes as definitions, read and stored, and the registration fee of
-            // one more document type with a unique index and three others (6_000_000_000)
-            37003748490
+            // and the contact request that names a key exchange, the document type
+            // `contactRequestV2` it gains: its bytes as definitions, read and stored, the
+            // registration fee of one more document type with a unique index and three
+            // others (6_000_000_000)
+            37003860790
         );
 
         let check_result = platform
@@ -4897,6 +4903,33 @@ mod tests {
         assert!(recheck_result.is_valid());
     }
 
+    /// Stores the key exchange system contract where the protocol version has it, as genesis
+    /// does. The copy of DashPay these tests register refers to its `keyExchange` document
+    /// type from `contactRequestV2` (protocol version 16), and a contract that refers to a
+    /// document type the state does not hold is refused
+    /// (`ReferencedDocumentTypeNotFoundError`).
+    fn store_key_exchange_contract(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        platform_version: &PlatformVersion,
+    ) {
+        if platform_version.protocol_version < KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION {
+            return;
+        }
+        let key_exchange = load_system_data_contract(KeyExchange, platform_version)
+            .expect("expected to load the key exchange contract");
+        platform
+            .drive
+            .apply_contract(
+                &key_exchange,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to store the key exchange contract");
+    }
+
     /// A platform at `protocol_version` holding one identity, and that identity's serialized,
     /// signed DashPay contract create.
     fn platform_with_signed_data_contract_create(
@@ -4919,6 +4952,7 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
+        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([7; 32]),
             public_keys: BTreeMap::from([(1, key.clone())]),

@@ -22,6 +22,9 @@
 '@dashevo/token-market-contract': &token-market-contract
   - packages/token-market-contract/**
 
+'@dashevo/key-exchange-contract': &key-exchange-contract
+  - packages/key-exchange-contract/**
+
 '@dashevo/dashpay-contract': &dashpay-contract
   - packages/dashpay-contract/**
 
@@ -51,6 +54,7 @@
   - *moderation-charters-contract
   - *decision-proposals-contract
   - *token-market-contract
+  - *key-exchange-contract
   - packages/rs-platform-serialization/**
   - packages/rs-platform-serialization-derive/**
   - packages/rs-platform-value/**

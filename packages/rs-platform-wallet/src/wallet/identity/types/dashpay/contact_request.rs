@@ -49,20 +49,25 @@ pub struct ContactRequest {
     /// hand when the contact's account is built, which can be a later launch.
     pub encrypted_shielded_address: Option<Vec<u8>>,
 
-    /// The `kemCiphertext` of a hybrid contact request (a `contactRequestV2` document,
-    /// protocol version 16): the ciphertext of the key encapsulation to the recipient's
-    /// `ML_KEM_768_ECDH_P384` key, which the request's key comes from. `None` for a classical
-    /// request, whose key is the DIP-15 shared key of the two secp256k1 keys. Kept because
-    /// the request cannot be read again without it.
+    /// The `keyExchangeId` of a contact request that names a key exchange (a
+    /// `contactRequestV2` document, protocol version 16): the id of the `keyExchange`
+    /// document, in the key exchange system contract, whose secret the request's key comes
+    /// from. `None` for a classical request, whose key is the DIP-15 shared key of the two
+    /// secp256k1 keys. Kept because the request cannot be read again without it.
+    ///
+    /// Such a request has no key indexes: `sender_key_index` and `recipient_key_index` are
+    /// both [`KEY_EXCHANGE_REQUEST_KEY_INDEX`].
     #[cfg_attr(feature = "serde", serde(default))]
-    pub kem_ciphertext: Option<Vec<u8>>,
-
-    /// The `senderRecovery` of a hybrid contact request: the encapsulated secret sealed to
-    /// its sender, with which the sender reads its own request again. `None` for a classical
-    /// request.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub sender_recovery: Option<Vec<u8>>,
+    pub key_exchange_id: Option<Identifier>,
 }
+
+/// What `sender_key_index` and `recipient_key_index` hold for a contact request that names a
+/// key exchange (a `contactRequestV2` document), which has neither property: the exchange
+/// names the key. No identity key has this id in practice (key ids count up from 0), so a
+/// store that keeps a request's key indexes and not yet its `key_exchange_id` still tells
+/// such a request from a classical one, and the wallet never runs the secp256k1 key exchange
+/// on it.
+pub const KEY_EXCHANGE_REQUEST_KEY_INDEX: u32 = i32::MAX as u32;
 
 impl ContactRequest {
     /// Create a new contact request
@@ -89,16 +94,19 @@ impl ContactRequest {
             core_height_created_at,
             created_at,
             encrypted_shielded_address: None,
-            kem_ciphertext: None,
-            sender_recovery: None,
+            key_exchange_id: None,
         }
     }
 
-    /// Whether this is a hybrid contact request, a `contactRequestV2` document: it carries
-    /// the ciphertext its key comes from. Its two key indexes then name
-    /// `ML_KEM_768_ECDH_P384` keys, where a classical request's name secp256k1 ones.
-    pub fn is_hybrid(&self) -> bool {
-        self.kem_ciphertext.is_some()
+    /// Whether this is a contact request that names a key exchange, a `contactRequestV2`
+    /// document: it holds the exchange's id, or, loaded from a store that does not keep the
+    /// id yet, the key indexes such a request is recorded with
+    /// ([`KEY_EXCHANGE_REQUEST_KEY_INDEX`]). Its key is then the key of its use of that
+    /// exchange, where a classical request's is the DIP-15 shared key.
+    pub fn names_key_exchange(&self) -> bool {
+        self.key_exchange_id.is_some()
+            || (self.sender_key_index == KEY_EXCHANGE_REQUEST_KEY_INDEX
+                && self.recipient_key_index == KEY_EXCHANGE_REQUEST_KEY_INDEX)
     }
 
     /// Whether the request came as a private contact request (protocol

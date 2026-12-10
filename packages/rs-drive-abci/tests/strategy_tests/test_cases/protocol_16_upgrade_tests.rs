@@ -873,6 +873,8 @@ mod tests {
             }
             let token_market_id = SystemDataContract::TokenMarket.id().to_vec();
             assert!(!before.contracts.contains_key(&token_market_id));
+            let key_exchange_id = SystemDataContract::KeyExchange.id().to_vec();
+            assert!(!before.contracts.contains_key(&key_exchange_id));
             // The system contracts, the two registered ones, each held with its schemas
             assert!(before.contracts.len() >= 12, "{}", before.contracts.len());
             let contracts_before: BTreeMap<Vec<u8>, DataContract> = before
@@ -960,12 +962,13 @@ mod tests {
                 .is_empty());
 
             // Every contract is rewritten to its definitions, the contract it was, and the
-            // documents under it are untouched. No contract is added: the token market
-            // contract comes with protocol version 17. One contract is replaced: DashPay is
-            // its v4 from this version (v16 notes 22 and 24), so the version it is stored
-            // with (key 2) changes with it. Its v4 has one more document type, the hybrid
-            // contact request, whose empty storage the upgrade adds beside the other types:
-            // what every type v3 has holds is untouched
+            // documents under it are untouched. One contract is added: the key exchange
+            // contract (v16 note 24), stored as its definitions like the others; the token
+            // market contract comes with protocol version 17. One contract is replaced:
+            // DashPay is its v4 from this version (v16 notes 22 and 25), so the version it is
+            // stored with (key 2) changes with it. Its v4 has one more document type, the
+            // contact request that names a key exchange, whose empty storage the upgrade adds
+            // beside the other types: what every type v3 has holds is untouched
             let dashpay_id = SystemDataContract::Dashpay.id().to_vec();
             let dashpay_v4 = load_system_data_contract(SystemDataContract::Dashpay, version_16)
                 .expect("expected to load DashPay v4");
@@ -973,9 +976,30 @@ mod tests {
             assert_eq!(dashpay_v4.version(), 4);
             assert_eq!(
                 after.contracts.keys().collect::<BTreeSet<_>>(),
-                before.contracts.keys().collect::<BTreeSet<_>>()
+                before
+                    .contracts
+                    .keys()
+                    .chain([&key_exchange_id])
+                    .collect::<BTreeSet<_>>()
             );
             assert!(!after.contracts.contains_key(&token_market_id));
+            let key_exchange = drive
+                .fetch_contract(
+                    SystemDataContract::KeyExchange.id().to_buffer(),
+                    None,
+                    None,
+                    None,
+                    version_16,
+                )
+                .value
+                .expect("expected to fetch the key exchange contract")
+                .expect("expected the key exchange contract");
+            assert!(key_exchange.contract.is_held_as_definitions());
+            assert!(key_exchange.contract.declares_the_same_as(
+                &load_system_data_contract(SystemDataContract::KeyExchange, version_16)
+                    .expect("expected to load the key exchange contract"),
+                version_16
+            ));
             for (id, parts_before) in &before.contracts {
                 let parts_after = &after.contracts[id];
                 assert_eq!(
@@ -1006,8 +1030,8 @@ mod tests {
                                 &after.dashpay_document_types
                             ),
                             BTreeSet::from([b"contactRequestV2".to_vec()]),
-                            "the upgrade adds the storage of the hybrid contact request and \
-                             touches no other document type of DashPay"
+                            "the upgrade adds the storage of the contact request that names a \
+                             key exchange and touches no other document type of DashPay"
                         );
                     } else if key.as_slice() != [0] {
                         assert_eq!(

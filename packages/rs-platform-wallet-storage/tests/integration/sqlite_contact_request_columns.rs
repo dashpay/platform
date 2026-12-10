@@ -55,8 +55,7 @@ fn request(sender: Identifier, recipient: Identifier) -> ContactRequest {
         core_height_created_at: 200,
         created_at: 1_700_000_000_000,
         encrypted_shielded_address: None,
-        kem_ciphertext: None,
-        sender_recovery: None,
+        key_exchange_id: None,
     }
 }
 
@@ -65,11 +64,10 @@ fn with_address(mut request: ContactRequest, fill: u8) -> ContactRequest {
     request
 }
 
-/// `request` as a hybrid contact request, a `contactRequestV2` document: with the
-/// ciphertext its key comes from and the secret sealed to its sender, at their sizes.
-fn hybrid(mut request: ContactRequest, fill: u8) -> ContactRequest {
-    request.kem_ciphertext = Some(vec![fill; 1137]);
-    request.sender_recovery = Some(vec![fill.wrapping_add(1); 60]);
+/// `request` as a contact request that names a key exchange, a `contactRequestV2`
+/// document: with the id of the exchange its key comes from.
+fn naming_key_exchange(mut request: ContactRequest, fill: u8) -> ContactRequest {
+    request.key_exchange_id = Some(Identifier::from([fill; 32]));
     request
 }
 
@@ -332,13 +330,14 @@ fn should_keep_every_field_of_a_stored_contact_request() {
     assert_eq!(stored.incoming_request, incoming);
 }
 
-/// A hybrid request is stored with its two more fields on either side, in a pending
-/// request and in an established contact: without them it could not be read again.
+/// A request that names a key exchange is stored with the exchange's id on either side, in
+/// a pending request and in an established contact: without it the request could not be
+/// read again.
 #[test]
-fn should_keep_the_hybrid_fields_of_a_stored_contact_request() {
-    let outgoing = hybrid(with_address(request(owner(), contact()), 0x3c), 0x51);
-    let incoming = hybrid(with_address(request(contact(), owner()), 0x4d), 0x61);
-    assert!(outgoing.is_hybrid() && incoming.is_hybrid());
+fn should_keep_the_key_exchange_of_a_stored_contact_request() {
+    let outgoing = naming_key_exchange(with_address(request(owner(), contact()), 0x3c), 0x51);
+    let incoming = naming_key_exchange(with_address(request(contact(), owner()), 0x4d), 0x61);
+    assert!(outgoing.names_key_exchange() && incoming.names_key_exchange());
 
     let mut conn = migrated_database();
     apply(
@@ -373,8 +372,8 @@ fn should_keep_the_hybrid_fields_of_a_stored_contact_request() {
         incoming
     );
 
-    // An established contact of one hybrid request and one classical one: each side keeps
-    // its own.
+    // An established contact of one request that names a key exchange and one classical
+    // one: each side keeps its own.
     let classical = with_address(request(contact(), owner()), 0x4d);
     let mut conn = migrated_database();
     apply(
@@ -391,9 +390,9 @@ fn should_keep_the_hybrid_fields_of_a_stored_contact_request() {
     let stored = &state.established[&sent_key()];
     assert_eq!(stored.outgoing_request, outgoing);
     assert_eq!(stored.incoming_request, classical);
-    assert!(!stored.incoming_request.is_hybrid());
+    assert!(!stored.incoming_request.names_key_exchange());
 
-    // A classical request that replaces a hybrid one leaves neither field behind.
+    // A classical request that replaces one that names a key exchange leaves no id behind.
     apply(
         &mut conn,
         &ContactChangeSet {
@@ -411,8 +410,8 @@ fn should_keep_the_hybrid_fields_of_a_stored_contact_request() {
     );
 }
 
-/// A request stored before V026 added the two hybrid columns is a classical one, and loads
-/// as one once the columns exist.
+/// A request stored before V026 added the key exchange column is a classical one, and loads
+/// as one once the column exists.
 #[test]
 fn should_load_a_contact_request_stored_before_v026_as_a_classical_one() {
     let mut conn = Connection::open_in_memory().unwrap();
@@ -425,12 +424,15 @@ fn should_load_a_contact_request_stored_before_v026_as_a_classical_one() {
     let columns: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('contacts') \
-             WHERE name LIKE '%kem_ciphertext' OR name LIKE '%sender_recovery'",
+             WHERE name LIKE '%key_exchange_id'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(columns, 0, "the schema before V026 has no hybrid column");
+    assert_eq!(
+        columns, 0,
+        "the schema before V026 has no key exchange column"
+    );
     conn.execute(
         "INSERT INTO contacts \
              (wallet_id, owner_id, contact_id, state, \
@@ -455,16 +457,15 @@ fn should_load_a_contact_request_stored_before_v026_as_a_classical_one() {
     let columns: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('contacts') \
-             WHERE name LIKE '%kem_ciphertext' OR name LIKE '%sender_recovery'",
+             WHERE name LIKE '%key_exchange_id'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(columns, 4, "V026 adds two columns to each side");
+    assert_eq!(columns, 2, "V026 adds one column to each side");
     let stored = &load(&conn).incoming_requests[&received_key()].request;
-    assert!(!stored.is_hybrid());
-    assert_eq!(stored.kem_ciphertext, None);
-    assert_eq!(stored.sender_recovery, None);
+    assert!(!stored.names_key_exchange());
+    assert_eq!(stored.key_exchange_id, None);
     assert_eq!(stored.encrypted_public_key, vec![0x07; 96]);
 }
 

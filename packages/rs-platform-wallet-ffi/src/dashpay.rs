@@ -1193,25 +1193,25 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
-    async fn contact_request_shared_secret(
+    async fn key_exchange_shared_secret(
         &self,
         identity_index: u32,
         key_index: u32,
-        kem_ciphertext: &[u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN],
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
         self.signer
-            .contact_request_shared_secret(identity_index, key_index, kem_ciphertext)
+            .key_exchange_shared_secret(identity_index, key_index, kem_ciphertext)
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
-    async fn contact_request_sender_recovery_key(
+    async fn key_exchange_sender_recovery_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
         owner_id: &dpp::prelude::Identifier,
         to_user_id: &dpp::prelude::Identifier,
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
         self.signer
-            .contact_request_sender_recovery_key(path, owner_id.as_bytes(), to_user_id.as_bytes())
+            .key_exchange_sender_recovery_key(path, owner_id.as_bytes(), to_user_id.as_bytes())
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
@@ -1962,13 +1962,14 @@ mod tests {
         }
     }
 
-    /// The resolver-backed provider gives a hybrid contact request what the host's seed
-    /// alone can: the recovery key of a pair, at the path the wallet builds for the sender
-    /// recovery secret (which the signer's path gate accepts), and the shared secret of a
-    /// ciphertext made for the identity's `ML_KEM_768_ECDH_P384` key, which is the secret
-    /// the sender encapsulated. No host callback is involved beyond the mnemonic read.
+    /// The resolver-backed provider gives a key exchange what the host's seed alone can:
+    /// the recovery key of a pair, at the path the wallet builds for the sender recovery
+    /// secret (which the signer's path gate accepts), and the shared secret of a ciphertext
+    /// made for the identity's `ML_KEM_768_ECDH_P384` key, which is the secret the
+    /// exchange's writer encapsulated. No host callback is involved beyond the mnemonic
+    /// read.
     #[test]
-    fn should_key_a_hybrid_contact_request_from_the_resolved_mnemonic() {
+    fn should_open_a_key_exchange_from_the_resolved_mnemonic() {
         use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
         use dpp::identity::KeyType;
         use dpp::util::ml_kem_768_ecdh_p384;
@@ -1993,18 +1994,14 @@ mod tests {
             .expect("the recovery path");
         assert_eq!(recovery_path.to_string(), "m/9'/1'/5'/0'/0'/1'/65538'");
         let key = crate::runtime::runtime()
-            .block_on(provider.contact_request_sender_recovery_key(
-                &recovery_path,
-                &owner,
-                &contact,
-            ))
+            .block_on(provider.key_exchange_sender_recovery_key(&recovery_path, &owner, &contact))
             .expect("the wallet's recovery path is one the signer answers");
         let other_pair = crate::runtime::runtime()
-            .block_on(provider.contact_request_sender_recovery_key(&recovery_path, &owner, &owner))
+            .block_on(provider.key_exchange_sender_recovery_key(&recovery_path, &owner, &owner))
             .expect("another pair");
         assert_ne!(*key, *other_pair);
 
-        // The shared secret of a ciphertext to the identity's hybrid key 4.
+        // The shared secret of a ciphertext to the identity's ML-KEM key 4.
         let seed = key_wallet::mnemonic::Mnemonic::from_phrase(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
              abandon about",
@@ -2018,22 +2015,22 @@ mod tests {
             1,
             4,
         )
-        .expect("the hybrid key derives");
+        .expect("the ML-KEM key derives");
         let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
             private_key.as_slice().try_into().expect("112 bytes");
         let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
             &ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
-                .expect("the hybrid public key"),
+                .expect("the encapsulation key"),
             &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
         )
-        .expect("the sender encapsulates");
-        let kem_ciphertext: [u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN] =
+        .expect("the writer encapsulates");
+        let kem_ciphertext: [u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN] =
             kem_ciphertext
                 .as_slice()
                 .try_into()
                 .expect("a ciphertext of 1137 bytes");
         let opened = crate::runtime::runtime()
-            .block_on(provider.contact_request_shared_secret(1, 4, &kem_ciphertext))
+            .block_on(provider.key_exchange_shared_secret(1, 4, &kem_ciphertext))
             .expect("the provider decapsulates");
         assert_eq!(*opened, *shared_secret);
 

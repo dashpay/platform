@@ -145,11 +145,11 @@ pub(super) mod dashpay_v3_tests {
             self.contact_request_of("contactRequest", to_user_id, label_length, 2)
         }
 
-        /// A request of the document type `document_type_name`, `contactRequest` or the
-        /// hybrid `contactRequestV2`, from the sender to `to_user_id`, to be created under
-        /// `nonce`. Its account label is `label_length` bytes. The random fill gives every
-        /// property the type declares, so a hybrid request has its two required properties
-        /// at their sizes.
+        /// A request of the document type `document_type_name`, `contactRequest` or
+        /// `contactRequestV2`, from the sender to `to_user_id`, to be created under `nonce`.
+        /// Its account label is `label_length` bytes. The random fill gives every property
+        /// the type declares: a `contactRequestV2` gets a random `keyExchangeId`, which a
+        /// test replaces with the id of an exchange in state, and has no key indexes.
         pub(in super::super) fn contact_request_of(
             &self,
             document_type_name: &str,
@@ -159,8 +159,10 @@ pub(super) mod dashpay_v3_tests {
         ) -> (Document, Bytes32) {
             let (mut document, entropy) = self.random_document(document_type_name, 437, nonce);
             document.set("toUserId", Value::Identifier(to_user_id.to_buffer()));
-            document.set("senderKeyIndex", Value::U32(1));
-            document.set("recipientKeyIndex", Value::U32(1));
+            if document.get("senderKeyIndex").is_some() {
+                document.set("senderKeyIndex", Value::U32(1));
+                document.set("recipientKeyIndex", Value::U32(1));
+            }
             document.set("accountReference", Value::U32(0));
             document.set("encryptedPublicKey", Value::Bytes(vec![7u8; 96]));
             document.set(
@@ -171,6 +173,23 @@ pub(super) mod dashpay_v3_tests {
             // length from 64 to 80: left out unless a test sets it.
             document.remove("encryptedShieldedAddress");
             (document, entropy)
+        }
+
+        /// Stores a `keyExchange` document `owner` wrote to `to_user_id` in state
+        /// ([`store_key_exchange`]) and returns its id.
+        pub(in super::super) fn store_key_exchange(
+            &self,
+            owner: Identifier,
+            to_user_id: Identifier,
+            seed: u8,
+        ) -> Identifier {
+            store_key_exchange(
+                &self.platform,
+                owner,
+                to_user_id,
+                seed,
+                self.platform_version,
+            )
         }
 
         /// A profile of the sender whose two payment addresses are valid, to be
