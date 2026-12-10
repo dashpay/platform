@@ -38,7 +38,9 @@ pub(super) fn may_be_added(
         | KeyType::ML_DSA_65_HASH256
         // Post-quantum while its ML-DSA-65 half holds, whatever becomes of its P-384 half.
         | KeyType::ML_DSA_65_ECDSA_P384
-        | KeyType::ML_DSA_44 => true,
+        | KeyType::ML_DSA_44
+        // Post-quantum while its ML-KEM-768 half holds, whatever becomes of its P-384 half.
+        | KeyType::ML_KEM_768_ECDH_P384 => true,
         KeyType::ECDSA_SECP256K1 => {
             has_expiry || matches!(purpose, Purpose::ENCRYPTION | Purpose::DECRYPTION)
         }
@@ -109,7 +111,7 @@ mod tests {
     use crate::consensus::basic::BasicError;
     use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use crate::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
-    use crate::util::{ecdsa_p384, ml_dsa_65};
+    use crate::util::{ecdsa_p384, ml_dsa_65, ml_kem_768_ecdh_p384};
     use platform_value::BinaryData;
 
     /// A key of `key_type` whose data is valid for the type, with an expiry when one is given.
@@ -129,6 +131,12 @@ mod tests {
             KeyType::ECDSA_P384 => ecdsa_p384::public_key_from_private_key(&[id as u8 + 1; 48])
                 .expect("expected a public key"),
             KeyType::ML_DSA_65 => ml_dsa_65::public_key_from_seed(&[id as u8 + 1; 32]),
+            KeyType::ML_KEM_768_ECDH_P384 => {
+                ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+                    &[id as u8 + 1; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+                )
+                .expect("expected an encapsulation key")
+            }
             other => vec![id as u8 + 1; other.default_size()],
         };
         match expires_at {
@@ -392,6 +400,21 @@ mod tests {
                 SecurityLevel::CRITICAL,
                 None,
             ),
+            // The composite key to encrypt to, at each of its two purposes.
+            key(
+                4,
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                None,
+            ),
+            key(
+                5,
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::DECRYPTION,
+                SecurityLevel::MEDIUM,
+                None,
+            ),
         ]);
         assert!(result.is_valid(), "{:?}", result.errors);
 
@@ -533,6 +556,22 @@ mod tests {
                 KeyType::ML_DSA_44,
                 Purpose::VOTING,
                 SecurityLevel::HIGH,
+                false,
+                false,
+                true,
+            ),
+            (
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                false,
+                false,
+                true,
+            ),
+            (
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::DECRYPTION,
+                SecurityLevel::MEDIUM,
                 false,
                 false,
                 true,

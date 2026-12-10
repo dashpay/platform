@@ -1624,7 +1624,8 @@ pub(super) mod tests {
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => false,
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => false,
         }
     }
 

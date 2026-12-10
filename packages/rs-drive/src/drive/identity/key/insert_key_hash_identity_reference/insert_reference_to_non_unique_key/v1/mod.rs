@@ -14,9 +14,10 @@ impl Drive {
     /// fee never counted the hash. That cost nobody anything while every key a state
     /// transition registered through here carried its 20 byte hash as its data
     /// (ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160): nothing was hashed. From
-    /// protocol version 16 an ML_KEM_768 key (1,184 bytes), an ML_KEM_1024 key (1,568) and an
-    /// ML_DSA_65_HASH256 key (32) are found by a hash the node computes from their data, and a
-    /// key of those types pays for it here, by the bytes hashed. A key whose data is the hash
+    /// protocol version 16 an ML_KEM_768 key (1,184 bytes), an ML_KEM_1024 key (1,568), an
+    /// ML_KEM_768_ECDH_P384 key (1,233) and an ML_DSA_65_HASH256 key (32) are found by a hash
+    /// the node computes from their data, and a key of those types pays for it here, by the
+    /// bytes hashed. A key whose data is the hash
     /// pays nothing for a hash, as before.
     ///
     /// The operation is returned when the costs are estimated and when the insert is applied,
@@ -62,11 +63,12 @@ mod tests {
 
     /// The key types that are not unique whose hash is computed from the key's data, with the
     /// credits hashing one costs: 6,000 for the hash and 5,000 for each 64 byte block of the
-    /// data, of which there are 19, 25 and 1.
-    const COMPUTED_HASH_KEY_TYPES: [(KeyType, u64); 3] = [
+    /// data, of which there are 19, 25, 1 and 20.
+    const COMPUTED_HASH_KEY_TYPES: [(KeyType, u64); 4] = [
         (KeyType::ML_KEM_768, 101_000),
         (KeyType::ML_KEM_1024, 131_000),
         (KeyType::ML_DSA_65_HASH256, 11_000),
+        (KeyType::ML_KEM_768_ECDH_P384, 106_000),
     ];
 
     /// The key types that are not unique whose data is the hash the key is found by.
