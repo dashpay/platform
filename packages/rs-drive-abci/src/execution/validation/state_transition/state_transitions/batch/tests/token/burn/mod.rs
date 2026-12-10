@@ -3966,14 +3966,15 @@ mod token_burn_tests {
             // PROTOCOL_VERSION_15: -48_640: the decision proposals contract adds one
             // sibling to the genesis contracts tree, which reshapes the tree so the token
             // contract's node is billed fewer bytes to reach
-            // PROTOCOL_VERSION_16: as protocol version 15: the token market contract, which
-            // would reshape the genesis contracts tree, comes with the token marketplace in 17
-            4_307_560,
+            // PROTOCOL_VERSION_16: +97_280: the key exchange contract joins the genesis
+            // contracts tree, which reshapes it so the token contract's node is billed more
+            // bytes to reach
+            4_404_840,
         )
         .await;
     }
 
-    /// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract.
+    /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract.
     /// Pinned so v15 chain history stays bit-for-bit reproducible.
     #[tokio::test]
     async fn test_token_burn_group_action_confirmer_fee_includes_transformer_reads_protocol_version_15(

@@ -26,6 +26,7 @@ mod immutable_conditions;
 mod index_only;
 mod integer_type_names;
 mod keep_history;
+mod key_exchange;
 mod lifecycle_contracts;
 mod list_element_reference;
 mod long_string_sizing;
