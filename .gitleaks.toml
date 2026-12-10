@@ -376,7 +376,7 @@ paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlKem/index\.(?:ts|js)$''']
 regexes = ['''^mlKem768EncapsulationKeyHex,\r?\n[ \t]+'03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8'$''']
 
 [[rules.allowlists]]
-description = "The ML_KEM_768_ECDH_P384 key type name"
+description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifier repeated across bindings and tests, so not path-scoped"
 regexTarget = "secret"
 regexes = ['''^ML_KEM_768_ECDH_P384$''']
 
