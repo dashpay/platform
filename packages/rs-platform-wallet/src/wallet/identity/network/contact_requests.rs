@@ -275,6 +275,46 @@ pub trait ContactCryptoProvider {
         Err(private_documents_unsupported())
     }
 
+    /// The shared secret of `kem_ciphertext`, the ciphertext of a hybrid contact request
+    /// (`contactRequestV2`, protocol version 16): decapsulated with the private key of the
+    /// identity's `ML_KEM_768_ECDH_P384` key at the slot `identity_index`, `key_index`, which
+    /// the seed derives in the hardened tree
+    /// (`dpp::identity::identity_public_key::hardened_derivation`). The private key stays in
+    /// the signer; the 32-byte secret returns, from which the request's key follows
+    /// ([`platform_encryption::hybrid_contact_request_key`]).
+    ///
+    /// A ciphertext made for another key decapsulates too, to a secret that is nobody's: the
+    /// caller learns it from the request's fields not decrypting.
+    ///
+    /// Defaulted to an "unsupported" error so adding this method is not a source-breaking
+    /// change: a provider that cannot open a hybrid request leaves it undecrypted, as a
+    /// provider without the seed does.
+    async fn contact_request_shared_secret(
+        &self,
+        _identity_index: u32,
+        _key_index: u32,
+        _kem_ciphertext: &[u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN],
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+        Err(hybrid_contact_requests_unsupported())
+    }
+
+    /// The recovery key of the hybrid contact requests `owner_id` writes to `to_user_id`
+    /// ([`platform_encryption::contact_request_sender_recovery_key`]), from the sender recovery
+    /// secret: the 32-byte private key at `path`, which is
+    /// [`sender_recovery_derivation_path`] of the sender. The key seals the `senderRecovery`
+    /// of a request to that contact and opens it again, and opens nothing of another pair.
+    /// The secret, which opens every hybrid request the identity sent, stays in the signer.
+    ///
+    /// Defaulted to an "unsupported" error, as [`Self::contact_request_shared_secret`].
+    async fn contact_request_sender_recovery_key(
+        &self,
+        _path: &key_wallet::bip32::DerivationPath,
+        _owner_id: &Identifier,
+        _to_user_id: &Identifier,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+        Err(hybrid_contact_requests_unsupported())
+    }
+
     /// Seals `request`, an entry of any private document type, with the sender's encryption key,
     /// the one at `sender_encryption_key_path`
     /// ([`dash_sdk::platform::private_document_seal::seal_private_document`]): the entry is
@@ -294,6 +334,36 @@ pub trait ContactCryptoProvider {
             "sealing private document entries is not supported by this crypto provider".to_string(),
         ))
     }
+}
+
+fn hybrid_contact_requests_unsupported() -> PlatformWalletError {
+    PlatformWalletError::InvalidIdentityData(
+        "hybrid contact requests are not supported by this crypto provider".to_string(),
+    )
+}
+
+/// The key index of the sender recovery secret under an identity's ECDSA identity
+/// authentication path: `m/9'/coin'/5'/0'/0'/identity_index'/65538'`. The next child after the
+/// two DIP-15 contactInfo children, 65536 and 65537
+/// (`key_wallet::dip9::DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD` and
+/// `DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD`), far above any id an identity key takes.
+pub const DASHPAY_SENDER_RECOVERY_CHILD: u32 = (1 << 16) + 2;
+
+/// The derivation path of the sender recovery secret of the identity at `identity_index`:
+/// the 32-byte private key at `m/9'/coin'/5'/0'/0'/identity_index'/65538'`
+/// ([`DASHPAY_SENDER_RECOVERY_CHILD`]). Every level is hardened and no public key of the path
+/// is published, so the secret follows from the seed alone and from no key an attacker can
+/// see. It seals the `senderRecovery` of the hybrid contact requests the identity sends and
+/// masks their account reference.
+pub fn sender_recovery_derivation_path(
+    network: key_wallet::Network,
+    identity_index: u32,
+) -> Result<key_wallet::bip32::DerivationPath, PlatformWalletError> {
+    super::identity_handle::identity_auth_derivation_path(
+        network,
+        identity_index,
+        DASHPAY_SENDER_RECOVERY_CHILD,
+    )
 }
 
 fn private_documents_unsupported() -> PlatformWalletError {
@@ -331,6 +401,9 @@ pub struct ContactInfoOpened {
 #[cfg(test)]
 pub(crate) struct SeedCryptoProvider {
     wallet: key_wallet::wallet::Wallet,
+    /// The seed itself, which the hardened tree derives from.
+    seed: [u8; 64],
+    network: key_wallet::Network,
     /// How many times the private document scan keys were derived: once per scan call, a
     /// page's or a batch's.
     pub(crate) scan_key_derivations: std::sync::atomic::AtomicUsize,
@@ -346,6 +419,8 @@ impl SeedCryptoProvider {
         Self {
             wallet: Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None)
                 .expect("test seed wallet"),
+            seed,
+            network,
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -567,6 +642,50 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         );
         encryption_secret_key.non_secure_erase();
         Ok(sealed?)
+    }
+
+    async fn contact_request_shared_secret(
+        &self,
+        identity_index: u32,
+        key_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN],
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+        use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
+        use dpp::util::ml_kem_768_ecdh_p384;
+
+        let private_key = derive_seed_tree_identity_private_key(
+            &self.seed,
+            self.network,
+            KeyType::ML_KEM_768_ECDH_P384,
+            identity_index,
+            key_index,
+        )
+        .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = private_key
+            .as_slice()
+            .try_into()
+            .map_err(|_| PlatformWalletError::KeyDerivation("test hybrid key size".to_string()))?;
+        ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key)
+            .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))
+    }
+
+    async fn contact_request_sender_recovery_key(
+        &self,
+        path: &key_wallet::bip32::DerivationPath,
+        owner_id: &Identifier,
+        to_user_id: &Identifier,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+        let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!("test sender recovery derive: {e}"))
+        })?;
+        let secret = zeroize::Zeroizing::new(*xprv.private_key.to_bytes());
+        Ok(zeroize::Zeroizing::new(
+            platform_encryption::contact_request_sender_recovery_key(
+                &secret,
+                owner_id.as_bytes(),
+                to_user_id.as_bytes(),
+            ),
+        ))
     }
 
     async fn seal_private_document_entry(
