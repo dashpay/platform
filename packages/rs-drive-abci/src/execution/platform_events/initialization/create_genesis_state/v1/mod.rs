@@ -343,6 +343,54 @@ mod tests {
             }
         }
 
+        /// The key exchange contract joins the genesis state at protocol version 16, behind its
+        /// own branch, and is absent from the genesis state of a chain born at 15, which a
+        /// replaying node must reproduce byte for byte.
+        #[test]
+        pub fn should_register_the_key_exchange_contract_only_from_protocol_version_16() {
+            let key_exchange_id = SystemDataContract::KeyExchange.id();
+
+            for (platform_version, expected) in [
+                (PlatformVersion::get(14).expect("protocol 14"), false),
+                (PlatformVersion::get(15).expect("protocol 15"), false),
+                (PlatformVersion::latest(), true),
+            ] {
+                let initial_protocol_version = platform_version.protocol_version;
+                let platform = TestPlatformBuilder::new()
+                    .with_initial_protocol_version(initial_protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let stored = platform
+                    .drive
+                    .fetch_contract(
+                        key_exchange_id.to_buffer(),
+                        None,
+                        None,
+                        None,
+                        platform_version,
+                    )
+                    .value
+                    .expect("expected to query the key exchange contract");
+
+                assert_eq!(
+                    stored.is_some(),
+                    expected,
+                    "key exchange contract presence in a genesis state born at protocol version {initial_protocol_version}"
+                );
+
+                if let Some(stored) = stored {
+                    assert_eq!(stored.contract.id(), key_exchange_id);
+                    assert_eq!(stored.contract.owner_id(), Identifier::from([0u8; 32]));
+                    assert!(stored
+                        .contract
+                        .document_type_for_name("keyExchange")
+                        .is_ok());
+                    assert_eq!(stored.contract.document_types().len(), 1);
+                }
+            }
+        }
+
         /// The token market contract joins the genesis state at protocol version 17, with the
         /// token marketplace. No protocol version of this release reaches it: the mock version
         /// with the marketplace does.

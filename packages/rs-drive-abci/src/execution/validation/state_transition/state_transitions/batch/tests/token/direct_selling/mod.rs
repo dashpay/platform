@@ -34,14 +34,15 @@ mod token_selling_tests {
             // PROTOCOL_VERSION_15: 48_640 credits less in fees: the decision proposals
             // contract adds one sibling to the genesis contracts tree, which reshapes the tree
             // so the token contract's node is billed fewer bytes to reach
-            // PROTOCOL_VERSION_16: as protocol version 15: the token market contract, which
-            // would reshape the genesis contracts tree, comes with the token marketplace in 17
-            699_868_098_480,
+            // PROTOCOL_VERSION_16: 97_280 credits more in fees: the key exchange contract joins
+            // the genesis contracts tree, which reshapes it so the token contract's node is
+            // billed more bytes to reach
+            699_868_001_200,
         )
         .await;
     }
 
-    /// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract.
+    /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract.
     /// Pinned so v15 chain history stays bit-for-bit reproducible.
     #[tokio::test]
     async fn test_successful_direct_purchase_single_price_protocol_version_15() {

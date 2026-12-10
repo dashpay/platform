@@ -5030,6 +5030,7 @@ mod tests {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID};
         use dpp::serialization::PlatformDeserializableUntrusted;
+        use dpp::system_data_contracts::SystemDataContract;
         use dpp::util::{ml_kem, ml_kem_768_ecdh_p384};
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
@@ -5544,6 +5545,68 @@ mod tests {
                     assert_eq!(key.contract_bounds(), Some(&bounds));
                 }
             }
+        }
+
+        /// The key an exchange of the key exchange contract is for: an identity adds an
+        /// ML_KEM_768_ECDH_P384 DECRYPTION key bound to that contract's `keyExchange` type,
+        /// which lets a decryption key be bound to it and no encryption key.
+        #[tokio::test]
+        async fn should_add_a_decryption_key_bound_to_the_key_exchange_type() {
+            let platform_version = PlatformVersion::latest();
+            let key_type = KeyType::ML_KEM_768_ECDH_P384;
+            let bounds = ContractBounds::SingleContractDocumentType {
+                id: SystemDataContract::KeyExchange.id(),
+                document_type_name: "keyExchange".to_string(),
+            };
+            let bound_key = |id: KeyID, purpose: Purpose| IdentityPublicKeyInCreationV0 {
+                contract_bounds: Some(bounds.clone()),
+                data: encapsulation_key_of(key_type, id as u8).into(),
+                ..key_to_add(id, key_type, purpose, vec![])
+            };
+
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, 15, vec![], platform_version);
+            // Two keys, one after the other: the type takes any number of them
+            for (id, revision) in [(1, 1), (2, 2)] {
+                let transition = update(
+                    &owner,
+                    revision,
+                    vec![bound_key(id, Purpose::DECRYPTION)],
+                    None,
+                )
+                .await;
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "key {id}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "key {id}"
+                );
+            }
+            let identity = stored_identity(&platform, &owner, platform_version);
+            for id in [1, 2] {
+                let key = identity
+                    .public_keys()
+                    .get(&id)
+                    .expect("expected the bound key to be stored");
+                assert_eq!(key.key_type(), key_type);
+                assert_eq!(key.purpose(), Purpose::DECRYPTION);
+                assert_eq!(key.contract_bounds(), Some(&bounds));
+            }
+
+            // The sender of an exchange needs no key of its own, so the type binds none
+            let platform = new_platform(platform_version);
+            let owner = self::owner(&platform, 16, vec![], platform_version);
+            let transition = update(&owner, 1, vec![bound_key(1, Purpose::ENCRYPTION)], None).await;
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::DataContractBoundsNotPresentError(_)
+                    ),
+                    ..
+                }
+            );
         }
 
         /// The data of an ML-KEM key must pass the encapsulation key check of FIPS 203 section
