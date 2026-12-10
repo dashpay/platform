@@ -2634,6 +2634,36 @@ pub(crate) mod tests {
         assert_eq!(contract.id(), id);
     }
 
+    /// The key exchange system contract is served only from its activation version on,
+    /// protocol version 16.
+    #[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
+    #[test]
+    fn should_serve_key_exchange_only_from_protocol_16() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::system_data_contracts::SystemDataContract;
+        use dpp::version::PlatformVersion;
+
+        // A numeric loopback URL avoids DNS; contract lookups make no HTTP requests.
+        let provider = TrustedHttpContextProvider::new_with_url(
+            Network::Testnet,
+            "https://127.0.0.1".to_string(),
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .unwrap();
+        let id = SystemDataContract::KeyExchange.id();
+
+        assert!(provider
+            .get_data_contract(&id, PlatformVersion::get(15).unwrap())
+            .expect("a pre-activation lookup must not error")
+            .is_none());
+
+        let contract = provider
+            .get_data_contract(&id, PlatformVersion::latest())
+            .expect("the lookup must succeed at protocol version 16")
+            .expect("the key exchange contract must be served at protocol version 16");
+        assert_eq!(contract.id(), id);
+    }
+
     /// The token market system contract is served only from its activation version on.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]

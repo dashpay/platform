@@ -522,6 +522,35 @@ mod tests {
     }
 
     #[test]
+    fn should_serve_key_exchange_only_from_its_activation_version() {
+        let contracts = SystemDataContracts::new();
+
+        for before in [14, KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION - 1] {
+            assert!(contracts
+                .find_by_id(
+                    SystemDataContract::KeyExchange.id(),
+                    platform_version(before)
+                )
+                .expect("expected the pre-activation lookup to succeed")
+                .is_none());
+        }
+        assert!(contracts
+            .find_by_id(
+                SystemDataContract::KeyExchange.id(),
+                PlatformVersion::latest()
+            )
+            .expect("expected the lookup from the activation version to succeed")
+            .is_some());
+        assert!(contracts
+            .find_by_id(
+                SystemDataContract::KeyExchange.id(),
+                platform_version(KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION - 1)
+            )
+            .expect("an old-version lookup after materialization must succeed")
+            .is_none());
+    }
+
+    #[test]
     fn should_serve_token_market_only_from_its_activation_version() {
         let contracts = SystemDataContracts::new();
 
