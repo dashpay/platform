@@ -4501,6 +4501,10 @@ fn build_identity_key_restore(
         total_budget,
         expires_at_is_some,
         expires_at,
+        // The Kotlin restore row (`IdentityKeyRestoreData`) does not carry
+        // the stored `disabledAt` yet, so a restore hands the wallet none.
+        disabled_at_is_some: false,
+        disabled_at: 0,
     };
     Ok(IdentityKeyRestoreStaged {
         key,

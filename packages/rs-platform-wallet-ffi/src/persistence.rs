@@ -82,6 +82,7 @@ use crate::wallet_restore_types::{
     UnresolvedAssetLockTxRecordFFI, UtxoRestoreEntryFFI, WalletRestoreEntryFFI,
 };
 use dpp::address_funds::PlatformAddress;
+use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
@@ -7653,85 +7654,102 @@ unsafe fn apply_contact_rows(
 unsafe fn build_identity_public_keys(
     spec: &IdentityRestoreEntryFFI,
 ) -> BTreeMap<KeyID, IdentityPublicKey> {
-    use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
     let mut map: BTreeMap<KeyID, IdentityPublicKey> = BTreeMap::new();
     if spec.keys.is_null() || spec.keys_count == 0 {
         return map;
     }
     let rows: &[IdentityKeyRestoreFFI] = slice::from_raw_parts(spec.keys, spec.keys_count);
     for row in rows {
-        let Ok(key_type) = KeyType::try_from(row.key_type) else {
-            continue;
-        };
-        let Ok(purpose) = Purpose::try_from(row.purpose) else {
-            continue;
-        };
-        let Ok(security_level) = SecurityLevel::try_from(row.security_level) else {
-            continue;
-        };
-        if row.data.is_null() || row.data_len == 0 {
-            continue;
+        if let Some(pk) = identity_public_key_from_restore_row(row) {
+            map.insert(row.key_id, pk);
         }
-        let bytes: Vec<u8> = slice::from_raw_parts(row.data, row.data_len).to_vec();
-
-        // Reconstruct the ContractBounds variant from the kind tag
-        // + id + optional doc-type C-string trio. Mirrors the
-        // encoding in `IdentityKeyEntryFFI::from_entry`. A kind=2
-        // row with a null doc-type pointer is an FFI-side
-        // inconsistency (the writer is supposed to demote to
-        // kind=1 in that case — see identity_persistence.rs); we
-        // demote it here too rather than fabricating an empty doc-
-        // type name. Invalid kind tags load as unbounded so a
-        // forward-compatible writer doesn't lock us out.
-        let contract_bounds: Option<ContractBounds> = match row.contract_bounds_kind {
-            0 => None,
-            1 => Some(ContractBounds::SingleContract {
-                id: row.contract_bounds_id.into(),
-            }),
-            2 => {
-                if row.contract_bounds_document_type.is_null() {
-                    Some(ContractBounds::SingleContract {
-                        id: row.contract_bounds_id.into(),
-                    })
-                } else {
-                    match CStr::from_ptr(row.contract_bounds_document_type).to_str() {
-                        Ok(name) => Some(ContractBounds::SingleContractDocumentType {
-                            id: row.contract_bounds_id.into(),
-                            document_type_name: name.to_string(),
-                        }),
-                        Err(_) => Some(ContractBounds::SingleContract {
-                            id: row.contract_bounds_id.into(),
-                        }),
-                    }
-                }
-            }
-            3 => Some(ContractBounds::ContractGroup {
-                id: row.contract_bounds_id.into(),
-            }),
-            _ => None,
-        };
-
-        let pk = IdentityPublicKey::V0(IdentityPublicKeyV0 {
-            id: row.key_id,
-            purpose,
-            security_level,
-            contract_bounds,
-            key_type,
-            read_only: row.read_only,
-            data: BinaryData::new(bytes),
-            disabled_at: None,
-        });
-        // A limited key restores as limited: either limit makes it a version 1 key
-        let pk = match (
-            row.total_budget_is_some.then_some(row.total_budget),
-            row.expires_at_is_some.then_some(row.expires_at),
-        ) {
-            (None, None) => pk,
-            (total_budget, expires_at) => pk.with_limits(total_budget, expires_at),
-        };
-        map.insert(row.key_id, pk);
     }
     map
+}
+
+/// Rebuild one identity public key from its restore row, or `None` for a row
+/// that cannot be decoded (an unknown key type, purpose or security level, or
+/// no key bytes). A key stored as disabled comes back disabled, at the time
+/// it was disabled.
+///
+/// # Safety
+///
+/// `row.data` must be either null or point at `row.data_len` readable bytes,
+/// and `row.contract_bounds_document_type` either null or a NUL-terminated
+/// string, both for the duration of the call.
+unsafe fn identity_public_key_from_restore_row(
+    row: &IdentityKeyRestoreFFI,
+) -> Option<IdentityPublicKey> {
+    let Ok(key_type) = KeyType::try_from(row.key_type) else {
+        return None;
+    };
+    let Ok(purpose) = Purpose::try_from(row.purpose) else {
+        return None;
+    };
+    let Ok(security_level) = SecurityLevel::try_from(row.security_level) else {
+        return None;
+    };
+    if row.data.is_null() || row.data_len == 0 {
+        return None;
+    }
+    let bytes: Vec<u8> = slice::from_raw_parts(row.data, row.data_len).to_vec();
+
+    // Reconstruct the ContractBounds variant from the kind tag
+    // + id + optional doc-type C-string trio. Mirrors the
+    // encoding in `IdentityKeyEntryFFI::from_entry`. A kind=2
+    // row with a null doc-type pointer is an FFI-side
+    // inconsistency (the writer is supposed to demote to
+    // kind=1 in that case — see identity_persistence.rs); we
+    // demote it here too rather than fabricating an empty doc-
+    // type name. Invalid kind tags load as unbounded so a
+    // forward-compatible writer doesn't lock us out.
+    let contract_bounds: Option<ContractBounds> = match row.contract_bounds_kind {
+        0 => None,
+        1 => Some(ContractBounds::SingleContract {
+            id: row.contract_bounds_id.into(),
+        }),
+        2 => {
+            if row.contract_bounds_document_type.is_null() {
+                Some(ContractBounds::SingleContract {
+                    id: row.contract_bounds_id.into(),
+                })
+            } else {
+                match CStr::from_ptr(row.contract_bounds_document_type).to_str() {
+                    Ok(name) => Some(ContractBounds::SingleContractDocumentType {
+                        id: row.contract_bounds_id.into(),
+                        document_type_name: name.to_string(),
+                    }),
+                    Err(_) => Some(ContractBounds::SingleContract {
+                        id: row.contract_bounds_id.into(),
+                    }),
+                }
+            }
+        }
+        3 => Some(ContractBounds::ContractGroup {
+            id: row.contract_bounds_id.into(),
+        }),
+        _ => None,
+    };
+
+    let pk = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id: row.key_id,
+        purpose,
+        security_level,
+        contract_bounds,
+        key_type,
+        read_only: row.read_only,
+        data: BinaryData::new(bytes),
+        disabled_at: row.disabled_at_is_some.then_some(row.disabled_at),
+    });
+    // A limited key restores as limited: either limit makes it a version 1 key
+    let pk = match (
+        row.total_budget_is_some.then_some(row.total_budget),
+        row.expires_at_is_some.then_some(row.expires_at),
+    ) {
+        (None, None) => pk,
+        (total_budget, expires_at) => pk.with_limits(total_budget, expires_at),
+    };
+    Some(pk)
 }
 
 /// Decode a flat `*const *const c_char` array into a `Vec<String>`.
@@ -8222,6 +8240,65 @@ mod tests {
     //! Unit tests for the load-side helpers. Focused on the
     //! restoration loops that don't need the full FFI plumbing —
     //! exercising the in-memory mutation against synthetic input.
+
+    mod identity_key_restore {
+        use super::super::identity_public_key_from_restore_row;
+        use crate::wallet_restore_types::IdentityKeyRestoreFFI;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        use dpp::identity::{KeyType, Purpose, SecurityLevel};
+
+        const KEY_BYTES: [u8; 33] = [0x02; 33];
+
+        fn restore_row(disabled_at: Option<u64>) -> IdentityKeyRestoreFFI {
+            IdentityKeyRestoreFFI {
+                key_id: 7,
+                key_type: KeyType::ECDSA_SECP256K1 as u8,
+                purpose: Purpose::AUTHENTICATION as u8,
+                security_level: SecurityLevel::HIGH as u8,
+                read_only: false,
+                data: KEY_BYTES.as_ptr(),
+                data_len: KEY_BYTES.len(),
+                contract_bounds_kind: 0,
+                contract_bounds_id: [0u8; 32],
+                contract_bounds_document_type: std::ptr::null(),
+                total_budget_is_some: false,
+                total_budget: 0,
+                expires_at_is_some: false,
+                expires_at: 0,
+                disabled_at_is_some: disabled_at.is_some(),
+                disabled_at: disabled_at.unwrap_or(0),
+            }
+        }
+
+        /// A key disabled on Platform has to stay disabled across a restart:
+        /// restoring it as active offers it for signing, and Platform rejects
+        /// the transition.
+        #[test]
+        fn should_restore_a_disabled_identity_key_as_disabled() {
+            let row = restore_row(Some(1_700_000_000_000));
+            let key = unsafe { identity_public_key_from_restore_row(&row) }
+                .expect("a well-formed row restores");
+            assert_eq!(key.disabled_at(), Some(1_700_000_000_000));
+            assert!(key.is_disabled());
+        }
+
+        /// The flag decides, not the value: a key disabled at time zero is
+        /// still disabled, and a stale value under a cleared flag is ignored.
+        #[test]
+        fn should_read_the_disabled_time_only_under_its_flag() {
+            let disabled_at_zero = restore_row(Some(0));
+            let key = unsafe { identity_public_key_from_restore_row(&disabled_at_zero) }
+                .expect("a well-formed row restores");
+            assert_eq!(key.disabled_at(), Some(0));
+
+            let mut active = restore_row(None);
+            active.disabled_at = 1_700_000_000_000;
+            let key = unsafe { identity_public_key_from_restore_row(&active) }
+                .expect("a well-formed row restores");
+            assert_eq!(key.disabled_at(), None);
+            assert!(!key.is_disabled());
+        }
+    }
 
     mod unconfirmed_outgoing_order {
         use super::super::order_unconfirmed_outgoing;

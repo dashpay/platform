@@ -2732,8 +2732,9 @@ public class PlatformWalletManager: ObservableObject {
     /// reads no `PlatformWalletManager` state.
     /// Returns the typed double-spend verdict when the catch-up hits one —
     /// the outcome a host must see so its UI can explain why the lock
-    /// is stuck instead of spinning — or the input-cap refusal, and `nil`
-    /// for every expected failure.
+    /// is stuck instead of spinning — or the input-cap refusal, or any
+    /// other failure that is not an ordinary proof wait, and `nil` for
+    /// success and for that ordinary wait (see `catchUpFailure`).
     /// In practice that verdict is always the provisional
     /// `assetLockInputContested`; the terminal `assetLockInputConflict` is
     /// reserved with no emitter and is matched so it would surface intact
@@ -2762,28 +2763,40 @@ public class PlatformWalletManager: ObservableObject {
                 assetLockManager.handle, &txidTuple, vout, 300
             )
         )
-        // Timeouts and proof-wait failures (catch-up
-        // `errorWalletOperation`) are expected during normal
-        // operation (SPV not yet caught up to the funding block,
-        // chain-lock hasn't fired yet) — discard.
-        // `errorInvalidHandle` is NOT expected: each task retains its
-        // own `assetLockManager` wrapper, so the handle is guaranteed
-        // valid for the duration of this call. If it surfaces, log it
-        // loudly via NSLog so an operator running without `tracing`
-        // capture still sees the programmer error.
+        return catchUpFailure(of: result, txid: txid, vout: vout)
+    }
+
+    /// The error a finished catch-up reports to the host, or `nil` when
+    /// there is nothing to report.
+    ///
+    /// Only two results are dropped: success, and `errorWalletOperation`.
+    /// That code is the one Rust folds an ordinary failed catch-up into
+    /// (`catch_up_error_result`): a proof wait that timed out because SPV
+    /// has not reached the funding block or the chain lock has not fired
+    /// yet. It happens on normal launches, the lock stays tracked, and the
+    /// next catch-up resumes it, so publishing it would put an error on
+    /// screen for a lock that is merely still waiting.
+    ///
+    /// Every other code is surfaced: the double-spend verdicts and the
+    /// input-cap refusal, and also anything Rust reports that is not an
+    /// ordinary wait, such as `errorTransactionBroadcastUnconfirmed` (the
+    /// catch-up panicked and the lock's broadcast is unknown).
+    /// `errorInvalidHandle` is additionally logged: each task retains its
+    /// own `assetLockManager` wrapper, so an invalid handle is a programmer
+    /// error an operator running without `tracing` capture should still see.
+    nonisolated static func catchUpFailure(of result: PlatformWalletResult, txid: Data, vout: UInt32) -> PlatformWalletError? {
         switch result.code {
+        case .success, .errorWalletOperation:
+            return nil
         case .errorInvalidHandle:
             NSLog(
                 "[catch-up] asset_lock_manager_catch_up_blocking returned errorInvalidHandle for outpoint %@:%u — handle invalid despite task-owned wrapper retain",
                 txid.map { String(format: "%02x", $0) }.joined(),
                 vout
             )
-            return nil
-        case .errorAssetLockInputConflict, .errorAssetLockInputContested,
-             .errorAssetLockTooManyInputs:
             return PlatformWalletError(result: result)
         default:
-            return nil
+            return PlatformWalletError(result: result)
         }
     }
 
