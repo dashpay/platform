@@ -3209,23 +3209,26 @@ mod tests {
     }
 
     /// The same boundary for contact requests. DashPay v4 adds a document type, the hybrid
-    /// `contactRequestV2`, and leaves `contactRequest` as v3 has it. A request written under
-    /// v3 with every property is not rewritten and reads back under the stored v4 as it was
-    /// written. From then on the stored contract has the new type with its storage, so a
-    /// hybrid request is written, to the same contact under the same account reference as the
-    /// stored one, and a `contactRequest` is written as before.
+    /// `contactRequestV2`, and closes `contactRequest` to new documents, leaving the rest of
+    /// it as v3 has it. A request written under v3 with every property is not rewritten and
+    /// reads back under the stored v4 as it was written. From then on the stored contract has
+    /// the new type with its storage, so a hybrid request is written, to the same contact
+    /// under the same account reference as the stored one, and a `contactRequest` is refused.
     #[tokio::test]
-    async fn should_add_the_hybrid_contact_request_type_on_transition_to_version_16_and_keep_stored_requests(
+    async fn should_move_contact_requests_to_the_hybrid_type_on_transition_to_version_16_and_keep_stored_requests(
     ) {
         use crate::execution::validation::state_transition::tests::setup_identity;
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
         use assert_matches::assert_matches;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::ConsensusError;
         use dpp::dash_to_credits;
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
         use dpp::data_contract::document_type::random_document::{
             CreateRandomDocument, DocumentFieldFillSize, DocumentFieldFillType,
         };
+        use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
         use dpp::data_contract::document_type::DocumentTypeRef;
         use dpp::data_contract::DataContract;
         use dpp::document::document_methods::DocumentMethodsV0;
@@ -3444,7 +3447,16 @@ mod tests {
         assert_eq!(
             contact_request_v4.properties(),
             contact_request_v3.properties(),
-            "contactRequest is as DashPay v3 has it"
+            "contactRequest has the properties DashPay v3 gives it"
+        );
+        assert_eq!(
+            contact_request_v3.creation_restriction_mode(),
+            CreationRestrictionMode::NoRestrictions
+        );
+        assert_eq!(
+            contact_request_v4.creation_restriction_mode(),
+            CreationRestrictionMode::NoCreationAllowed,
+            "the stored contactRequest type takes no new document"
         );
         let hybrid_type = dashpay_v4
             .document_type_for_name("contactRequestV2")
@@ -3495,12 +3507,13 @@ mod tests {
             ),
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
-        // And so is a contact request, as before
+        // A contact request of the earlier type is not: the type takes no new document. The
+        // refusal is paid for.
         let (classical, entropy) = contact_request(contact_request_v4, 2, 4, platform_version_16);
         assert_matches!(
             process(
                 create(
-                    classical.clone(),
+                    classical,
                     contact_request_v4,
                     entropy,
                     4,
@@ -3511,7 +3524,11 @@ mod tests {
                 &platform_state_16,
                 platform_version_16,
             ),
-            StateTransitionExecutionResult::SuccessfulExecution { .. }
+            StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(e)),
+                ..
+            } if e.document_type_name() == "contactRequest"
+                && e.creation_restriction_mode() == CreationRestrictionMode::NoCreationAllowed
         );
 
         // DashPay stores every integer as an i64, whatever the transition wrote it as
@@ -3536,21 +3553,12 @@ mod tests {
         );
         assert_eq!(stored_hybrid[0].properties().len(), 10);
 
-        let stored = stored_requests("contactRequest", &dashpay_v4, platform_version_16);
-        assert_eq!(stored.len(), 2);
-        let stored_with_id = |document: &Document| {
-            stored
-                .iter()
-                .find(|stored| stored.id() == document.id())
-                .expect("expected the request to be stored")
-        };
-        assert_eq!(stored_with_id(&stored_under_v3), &stored_under_v3);
+        // The earlier type holds the request written at 15, as it was, and nothing more
         assert_eq!(
-            stored_with_id(&classical).properties(),
-            &as_stored(&classical),
-            "a contact request written at 16 is stored as one written at 15 is"
+            stored_requests("contactRequest", &dashpay_v4, platform_version_16),
+            vec![stored_under_v3],
+            "the refused contact request stores nothing, and the stored one stays"
         );
-        assert_eq!(stored_with_id(&classical).properties().len(), 8);
     }
 
     // test_transition_to_version_9 removed: requires prior state from versions 4-8

@@ -189,6 +189,7 @@
   "contactRequest": {
     "documentsMutable": false,
     "canBeDeleted": false,
+    "creationRestrictionMode": 2,
     "requiresIdentityEncryptionBoundedKey": 2,
     "requiresIdentityDecryptionBoundedKey": 2,
     "type": "object",

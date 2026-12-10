@@ -4,6 +4,11 @@ DashPay contact requests are `contactRequest` documents in the DashPay data
 contract. The document links the sender identity to `toUserId` and carries the
 sender's DIP-15 contact payment public key encrypted for the recipient.
 
+From protocol version 16 a new contact request is a `contactRequestV2` document
+instead, and `contactRequest` takes no new document: see
+[Hybrid contact requests](#hybrid-contact-requests). The requests already stored
+stay as this page describes them.
+
 The Evo SDK exposes the DIP-15 derivation primitive through
 `wallet.deriveDashpayContactKey`. Applications still need to encrypt the
 derived contact xpub before submitting the document.
@@ -83,7 +88,8 @@ recipe from the contract (`encrypted_properties()` in Rust).
 The key exchange above rests on secp256k1 alone: whoever can recover a secp256k1
 private key from its public key can read every contact request ever stored. From
 protocol version 16 the DashPay contract (v4) has a second document type,
-`contactRequestV2`, the hybrid contact request. Its key comes from a key
+`contactRequestV2`, the hybrid contact request, and a new contact request has to
+be one: `contactRequest` takes no new document. Its key comes from a key
 encapsulation that combines ML-KEM-768 with ECDH on P-384.
 
 `contactRequestV2` has every property of `contactRequest`, with the same sizes,
@@ -109,10 +115,14 @@ In a hybrid request:
   have the format and sizes they have in `contactRequest`: a 16-byte IV and
   AES-256-CBC blocks. Only their key differs.
 
-`contactRequest` itself does not change. Every request stored before protocol
-version 16 reads back as it was written, a `contactRequest` is still created as
-before, and it takes neither new property. A wallet lists its contacts from both
-document types.
+`contactRequest` stays in the contract, closed to new documents: its
+`creationRestrictionMode` is 2 in DashPay v4, so from protocol version 16 a
+create of one is refused (`DocumentCreationNotAllowedError`, 10416, and the fee
+charged). Nothing else of the type changes. Every request stored before protocol
+version 16 reads back as it was written and is found by the same queries, and it
+was already never changed or deleted. A wallet lists its contacts from both
+document types, and sends `contactRequestV2`. Below protocol version 16 only
+`contactRequest` exists, and it is created as before.
 
 What consensus checks for a `contactRequestV2`:
 
@@ -142,8 +152,8 @@ rules read a key's purpose and never its type.
 
 The unique index over the sender, the recipient and the account reference is
 each type's own. A hybrid request to a contact does not collide with a
-`contactRequest` to the same contact, which is how an existing contact is
-re-keyed.
+`contactRequest` stored to the same contact, which is how an existing contact is
+requested again under the new encryption.
 
 A hybrid request stores 1197 bytes more than a `contactRequest` with the same
 optional properties, the two new ones, and pays for them at the storage rates.

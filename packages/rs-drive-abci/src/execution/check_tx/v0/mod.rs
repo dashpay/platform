@@ -795,7 +795,7 @@ mod tests {
             // and the hybrid contact request it gains, the document type `contactRequestV2`:
             // 917 more bytes as definitions, and the registration fee of one more document
             // type with a unique index and three others (6_000_000_000)
-            32003852030
+            32003852450
         );
 
         let check_result = platform
@@ -1492,7 +1492,7 @@ mod tests {
             // and the hybrid contact request it gains, the document type `contactRequestV2`:
             // 917 more bytes as definitions, and the registration fee of one more document
             // type with a unique index and three others (6_000_000_000)
-            32007704060
+            32007704900
         );
 
         let check_result = platform
@@ -1996,7 +1996,7 @@ mod tests {
             // and the hybrid contact request it gains, the document type `contactRequestV2`:
             // 917 more bytes as definitions, and the registration fee of one more document
             // type with a unique index and three others (6_000_000_000)
-            32003852030
+            32003852450
         );
 
         platform
@@ -2111,7 +2111,7 @@ mod tests {
             // and the hybrid contact request it gains, the document type `contactRequestV2`:
             // 917 more bytes as definitions, read and stored, and the registration fee of
             // one more document type with a unique index and three others (6_000_000_000)
-            37003748010
+            37003748490
         );
 
         let check_result = platform

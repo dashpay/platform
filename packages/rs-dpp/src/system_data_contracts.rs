@@ -1787,6 +1787,7 @@ mod dashpay_tests {
     use crate::data_contract::document_type::property_constraints::{
         AffixPosition, BytesOperand, ConstraintExpression, PropertyConstraint,
     };
+    use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
     use crate::data_contract::document_type::{
         ByteArrayPropertySizes, DistinctFrom, DocumentPropertyReferenceTarget,
         DocumentPropertyType, DocumentTypeRef, EncryptedFor, EncryptedForRecipient,
@@ -2222,7 +2223,7 @@ mod dashpay_tests {
         assert!(!hybrid.documents_can_be_deleted());
         assert_eq!(
             hybrid.creation_restriction_mode(),
-            classical.creation_restriction_mode()
+            CreationRestrictionMode::NoRestrictions
         );
         assert_eq!(
             hybrid.requires_identity_encryption_bounded_key(),
@@ -2246,10 +2247,67 @@ mod dashpay_tests {
         }
     }
 
-    /// Adding the hybrid type leaves `contactRequest` alone: a request stored under DashPay v3
-    /// is read under v4 as the same document, and v4 writes it as the same bytes. A hybrid
-    /// request with the same values is those bytes followed by the two new properties, with
-    /// nothing before them, since both are required and of one size.
+    /// DashPay v4 keeps the `contactRequest` type with everything v3 gives it, so that stored
+    /// requests stay readable and queryable, and closes it to new documents: from protocol
+    /// version 16 a contact request is a `contactRequestV2`.
+    #[test]
+    fn should_close_the_contact_request_type_to_new_documents_and_change_nothing_else_of_it() {
+        let v4 = dashpay();
+        let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let v3 = load_system_data_contract(SystemDataContract::Dashpay, protocol_version_15)
+            .expect("DashPay v3");
+        let before = document_type(&v3, "contactRequest");
+        let after = document_type(&v4, "contactRequest");
+
+        assert_eq!(
+            before.creation_restriction_mode(),
+            CreationRestrictionMode::NoRestrictions
+        );
+        assert_eq!(
+            after.creation_restriction_mode(),
+            CreationRestrictionMode::NoCreationAllowed
+        );
+
+        assert_eq!(after.properties(), before.properties());
+        assert_eq!(after.required_fields(), before.required_fields());
+        assert_eq!(after.indexes(), before.indexes());
+        assert_eq!(after.documents_mutable(), before.documents_mutable());
+        assert_eq!(
+            after.documents_can_be_deleted(),
+            before.documents_can_be_deleted()
+        );
+        assert_eq!(
+            after.documents_keep_history(),
+            before.documents_keep_history()
+        );
+        assert_eq!(
+            after.documents_transferable(),
+            before.documents_transferable()
+        );
+        assert_eq!(after.trade_mode(), before.trade_mode());
+        assert_eq!(
+            after.requires_identity_encryption_bounded_key(),
+            before.requires_identity_encryption_bounded_key()
+        );
+        assert_eq!(
+            after.requires_identity_decryption_bounded_key(),
+            before.requires_identity_decryption_bounded_key()
+        );
+
+        // Of the three request types, only the classical one is closed.
+        for open in ["contactRequestV2", "privateContactRequest"] {
+            assert_eq!(
+                document_type(&v4, open).creation_restriction_mode(),
+                CreationRestrictionMode::NoRestrictions,
+                "{open}"
+            );
+        }
+    }
+
+    /// Closing `contactRequest` to new documents leaves its stored form alone: a request stored
+    /// under DashPay v3 is read under v4 as the same document, and v4 writes it as the same
+    /// bytes. A hybrid request with the same values is those bytes followed by the two new
+    /// properties, with nothing before them, since both are required and of one size.
     #[test]
     fn should_store_a_contact_request_as_before_and_a_hybrid_one_as_that_and_the_two_properties() {
         let v4 = dashpay();

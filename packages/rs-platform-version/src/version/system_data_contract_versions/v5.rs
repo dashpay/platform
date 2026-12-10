@@ -9,8 +9,9 @@ use crate::version::system_data_contract_versions::SystemDataContractVersions;
 // holds, never set one. It also adds the document type `contactRequestV2`, the hybrid contact
 // request: `contactRequest` with two more required properties, `kemCiphertext` (1,137 bytes)
 // and `senderRecovery` (60 bytes), encrypted under a key from an ML-KEM-768 and ECDH P-384
-// key encapsulation in place of the secp256k1 key exchange. `contactRequest` itself does not
-// change. `SYSTEM_DATA_CONTRACT_VERSIONS_V4` (dashpay: 3) remains for
+// key encapsulation in place of the secp256k1 key exchange. `contactRequest` stays in the
+// contract, so stored requests stay readable, and takes no new document
+// (`creationRestrictionMode` 2). `SYSTEM_DATA_CONTRACT_VERSIONS_V4` (dashpay: 3) remains for
 // PROTOCOL_VERSION_15 chain replay. Every other contract is as it has it.
 pub const SYSTEM_DATA_CONTRACT_VERSIONS_V5: SystemDataContractVersions =
     SystemDataContractVersions {

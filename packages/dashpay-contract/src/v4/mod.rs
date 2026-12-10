@@ -54,8 +54,10 @@ use serde_json::Value;
 // - The unique index is this type's own, so a request of this type to a contact
 //   does not collide with a `contactRequest` to the same contact.
 //
-// `contactRequest` is as v3 has it. A request stored under any version reads back
-// as it was written, and one can still be created.
+// `contactRequest` is closed to new documents (`creationRestrictionMode` 2): from
+// the protocol version that selects v4, a contact request is a `contactRequestV2`.
+// The type stays in the contract with everything else v3 gives it, so a request
+// stored under any version reads back as it was written and stays queryable.
 //
 // Every other document type is as v3 has it.
 
