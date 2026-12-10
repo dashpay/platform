@@ -28,7 +28,7 @@ use dpp::identity::{Identity, IdentityPublicKey};
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::dashpay::{
     ContactRequestInput, EcdhProvider, PreparedContactRequest, RecipientIdentity,
-    SendContactRequestInput, SignedContactRequest,
+    SendContactRequestInput, SenderRecovery, SignedContactRequest,
 };
 
 use crate::error::PlatformWalletError;
@@ -73,12 +73,45 @@ where
     }
 }
 
+/// What the caller derived, in the signer, to key a contact request. No
+/// private key crosses into the helper either way.
+#[derive(Clone)]
+pub(crate) enum ContactRequestKeying {
+    /// A classical request (a `contactRequest` document): the DIP-15 key
+    /// exchange.
+    Ecdh {
+        /// ECDH shared secret, already derived by the caller against the
+        /// recipient's encryption key (client-side ECDH). The SDK encrypts
+        /// the shared xpub with this directly. Held in
+        /// [`zeroize::Zeroizing`] so it is scrubbed on drop — it is only
+        /// dereferenced when handed to the SDK's `ClientSide` closure.
+        shared_secret: zeroize::Zeroizing<[u8; 32]>,
+        /// The recipient encryption public key the `shared_secret` was
+        /// derived against. The helper's `ClientSide` closure asserts the SDK
+        /// asks for ECDH against this exact key before handing back the
+        /// secret — the client-side equivalent of the old SdkSide key-id
+        /// guard, so a recipient-key mismatch fails loudly instead of
+        /// silently encrypting with the wrong secret.
+        expected_recipient_pubkey: secp256k1::PublicKey,
+    },
+    /// A hybrid request (a `contactRequestV2` document, protocol version
+    /// 16): the SDK encapsulates to the recipient's key itself, which needs
+    /// only public material, and seals the secret to the sender with this
+    /// recovery key of the pair
+    /// ([`dash_sdk::platform::dashpay::SenderRecovery::Key`]). The sender
+    /// recovery secret it comes from stays in the signer.
+    Encapsulation {
+        recovery_key: zeroize::Zeroizing<[u8; 32]>,
+    },
+}
+
 /// Pre-derived inputs for a single contact-request broadcast.
 ///
 /// Every field is resolved by `IdentityWallet` before the helper is
 /// called: key indices come from the sender / recipient identities,
-/// `shared_secret` is the ECDH secret already derived against the
-/// recipient's encryption key, `xpub_bytes` is the DashPay
+/// `keying` is what the signer derived to key the request (for a classical
+/// one the ECDH secret already derived against the recipient's encryption
+/// key, for a hybrid one the sender recovery key), `xpub_bytes` is the DashPay
 /// receiving-account xpub to share, and `signing_public_key` is the
 /// HIGH/CRITICAL authentication key the document state transition is
 /// signed with. The helper only assembles the SDK `EcdhProvider` + xpub
@@ -109,19 +142,9 @@ pub(crate) struct SendContactRequestParams<'a> {
     pub account_label: Option<String>,
     /// Optional unencrypted auto-accept proof.
     pub auto_accept_proof: Option<Vec<u8>>,
-    /// ECDH shared secret, already derived by the caller against the
-    /// recipient's encryption key (client-side ECDH). The SDK encrypts
-    /// the shared xpub with this directly; no private key crosses into
-    /// the helper. Held in [`zeroize::Zeroizing`] so it is scrubbed on
-    /// drop — it is only dereferenced when handed to the SDK's `ClientSide` closure.
-    pub shared_secret: zeroize::Zeroizing<[u8; 32]>,
-    /// The recipient encryption public key the `shared_secret` was
-    /// derived against. The helper's `ClientSide` closure asserts the SDK
-    /// asks for ECDH against this exact key before handing back the
-    /// secret — the client-side equivalent of the old SdkSide key-id
-    /// guard, so a recipient-key mismatch fails loudly instead of
-    /// silently encrypting with the wrong secret.
-    pub expected_recipient_pubkey: secp256k1::PublicKey,
+    /// What keys the request: the shared secret of a classical one, or the
+    /// sender recovery key of a hybrid one.
+    pub keying: ContactRequestKeying,
     /// DashPay receiving-account xpub to share with the recipient, in the
     /// **69-byte DIP-15 compact form** (`parentFingerprint ‖ chainCode ‖
     /// pubKey`) — NOT `ExtendedPubKey::encode()`. The SDK validates len == 69
@@ -199,8 +222,7 @@ impl SdkWriter {
             account_reference,
             account_label,
             auto_accept_proof,
-            shared_secret,
-            expected_recipient_pubkey,
+            keying,
             xpub_bytes,
             signing_public_key,
             signer,
@@ -223,44 +245,66 @@ impl SdkWriter {
             signer: SignerRef(signer),
         };
 
-        // Client-side ECDH: the caller already derived the shared secret
-        // against `expected_recipient_pubkey`; hand it back, guarding that
-        // the SDK asks for ECDH against that exact recipient key (the
-        // client-side equivalent of the old SdkSide key-id guard). The
-        // `F`/`Fut` (SdkSide) type params are unused here, so a never-called
-        // `fn` placeholder satisfies their bounds.
-        // Aliased so the annotation stays under the type-complexity lint.
-        type UnusedSdkSideEcdh =
-            fn(
-                &IdentityPublicKey,
-                u32,
-            ) -> std::future::Ready<Result<secp256k1::SecretKey, dash_sdk::Error>>;
-        let ecdh_provider: EcdhProvider<UnusedSdkSideEcdh, _, _, _> = EcdhProvider::ClientSide {
-            get_shared_secret: move |peer: &secp256k1::PublicKey| {
-                let peer_matches = *peer == expected_recipient_pubkey;
-                async move {
-                    if !peer_matches {
-                        return Err(dash_sdk::Error::Generic(
-                            "ECDH recipient-key mismatch: the SDK resolved a recipient \
-                             encryption key different from the one the shared secret was \
-                             derived against"
-                                .to_string(),
-                        ));
-                    }
-                    Ok(*shared_secret)
-                }
-            },
-        };
-
         let xpub_bytes_clone = xpub_bytes.clone();
-        self.sdk
-            .sign_prepared_contact_request(
-                prepared,
-                send_input,
-                ecdh_provider,
-                |_account_ref: u32| async move { Ok::<Vec<u8>, dash_sdk::Error>(xpub_bytes_clone) },
-            )
-            .await
+        let get_extended_public_key =
+            |_account_ref: u32| async move { Ok::<Vec<u8>, dash_sdk::Error>(xpub_bytes_clone) };
+        match keying {
+            ContactRequestKeying::Ecdh {
+                shared_secret,
+                expected_recipient_pubkey,
+            } => {
+                // Client-side ECDH: the caller already derived the shared secret
+                // against `expected_recipient_pubkey`; hand it back, guarding that
+                // the SDK asks for ECDH against that exact recipient key (the
+                // client-side equivalent of the old SdkSide key-id guard). The
+                // `F`/`Fut` (SdkSide) type params are unused here, so a never-called
+                // `fn` placeholder satisfies their bounds.
+                // Aliased so the annotation stays under the type-complexity lint.
+                type UnusedSdkSideEcdh = fn(
+                    &IdentityPublicKey,
+                    u32,
+                )
+                    -> std::future::Ready<Result<secp256k1::SecretKey, dash_sdk::Error>>;
+                let ecdh_provider: EcdhProvider<UnusedSdkSideEcdh, _, _, _> =
+                    EcdhProvider::ClientSide {
+                        get_shared_secret: move |peer: &secp256k1::PublicKey| {
+                            let peer_matches = *peer == expected_recipient_pubkey;
+                            async move {
+                                if !peer_matches {
+                                    return Err(dash_sdk::Error::Generic(
+                                        "ECDH recipient-key mismatch: the SDK resolved a recipient \
+                                         encryption key different from the one the shared secret was \
+                                         derived against"
+                                            .to_string(),
+                                    ));
+                                }
+                                Ok(*shared_secret)
+                            }
+                        },
+                    };
+                self.sdk
+                    .sign_prepared_contact_request(
+                        prepared,
+                        send_input,
+                        ecdh_provider,
+                        get_extended_public_key,
+                    )
+                    .await
+            }
+            // The SDK refuses a provider of another kind than the request was
+            // prepared as, and a recipient key that is not a hybrid one, before
+            // it asks for the extended public key.
+            ContactRequestKeying::Encapsulation { recovery_key } => {
+                self.sdk
+                    .sign_prepared_contact_request(
+                        prepared,
+                        send_input,
+                        EcdhProvider::key_encapsulation(SenderRecovery::Key(recovery_key)),
+                        get_extended_public_key,
+                    )
+                    .await
+            }
+        }
             .map_err(PlatformWalletError::Sdk)
     }
 

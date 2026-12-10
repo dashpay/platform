@@ -18,7 +18,7 @@ use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
 use super::contacts::{ExternalAccountRegistration, RegisterExternalError};
-use super::sdk_writer::SendContactRequestParams;
+use super::sdk_writer::{ContactRequestKeying, SendContactRequestParams};
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{ContactChangeSet, SentContactRequestKey};
@@ -41,7 +41,9 @@ use crate::broadcast_outcome::{
     broadcast_tracking_delivery, carries_consensus_rejection, BroadcastDelivery,
 };
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
-use dash_sdk::platform::dashpay::{PrivateContactRequest, SignedContactRequest};
+use dash_sdk::platform::dashpay::{
+    ContactRequestKind, PrivateContactRequest, SignedContactRequest,
+};
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
@@ -807,19 +809,24 @@ pub(super) enum ReplyOutcome {
     AlreadyReplied,
 }
 
-/// The proved query for the `contactRequest` from `sender` to `recipient`
-/// carrying `account_reference`: equality on every property of DashPay's
-/// `ownerIdUserIdAndAccountRef` unique index, as DPNS reads a preorder.
+/// The proved query for the contact request of `kind` (a `contactRequest`
+/// document, or a `contactRequestV2` one for a hybrid request) from `sender` to
+/// `recipient` carrying `account_reference`: equality on every property of the
+/// type's `ownerIdUserIdAndAccountRef` unique index, as DPNS reads a preorder.
+/// Each type has its own index, so a reference is looked up in the type the
+/// request was, or is to be, written as.
 pub(super) fn sent_contact_request_query(
     sender: &Identifier,
     recipient: &Identifier,
     account_reference: u32,
+    kind: ContactRequestKind,
 ) -> Result<DocumentQuery, PlatformWalletError> {
-    let mut query = DocumentQuery::new(dashpay_contract()?, "contactRequest").map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Failed to build the contact request query: {e}"
-        ))
-    })?;
+    let mut query =
+        DocumentQuery::new(dashpay_contract()?, kind.document_type_name()).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to build the contact request query: {e}"
+            ))
+        })?;
     query.where_clauses = vec![
         WhereClause {
             field: "$ownerId".to_string(),
@@ -839,6 +846,31 @@ pub(super) fn sent_contact_request_query(
     ];
     query.limit = 1;
     Ok(query)
+}
+
+/// The kind of the public contact request the signed `transition` creates: a
+/// hybrid one when its document is a `contactRequestV2`. What a held request is
+/// looked up as once its broadcast is being settled.
+fn public_request_kind(transition: &StateTransition) -> ContactRequestKind {
+    use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+    use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+    use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+
+    let hybrid = match transition {
+        StateTransition::Batch(batch) => batch.transitions_iter().any(|batched| match batched {
+            BatchedTransitionRef::Document(document) => {
+                document.document_type_name()
+                    == dash_sdk::platform::dashpay::HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+            }
+            BatchedTransitionRef::Token(_) => false,
+        }),
+        _ => false,
+    };
+    if hybrid {
+        ContactRequestKind::Hybrid
+    } else {
+        ContactRequestKind::Classical
+    }
 }
 
 /// `error` under the SDK's unconfirmed-outcome envelope
@@ -973,14 +1005,22 @@ fn private_pair_refusal(
 /// `contactRequest` document or sealed privately: see
 /// `DashPayView::prepare_contact_request`.
 pub(super) struct PreparedContactRequest {
+    /// The kind of request the keys were chosen for.
+    pub(super) kind: ContactRequestKind,
     pub(super) sender_identity: Identity,
     pub(super) sender_key_index: u32,
-    /// The path of the sender's encryption key, whose scalar keys the ECDH and
-    /// the account reference mask in the signer.
+    /// The path of the scalar that masks the account reference in the signer.
+    /// For a classical request the sender's encryption key, which keys the
+    /// ECDH too. For a hybrid one the sender recovery secret
+    /// ([`sender_recovery_derivation_path`]), which the request's
+    /// `senderRecovery` is sealed with too.
     pub(super) sender_enc_path: key_wallet::bip32::DerivationPath,
     pub(super) recipient_identity: Identity,
     pub(super) recipient_key_index: u32,
-    pub(super) recipient_enc_pubkey: secp256k1::PublicKey,
+    /// The recipient's secp256k1 key a classical request's ECDH is made
+    /// against. `None` for a hybrid request, whose recipient key is an
+    /// `ML_KEM_768_ECDH_P384` one the SDK encapsulates to.
+    pub(super) recipient_enc_pubkey: Option<secp256k1::PublicKey>,
     pub(super) account_index: u32,
     /// Our receiving (friendship) xpub for the pair.
     pub(super) contact_xpub_ext: key_wallet::bip32::ExtendedPubKey,
@@ -1299,9 +1339,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
+        // 0. The kind of request this network takes a new one of. From protocol
+        //    version 16 DashPay takes no new `contactRequest`, and the request is
+        //    a hybrid one, a `contactRequestV2`: other keys, and a key
+        //    encapsulation in place of the key exchange. Read from the DashPay
+        //    contract; nothing is signed or sent yet.
+        let kind = self
+            .sdk
+            .new_contact_request_kind()
+            .await
+            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+
         // 1-4c. The keys, the receiving xpub, the masked account reference and
         //       the auto-accept proof, as a private request is built from them too.
         let PreparedContactRequest {
+            kind: _,
             sender_identity,
             sender_key_index,
             sender_enc_path,
@@ -1314,10 +1366,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             account_reference,
             auto_accept_proof,
         } = self
-            .prepare_contact_request(
+            .prepare_contact_request_of_kind(
                 sender_identity_id,
                 recipient_identity_id,
                 auto_accept_proof,
+                kind,
                 crypto,
             )
             .await?;
@@ -1332,7 +1385,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    there, and the refused request is held as unconfirmed until a read
         //    finds the one on Platform.
         match self
-            .find_sent_contact_request(sender_identity_id, recipient_identity_id, account_reference)
+            .find_sent_contact_request(
+                sender_identity_id,
+                recipient_identity_id,
+                account_reference,
+                kind,
+            )
             .await
         {
             Ok((Some(request), _)) => {
@@ -1384,12 +1442,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // 5. Choose the document signing key by the DashPay contract the
         //    SDK builds the request against: one snapshot decides both the
         //    key and the document it signs.
-        let prepared = self
-            .sdk
-            .prepare_contact_request(shielded_address.as_ref().map(|derived| derived.address))
-            .await
-            // Only reads: nothing is signed or sent before the key is chosen.
-            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        let address = shielded_address.as_ref().map(|derived| derived.address);
+        let prepared = match kind {
+            ContactRequestKind::Classical => self.sdk.prepare_contact_request(address).await,
+            ContactRequestKind::Hybrid => self.sdk.prepare_hybrid_contact_request(address).await,
+        }
+        // Only reads: nothing is signed or sent before the key is chosen.
+        .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
         // A key the signer reports unavailable when asked to sign is passed
         // over and the next eligible key signs (`SigningAttempts`, the
         // innermost signer, below), chosen from the identity as the wallet
@@ -1424,9 +1483,29 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    here. The recipient key is resolved exactly as the SDK would
         //    (`recipientKeyIndex` on the recipient identity); the helper re-checks
         //    the SDK asks for this same key before using the secret.
-        let shared_secret = crypto
-            .ecdh_shared_secret(&sender_enc_path, &recipient_enc_pubkey)
-            .await?;
+        //
+        //    A hybrid request has no key exchange: the SDK encapsulates to the
+        //    recipient's key, which takes public material only, and seals the
+        //    encapsulated secret to the sender with the recovery key of this
+        //    pair. The signer derives that key from the sender recovery secret
+        //    (at `sender_enc_path`), which stays there.
+        let keying = match recipient_enc_pubkey {
+            Some(expected_recipient_pubkey) => ContactRequestKeying::Ecdh {
+                shared_secret: crypto
+                    .ecdh_shared_secret(&sender_enc_path, &expected_recipient_pubkey)
+                    .await?,
+                expected_recipient_pubkey,
+            },
+            None => ContactRequestKeying::Encapsulation {
+                recovery_key: crypto
+                    .contact_request_sender_recovery_key(
+                        &sender_enc_path,
+                        sender_identity_id,
+                        recipient_identity_id,
+                    )
+                    .await?,
+            },
+        };
 
         // 7. Sign through the write helper. All inputs are resolved above; the
         //    helper assembles the SDK `EcdhProvider` + xpub closure and calls
@@ -1456,8 +1535,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         account_reference,
                         account_label: account_label.clone(),
                         auto_accept_proof: auto_accept_proof.clone(),
-                        shared_secret: shared_secret.clone(),
-                        expected_recipient_pubkey: recipient_enc_pubkey,
+                        keying: keying.clone(),
                         xpub_bytes: xpub_bytes.clone(),
                         signing_public_key,
                         signer: &gated as &(dyn Signer<IdentityPublicKey> + Send + Sync),
@@ -1590,6 +1668,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_request.encrypted_shielded_address = document
             .properties()
             .get(ENCRYPTED_SHIELDED_ADDRESS)
+            .and_then(|v: &Value| v.to_binary_bytes().ok());
+        // And the two more properties of a hybrid request, without which this
+        // wallet could not read its own request again: the next rotation
+        // follows this request only if it is recorded as the hybrid one it is.
+        contact_request.kem_ciphertext = document
+            .properties()
+            .get(KEM_CIPHERTEXT)
+            .and_then(|v: &Value| v.to_binary_bytes().ok());
+        contact_request.sender_recovery = document
+            .properties()
+            .get(SENDER_RECOVERY)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
 
         // Register our receiving (friendship) account from the xpub the signer
@@ -1769,19 +1858,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    /// The `contactRequest` from `sender` to `recipient` carrying
+    /// The contact request of `kind` from `sender` to `recipient` carrying
     /// `account_reference`, as a proved read shows it, and the height the read
-    /// was proved at: `None` when the read proves there is none. DashPay's
-    /// `ownerIdUserIdAndAccountRef` unique index keys it, so there is at most
-    /// one, and as the type's documents are neither mutable nor deletable,
-    /// one found stays.
+    /// was proved at: `None` when the read proves there is none. The
+    /// `ownerIdUserIdAndAccountRef` unique index of the kind's document type
+    /// keys it, so there is at most one, and as the type's documents are
+    /// neither mutable nor deletable, one found stays.
     pub(super) async fn find_sent_contact_request(
         &self,
         sender: &Identifier,
         recipient: &Identifier,
         account_reference: u32,
+        kind: ContactRequestKind,
     ) -> Result<(Option<ContactRequest>, u64), PlatformWalletError> {
-        let query = sent_contact_request_query(sender, recipient, account_reference)?;
+        let query = sent_contact_request_query(sender, recipient, account_reference, kind)?;
         let (documents, metadata) = Document::fetch_many_with_metadata(&self.sdk, query, None)
             .await
             .map_err(PlatformWalletError::Sdk)?;
@@ -1885,7 +1975,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await
             .map_err(PlatformWalletError::Sdk)?;
         let (found, read_at) = self
-            .find_sent_contact_request(sender, recipient, held.account_reference)
+            .find_sent_contact_request(
+                sender,
+                recipient,
+                held.account_reference,
+                public_request_kind(&held.transition),
+            )
             .await?;
         let settled = match outcome {
             TransitionOutcome::CannotExecute(_) => true,
@@ -2073,6 +2168,47 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         C: ContactCryptoProvider + Sync,
     {
+        self.prepare_contact_request_of_kind(
+            sender_identity_id,
+            recipient_identity_id,
+            auto_accept_proof,
+            ContactRequestKind::Classical,
+            crypto,
+        )
+        .await
+    }
+
+    /// [`Self::prepare_contact_request`] for a request of `kind`.
+    ///
+    /// A hybrid request (a `contactRequestV2` document, protocol version 16)
+    /// differs in its keys and in what masks its account reference:
+    ///
+    /// - Both indexes name enabled `ML_KEM_768_ECDH_P384` DECRYPTION keys: the
+    ///   recipient's, which the request is encapsulated to, and the sender's
+    ///   own, which an answer is encapsulated to. A sender or a recipient
+    ///   without one is refused here, before anything is signed or paid.
+    /// - The account reference is masked with the sender recovery secret
+    ///   ([`sender_recovery_derivation_path`]) in place of the sender's
+    ///   secp256k1 encryption key, whose public half is published.
+    /// - Its version follows the previous hybrid request to the recipient. A
+    ///   previous classical one does not count: the two document types have
+    ///   their own unique index, and that request's reference was masked with
+    ///   another key.
+    ///
+    /// The extended public key it carries is the pair's receiving key, as in a
+    /// classical request.
+    pub(super) async fn prepare_contact_request_of_kind<C>(
+        &self,
+        sender_identity_id: &Identifier,
+        recipient_identity_id: &Identifier,
+        auto_accept_proof: AutoAcceptProofSource,
+        kind: ContactRequestKind,
+        crypto: &C,
+    ) -> Result<PreparedContactRequest, PlatformWalletError>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        let hybrid = kind == ContactRequestKind::Hybrid;
         // 1. Retrieve the sender identity and its HD index from the
         //    local manager.
         let (sender_identity, identity_index) = {
@@ -2113,10 +2249,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    agree on the ECDH root and a disabled (rotated-away) first
         //    key can't hard-fail the pre-send validator below while an
         //    enabled replacement exists.
-        let sender_encryption_key = select_own_encryption_key(&sender_identity)?.clone();
-        let sender_key_index = sender_encryption_key.id();
-
-        let recipient_key_index = select_recipient_key_index(&recipient_identity)?;
+        let (sender_key_index, recipient_key_index) = if hybrid {
+            (
+                select_hybrid_decryption_key(&sender_identity, "this identity")?.id(),
+                select_hybrid_decryption_key(&recipient_identity, "the recipient")?.id(),
+            )
+        } else {
+            (
+                select_own_encryption_key(&sender_identity)?.id(),
+                select_recipient_key_index(&recipient_identity)?,
+            )
+        };
 
         // 3b. Gate the selected key pair through the same validator
         //     the receive/accept paths use, BEFORE any ECDH or
@@ -2125,12 +2268,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //     disabled, purpose policy) so a malformed identity can't
         //     reach the encrypt-and-broadcast stage with a key that
         //     would poison the channel.
-        let validation = crate::wallet::identity::crypto::validation::validate_contact_request(
-            &sender_identity,
-            sender_key_index,
-            &recipient_identity,
-            recipient_key_index,
-        );
+        let validation = if hybrid {
+            crate::wallet::identity::crypto::validation::validate_hybrid_contact_request(
+                &sender_identity,
+                sender_key_index,
+                &recipient_identity,
+                recipient_key_index,
+            )
+        } else {
+            crate::wallet::identity::crypto::validation::validate_contact_request(
+                &sender_identity,
+                sender_key_index,
+                &recipient_identity,
+                recipient_key_index,
+            )
+        };
         if !validation.is_valid {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "Contact request failed pre-send validation: {}",
@@ -2185,12 +2337,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // keys BOTH the ECDH shared secret (step 6) and the accountReference
         // mask (step 4b); the signer derives at exactly this path and the raw
         // scalar never returns here.
-        let sender_enc_path = IdentityWallet::<B>::identity_auth_derivation_path(
-            self.sdk.network,
-            key_wallet::bip32::KeyDerivationType::ECDSA,
-            identity_index,
-            sender_encryption_key.id(),
-        )?;
+        //
+        // A hybrid request has no ECDH, and its sender key's public half is
+        // published like any identity key's: its reference is masked with the
+        // sender recovery secret, which no published key gives away.
+        let sender_enc_path = if hybrid {
+            sender_recovery_derivation_path(self.sdk.network, identity_index)?
+        } else {
+            IdentityWallet::<B>::identity_auth_derivation_path(
+                self.sdk.network,
+                key_wallet::bip32::KeyDerivationType::ECDSA,
+                identity_index,
+                sender_key_index,
+            )?
+        };
 
         // 4b. Mask the accountReference per DIP-15: the low 28
         //     bits are the account index XOR'd with a PRF of the
@@ -2210,7 +2370,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // contact's outgoing request: see the method doc for
                 // why consulting only the pending map breaks rotation
                 // on established contacts.
-                .and_then(|managed| managed.prior_sent_account_reference(recipient_identity_id))
+                //
+                // Only a previous request of the same kind: its reference is
+                // the one this kind's mask and unique index know.
+                .and_then(|managed| {
+                    managed.prior_sent_account_reference_of_kind(recipient_identity_id, hybrid)
+                })
         };
         let account_reference = {
             let previous_version = match prior_reference {
@@ -2269,7 +2434,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             ),
         };
 
-        let recipient_enc_pubkey = {
+        let recipient_enc_pubkey = if hybrid {
+            None
+        } else {
             use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
             let key = recipient_identity
                 .public_keys()
@@ -2279,13 +2446,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         "Recipient identity has no key at index {recipient_key_index}"
                     ))
                 })?;
-            secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Recipient encryption public key is invalid: {e}"
-                ))
-            })?
+            Some(
+                secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Recipient encryption public key is invalid: {e}"
+                    ))
+                })?,
+            )
         };
         Ok(PreparedContactRequest {
+            kind,
             sender_identity,
             sender_key_index,
             sender_enc_path,
@@ -2890,6 +3060,37 @@ fn contact_request_signing_key<'a>(
         },
         stopped,
     )
+}
+
+/// Select the key a hybrid contact request (a `contactRequestV2` document,
+/// protocol version 16) names on `identity`, for either of its indexes: the
+/// first **enabled** `ML_KEM_768_ECDH_P384` DECRYPTION key (`BTreeMap` order →
+/// lowest key id). On the recipient it is the key the request is encapsulated
+/// to; on the sender, the sender's own, which an answer is encapsulated to.
+///
+/// DECRYPTION only, as the SDK requires of a request it builds: there is no
+/// earlier cohort of hybrid requests to stay compatible with. `whose` names
+/// the identity in the refusal, "this identity" or "the recipient".
+pub(crate) fn select_hybrid_decryption_key<'a>(
+    identity: &'a Identity,
+    whose: &str,
+) -> Result<&'a IdentityPublicKey, PlatformWalletError> {
+    identity
+        .public_keys()
+        .values()
+        .find(|k| {
+            k.purpose() == Purpose::DECRYPTION
+                && k.key_type() == KeyType::ML_KEM_768_ECDH_P384
+                && k.disabled_at().is_none()
+        })
+        .ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "{whose} ({}) has no enabled ML_KEM_768_ECDH_P384 decryption key, which a \
+                 contact request on this network names (a hybrid request, protocol version 16); \
+                 an identity adds one with an identity update",
+                identity.id()
+            ))
+        })
 }
 
 /// Select our OWN ECDH root key: the first **enabled** `ECDSA_SECP256K1`

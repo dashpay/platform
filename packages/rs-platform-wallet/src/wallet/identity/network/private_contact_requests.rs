@@ -1619,7 +1619,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
         Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
     {
+        // A private request is keyed by the secp256k1 key exchange: its keys are
+        // those of a classical request.
         let PreparedContactRequest {
+            kind: _,
             sender_identity,
             sender_key_index,
             sender_enc_path,
@@ -1639,6 +1642,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 crypto,
             )
             .await?;
+        let recipient_enc_pubkey = recipient_enc_pubkey.ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "a request keyed by the secp256k1 key exchange was prepared without the \
+                 recipient's key"
+                    .to_string(),
+            )
+        })?;
         // Our shielded payment address for this contact, derived as a public
         // request's is (`IdentityWallet::contact_shielded_address`): the address
         // the sender's shielded account gives this request alone, or none.
@@ -6331,8 +6341,13 @@ mod tests {
         }
         sdk.mock()
             .expect_fetch_many::<Identifier, Document, _, Documents>(
-                sent_contact_request_query(&sender.id(), &recipient.id(), account_reference)
-                    .expect("the query"),
+                sent_contact_request_query(
+                    &sender.id(),
+                    &recipient.id(),
+                    account_reference,
+                    dash_sdk::platform::dashpay::ContactRequestKind::Classical,
+                )
+                .expect("the query"),
                 Some(documents),
             )
             .await
