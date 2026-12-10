@@ -1023,6 +1023,25 @@ class Documents internal constructor(private val sdk: Sdk) {
 
     /**
      * Search documents; returns the JSON object
+     * `{"documents":[…],"total_count":n}`. The first page of the
+     * cursor-aware [search] overload, kept with its original parameters so
+     * the JVM methods compiled callers link against (this descriptor and its
+     * defaults bridge) stay in place.
+     *
+     * [startAt] is not implemented: any value above 0 is refused. Page with
+     * the overload that takes `startAfter`.
+     */
+    suspend fun search(
+        contract: DataContractRef,
+        documentType: String,
+        whereJson: String? = null,
+        orderByJson: String? = null,
+        limit: Int = 0,
+        startAt: Int = 0,
+    ): String? = search(contract, documentType, whereJson, orderByJson, limit, startAt, null)
+
+    /**
+     * Search documents; returns the JSON object
      * `{"documents":[…],"total_count":n}`.
      *
      * To page, pass the `${'$'}id` of the last document of the previous page
@@ -1044,7 +1063,7 @@ class Documents internal constructor(private val sdk: Sdk) {
         orderByJson: String? = null,
         limit: Int = 0,
         startAt: Int = 0,
-        startAfter: String? = null,
+        startAfter: String?,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
             QueriesNative.documentSearch(
