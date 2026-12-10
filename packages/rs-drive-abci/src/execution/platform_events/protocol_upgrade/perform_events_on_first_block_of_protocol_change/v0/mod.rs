@@ -3225,14 +3225,16 @@ mod tests {
         assert_eq!(only_profile(), after_move);
     }
 
-    /// The same boundary for contact requests. DashPay v4 adds a document type, the hybrid
-    /// `contactRequestV2`, and closes `contactRequest` to new documents, leaving the rest of
-    /// it as v3 has it. A request written under v3 with every property is not rewritten and
-    /// reads back under the stored v4 as it was written. From then on the stored contract has
-    /// the new type with its storage, so a hybrid request is written, to the same contact
-    /// under the same account reference as the stored one, and a `contactRequest` is refused.
+    /// The same boundary for contact requests. DashPay v4 adds a document type,
+    /// `contactRequestV2`, whose requests name a key exchange, and closes `contactRequest` to
+    /// new documents, leaving the rest of it as v3 has it. A request written under v3 with
+    /// every property is not rewritten and reads back under the stored v4 as it was written.
+    /// From then on the stored contract has the new type with its storage, and the key
+    /// exchange contract is in state, so a `contactRequestV2` naming an exchange is written,
+    /// to the same contact under the same account reference as the stored one, and a
+    /// `contactRequest` is refused.
     #[tokio::test]
-    async fn should_move_contact_requests_to_the_hybrid_type_on_transition_to_version_16_and_keep_stored_requests(
+    async fn should_move_contact_requests_to_a_type_that_names_a_key_exchange_on_transition_to_version_16(
     ) {
         use crate::execution::validation::state_transition::tests::setup_identity;
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
@@ -3256,14 +3258,15 @@ mod tests {
         use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
         use dpp::state_transition::batch_transition::BatchTransition;
         use dpp::state_transition::StateTransition;
-        use dpp::util::ml_kem_768_ecdh_p384;
+        use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
         use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
         use drive::query::DriveDocumentQuery;
+        use drive::util::object_size_info::{
+            DocumentAndContractInfo, DocumentInfo, OwnedDocumentInfo,
+        };
         use rand::rngs::StdRng;
         use rand::SeedableRng;
         use std::collections::BTreeMap;
-
-        const HYBRID_PROPERTIES: [&str; 2] = ["kemCiphertext", "senderRecovery"];
 
         let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
         let platform_version_16 = PlatformVersion::get(16).expect("expected platform version 16");
@@ -3352,8 +3355,12 @@ mod tests {
                 .set_id_for_creation(contact_request_type, &entropy.0, nonce, platform_version)
                 .expect("expected to set the document id");
             document.set("toUserId", Value::Identifier(recipient.id().to_buffer()));
-            document.set("senderKeyIndex", Value::U32(1));
-            document.set("recipientKeyIndex", Value::U32(2));
+            // A `contactRequest` names its two keys; a `contactRequestV2` names an exchange,
+            // which the test sets once one is in state.
+            if document.get("senderKeyIndex").is_some() {
+                document.set("senderKeyIndex", Value::U32(1));
+                document.set("recipientKeyIndex", Value::U32(2));
+            }
             document.set("accountReference", Value::U32(account_reference));
             document.set("encryptedPublicKey", Value::Bytes(vec![7u8; 96]));
             document.set("encryptedAccountLabel", Value::Bytes(vec![8u8; 48]));
@@ -3484,11 +3491,11 @@ mod tests {
                 .document_type_for_name("contactRequestV2")
                 .expect("expected the loaded contactRequestV2 document type")
                 .properties(),
-            "the stored hybrid request properties are the ones DashPay v4 loads with"
+            "the stored contactRequestV2 properties are the ones DashPay v4 loads with"
         );
         assert_eq!(
-            hybrid_type.properties().keys().skip(8).collect::<Vec<_>>(),
-            HYBRID_PROPERTIES
+            hybrid_type.properties().keys().skip(6).collect::<Vec<_>>(),
+            ["keyExchangeId"]
         );
         assert!(dashpay_v3
             .document_type_for_name("contactRequestV2")
@@ -3506,14 +3513,66 @@ mod tests {
         let mut platform_state_16 = PlatformState::clone(&platform_state);
         platform_state_16.set_current_protocol_version_in_consensus(16);
 
-        // A hybrid request is written, to the same contact under the same account reference:
-        // the unique index it is held to is the new type's own
+        // The upgrade also wrote the key exchange contract. An exchange between the two
+        // identities, written by the sender, as a block that created it leaves it.
+        let key_exchange_contract = platform
+            .drive
+            .cache
+            .system_data_contracts
+            .load_key_exchange(platform_version_16)
+            .expect("expected the key exchange contract");
+        let exchange = Document::V0(dpp::document::DocumentV0 {
+            id: Identifier::from([0x4b; 32]),
+            owner_id: identity.id(),
+            properties: BTreeMap::from([
+                (
+                    key_exchange::properties::TO_USER_ID.to_string(),
+                    Value::Identifier(recipient.id().to_buffer()),
+                ),
+                (
+                    key_exchange::properties::RECIPIENT_KEY_INDEX.to_string(),
+                    Value::U32(2),
+                ),
+                (
+                    key_exchange::properties::KEM_CIPHERTEXT.to_string(),
+                    Value::Bytes(vec![0x4b; key_exchange::KEM_CIPHERTEXT_LENGTH]),
+                ),
+                (
+                    key_exchange::properties::SENDER_RECOVERY.to_string(),
+                    Value::Bytes(vec![0x5c; key_exchange::SENDER_RECOVERY_LENGTH]),
+                ),
+            ]),
+            created_at: Some(2_000_000),
+            ..Default::default()
+        });
+        platform
+            .drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentInfo::DocumentRefInfo((&exchange, None)),
+                        owner_id: None,
+                    },
+                    contract: &key_exchange_contract,
+                    document_type: key_exchange_contract
+                        .document_type_for_name(key_exchange::NAME)
+                        .expect("expected the keyExchange document type"),
+                },
+                false,
+                BlockInfo::default(),
+                true,
+                None,
+                platform_version_16,
+            )
+            .expect("expected to store the key exchange");
+
+        // A contact request that names it is written, to the same contact under the same
+        // account reference: the unique index it is held to is the new type's own
         let (mut hybrid, entropy) = contact_request(hybrid_type, 0, 3, platform_version_16);
         hybrid.set(
-            "kemCiphertext",
-            Value::Bytes(vec![0x4b; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]),
+            "keyExchangeId",
+            Value::Identifier(exchange.id().to_buffer()),
         );
-        hybrid.set("senderRecovery", Value::Bytes(vec![0x5c; 60]));
         assert_matches!(
             process(
                 create(hybrid.clone(), hybrid_type, entropy, 3, platform_version_16)
@@ -3566,9 +3625,9 @@ mod tests {
         assert_eq!(
             stored_hybrid[0].properties(),
             &as_stored(&hybrid),
-            "the hybrid request is stored with both hybrid properties"
+            "the request is stored with the exchange it names"
         );
-        assert_eq!(stored_hybrid[0].properties().len(), 10);
+        assert_eq!(stored_hybrid[0].properties().len(), 7);
 
         // The earlier type holds the request written at 15, as it was, and nothing more
         assert_eq!(
