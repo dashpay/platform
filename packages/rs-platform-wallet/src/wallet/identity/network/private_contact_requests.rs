@@ -15889,6 +15889,173 @@ mod tests {
         assert!(broadcasts_of(&alice_wallet, &transition).await > 0, "sent");
     }
 
+    /// The document type and the properties of the contact request the signed `transition`
+    /// creates.
+    fn created_contact_request(transition: &StateTransition) -> (String, BTreeMap<String, Value>) {
+        use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+        use dpp::state_transition::batch_transition::batched_transition::document_transition::{
+            DocumentTransition, DocumentTransitionV0Methods,
+        };
+        use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+        use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
+
+        let StateTransition::Batch(batch) = transition else {
+            panic!("a contact request is a batch transition");
+        };
+        let Some(BatchedTransitionRef::Document(document)) = batch.transitions_iter().next() else {
+            panic!("a contact request is one document transition");
+        };
+        let DocumentTransition::Create(create) = document else {
+            panic!("a contact request is a create");
+        };
+        (document.document_type_name().clone(), create.data().clone())
+    }
+
+    /// On a network whose DashPay takes no new `contactRequest` (protocol version 16), a
+    /// public contact request is a hybrid one: a `contactRequestV2` document that names the
+    /// `ML_KEM_768_ECDH_P384` decryption key of each side and carries the two more
+    /// properties. Its recipient opens it with that key alone and finds the sender's
+    /// receiving key for the pair; the sender reads it again with the recovery key its
+    /// signer gives for the pair; and its account reference is masked with the sender
+    /// recovery secret, at version 0 whatever the pair exchanged before.
+    #[tokio::test]
+    async fn should_send_a_hybrid_contact_request_where_the_network_takes_no_classical_one() {
+        use crate::wallet::identity::network::contact_requests::sender_recovery_derivation_path;
+
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+        let alice_signer = signer(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+        assert!(
+            matches!(&sent, Err(PlatformWalletError::Sdk(error))
+                if error.is_state_transition_result_unconfirmed()),
+            "{sent:?}"
+        );
+        let (transition, account_reference) = unconfirmed_to(&alice_wallet, ALICE, &bob)
+            .await
+            .expect("the request is held");
+
+        let (document_type, properties) = created_contact_request(&transition);
+        assert_eq!(document_type, "contactRequestV2");
+        let bytes = |name: &str| {
+            properties
+                .get(name)
+                .unwrap_or_else(|| panic!("the request carries {name}"))
+                .to_binary_bytes()
+                .expect("bytes")
+        };
+        let key_index = |name: &str| properties[name].to_integer::<u32>().expect("a key index");
+        assert_eq!(key_index("senderKeyIndex"), HYBRID_DECRYPTION_KEY_ID);
+        assert_eq!(key_index("recipientKeyIndex"), HYBRID_DECRYPTION_KEY_ID);
+        assert_eq!(
+            key_index("accountReference"),
+            account_reference,
+            "the held reference is the request's"
+        );
+        let kem_ciphertext: [u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN] =
+            bytes("kemCiphertext")
+                .try_into()
+                .expect("a ciphertext of 1137 bytes");
+        let sender_recovery = bytes("senderRecovery");
+        assert_eq!(
+            sender_recovery.len(),
+            platform_encryption::CONTACT_REQUEST_SENDER_RECOVERY_LEN
+        );
+
+        // Bob opens the request with his own key, and with nothing of Alice's.
+        let shared_secret = bob_crypto
+            .contact_request_shared_secret(0, HYBRID_DECRYPTION_KEY_ID, &kem_ciphertext)
+            .await
+            .expect("Bob decapsulates");
+        let request_key = platform_encryption::hybrid_contact_request_key(
+            &shared_secret,
+            &kem_ciphertext,
+            alice.id().as_bytes(),
+            bob.id().as_bytes(),
+        );
+        let compact_xpub = platform_encryption::decrypt_extended_public_key(
+            &request_key,
+            &bytes("encryptedPublicKey"),
+        )
+        .expect("the extended public key decrypts under the request's key");
+        let receiving = alice_crypto
+            .receiving_xpub(
+                &key_wallet::account::AccountType::DashpayReceivingFunds {
+                    index: ChildIndex::ZERO,
+                    user_identity_id: alice.id().to_buffer(),
+                    friend_identity_id: bob.id().to_buffer(),
+                }
+                .derivation_path(Network::Testnet),
+            )
+            .await
+            .expect("Alice's receiving key for the pair");
+        assert_eq!(
+            compact_xpub,
+            platform_encryption::CompactXpub {
+                parent_fingerprint: receiving.parent_fingerprint.to_bytes(),
+                chain_code: receiving.chain_code.to_bytes(),
+                public_key: receiving.public_key.to_compressed(),
+            }
+            .to_bytes()
+            .to_vec()
+        );
+
+        // Alice reads her own request again: the recovery key of the pair opens the
+        // recovery field to the secret Bob decapsulated.
+        let recovery_path =
+            sender_recovery_derivation_path(Network::Testnet, 0).expect("the recovery path");
+        let recovery_key = alice_crypto
+            .contact_request_sender_recovery_key(&recovery_path, &alice.id(), &bob.id())
+            .await
+            .expect("the recovery key");
+        assert_eq!(
+            platform_encryption::open_contact_request_sender_recovery(
+                &recovery_key,
+                &sender_recovery,
+                &kem_ciphertext,
+            )
+            .expect("the recovery field opens"),
+            *shared_secret
+        );
+        // And not with the key of another pair.
+        let other_pair = alice_crypto
+            .contact_request_sender_recovery_key(&recovery_path, &alice.id(), &alice.id())
+            .await
+            .expect("another pair's recovery key");
+        assert!(platform_encryption::open_contact_request_sender_recovery(
+            &other_pair,
+            &sender_recovery,
+            &kem_ciphertext,
+        )
+        .is_err());
+
+        // The reference is masked with the sender recovery secret.
+        assert_eq!(
+            alice_crypto
+                .unmask_account_reference(&recovery_path, &compact_xpub, account_reference)
+                .await
+                .expect("the reference un-masks"),
+            (0, 0),
+            "version 0 of account 0"
+        );
+    }
+
     /// A private contact request whose first signing key the host reports unavailable when
     /// asked to sign is signed with the next eligible key (#6588): one entry is sealed and
     /// paid for, and its recipient reads it, the signature checked against the sender's second
