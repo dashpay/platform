@@ -105,6 +105,10 @@ use rs_sdk_ffi::{resolve_mnemonic_and_passphrase, MnemonicResolverHandle};
 ///   — same memory layout as the lower-level FFI's output, so the
 ///   existing free path handles it correctly.
 ///
+/// The mnemonic and passphrase the resolver returns must be those of the
+/// wallet `wallet_id_bytes` names on `network`: a seed of another wallet is
+/// refused before anything is derived or persisted.
+///
 /// On error `*out_pubkeys` is left at the empty zero state. Any
 /// keys persisted by partial success before the failing iteration
 /// are NOT rolled back — the persister callback is single-shot
