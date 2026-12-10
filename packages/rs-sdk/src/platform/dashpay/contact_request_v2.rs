@@ -172,12 +172,27 @@ pub fn contact_request_v2_key(
     shared_secret: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 32]>, ContactRequestKeyExchangeError> {
     let key_exchange_id = contact_request_key_exchange_id(document)?;
-    Ok(request_key(
-        shared_secret,
-        &key_exchange_id,
-        &dashpay_contract_id(),
+    Ok(contact_request_v2_key_of(
         &document.owner_id(),
+        &key_exchange_id,
+        shared_secret,
     ))
+}
+
+/// [`contact_request_v2_key`] for a caller that holds the parts of a request and not its
+/// document: the key of the `contactRequestV2` that `sender_id` writes naming the key
+/// exchange `key_exchange_id`, whose secret is `shared_secret`.
+pub fn contact_request_v2_key_of(
+    sender_id: &Identifier,
+    key_exchange_id: &Identifier,
+    shared_secret: &[u8; 32],
+) -> Zeroizing<[u8; 32]> {
+    request_key(
+        shared_secret,
+        key_exchange_id,
+        &dashpay_contract_id(),
+        sender_id,
+    )
 }
 
 /// The key of the `contactRequestV2` that `sender_id` writes in the DashPay contract
@@ -275,6 +290,14 @@ mod tests {
             .expect("the request names an exchange");
         assert_eq!(hex::encode(*alices), ALICE_REQUEST_KEY);
         assert_eq!(hex::encode(*bobs), BOB_REQUEST_KEY);
+        assert_eq!(
+            *contact_request_v2_key_of(
+                &Identifier::new(ALICE),
+                &Identifier::new(KEY_EXCHANGE),
+                &SHARED_SECRET
+            ),
+            *alices
+        );
 
         // The recipient is not an input: the exchange already binds the pair
         let alices_to_another = contact_request_v2_key(&request_v2(ALICE, [3; 32]), &SHARED_SECRET)
