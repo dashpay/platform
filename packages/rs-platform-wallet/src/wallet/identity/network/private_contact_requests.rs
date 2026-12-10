@@ -16055,6 +16055,70 @@ mod tests {
         );
     }
 
+    /// The wallet tells a host whether an identity has yet to add the key hybrid contact
+    /// requests name, and derives that key for the slot of the key id the host gives it. On a
+    /// network that still takes a classical request neither applies: no identity needs the
+    /// key and none is derived. Another wallet's seed is refused before anything is derived.
+    #[tokio::test]
+    async fn should_tell_whether_an_identity_needs_the_hybrid_key_and_derive_it() {
+        let with_key = identity(ALICE_PHRASE, ALICE);
+        let without = without_key(&with_key, HYBRID_DECRYPTION_KEY_ID);
+        let bob = identity(BOB_PHRASE, BOB);
+
+        for (alice, needs_it) in [(&with_key, false), (&without, true)] {
+            let (_manager, alice_wallet) =
+                wallet(ALICE_PHRASE, alice, &[alice, &bob], vec![]).await;
+            assert_eq!(
+                alice_wallet
+                    .identity()
+                    .identity_needs_dashpay_hybrid_key(&alice.id())
+                    .await
+                    .expect("the answer"),
+                needs_it
+            );
+
+            let derived = alice_wallet
+                .identity()
+                .dashpay_hybrid_key_now(&seed(ALICE_PHRASE), 0, HYBRID_DECRYPTION_KEY_ID)
+                .await
+                .expect("the wallet's own seed derives it")
+                .expect("the network takes hybrid requests");
+            assert_eq!(
+                derived.key.data().as_slice(),
+                hybrid_public_key(ALICE_PHRASE, HYBRID_DECRYPTION_KEY_ID).as_slice(),
+                "the key the identity registers at that id"
+            );
+            assert_eq!(derived.key.purpose(), Purpose::DECRYPTION);
+
+            let refused = alice_wallet
+                .identity()
+                .dashpay_hybrid_key_now(&seed(BOB_PHRASE), 0, HYBRID_DECRYPTION_KEY_ID)
+                .await;
+            assert!(
+                matches!(
+                    source_of(&refused),
+                    Err(PlatformWalletError::SeedMismatch { .. })
+                ),
+                "{refused:?}"
+            );
+        }
+
+        // Where DashPay still takes a classical request, the key is not needed and not derived.
+        let (_manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &without, &[&without, &bob], vec![]).await;
+        assert!(!alice_wallet
+            .identity()
+            .identity_needs_dashpay_hybrid_key(&without.id())
+            .await
+            .expect("the answer"));
+        assert!(alice_wallet
+            .identity()
+            .dashpay_hybrid_key_now(&seed(ALICE_PHRASE), 0, HYBRID_DECRYPTION_KEY_ID)
+            .await
+            .expect("no refusal")
+            .is_none());
+    }
+
     /// A hybrid request names an enabled `ML_KEM_768_ECDH_P384` decryption key on each side.
     /// A sender that has none, or a recipient that has none, is refused before anything is
     /// signed or sent: nothing is held as unconfirmed and the pair is free afterwards. The
