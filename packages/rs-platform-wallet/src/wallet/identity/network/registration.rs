@@ -61,6 +61,7 @@ use std::collections::BTreeMap;
 use dashcore::OutPoint;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
@@ -70,14 +71,17 @@ use dpp::identity::SecurityLevel;
 use dpp::prelude::{Identifier, UserFeeIncrease};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use dash_sdk::platform::dashpay::identity_id_for_out_point;
 use dash_sdk::platform::transition::put_identity::PutIdentity;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithMetadata;
+use dash_sdk::platform::Fetch;
 
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
+use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::network::new_identity_keys::{
@@ -156,6 +160,18 @@ impl IdentityWallet {
     /// fails, the asset-lock stays tracked (cleanup only runs on Platform
     /// success), carrying the ChainLock proof, so subsequent registration
     /// attempts can resume via `FromExistingAssetLock`.
+    ///
+    /// # A lock that already created its identity
+    ///
+    /// The identity is recorded only once Platform's answer arrives, so a
+    /// process that dies during the wait leaves an identity on Platform that
+    /// the wallet does not hold. A resume of that lock asks Platform for the
+    /// identity the lock created before it submits anything, and again when
+    /// Platform reports the lock already consumed: that identity, when it
+    /// carries `keys_map[0]`, is recorded and returned as the registration's
+    /// result ([`Self::adopt_identity_created_by_lock`]). Without a resume,
+    /// [`Self::recover_registered_identities`] does the same for every such
+    /// lock.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,
@@ -178,7 +194,6 @@ impl IdentityWallet {
             ));
         }
         {
-            use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
             match keys_map.get(&0) {
                 Some(k)
                     if k.security_level() == SecurityLevel::MASTER
@@ -219,6 +234,19 @@ impl IdentityWallet {
         let user_fee_increase = settings
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or(0);
+        // A resumed lock may already have created its identity: an earlier submit Platform
+        // accepted whose answer never reached the wallet (the process died while it waited).
+        // That identity is the registration's result, recorded now, and nothing is submitted.
+        if let (AssetLockFunding::FromExistingAssetLock { out_point, .. }, Some(master_key)) =
+            (&funding, keys_map.get(&0))
+        {
+            if let Some(identity) = self
+                .adopt_identity_created_by_lock(*out_point, identity_index, master_key, key_seed)
+                .await
+            {
+                return Ok(identity);
+            }
+        }
         match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
                 if let Some(amount_duffs) = self
@@ -326,7 +354,7 @@ impl IdentityWallet {
         // named as held only for a refusal that proves nothing reached
         // Platform.
         let proof_out_point = out_point_from_proof(&proof);
-        let identity = self
+        let submitted = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
                 // Again before submitting, at the version the network proves now: waiting for
@@ -362,7 +390,30 @@ impl IdentityWallet {
                     )
                     .await
             })
-            .await?;
+            .await;
+        let identity = match submitted {
+            Ok(identity) => identity,
+            // Platform reports this lock spent. When the identity it created is this
+            // registration's (an earlier submit of this lock landed after the check above),
+            // that identity is the result; otherwise the refusal stands.
+            Err(error) => {
+                let adopted = match (error.dispatched_source(), placeholder.public_keys().get(&0)) {
+                    (PlatformWalletError::AssetLockAlreadyConsumed(consumed), Some(master_key))
+                        if *consumed == proof_out_point =>
+                    {
+                        self.adopt_identity_created_by_lock(
+                            proof_out_point,
+                            identity_index,
+                            master_key,
+                            key_seed,
+                        )
+                        .await
+                    }
+                    _ => None,
+                };
+                return adopted.ok_or(error);
+            }
+        };
 
         // Steps 4 and 5: Platform has accepted the registration; what is
         // still owed locally never fails it.
@@ -451,6 +502,70 @@ impl IdentityWallet {
                 );
             }
         }
+    }
+
+    /// The identity the registration lock at `out_point` already created, recorded in the
+    /// wallet at `identity_index` with the lock marked consumed, as a registration Platform
+    /// has just accepted is ([`Self::finish_accepted_registration`]). `None`, with nothing
+    /// changed, when there is none to adopt.
+    ///
+    /// Platform derives a new identity's id from the outpoint of the lock that funds it, so an
+    /// identity at that id was created by this lock and by nothing else. It is adopted only
+    /// when its key 0 is `master_key`, the MASTER key this registration registers at
+    /// `identity_index`: an identity created with other keys is not this registration's.
+    ///
+    /// Only a lock tracked for a registration at `identity_index` that may have been
+    /// submitted is asked about: not a `Built` one, which has no proof to submit with, and
+    /// not a consumed one. A lookup Platform does not answer adopts nothing; the caller goes
+    /// on as it would have.
+    pub(super) async fn adopt_identity_created_by_lock(
+        &self,
+        out_point: OutPoint,
+        identity_index: u32,
+        master_key: &IdentityPublicKey,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+    ) -> Option<Identity> {
+        match self.asset_locks.tracked_resume_metadata(&out_point).await {
+            Some((AssetLockFundingType::IdentityRegistration, tracked_index, status, _))
+                if tracked_index == identity_index
+                    && !status.is_consumed()
+                    && status != AssetLockStatus::Built => {}
+            _ => return None,
+        }
+        let identity_id = identity_id_for_out_point(out_point);
+        let identity = match Identity::fetch(&self.sdk, identity_id).await {
+            Ok(Some(identity)) => identity,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(
+                    %out_point,
+                    %error,
+                    "could not ask Platform whether a registration lock created its identity"
+                );
+                return None;
+            }
+        };
+        let registered_here = identity.public_keys().get(&0).is_some_and(|key| {
+            key.key_type() == master_key.key_type() && key.data() == master_key.data()
+        });
+        if !registered_here {
+            tracing::warn!(
+                %out_point,
+                identity_index,
+                "a registration lock created an identity whose master key is not the one \
+                 this registration registers; it is not recorded at this index"
+            );
+            return None;
+        }
+        tracing::info!(
+            %out_point,
+            %identity_id,
+            identity_index,
+            "a registration lock had already created its identity; recording it"
+        );
+        self.finish_accepted_registration(&identity, identity_index, Some(out_point), key_seed)
+            .await;
+        Some(identity)
     }
 }
 
@@ -731,7 +846,8 @@ impl IdentityWallet {
 
 #[cfg(test)]
 mod tests {
-    use super::super::signing_key::tests::wallet_with_signing_keys_on;
+    use super::super::master_key_lookup::test_support as lookup_support;
+    use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
     use super::*;
     use crate::changeset::IdentityKeyDerivationIndices;
     use crate::changeset::{
@@ -741,10 +857,13 @@ mod tests {
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::identity::network::new_identity_keys;
     use crate::wallet::platform_wallet::WalletId;
+    use crate::PlatformWallet;
     use dashcore::{Transaction, Txid};
+    use dpp::identity::accessors::IdentitySettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::KeyType;
     use dpp::version::PlatformVersion;
+    use key_wallet::Network;
     use std::sync::{Arc, Mutex};
     use zeroize::Zeroizing;
 
@@ -838,6 +957,206 @@ mod tests {
             .find_map(|locks| locks.asset_locks.get(&out_point))
             .expect("the consumed lock reaches the store");
         assert_eq!(consumed.status, AssetLockStatus::Consumed);
+    }
+
+    /// A wallet restored from [`WALLET_SEED`] that tracks a registration lock built for
+    /// identity index 1 in `status`, with the lock's outpoint and the store its changesets
+    /// reach.
+    async fn wallet_tracking_a_registration_lock(
+        sdk: dash_sdk::Sdk,
+        status: AssetLockStatus,
+    ) -> (Arc<PlatformWallet>, OutPoint, Arc<CapturingStore>) {
+        let (wallet, store) =
+            lookup_support::restored_wallet(sdk, &RESTORED_SEED, Network::Testnet).await;
+        let (transaction, out_point) = registration_lock();
+        {
+            let mut wm = wallet.identity().wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+            info.tracked_asset_locks.insert(
+                out_point,
+                TrackedAssetLock {
+                    operation_id: None,
+                    out_point,
+                    transaction,
+                    account_index: 0,
+                    funding_type: AssetLockFundingType::IdentityRegistration,
+                    identity_index: 1,
+                    amount: 10_000,
+                    status,
+                    proof: None,
+                    shielded_recipient: None,
+                },
+            );
+        }
+        (wallet, out_point, store)
+    }
+
+    /// The seed of the wallet [`wallet_tracking_a_registration_lock`] restores.
+    const RESTORED_SEED: [u8; 64] = [7; 64];
+
+    fn registration_lock() -> (Transaction, OutPoint) {
+        let transaction = Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        };
+        let out_point = OutPoint::new(transaction.txid(), 0);
+        (transaction, out_point)
+    }
+
+    /// The identity the wallet registers at identity index 1, as the lock at `out_point`
+    /// creates it.
+    fn identity_created_by(out_point: OutPoint) -> Identity {
+        let mut identity = lookup_support::bip32_identity(&RESTORED_SEED, Network::Testnet, 1, 0);
+        identity.set_id(identity_id_for_out_point(out_point));
+        identity
+    }
+
+    async fn tracked_status(wallet: &PlatformWallet, out_point: &OutPoint) -> AssetLockStatus {
+        let wm = wallet.identity().wallet_manager.read().await;
+        wm.get_wallet_info(&wallet.wallet_id())
+            .unwrap()
+            .tracked_asset_locks[out_point]
+            .status
+            .clone()
+    }
+
+    /// The process died while an earlier registration waited for Platform's answer, and
+    /// the user resumes the lock: the identity it created is the registration's result. It
+    /// is recorded at the lock's index and the lock is consumed, instead of the resume
+    /// ending in "already consumed" with the paid-for identity missing from the wallet.
+    #[tokio::test]
+    async fn should_adopt_the_identity_a_resumed_registration_lock_already_created() {
+        let (_, out_point) = registration_lock();
+        let on_chain = identity_created_by(out_point);
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        sdk.mock()
+            .expect_fetch(on_chain.id(), Some(on_chain.clone()))
+            .await
+            .unwrap();
+        let (wallet, out_point, store) =
+            wallet_tracking_a_registration_lock(sdk, AssetLockStatus::RecoveredFromChain).await;
+        let master_key = on_chain.public_keys()[&0].clone();
+
+        let adopted = wallet
+            .identity()
+            .adopt_identity_created_by_lock(out_point, 1, &master_key, None)
+            .await
+            .expect("the lock's identity is adopted");
+
+        assert_eq!(adopted.id(), on_chain.id());
+        {
+            let wm = wallet.identity().wallet_manager.read().await;
+            let info = wm.get_wallet_info(&wallet.wallet_id()).unwrap();
+            assert_eq!(
+                info.identity_manager
+                    .identity_id_at_index(&wallet.wallet_id(), 1),
+                Some(on_chain.id())
+            );
+        }
+        assert_eq!(
+            tracked_status(&wallet, &out_point).await,
+            AssetLockStatus::Consumed
+        );
+        assert_eq!(
+            store
+                .stored_key(on_chain.id(), 0)
+                .expect("the key reaches the store")
+                .derivation_indices,
+            Some(IdentityKeyDerivationIndices {
+                identity_index: 1,
+                key_index: 0,
+            })
+        );
+    }
+
+    /// An identity at the lock's id registered with another MASTER key is not this
+    /// registration's: nothing is recorded and the lock stays as it was.
+    #[tokio::test]
+    async fn should_not_adopt_an_identity_registered_with_another_master_key() {
+        let (_, out_point) = registration_lock();
+        let on_chain = identity_created_by(out_point);
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        sdk.mock()
+            .expect_fetch(on_chain.id(), Some(on_chain.clone()))
+            .await
+            .unwrap();
+        let (wallet, out_point, _) =
+            wallet_tracking_a_registration_lock(sdk, AssetLockStatus::ChainLocked).await;
+        let other_master_key =
+            lookup_support::bip32_identity(&RESTORED_SEED, Network::Testnet, 2, 0).public_keys()
+                [&0]
+                .clone();
+
+        let adopted = wallet
+            .identity()
+            .adopt_identity_created_by_lock(out_point, 1, &other_master_key, None)
+            .await;
+
+        assert!(adopted.is_none());
+        assert_eq!(
+            tracked_status(&wallet, &out_point).await,
+            AssetLockStatus::ChainLocked
+        );
+    }
+
+    /// Nothing is adopted, and the lock stays as it was, when Platform has no identity for
+    /// the lock or does not answer (the mock has no answer for the second wallet's lookup).
+    #[tokio::test]
+    async fn should_adopt_nothing_when_the_lock_created_no_identity_or_platform_is_silent() {
+        let (_, out_point) = registration_lock();
+        let on_chain = identity_created_by(out_point);
+        let master_key = on_chain.public_keys()[&0].clone();
+
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        sdk.mock()
+            .expect_fetch(on_chain.id(), None::<Identity>)
+            .await
+            .unwrap();
+        let silent = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        for sdk in [sdk, silent] {
+            let (wallet, out_point, _) =
+                wallet_tracking_a_registration_lock(sdk, AssetLockStatus::InstantSendLocked).await;
+            let adopted = wallet
+                .identity()
+                .adopt_identity_created_by_lock(out_point, 1, &master_key, None)
+                .await;
+            assert!(adopted.is_none());
+            assert_eq!(
+                tracked_status(&wallet, &out_point).await,
+                AssetLockStatus::InstantSendLocked
+            );
+        }
+    }
+
+    /// A lock that cannot have been submitted for this registration is not asked about: one
+    /// still `Built`, and one tracked for another identity index. The identity the mock
+    /// would answer with is not adopted.
+    #[tokio::test]
+    async fn should_not_ask_about_a_lock_that_was_not_submitted_for_this_registration() {
+        let (_, out_point) = registration_lock();
+        let on_chain = identity_created_by(out_point);
+        let master_key = on_chain.public_keys()[&0].clone();
+        for (status, identity_index) in [
+            (AssetLockStatus::Built, 1),
+            (AssetLockStatus::ChainLocked, 2),
+        ] {
+            let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+            sdk.mock()
+                .expect_fetch(on_chain.id(), Some(on_chain.clone()))
+                .await
+                .unwrap();
+            let (wallet, out_point, _) =
+                wallet_tracking_a_registration_lock(sdk, status.clone()).await;
+            let adopted = wallet
+                .identity()
+                .adopt_identity_created_by_lock(out_point, identity_index, &master_key, None)
+                .await;
+            assert!(adopted.is_none());
+            assert_eq!(tracked_status(&wallet, &out_point).await, status);
+        }
     }
 
     /// Records every changeset stored.

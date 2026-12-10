@@ -498,6 +498,115 @@ unsafe fn platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
     PlatformWalletFFIResult::ok()
 }
 
+/// Record every identity a tracked registration asset lock of this wallet
+/// created without the wallet recording it, and mark those locks consumed.
+///
+/// A registration records its identity only once Platform's answer arrives,
+/// so a process killed during that wait leaves an identity that exists on
+/// Platform and a wallet that does not hold it. Call this after the wallet is
+/// loaded (and again whenever the network comes back): Rust picks the locks,
+/// asks Platform about each, loads what it finds and settles the locks. It
+/// submits nothing and builds nothing, so calling it again is always safe.
+/// See `IdentityWallet::recover_registered_identities`.
+///
+/// The recorded identities reach the host through the persister callbacks,
+/// as a discovered identity does.
+///
+/// # Parameters
+/// - `mnemonic_resolver_handle`: consulted only for a wallet that holds no
+///   private key in process, at most once, and only after a lock's identity
+///   was found that the wallet does not hold. May be null: such an identity
+///   is then left for a later call and counted in `out_unanswered`.
+/// - `out_recovered`: the locks marked consumed because the wallet now holds
+///   the identity each created.
+/// - `out_unanswered`: the locks left as they were because Platform did not
+///   answer, the identity could not be stored, or the seed was not available.
+///
+/// # Safety
+/// `wallet_handle` must come from the platform-wallet handle registry.
+/// `mnemonic_resolver_handle`, when non-null, must come from
+/// [`rs_sdk_ffi::dash_sdk_mnemonic_resolver_create`] and remain valid for the
+/// duration of the call. `out_recovered` and `out_unanswered` must be valid,
+/// writable pointers.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_recover_registered_identities(
+    wallet_handle: Handle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_recovered: *mut u32,
+    out_unanswered: *mut u32,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_recovered);
+    check_ptr!(out_unanswered);
+    *out_recovered = 0;
+    *out_unanswered = 0;
+
+    // Carried as an address so the future is `Send + 'static`, as the
+    // registrations above carry it.
+    let resolver_addr = mnemonic_resolver_handle as usize;
+    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
+        let identity_wallet = wallet.identity().clone();
+        let wallet_id = wallet.wallet_id();
+        block_on_worker(async move {
+            if resolver_addr == 0 {
+                return identity_wallet.recover_registered_identities(None).await;
+            }
+            // SAFETY: non-null, and pinned alive for this call by the caller.
+            let key_seed = move || unsafe { resolve_registration_seed(resolver_addr, &wallet_id) };
+            identity_wallet
+                .recover_registered_identities(Some(&key_seed))
+                .await
+        })
+    });
+    let result = unwrap_option_or_return!(option);
+    let recovery = unwrap_result_or_return!(result);
+    *out_recovered = recovery.recovered;
+    *out_unanswered = recovery.unanswered;
+    PlatformWalletFFIResult::ok()
+}
+
+#[cfg(test)]
+mod recover_registered_identities_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_null_out_counters() {
+        let mut count = 7u32;
+        let res = unsafe {
+            platform_wallet_recover_registered_identities(
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut count,
+            )
+        };
+        assert_eq!(res.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        let res = unsafe {
+            platform_wallet_recover_registered_identities(
+                0,
+                std::ptr::null_mut(),
+                &mut count,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(res.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+
+    #[test]
+    fn rejects_an_unknown_wallet_and_clears_the_counters() {
+        let (mut recovered, mut unanswered) = (7u32, 7u32);
+        let res = unsafe {
+            platform_wallet_recover_registered_identities(
+                0,
+                std::ptr::null_mut(),
+                &mut recovered,
+                &mut unanswered,
+            )
+        };
+        assert_eq!(res.code, PlatformWalletFFIResultCode::NotFound);
+        assert_eq!((recovered, unanswered), (0, 0));
+    }
+}
+
 #[cfg(test)]
 mod topup_existing_lock_guard_tests {
     use super::*;

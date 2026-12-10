@@ -1921,6 +1921,7 @@ public class PlatformWalletManager: ObservableObject {
         // `statusRaw = 3 + proofBytes` back to SwiftData. UI updates
         // reactively via `@Query`.
         catchUpStuckAssetLocks(wallets: restored)
+        recoverRegisteredIdentities(wallets: restored)
 
         SDKLogger.event(
             "wallet_restore_completed",
@@ -2129,6 +2130,7 @@ public class PlatformWalletManager: ObservableObject {
         )
 
         catchUpStuckAssetLocks(wallets: restored)
+        recoverRegisteredIdentities(wallets: restored)
         return restored
     }
 
@@ -2554,6 +2556,45 @@ public class PlatformWalletManager: ObservableObject {
                     "wallet_reference": .reference(walletId),
                 ]
             )
+        }
+    }
+
+    /// For every loaded wallet, kick off a background `Task` that has Rust
+    /// record the identities its registration asset locks created without
+    /// the wallet recording them (an app killed while a registration waited
+    /// for Platform's answer). Fire-and-forget: the identities and the
+    /// consumed locks reach SwiftData through the persister callbacks.
+    ///
+    /// Called from the load paths beside `catchUpStuckAssetLocks`.
+    /// App-foreground / network-reconnect callers can invoke it again to
+    /// retry what Platform did not answer for. Which locks are asked about,
+    /// and what is done with the answers, is Rust's decision.
+    public func recoverRegisteredIdentities(wallets: [ManagedPlatformWallet]) {
+        for wallet in wallets {
+            let walletId = wallet.walletId
+            Task.detached(priority: .utility) {
+                do {
+                    let recovery = try await wallet.recoverRegisteredIdentities()
+                    guard recovery.recovered > 0 || recovery.unanswered > 0 else { return }
+                    SDKLogger.event(
+                        "registered_identity_recovery_completed",
+                        category: .lifecycle,
+                        fields: [
+                            "recovered_count": .unsignedInteger(UInt64(recovery.recovered)),
+                            "unanswered_count": .unsignedInteger(UInt64(recovery.unanswered)),
+                            "wallet_reference": .reference(walletId),
+                        ]
+                    )
+                } catch {
+                    SDKLogger.event(
+                        "registered_identity_recovery_failed",
+                        category: .lifecycle,
+                        severity: .warning,
+                        fields: ["wallet_reference": .reference(walletId)],
+                        error: error
+                    )
+                }
+            }
         }
     }
 

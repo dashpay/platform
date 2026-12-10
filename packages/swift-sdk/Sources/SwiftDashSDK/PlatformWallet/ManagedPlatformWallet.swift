@@ -2570,6 +2570,54 @@ extension ManagedPlatformWallet {
         }.value
     }
 
+    /// What `recoverRegisteredIdentities` did, as Rust reports it.
+    public struct RegistrationRecovery: Sendable, Equatable {
+        /// Asset locks marked consumed because the wallet now holds the
+        /// identity each created.
+        public let recovered: UInt32
+        /// Asset locks left as they were (Platform did not answer, the
+        /// identity could not be stored, or the seed was not available). A
+        /// later call asks again.
+        public let unanswered: UInt32
+    }
+
+    /// Record every identity a registration asset lock of this wallet
+    /// created without the wallet recording it, and mark those locks
+    /// consumed.
+    ///
+    /// A registration records its identity only once Platform's answer
+    /// arrives, so an app killed during that wait leaves an identity that
+    /// exists on Platform and is missing here. Rust picks the locks, asks
+    /// Platform about each and stores what it finds; the identities reach
+    /// SwiftData through the persister callbacks. Nothing is submitted or
+    /// built, so calling this again is always safe. This is a thin bridge
+    /// over `platform_wallet_recover_registered_identities`.
+    ///
+    /// The resolver is consulted only for a wallet whose seed lives in the
+    /// Keychain, at most once, and only after an identity was found that
+    /// the wallet does not hold.
+    @discardableResult
+    public func recoverRegisteredIdentities(
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> RegistrationRecovery {
+        let handle = self.handle
+        let resolver = MnemonicResolver(storage: storage)
+        return try await Task.detached(priority: .utility) {
+            () -> RegistrationRecovery in
+            try withExtendedLifetime(resolver) {
+                var recovered: UInt32 = 0
+                var unanswered: UInt32 = 0
+                try platform_wallet_recover_registered_identities(
+                    handle,
+                    resolver.handle,
+                    &recovered,
+                    &unanswered
+                ).check()
+                return RegistrationRecovery(recovered: recovered, unanswered: unanswered)
+            }
+        }.value
+    }
+
     /// Load the identity registered for this wallet at a single,
     /// known BIP-9 identity index and fold it into the local identity
     /// manager.

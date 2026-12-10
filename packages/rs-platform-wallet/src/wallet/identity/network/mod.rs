@@ -80,6 +80,8 @@ pub(crate) use register_from_addresses::{
     NoStoredKeyAddressSigner,
 };
 mod registration;
+mod registration_recovery;
+pub use registration_recovery::RegistrationRecovery;
 mod state_transition_summary;
 mod top_up;
 mod top_up_from_addresses;
