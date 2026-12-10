@@ -620,9 +620,12 @@ impl Sdk {
 
     /// Register the domain a [`Sdk::prepare_dpns_name_registration`] registration prepared,
     /// signing with `identity_public_key` through `signer`: a revealable pending preorder is
-    /// reused, otherwise a new preorder is submitted first. Return what
+    /// reused, otherwise a new preorder is submitted first. A pending preorder about to expire
+    /// is first deleted by a signed, broadcast state transition, so the new preorder is not the
+    /// first write. Return what
     /// [`Sdk::register_dpns_name_with_owner_balance_and_metadata`] returns. `preorder_callback`
-    /// and `contest_fund` are those of [`RegisterDpnsNameInput`].
+    /// and `contest_fund` are those of [`RegisterDpnsNameInput`]; the callback runs once the
+    /// preorder is in place: the reused one, or a new one only after it succeeds.
     pub async fn submit_dpns_name_registration<S: Signer<IdentityPublicKey>>(
         &self,
         registration: DpnsNameRegistration,

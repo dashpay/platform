@@ -158,9 +158,11 @@ impl IdentityWallet {
     /// this method does **not** look up the identity in the internal
     /// `IdentityManager`. The caller supplies the `Identity`, the
     /// signing key, and a `Signer` directly. Before signing, the wallet checks the supplied
-    /// key against the signing requirement and contract scope of the prepared DPNS
-    /// registration; a key Platform would refuse returns its typed refusal. Platform evaluates
-    /// remaining budget and group membership.
+    /// key's type, purpose, security level, disabled state, expiry and contract bounds against
+    /// the signing requirement and contract scope of the prepared DPNS registration, and that
+    /// the signer can sign with it; a key that fails a check returns its typed refusal.
+    /// Platform evaluates whether the key belongs to the identity, the remaining budget and
+    /// group membership.
     ///
     /// `contest_fund` is the most the registration pays into the contest a contested name
     /// joins (the fund to join doubles once a contest holds 250 contenders and again for every
