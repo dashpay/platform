@@ -1288,6 +1288,22 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// A contactInfo save refused over saved details the wallet cannot read in
+    /// full keeps its own code and typed case, so the app can tell the user.
+    func testShouldReportAContactInfoNotFullyReadableByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_CONTACT_INFO_NOT_FULLY_READABLE
+        )
+        XCTAssertEqual(code, .errorContactInfoNotFullyReadable)
+        XCTAssertEqual(code.rawValue, 101)
+        let detail = "the details saved on Platform for contact B1 were not changed"
+        guard case .contactInfoNotFullyReadable(let message, _) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed contactInfo not fully readable error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
     /// A busy local shielded balance read keeps its own code and typed case,
     /// not the generic wallet operation error: it is the only error of that
     /// read that means keep the last state and read again.

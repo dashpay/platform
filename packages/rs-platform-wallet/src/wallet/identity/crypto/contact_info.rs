@@ -293,6 +293,55 @@ pub fn encode_private_data_bounded(
 /// whole document (`Err`); trailing bytes past the known v0 fields (padding,
 /// or a higher **minor** version's extra fields) are ignored.
 pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, PlatformWalletError> {
+    decode_v0_fields(bytes).map(|(data, _)| data)
+}
+
+/// Why [`decode_private_data_exact`] cannot read a `privateData` plaintext in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UnreadableContactInfo {
+    /// A format version other than the v0 this codec reads, newer major or minor.
+    #[error("it uses format version {major}.{minor}, newer than this wallet reads")]
+    UnsupportedVersion { major: u16, minor: u16 },
+    /// The v0 fields do not parse, for example a 253 to 255-byte nickname or note written with
+    /// the one-byte length older Dash Evo Tool versions used.
+    #[error("its fields do not parse")]
+    Malformed,
+    /// `len` bytes follow the v0 fields that are not padding a known writer adds.
+    #[error("it holds {len} bytes this wallet does not understand")]
+    UnknownTrailingData { len: usize },
+}
+
+/// [`decode_private_data`] for a payload about to be replaced: it refuses, with the reason, any
+/// payload holding something this codec cannot read, so rewriting it drops nothing.
+pub fn decode_private_data_exact(
+    bytes: &[u8],
+) -> Result<ContactInfoPrivateData, UnreadableContactInfo> {
+    let version = bytes
+        .first_chunk::<4>()
+        .map(|b| u32::from_le_bytes(*b))
+        .ok_or(UnreadableContactInfo::Malformed)?;
+    if version != PRIVATE_DATA_VERSION_V0 {
+        return Err(UnreadableContactInfo::UnsupportedVersion {
+            major: (version >> 16) as u16,
+            minor: version as u16,
+        });
+    }
+    let (data, end) = decode_v0_fields(bytes).map_err(|_| UnreadableContactInfo::Malformed)?;
+    let trailing = &bytes[end..];
+    // Padding: zeros of any length (DIP-15 v0 defines nothing after its fields), or older Dash
+    // Evo Tool versions' zero byte then any bytes, to exactly 16 bytes in all.
+    let padding =
+        trailing.iter().all(|b| *b == 0) || (trailing.first() == Some(&0) && bytes.len() == 16);
+    if !padding {
+        return Err(UnreadableContactInfo::UnknownTrailingData {
+            len: trailing.len(),
+        });
+    }
+    Ok(data)
+}
+
+/// The v0 fields of a `privateData` plaintext and the offset where they end.
+fn decode_v0_fields(bytes: &[u8]) -> Result<(ContactInfoPrivateData, usize), PlatformWalletError> {
     let mut r = Reader::new(bytes);
 
     let version = r.u32_le()?;
@@ -316,12 +365,15 @@ pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, Platf
     }
 
     // Ignore any trailing bytes (padding / higher-minor fields).
-    Ok(ContactInfoPrivateData {
-        alias_name,
-        note,
-        display_hidden,
-        accepted_accounts,
-    })
+    Ok((
+        ContactInfoPrivateData {
+            alias_name,
+            note,
+            display_hidden,
+            accepted_accounts,
+        },
+        r.pos,
+    ))
 }
 
 #[cfg(test)]

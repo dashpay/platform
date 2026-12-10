@@ -2798,7 +2798,7 @@ mod tests {
     };
     use crate::events::{EventHandler, PlatformEventHandler};
     use crate::wallet::identity::crypto::contact_info::{
-        decode_private_data, encode_private_data, ContactInfoPrivateData,
+        decode_private_data, encode_private_data, ContactInfoPrivateData, UnreadableContactInfo,
     };
     use crate::wallet::identity::network::contacts::RegisterExternalError;
     #[cfg(feature = "shielded")]
@@ -16080,18 +16080,149 @@ mod tests {
         assert!(saved.accepted_accounts.is_empty());
     }
 
-    /// A stored contactInfo document whose privateData this codec cannot read (another major
-    /// version) is replaced as before, accepting no accounts, rather than blocking the save.
-    #[tokio::test]
-    async fn should_replace_a_contact_info_whose_private_data_does_not_decode() {
-        let mut unreadable = (1u32 << 16).to_le_bytes().to_vec();
-        unreadable.resize(32, 0);
-        assert!(decode_private_data(&unreadable).is_err());
+    /// The v0 fields of a stored contactInfo privateData (alias "Bobby", no note, not hidden,
+    /// no accounts) under the 32-bit `version`, with nothing after them.
+    fn contact_info_fields(version: u32) -> Vec<u8> {
+        let mut plaintext = version.to_le_bytes().to_vec();
+        plaintext.extend_from_slice(b"\x05Bobby\x00\x00\x00");
+        plaintext
+    }
 
-        let saved = contact_info_saved_for_bob(Some(unreadable)).await;
+    /// Alice's save for Bob over a stored contactInfo whose privateData is `stored` refuses,
+    /// for `reason`, before sealing anything, so the stored document stays as it is.
+    async fn assert_contact_info_save_refused(stored: Vec<u8>, reason: UnreadableContactInfo) {
+        let (result, sealed) = save_contact_info_for_bob(Some(stored)).await;
+
+        assert!(sealed.is_empty(), "nothing sealed: {result:?}");
+        assert!(
+            matches!(
+                &result,
+                Err(PlatformWalletError::ContactInfoNotFullyReadable { contact_id, reason: got })
+                    if *contact_id == Identifier::from(BOB) && *got == reason
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// A stored contactInfo of a newer major format version is not replaced (#5657 follow-up).
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_contact_info_of_a_newer_major_version() {
+        let mut stored = contact_info_fields(1 << 16);
+        stored.resize(32, 0);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnsupportedVersion { major: 1, minor: 0 },
+        )
+        .await;
+    }
+
+    /// A stored contactInfo of a newer minor version, whose extra field this codec would skip,
+    /// is not replaced.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_contact_info_of_a_newer_minor_version() {
+        let mut stored = contact_info_fields(1);
+        stored.extend_from_slice(&42u32.to_le_bytes());
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnsupportedVersion { major: 0, minor: 1 },
+        )
+        .await;
+    }
+
+    /// A stored v0 contactInfo carrying data after its fields that is not padding is not
+    /// replaced.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_contact_info_with_unknown_trailing_data() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0xAB; 8]);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnknownTrailingData { len: 8 },
+        )
+        .await;
+    }
+
+    /// A stored contactInfo whose 253-byte nickname has the one-byte length older Dash Evo Tool
+    /// versions wrote, which CompactSize reads as a marker, is not replaced.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_contact_info_with_a_one_byte_long_length() {
+        let mut stored = 0u32.to_le_bytes().to_vec();
+        stored.push(253);
+        stored.extend_from_slice(&[b'a'; 253]);
+        stored.extend_from_slice(&[0, 0, 0]);
+
+        assert_contact_info_save_refused(stored, UnreadableContactInfo::Malformed).await;
+    }
+
+    /// A stored v0 contactInfo zero-padded past this codec's own padding is read in full and
+    /// replaced: DIP-15 v0 defines nothing after its fields, so zeros hide no data.
+    #[tokio::test]
+    async fn should_replace_a_contact_info_with_long_zero_padding() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0; 40]);
+
+        let saved = contact_info_saved_for_bob(Some(stored)).await;
 
         assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
-        assert!(saved.accepted_accounts.is_empty());
+    }
+
+    /// A stored v0 contactInfo whose zero padding ends in a non-zero byte is not replaced.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_contact_info_with_a_non_zero_byte_after_zeros() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0; 40]);
+        stored.push(1);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnknownTrailingData { len: 41 },
+        )
+        .await;
+    }
+
+    /// A stored 16-byte contactInfo whose bytes after its fields start non-zero is not the older
+    /// Dash Evo Tool padding, which starts with a zero byte, and is not replaced.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_16_byte_contact_info_whose_padding_starts_non_zero() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0x11, 0x00, 0x00]);
+        assert_eq!(stored.len(), 16);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnknownTrailingData { len: 3 },
+        )
+        .await;
+    }
+
+    /// A stored contactInfo of a newer minor version is not replaced even when the bytes after
+    /// the v0 fields are all zero: in that version they may be a field.
+    #[tokio::test]
+    async fn should_refuse_to_replace_a_zero_padded_contact_info_of_a_newer_minor_version() {
+        let mut stored = contact_info_fields(1);
+        stored.extend_from_slice(&[0; 4]);
+
+        assert_contact_info_save_refused(
+            stored,
+            UnreadableContactInfo::UnsupportedVersion { major: 0, minor: 1 },
+        )
+        .await;
+    }
+
+    /// A stored contactInfo padded the way older Dash Evo Tool versions padded (a zero byte,
+    /// then any bytes, to 16 in all) is read in full and replaced.
+    #[tokio::test]
+    async fn should_replace_a_contact_info_with_legacy_padding() {
+        let mut stored = contact_info_fields(0);
+        stored.extend_from_slice(&[0x00, 0x11, 0x22]);
+        assert_eq!(stored.len(), 16);
+
+        let saved = contact_info_saved_for_bob(Some(stored)).await;
+
+        assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
     }
 
     /// When the kept accounts would take the replacement past the contract's privateData cap,

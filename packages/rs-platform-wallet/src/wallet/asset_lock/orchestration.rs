@@ -841,6 +841,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::SeedMismatch { .. }
         | E::SeedBindingUnanswered { .. }
         | E::ContactSyncUnreachable { .. }
+        | E::ContactInfoNotFullyReadable { .. }
         | E::SpvAlreadyRunning
         | E::NoWalletsConfigured
         | E::SpvError(..)

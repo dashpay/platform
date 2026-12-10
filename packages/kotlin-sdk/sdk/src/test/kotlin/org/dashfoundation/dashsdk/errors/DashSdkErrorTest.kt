@@ -787,6 +787,22 @@ class DashSdkErrorTest {
         assertTrue("the read can be made again", mapped.isRetryable)
     }
 
+    /**
+     * A contactInfo save refused over saved details the wallet cannot read in
+     * full keeps its own code, so the app can tell the user; not retryable.
+     */
+    @Test
+    fun shouldReportAContactInfoNotFullyReadableByItsOwnCode() {
+        val detail = "the details saved on Platform for contact B1 were not changed"
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 101, detail, 0, 0, NOT_SENT, false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ContactInfoNotFullyReadable)
+        assertEquals(detail, mapped.message)
+        assertFalse("saving again meets the same refusal", mapped.isRetryable)
+    }
+
     @Test
     fun consumedShieldedIdentityCreateCode91MapsTyped() {
         val detail = "Shielded identity create did not create its identity"
