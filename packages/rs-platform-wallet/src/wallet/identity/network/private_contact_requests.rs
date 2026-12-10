@@ -2884,6 +2884,9 @@ mod tests {
     const SIGNING_KEY_ID: KeyID = 0;
     const ENCRYPTION_KEY_ID: KeyID = 1;
     const DECRYPTION_KEY_ID: KeyID = 2;
+    /// The identity's `ML_KEM_768_ECDH_P384` decryption key, which a hybrid contact
+    /// request names on either side.
+    const HYBRID_DECRYPTION_KEY_ID: KeyID = 4;
 
     #[derive(Default)]
     /// A backend that keeps nothing, declaring that it keeps the private
@@ -2984,9 +2987,32 @@ mod tests {
         SecretKey::from_secret_bytes(*xprv.private_key.to_bytes()).expect("secret key")
     }
 
+    /// The `ML_KEM_768_ECDH_P384` public key the seed of `phrase` derives for key
+    /// `key_id` of identity index 0, in the hardened tree.
+    fn hybrid_public_key(phrase: &str, key_id: KeyID) -> Vec<u8> {
+        use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
+        use dpp::util::ml_kem_768_ecdh_p384;
+
+        let private_key = derive_seed_tree_identity_private_key(
+            &seed(phrase),
+            Network::Testnet,
+            KeyType::ML_KEM_768_ECDH_P384,
+            0,
+            key_id,
+        )
+        .expect("the hybrid key derives");
+        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = private_key
+            .as_slice()
+            .try_into()
+            .expect("a hybrid private key");
+        ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+            .expect("the hybrid public key")
+            .to_vec()
+    }
+
     /// The identity `id` whose keys are those of identity index 0 of
-    /// `phrase`'s seed: its HIGH signing key 0, encryption key 1 and
-    /// decryption key 2.
+    /// `phrase`'s seed: its HIGH signing key 0, encryption key 1,
+    /// decryption key 2 and `ML_KEM_768_ECDH_P384` decryption key 4.
     fn identity(phrase: &str, id: [u8; 32]) -> Identity {
         let key = |key_id: KeyID, purpose: Purpose, security_level: SecurityLevel| {
             IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -3016,6 +3042,16 @@ mod tests {
                 Purpose::DECRYPTION,
                 SecurityLevel::MEDIUM,
             ),
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: HYBRID_DECRYPTION_KEY_ID,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                key_type: KeyType::ML_KEM_768_ECDH_P384,
+                read_only: false,
+                data: BinaryData::new(hybrid_public_key(phrase, HYBRID_DECRYPTION_KEY_ID)),
+                disabled_at: None,
+            }),
         ];
         Identity::V0(IdentityV0 {
             id: Identifier::from(id),
