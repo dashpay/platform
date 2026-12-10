@@ -9266,6 +9266,21 @@ mod tests {
         tempfile::TempDir,
         Arc<NetworkShieldedCoordinator>,
     ) {
+        alice_bound_at_her_slot_at(PlatformVersion::latest()).await
+    }
+
+    /// [`alice_bound_at_her_slot`] on a network at `platform_version`.
+    #[cfg(feature = "shielded")]
+    async fn alice_bound_at_her_slot_at(
+        platform_version: &'static PlatformVersion,
+    ) -> (
+        PlatformWalletManager<RecordingPersistence>,
+        Arc<PlatformWallet>,
+        Identity,
+        Identity,
+        tempfile::TempDir,
+        Arc<NetworkShieldedCoordinator>,
+    ) {
         let mut alice = identity(ALICE_PHRASE, ALICE);
         // The key the seed derives for identity index 0, as the identity's
         // MASTER key: what the send proves through Alice's crypto provider.
@@ -9296,8 +9311,16 @@ mod tests {
             PersistenceCapabilities::SHIELDED_FVK_RESTART
                 .union(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART),
         );
-        let (manager, alice_wallet) =
-            wallet_on(persistence, ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (manager, alice_wallet) = wallet_at(
+            persistence,
+            ALICE_PHRASE,
+            &alice,
+            &[&alice, &bob],
+            vec![],
+            platform_version,
+            None,
+        )
+        .await;
         let dir = tempfile::tempdir().expect("temporary shielded store");
         let db_path = dir.path().join("tree.sqlite");
         let coordinator = Arc::new(NetworkShieldedCoordinator::new(
@@ -9383,8 +9406,9 @@ mod tests {
     async fn should_refuse_a_public_request_whose_address_keys_were_replaced_while_signing() {
         use dash_sdk::query_types::IdentityContractNonceFetcher;
 
+        // A public request, so on the last network that takes a `contactRequest`.
         let (_manager, alice_wallet, alice, bob, _dir, _coordinator) =
-            alice_bound_at_her_slot().await;
+            alice_bound_at_her_slot_at(classical()).await;
         let mut sdk = (*alice_wallet.identity().sdk).clone();
         sdk.mock()
             .expect_fetch(
