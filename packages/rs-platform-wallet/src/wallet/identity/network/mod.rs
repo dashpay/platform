@@ -171,8 +171,8 @@ pub use contact_info::ContactInfoPublishOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
 pub use contact_requests::{
-    AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
-    ContactSyncReport,
+    sender_recovery_derivation_path, AutoAcceptProofSource, ContactCryptoProvider,
+    ContactInfoOpened, ContactInfoSealed, ContactSyncReport, DASHPAY_SENDER_RECOVERY_CHILD,
 };
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;

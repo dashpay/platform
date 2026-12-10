@@ -1962,6 +1962,84 @@ mod tests {
         }
     }
 
+    /// The resolver-backed provider gives a hybrid contact request what the host's seed
+    /// alone can: the recovery key of a pair, at the path the wallet builds for the sender
+    /// recovery secret (which the signer's path gate accepts), and the shared secret of a
+    /// ciphertext made for the identity's `ML_KEM_768_ECDH_P384` key, which is the secret
+    /// the sender encapsulated. No host callback is involved beyond the mnemonic read.
+    #[test]
+    fn should_key_a_hybrid_contact_request_from_the_resolved_mnemonic() {
+        use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
+        use dpp::identity::KeyType;
+        use dpp::util::ml_kem_768_ecdh_p384;
+        use platform_wallet::wallet::identity::network::sender_recovery_derivation_path;
+        use platform_wallet::ContactCryptoProvider;
+
+        let resolves = std::sync::atomic::AtomicUsize::new(0);
+        let resolver = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                &resolves as *const std::sync::atomic::AtomicUsize as *mut std::ffi::c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(resolver, [0u8; 32], key_wallet::Network::Testnet)
+        };
+        let (owner, contact) = (Identifier::from([0xA0; 32]), Identifier::from([0xB0; 32]));
+
+        // The recovery key, at the wallet's own path for identity index 1.
+        let recovery_path = sender_recovery_derivation_path(key_wallet::Network::Testnet, 1)
+            .expect("the recovery path");
+        assert_eq!(recovery_path.to_string(), "m/9'/1'/5'/0'/0'/1'/65538'");
+        let key = crate::runtime::runtime()
+            .block_on(provider.contact_request_sender_recovery_key(
+                &recovery_path,
+                &owner,
+                &contact,
+            ))
+            .expect("the wallet's recovery path is one the signer answers");
+        let other_pair = crate::runtime::runtime()
+            .block_on(provider.contact_request_sender_recovery_key(&recovery_path, &owner, &owner))
+            .expect("another pair");
+        assert_ne!(*key, *other_pair);
+
+        // The shared secret of a ciphertext to the identity's hybrid key 4.
+        let seed = key_wallet::mnemonic::Mnemonic::from_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+             abandon about",
+        )
+        .expect("the test mnemonic")
+        .to_seed("");
+        let private_key = derive_seed_tree_identity_private_key(
+            &seed,
+            key_wallet::Network::Testnet,
+            KeyType::ML_KEM_768_ECDH_P384,
+            1,
+            4,
+        )
+        .expect("the hybrid key derives");
+        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+            private_key.as_slice().try_into().expect("112 bytes");
+        let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+            &ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+                .expect("the hybrid public key"),
+            &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+        )
+        .expect("the sender encapsulates");
+        let kem_ciphertext: [u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN] =
+            kem_ciphertext
+                .as_slice()
+                .try_into()
+                .expect("a ciphertext of 1137 bytes");
+        let opened = crate::runtime::runtime()
+            .block_on(provider.contact_request_shared_secret(1, 4, &kem_ciphertext))
+            .expect("the provider decapsulates");
+        assert_eq!(*opened, *shared_secret);
+
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
     /// The resolver-backed provider scans DashPay's private store, which a
     /// public send or accept reads first: a page, and a batch of pages with
     /// one Keychain read for the batch. A missing mnemonic is the
