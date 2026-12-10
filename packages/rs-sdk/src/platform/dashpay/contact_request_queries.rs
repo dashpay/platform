@@ -260,6 +260,46 @@ impl Sdk {
         .await
     }
 
+    /// [`Self::fetch_sent_contact_requests`] for the hybrid contact requests `identity_id`
+    /// sent, the documents of the type `contactRequestV2`.
+    ///
+    /// On a network before protocol version 16, which has no such type, nothing is read and
+    /// the result is empty.
+    pub async fn fetch_sent_hybrid_contact_requests(
+        &self,
+        identity_id: Identifier,
+        after_created_at: Option<u64>,
+    ) -> Result<ContactRequestDocuments, Error> {
+        self.fetch_contact_requests_paginated(
+            ContactRequestKind::Hybrid,
+            "$ownerId",
+            identity_id,
+            after_created_at,
+            MAX_CONTACT_REQUEST_PAGES_PER_SWEEP,
+        )
+        .await
+    }
+
+    /// [`Self::fetch_received_contact_requests`] for the hybrid contact requests
+    /// `identity_id` received, the documents of the type `contactRequestV2`.
+    ///
+    /// On a network before protocol version 16, which has no such type, nothing is read and
+    /// the result is empty.
+    pub async fn fetch_received_hybrid_contact_requests(
+        &self,
+        identity_id: Identifier,
+        after_created_at: Option<u64>,
+    ) -> Result<ContactRequestDocuments, Error> {
+        self.fetch_contact_requests_paginated(
+            ContactRequestKind::Hybrid,
+            "toUserId",
+            identity_id,
+            after_created_at,
+            MAX_CONTACT_REQUEST_PAGES_PER_SWEEP,
+        )
+        .await
+    }
+
     /// [`Self::fetch_sent_contact_requests`], cut back to what a caller can
     /// resume after with `after_created_at` = the last `$createdAt` read.
     pub async fn fetch_sent_contact_requests_resumable(
@@ -703,6 +743,14 @@ mod tests {
                 .expect("expected the hybrid requests");
             assert_eq!(hybrid.documents.len(), 3);
             assert!(hybrid.complete);
+            // The whole sweep, as a caller with its own high-water mark reads it.
+            assert_eq!(
+                sdk.fetch_received_hybrid_contact_requests(recipient, None)
+                    .await
+                    .expect("expected the hybrid requests")
+                    .len(),
+                3
+            );
 
             sdk.fetch_received_contact_requests_resumable(recipient, None)
                 .await
@@ -735,6 +783,16 @@ mod tests {
                 let resumable = resumable.expect("expected an empty answer without a request");
                 assert!(resumable.documents.is_empty());
                 assert!(resumable.complete);
+            }
+            for documents in [
+                sdk.fetch_received_hybrid_contact_requests(identity_id, None)
+                    .await,
+                sdk.fetch_sent_hybrid_contact_requests(identity_id, Some(5))
+                    .await,
+            ] {
+                assert!(documents
+                    .expect("expected an empty answer without a request")
+                    .is_empty());
             }
         }
     }
