@@ -49,6 +49,7 @@ pub use hybrid_contact_request::{
     open_contact_request_sender_recovery, seal_contact_request_sender_recovery,
     CONTACT_REQUEST_KEM_CIPHERTEXT_LEN, CONTACT_REQUEST_KEM_SHARED_SECRET_LEN,
     CONTACT_REQUEST_SENDER_RECOVERY_LEN, CONTACT_REQUEST_SENDER_RECOVERY_NONCE_LEN,
+    DASHPAY_SENDER_RECOVERY_CHILD,
 };
 pub use private_document_envelope::{
     open_private_document_entry, private_document_outgoing_viewing_key,

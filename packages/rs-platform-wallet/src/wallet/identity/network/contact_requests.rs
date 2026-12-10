@@ -352,12 +352,7 @@ fn hybrid_contact_requests_unsupported() -> PlatformWalletError {
     )
 }
 
-/// The key index of the sender recovery secret under an identity's ECDSA identity
-/// authentication path: `m/9'/coin'/5'/0'/0'/identity_index'/65538'`. The next child after the
-/// two DIP-15 contactInfo children, 65536 and 65537
-/// (`key_wallet::dip9::DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD` and
-/// `DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD`), far above any id an identity key takes.
-pub const DASHPAY_SENDER_RECOVERY_CHILD: u32 = (1 << 16) + 2;
+pub use platform_encryption::DASHPAY_SENDER_RECOVERY_CHILD;
 
 /// The derivation path of the sender recovery secret of the identity at `identity_index`:
 /// the 32-byte private key at `m/9'/coin'/5'/0'/0'/identity_index'/65538'`

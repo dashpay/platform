@@ -61,9 +61,11 @@ use std::os::raw::c_char;
 
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
-use dash_sdk::dpp::identity::{Identity, KeyID};
+use dash_sdk::dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
+use dash_sdk::dpp::identity::{Identity, KeyID, KeyType};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
+use dash_sdk::dpp::util::ml_kem_768_ecdh_p384;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
     seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
@@ -78,11 +80,12 @@ use key_wallet::dashcore::ecdsa::{EcdsaError, EcdsaPublicKey, EcdsaSecretKey, Ec
 use key_wallet::dip9::{
     DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
     FEATURE_PURPOSE, FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT, FEATURE_PURPOSE_IDENTITIES,
+    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
     FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
 };
 use key_wallet::signer::{ExtendedPubKeySigner, Signer, SignerMethod};
 use key_wallet::Network;
-use platform_encryption::PrivateDocumentTarget;
+use platform_encryption::{PrivateDocumentTarget, DASHPAY_SENDER_RECOVERY_CHILD};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -300,6 +303,24 @@ impl MnemonicResolverCoreSigner {
         &self,
         use_master: impl FnOnce(&ExtendedPrivKey) -> Result<T, MnemonicResolverSignerError>,
     ) -> Result<T, MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            let master = ExtendedPrivKey::new_master(self.network, seed).map_err(|e| {
+                MnemonicResolverSignerError::DerivationFailed(format!("master: {e}"))
+            })?;
+            use_master(&master)
+        })
+    }
+
+    /// Resolve the mnemonic from the host callback and hand its 64-byte BIP-39 seed *by
+    /// reference* to `use_seed`, returning whatever `use_seed` produces: what
+    /// [`Self::resolve_master`] builds the BIP-32 master key from, and what the trees that
+    /// derive from the seed alone (the hardened tree of the post-quantum identity keys)
+    /// take directly. The mnemonic and seed buffers ride [`Zeroizing`] wrappers and are
+    /// wiped when this returns; `use_seed` only borrows the seed.
+    fn resolve_seed<T>(
+        &self,
+        use_seed: impl FnOnce(&[u8; 64]) -> Result<T, MnemonicResolverSignerError>,
+    ) -> Result<T, MnemonicResolverSignerError> {
         if self.resolver_addr == 0 {
             return Err(MnemonicResolverSignerError::NullHandle);
         }
@@ -356,10 +377,7 @@ impl MnemonicResolverCoreSigner {
         let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed("");
         drop(mnemonic);
 
-        let master = ExtendedPrivKey::new_master(self.network, seed.as_ref())
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(format!("master: {e}")))?;
-
-        use_master(&master)
+        use_seed(&seed)
     }
 
     /// Resolve the mnemonic, derive the BIP-32 extended private key at
@@ -534,6 +552,78 @@ impl MnemonicResolverCoreSigner {
             account_reference,
             &secret,
             compact_xpub,
+        ))
+    }
+
+    /// The shared secret of `kem_ciphertext`, the ciphertext of a hybrid contact request (a
+    /// DashPay `contactRequestV2` document, protocol version 16), decapsulated in-process
+    /// with the private key of the identity's `ML_KEM_768_ECDH_P384` key at `identity_index`,
+    /// `key_index`: the 112 bytes the seed derives in the hardened tree
+    /// (`dpp::identity::identity_public_key::hardened_derivation`). The private key is wiped
+    /// before this returns; only the 32-byte secret crosses the boundary, as the ECDH
+    /// product does for [`Self::ecdh_shared_secret`].
+    ///
+    /// A ciphertext made for another key decapsulates too, to a secret that is nobody's:
+    /// the caller learns it from the request's fields not decrypting.
+    pub fn contact_request_shared_secret(
+        &self,
+        identity_index: u32,
+        key_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN],
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            let private_key = derive_seed_tree_identity_private_key(
+                seed,
+                self.network,
+                KeyType::ML_KEM_768_ECDH_P384,
+                identity_index,
+                key_index,
+            )
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+            let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+                private_key.as_slice().try_into().map_err(|_| {
+                    MnemonicResolverSignerError::DerivationFailed(
+                        "the hybrid private key is not 112 bytes".to_string(),
+                    )
+                })?;
+            ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key)
+                .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))
+        })
+    }
+
+    /// The recovery key of the hybrid contact requests `owner_id` writes to `to_user_id`
+    /// ([`platform_encryption::contact_request_sender_recovery_key`]), from the sender
+    /// recovery secret: the 32-byte private key at `path`. The secret opens every hybrid
+    /// request its identity sent and never leaves the signer; the key returned opens the
+    /// requests of this one pair.
+    ///
+    /// Scoped by defense in depth: `path` MUST be a sender recovery path,
+    /// `m/9'/coin_type'/5'/0'/0'/identity_index'/65538'`, or this errors, so the operation
+    /// cannot be pointed at a signing or encryption key.
+    pub fn contact_request_sender_recovery_key(
+        &self,
+        path: &DerivationPath,
+        owner_id: &[u8; 32],
+        to_user_id: &[u8; 32],
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        let hardened = |index: u32| ChildNumber::Hardened(ChildIndex::new_const(index));
+        let comps: &[ChildNumber] = path.as_ref();
+        let is_recovery_path = comps.len() == 7
+            && comps[0] == hardened(FEATURE_PURPOSE)
+            && comps[2] == hardened(FEATURE_PURPOSE_IDENTITIES)
+            && comps[3] == hardened(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION)
+            && comps[4] == hardened(0)
+            && matches!(comps[5], ChildNumber::Hardened(_))
+            && comps[6] == hardened(DASHPAY_SENDER_RECOVERY_CHILD);
+        if !is_recovery_path {
+            return Err(MnemonicResolverSignerError::DerivationFailed(
+                "contact_request_sender_recovery_key: path is not a sender recovery path"
+                    .to_string(),
+            ));
+        }
+        let secret = self.derive_priv(path)?;
+        Ok(Zeroizing::new(
+            platform_encryption::contact_request_sender_recovery_key(&secret, owner_id, to_user_id),
         ))
     }
 
@@ -989,6 +1079,120 @@ mod tests {
                     Err(MnemonicResolverSignerError::DerivationFailed(_))
                 ),
                 "non-auto-accept path {bad} must be rejected, not exported"
+            );
+        }
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The signer opens a hybrid contact request's ciphertext with the
+    /// `ML_KEM_768_ECDH_P384` key its seed derives in the hardened tree: the secret it
+    /// returns is the one the sender encapsulated to that key's public half, derived here
+    /// independently from the same seed. A ciphertext to another key of the identity gives
+    /// another secret and no error.
+    #[test]
+    fn contact_request_shared_secret_decapsulates_with_the_seed_derived_hybrid_key() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("the test mnemonic")
+            .to_seed("");
+        let encapsulation_key = |key_index: u32| {
+            let private_key = derive_seed_tree_identity_private_key(
+                &seed,
+                Network::Testnet,
+                KeyType::ML_KEM_768_ECDH_P384,
+                2,
+                key_index,
+            )
+            .expect("the hybrid key derives");
+            let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+                private_key.as_slice().try_into().expect("112 bytes");
+            ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+                .expect("the hybrid public key")
+        };
+        let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+            &encapsulation_key(5),
+            &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+        )
+        .expect("the sender encapsulates");
+        let kem_ciphertext: [u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN] =
+            kem_ciphertext
+                .as_slice()
+                .try_into()
+                .expect("a ciphertext of 1137 bytes");
+
+        assert_eq!(
+            *signer
+                .contact_request_shared_secret(2, 5, &kem_ciphertext)
+                .expect("the signer decapsulates"),
+            *shared_secret
+        );
+        // Another key of the identity, and the same key of another identity: a secret that
+        // is nobody's, and no error.
+        for (identity_index, key_index) in [(2, 6), (3, 5)] {
+            assert_ne!(
+                *signer
+                    .contact_request_shared_secret(identity_index, key_index, &kem_ciphertext)
+                    .expect("another key decapsulates too"),
+                *shared_secret
+            );
+        }
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The recovery key of a pair is `platform_encryption`'s, keyed by the private key at
+    /// the sender recovery path, and differs for another pair and another identity. The path
+    /// gate is what keeps the operation from being pointed at a key that does something
+    /// else: only `m/9'/coin'/5'/0'/0'/identity'/65538'` is answered.
+    #[test]
+    fn contact_request_sender_recovery_key_gates_to_the_sender_recovery_path() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let (owner, contact) = ([0xAA; 32], [0xBB; 32]);
+
+        let recovery_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/65538'").expect("path");
+        let key = signer
+            .contact_request_sender_recovery_key(&recovery_path, &owner, &contact)
+            .expect("a sender recovery path is answered");
+        let secret = signer.derive_priv(&recovery_path).expect("the secret");
+        assert_eq!(
+            *key,
+            platform_encryption::contact_request_sender_recovery_key(&secret, &owner, &contact)
+        );
+        assert_ne!(
+            *key,
+            *signer
+                .contact_request_sender_recovery_key(&recovery_path, &owner, &owner)
+                .expect("another pair")
+        );
+        let other_identity = DerivationPath::from_str("m/9'/1'/5'/0'/0'/3'/65538'").expect("path");
+        assert_ne!(
+            *key,
+            *signer
+                .contact_request_sender_recovery_key(&other_identity, &owner, &contact)
+                .expect("another identity's secret")
+        );
+
+        for bad in [
+            "m/9'/1'/5'/0'/0'/2'/1'",      // an identity key (the encryption key)
+            "m/9'/1'/5'/0'/0'/2'/65536'",  // the contactInfo child
+            "m/9'/1'/5'/0'/13'/2'/65538'", // another key type level
+            "m/9'/1'/5'/1'/0'/2'/65538'",  // another sub-feature
+            "m/9'/1'/15'/0'/0'/2'/65538'", // another feature
+            "m/9'/1'/5'/0'/0'/2/65538'",   // an unhardened identity level
+            "m/9'/1'/5'/0'/0'/65538'",     // too short
+        ] {
+            let path = DerivationPath::from_str(bad).expect("valid path string");
+            assert!(
+                matches!(
+                    signer.contact_request_sender_recovery_key(&path, &owner, &contact),
+                    Err(MnemonicResolverSignerError::DerivationFailed(_))
+                ),
+                "{bad} is not a sender recovery path"
             );
         }
 

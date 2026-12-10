@@ -1193,6 +1193,28 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
+    async fn contact_request_shared_secret(
+        &self,
+        identity_index: u32,
+        key_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN],
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
+        self.signer
+            .contact_request_shared_secret(identity_index, key_index, kem_ciphertext)
+            .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
+    }
+
+    async fn contact_request_sender_recovery_key(
+        &self,
+        path: &key_wallet::bip32::DerivationPath,
+        owner_id: &dpp::prelude::Identifier,
+        to_user_id: &dpp::prelude::Identifier,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
+        self.signer
+            .contact_request_sender_recovery_key(path, owner_id.as_bytes(), to_user_id.as_bytes())
+            .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
+    }
+
     async fn account_reference(
         &self,
         path: &key_wallet::bip32::DerivationPath,

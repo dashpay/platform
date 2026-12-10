@@ -50,6 +50,14 @@ pub const CONTACT_REQUEST_KEM_CIPHERTEXT_LEN: usize = 1137;
 /// The size of the secret the encapsulation shares, and of every key here.
 pub const CONTACT_REQUEST_KEM_SHARED_SECRET_LEN: usize = 32;
 
+/// The child index of the sender recovery secret under an identity's ECDSA identity
+/// authentication path: the secret is the 32-byte private key at
+/// `m/9'/coin'/5'/0'/0'/identity_index'/65538'`. The next child after the two DIP-15
+/// contactInfo children, 65536 and 65537, far above any id an identity key takes. Every
+/// level of the path is hardened and no public key of it is published, so the secret
+/// follows from the seed alone.
+pub const DASHPAY_SENDER_RECOVERY_CHILD: u32 = (1 << 16) + 2;
+
 /// The size of the nonce that leads a `senderRecovery` field.
 pub const CONTACT_REQUEST_SENDER_RECOVERY_NONCE_LEN: usize = 12;
 
