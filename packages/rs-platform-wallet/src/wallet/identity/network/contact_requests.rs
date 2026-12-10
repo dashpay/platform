@@ -62,6 +62,14 @@ use std::collections::BTreeMap;
 /// address for the contact, encrypted to the recipient.
 const ENCRYPTED_SHIELDED_ADDRESS: &str = "encryptedShieldedAddress";
 
+/// The property of a hybrid contact request (a `contactRequestV2` document) that carries the
+/// ciphertext of the key encapsulation to the recipient's key.
+const KEM_CIPHERTEXT: &str = "kemCiphertext";
+
+/// The property of a hybrid contact request that carries the encapsulated secret, sealed to
+/// the sender.
+const SENDER_RECOVERY: &str = "senderRecovery";
+
 // ---------------------------------------------------------------------------
 // Deferred-crypto drain provider
 // ---------------------------------------------------------------------------
@@ -2347,6 +2355,30 @@ const SYNC_OVERLAP_MS: u64 = 10 * 60_000;
 
 /// Lower bound for the incremental `$createdAt >` query: the high-water minus
 /// the overlap window. `None` (no cursor yet) ⇒ full fetch.
+/// How far a direction's `$createdAt` cursor may advance after a sweep that read the two
+/// contact request document types, `contactRequest` and `contactRequestV2`, from the one
+/// cursor `current`: `classical_max` and `hybrid_max` are the newest `$createdAt` each read
+/// returned.
+///
+/// Each read is oldest first and may stop at its page budget, so a type is known to be read
+/// through only up to its own newest document. A type that returned nothing newer than the
+/// cursor has nothing newer to skip (its read starts a little before the cursor, so it may
+/// return documents already seen). The cursor therefore advances to the lower of the newest
+/// documents of the types that did return something newer, and stays where it is when
+/// neither did. The type that got further is read again from there by the next sweep, which
+/// takes it the rest of the way.
+fn shared_high_water(
+    current: Option<u64>,
+    classical_max: Option<u64>,
+    hybrid_max: Option<u64>,
+) -> Option<u64> {
+    let newer = |max: Option<u64>| max.filter(|max| current.is_none_or(|current| *max > current));
+    match (newer(classical_max), newer(hybrid_max)) {
+        (Some(classical), Some(hybrid)) => Some(classical.min(hybrid)),
+        (classical, hybrid) => classical.or(hybrid),
+    }
+}
+
 fn query_lower_bound(high_water: Option<u64>) -> Option<u64> {
     high_water.map(|hw| hw.saturating_sub(SYNC_OVERLAP_MS))
 }
@@ -3134,6 +3166,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     continue;
                 }
             };
+            // The hybrid requests received, the documents of the type DashPay has from
+            // protocol version 16 (`contactRequestV2`), from the same lower bound: before
+            // that version the SDK reads nothing. A failure skips the identity as a failure
+            // of the classical read does, for the same reason.
+            let received_hybrid_docs = match self
+                .sdk
+                .fetch_received_hybrid_contact_requests(identity_id, query_lower_bound(hw_received))
+                .await
+            {
+                Ok(docs) => docs,
+                Err(e) => {
+                    tracing::warn!(
+                        identity = %identity_id,
+                        error = %e,
+                        "Failed to fetch received hybrid contact requests; skipping this identity"
+                    );
+                    report.failed_identities.push(identity_id);
+                    continue;
+                }
+            };
             // Also fetch our own sent requests so a restored / second
             // device reconciles established contacts instead of rendering
             // them as bare incoming requests. A failure here is logged but
@@ -3157,6 +3209,29 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     Default::default()
                 }
             };
+            // And our own sent hybrid requests, unless the classical read already failed:
+            // the sent side is then reconciled by a later sweep, from the same cursor.
+            let sent_hybrid_docs = if sent_ok {
+                match self
+                    .sdk
+                    .fetch_sent_hybrid_contact_requests(identity_id, query_lower_bound(hw_sent))
+                    .await
+                {
+                    Ok(docs) => docs,
+                    Err(e) => {
+                        tracing::warn!(
+                            identity = %identity_id,
+                            error = %e,
+                            "Failed to fetch sent hybrid contact requests; reconciling received side only"
+                        );
+                        sent_ok = false;
+                        report.degraded_identities.push(identity_id);
+                        Default::default()
+                    }
+                }
+            } else {
+                Default::default()
+            };
 
             // Max `$createdAt` over docs FETCHED this sweep (not over docs that
             // survive ingest's collapse/dedup) — the cursor records how far this
@@ -3165,16 +3240,25 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // `sent_ok`. The fetch is `$createdAt`-ascending and may stop at a
             // per-sweep page budget, so this may be a partial — advancing to the
             // max fetched is exactly what lets the next sweep resume the rest.
-            let max_received = received_docs
-                .values()
-                .filter_map(|d| d.as_ref())
-                .filter_map(|d| d.created_at())
-                .max();
-            let max_sent = sent_docs
-                .values()
-                .filter_map(|d| d.as_ref())
-                .filter_map(|d| d.created_at())
-                .max();
+            //
+            // Each direction reads two document types from one cursor
+            // (`shared_high_water`).
+            let max_created_at = |docs: &dash_sdk::platform::dashpay::ContactRequestDocuments| {
+                docs.values()
+                    .filter_map(|d| d.as_ref())
+                    .filter_map(|d| d.created_at())
+                    .max()
+            };
+            let max_received = shared_high_water(
+                hw_received,
+                max_created_at(&received_docs),
+                max_created_at(&received_hybrid_docs),
+            );
+            let max_sent = shared_high_water(
+                hw_sent,
+                max_created_at(&sent_docs),
+                max_created_at(&sent_hybrid_docs),
+            );
 
             // --- Ingest under the write guard; collect account-building
             //     candidates; then DROP the guard before registering. ---
@@ -3220,10 +3304,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // tracked state on every sweep, flipping the stored reference
                 // back and forth, tearing down + rebuilding the external
                 // account, and writing a changeset each pass forever.
-                let parsed_received = received_docs.iter().filter_map(|(_doc_id, maybe_doc)| {
-                    let doc = maybe_doc.as_ref()?;
-                    Self::parse_contact_request_doc(doc, doc.owner_id(), identity_id)
-                });
+                //
+                // The newest is taken over both document types: a hybrid request from a
+                // sender is a later request of theirs like any other, and supersedes the
+                // classical one it follows.
+                let parsed_received = received_docs
+                    .iter()
+                    .chain(received_hybrid_docs.iter())
+                    .filter_map(|(_doc_id, maybe_doc)| {
+                        let doc = maybe_doc.as_ref()?;
+                        Self::parse_contact_request_doc(doc, doc.owner_id(), identity_id)
+                    });
                 let newest_by_sender = newest_received_per_sender(parsed_received);
 
                 let received_persist_ok = ingest_received_requests(
@@ -3245,15 +3336,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 //     and collide on the next rotation. The oldest doc's core
                 //     height is recorded before the collapse: it bounds the
                 //     receiving account's rescan.
-                let parsed_sent = sent_docs.iter().filter_map(|(_doc_id, maybe_doc)| {
-                    let doc = maybe_doc.as_ref()?;
-                    // For a sent request the recipient is `toUserId`.
-                    let recipient_id = doc
-                        .properties()
-                        .get("toUserId")
-                        .and_then(|v: &Value| v.to_identifier().ok())?;
-                    Self::parse_sent_contact_request_doc(doc, identity_id, recipient_id)
-                });
+                let parsed_sent = sent_docs.iter().chain(sent_hybrid_docs.iter()).filter_map(
+                    |(_doc_id, maybe_doc)| {
+                        let doc = maybe_doc.as_ref()?;
+                        // For a sent request the recipient is `toUserId`.
+                        let recipient_id = doc
+                            .properties()
+                            .get("toUserId")
+                            .and_then(|v: &Value| v.to_identifier().ok())?;
+                        Self::parse_sent_contact_request_doc(doc, identity_id, recipient_id)
+                    },
+                );
                 let sent_persist_ok =
                     ingest_sent_sweep(managed, &self.persister, identity_id, parsed_sent, sent_ok);
 
@@ -3359,6 +3452,44 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let encrypted_shielded_address = props
             .get(ENCRYPTED_SHIELDED_ADDRESS)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
+        // The two more properties of a hybrid request (a `contactRequestV2` document,
+        // protocol version 16), which its type requires at their sizes. A document that
+        // carries either is a hybrid one, and one whose two cannot both be read at those
+        // sizes is skipped: its key could never be derived, and read as a classical request
+        // its key indexes would name keys of the wrong type.
+        let hybrid = match (props.get(KEM_CIPHERTEXT), props.get(SENDER_RECOVERY)) {
+            (None, None) => None,
+            (kem_ciphertext, sender_recovery) => {
+                let sized = |value: Option<&Value>, size: usize| {
+                    value
+                        .and_then(|v| v.to_binary_bytes().ok())
+                        .filter(|bytes| bytes.len() == size)
+                };
+                match (
+                    sized(
+                        kem_ciphertext,
+                        platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN,
+                    ),
+                    sized(
+                        sender_recovery,
+                        platform_encryption::CONTACT_REQUEST_SENDER_RECOVERY_LEN,
+                    ),
+                ) {
+                    (Some(kem_ciphertext), Some(sender_recovery)) => {
+                        Some((kem_ciphertext, sender_recovery))
+                    }
+                    _ => {
+                        tracing::warn!(
+                            sender = %sender_id,
+                            recipient = %recipient_id,
+                            "Skipping hybrid contact request document: its kemCiphertext and \
+                             senderRecovery cannot both be read at their sizes"
+                        );
+                        return None;
+                    }
+                }
+            }
+        };
 
         match (
             sender_key_index,
@@ -3380,6 +3511,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 request.auto_accept_proof = auto_accept_proof;
                 request.encrypted_account_label = encrypted_account_label;
                 request.encrypted_shielded_address = encrypted_shielded_address;
+                if let Some((kem_ciphertext, sender_recovery)) = hybrid {
+                    request.kem_ciphertext = Some(kem_ciphertext);
+                    request.sender_recovery = Some(sender_recovery);
+                }
                 Some(request)
             }
             _ => {
@@ -5940,7 +6075,39 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 // ---------------------------------------------------------------------------
 #[cfg(test)]
 mod cursor_tests {
-    use super::{query_lower_bound, SYNC_OVERLAP_MS};
+    use super::{query_lower_bound, shared_high_water, SYNC_OVERLAP_MS};
+
+    /// One cursor serves the two contact request document types. It advances to the lower
+    /// of the newest documents the two reads returned, since each read is oldest first and
+    /// may have stopped at its page budget; a type that returned nothing has nothing to skip.
+    #[test]
+    fn should_advance_the_shared_cursor_no_further_than_both_types_were_read() {
+        assert_eq!(shared_high_water(None, None, None), None);
+        assert_eq!(shared_high_water(None, Some(40), None), Some(40));
+        assert_eq!(shared_high_water(None, None, Some(70)), Some(70));
+        assert_eq!(shared_high_water(None, Some(40), Some(70)), Some(40));
+        assert_eq!(shared_high_water(Some(10), Some(90), Some(70)), Some(70));
+    }
+
+    /// A read starts a little before the cursor, so it returns documents already seen. A
+    /// type whose newest document is not newer than the cursor does not hold the cursor back:
+    /// from protocol version 16 no `contactRequest` is written any more, and its last
+    /// document would otherwise pin the cursor for good while hybrid requests keep coming.
+    #[test]
+    fn should_not_hold_the_shared_cursor_at_a_type_with_nothing_newer() {
+        // The classical read returned only the document the cursor already stands at.
+        assert_eq!(shared_high_water(Some(40), Some(40), Some(70)), Some(70));
+        assert_eq!(shared_high_water(Some(40), Some(30), Some(70)), Some(70));
+        // And the other way around.
+        assert_eq!(shared_high_water(Some(40), Some(90), Some(40)), Some(90));
+        // Neither read returned anything newer: the cursor stays.
+        assert_eq!(shared_high_water(Some(40), Some(40), Some(35)), None);
+        assert_eq!(shared_high_water(Some(40), None, None), None);
+        // The sweep after the first of these, which stopped at the classical read: that
+        // read has nothing newer now, and the hybrid one takes the cursor the rest of the way.
+        assert_eq!(shared_high_water(Some(10), Some(40), Some(70)), Some(40));
+        assert_eq!(shared_high_water(Some(40), Some(40), Some(70)), Some(70));
+    }
 
     /// No cursor ⇒ full fetch (no lower bound).
     #[test]
@@ -7627,6 +7794,72 @@ mod sweep_tests {
         assert_eq!(parse(&document(None)).encrypted_shielded_address, None);
     }
 
+    /// A `contactRequestV2` document parses to a hybrid request that keeps its ciphertext
+    /// and its recovery field, which the request cannot be read again without. A document
+    /// that carries only one of the two, or one at another size, is skipped: read as a
+    /// classical request its key indexes would name keys of the wrong type.
+    #[test]
+    fn should_carry_the_two_hybrid_properties_of_a_contact_request_v2_document() {
+        use dpp::document::{Document, DocumentV0};
+        use dpp::platform_value::Value;
+        use std::collections::BTreeMap;
+
+        let sender = Identifier::from([2u8; 32]);
+        let recipient = Identifier::from([1u8; 32]);
+        let document = |kem_ciphertext: Option<usize>, sender_recovery: Option<usize>| {
+            let mut properties = BTreeMap::new();
+            properties.insert("senderKeyIndex".to_string(), Value::U32(7));
+            properties.insert("recipientKeyIndex".to_string(), Value::U32(8));
+            properties.insert("accountReference".to_string(), Value::U32(5));
+            properties.insert(
+                "encryptedPublicKey".to_string(),
+                Value::Bytes(vec![1u8; 96]),
+            );
+            if let Some(size) = kem_ciphertext {
+                properties.insert("kemCiphertext".to_string(), Value::Bytes(vec![0x4b; size]));
+            }
+            if let Some(size) = sender_recovery {
+                properties.insert("senderRecovery".to_string(), Value::Bytes(vec![0x5c; size]));
+            }
+            Document::V0(DocumentV0 {
+                id: Identifier::from([9u8; 32]),
+                owner_id: sender,
+                properties,
+                created_at: Some(123),
+                created_at_core_block_height: Some(456),
+                ..Default::default()
+            })
+        };
+        let parse = |doc: &Document| {
+            DashPayView::<SpvBroadcaster>::parse_contact_request_doc(doc, sender, recipient)
+        };
+
+        let hybrid = parse(&document(Some(1137), Some(60))).expect("a hybrid request parses");
+        assert!(hybrid.is_hybrid());
+        assert_eq!(hybrid.kem_ciphertext, Some(vec![0x4b; 1137]));
+        assert_eq!(hybrid.sender_recovery, Some(vec![0x5c; 60]));
+        assert_eq!(
+            (hybrid.sender_key_index, hybrid.recipient_key_index),
+            (7, 8)
+        );
+
+        let classical = parse(&document(None, None)).expect("a classical request parses");
+        assert!(!classical.is_hybrid());
+        assert_eq!(classical.sender_recovery, None);
+
+        for (kem_ciphertext, sender_recovery) in [
+            (Some(1137), None),
+            (None, Some(60)),
+            (Some(1136), Some(60)),
+            (Some(1137), Some(61)),
+        ] {
+            assert!(
+                parse(&document(kem_ciphertext, sender_recovery)).is_none(),
+                "kemCiphertext {kem_ciphertext:?}, senderRecovery {sender_recovery:?}"
+            );
+        }
+    }
+
     /// A valid raw Orchard address, for the tests of what a contact request's
     /// `encryptedShieldedAddress` gives.
     fn orchard_address(seed: u8) -> [u8; 43] {
@@ -8702,27 +8935,31 @@ mod receiving_restore_tests {
             created_at_core_block_height: Some(200),
             ..Default::default()
         });
-        for field in ["toUserId", "$ownerId"] {
-            let mut query =
-                DocumentQuery::new(Arc::clone(&contract), "contactRequest").expect("contact query");
-            query.where_clauses = vec![WhereClause {
-                field: field.into(),
-                operator: WhereOperator::Equal,
-                value: Value::Identifier(owner.to_buffer()),
-            }];
-            query.order_by_clauses = vec![OrderClause {
-                field: "$createdAt".into(),
-                ascending: true,
-            }];
-            query.limit = 100;
-            let mut documents = Documents::new();
-            if field == "$ownerId" {
-                documents.insert(document_id, Some(document.clone()));
+        // The sweep reads both contact request document types in both directions; the
+        // owner's one request is a classical one.
+        for document_type in ["contactRequest", "contactRequestV2"] {
+            for field in ["toUserId", "$ownerId"] {
+                let mut query = DocumentQuery::new(Arc::clone(&contract), document_type)
+                    .expect("contact query");
+                query.where_clauses = vec![WhereClause {
+                    field: field.into(),
+                    operator: WhereOperator::Equal,
+                    value: Value::Identifier(owner.to_buffer()),
+                }];
+                query.order_by_clauses = vec![OrderClause {
+                    field: "$createdAt".into(),
+                    ascending: true,
+                }];
+                query.limit = 100;
+                let mut documents = Documents::new();
+                if document_type == "contactRequest" && field == "$ownerId" {
+                    documents.insert(document_id, Some(document.clone()));
+                }
+                sdk.mock()
+                    .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(documents))
+                    .await
+                    .expect("contact query expectation");
             }
-            sdk.mock()
-                .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(documents))
-                .await
-                .expect("contact query expectation");
         }
 
         let persister = Arc::new(RecordingPersistence::default());
