@@ -1015,8 +1015,9 @@ where
     }
 
     /// When transitioning to version 16 we replace the DashPay contract with its v4 (v16 note
-    /// 21) and add the emergency switches branch of the votes tree (v16 note 2) and the tree
-    /// of the public keys stored for platform addresses (v16 note 12). The token marketplace
+    /// 22), insert the key exchange contract (v16 note 24) and add the emergency switches
+    /// branch of the votes tree (v16 note 2) and the tree of the public keys stored for
+    /// platform addresses (v16 note 12). The token marketplace
     /// is not part of version 16 (v16 note 1): its escrow trees and the token market contract
     /// come with the upgrade to its version.
     fn transition_to_version_16(
@@ -1037,6 +1038,22 @@ where
 
         self.drive.apply_contract(
             &dashpay_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // Key exchange contract (v16 note 24): two identities establish one secret in it. Fresh
+        // chains register it at genesis (`create_genesis_state` v1, behind a `>= 16` branch).
+        // Stored without storage flags, as genesis stores system contracts, and as its
+        // definitions, the form the rewrite below leaves a contract in.
+        let key_exchange_contract =
+            load_system_data_contract(SystemDataContract::KeyExchange, platform_version)?;
+
+        self.drive.apply_contract(
+            &key_exchange_contract,
             *block_info,
             true,
             None,
@@ -3208,14 +3225,16 @@ mod tests {
         assert_eq!(only_profile(), after_move);
     }
 
-    /// The same boundary for contact requests. DashPay v4 adds a document type, the hybrid
-    /// `contactRequestV2`, and closes `contactRequest` to new documents, leaving the rest of
-    /// it as v3 has it. A request written under v3 with every property is not rewritten and
-    /// reads back under the stored v4 as it was written. From then on the stored contract has
-    /// the new type with its storage, so a hybrid request is written, to the same contact
-    /// under the same account reference as the stored one, and a `contactRequest` is refused.
+    /// The same boundary for contact requests. DashPay v4 adds a document type,
+    /// `contactRequestV2`, whose requests name a key exchange, and closes `contactRequest` to
+    /// new documents, leaving the rest of it as v3 has it. A request written under v3 with
+    /// every property is not rewritten and reads back under the stored v4 as it was written.
+    /// From then on the stored contract has the new type with its storage, and the key
+    /// exchange contract is in state, so a `contactRequestV2` naming an exchange is written,
+    /// to the same contact under the same account reference as the stored one, and a
+    /// `contactRequest` is refused.
     #[tokio::test]
-    async fn should_move_contact_requests_to_the_hybrid_type_on_transition_to_version_16_and_keep_stored_requests(
+    async fn should_move_contact_requests_to_a_type_that_names_a_key_exchange_on_transition_to_version_16(
     ) {
         use crate::execution::validation::state_transition::tests::setup_identity;
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
@@ -3239,14 +3258,15 @@ mod tests {
         use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
         use dpp::state_transition::batch_transition::BatchTransition;
         use dpp::state_transition::StateTransition;
-        use dpp::util::ml_kem_768_ecdh_p384;
+        use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
         use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
         use drive::query::DriveDocumentQuery;
+        use drive::util::object_size_info::{
+            DocumentAndContractInfo, DocumentInfo, OwnedDocumentInfo,
+        };
         use rand::rngs::StdRng;
         use rand::SeedableRng;
         use std::collections::BTreeMap;
-
-        const HYBRID_PROPERTIES: [&str; 2] = ["kemCiphertext", "senderRecovery"];
 
         let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
         let platform_version_16 = PlatformVersion::get(16).expect("expected platform version 16");
@@ -3335,8 +3355,12 @@ mod tests {
                 .set_id_for_creation(contact_request_type, &entropy.0, nonce, platform_version)
                 .expect("expected to set the document id");
             document.set("toUserId", Value::Identifier(recipient.id().to_buffer()));
-            document.set("senderKeyIndex", Value::U32(1));
-            document.set("recipientKeyIndex", Value::U32(2));
+            // A `contactRequest` names its two keys; a `contactRequestV2` names an exchange,
+            // which the test sets once one is in state.
+            if document.get("senderKeyIndex").is_some() {
+                document.set("senderKeyIndex", Value::U32(1));
+                document.set("recipientKeyIndex", Value::U32(2));
+            }
             document.set("accountReference", Value::U32(account_reference));
             document.set("encryptedPublicKey", Value::Bytes(vec![7u8; 96]));
             document.set("encryptedAccountLabel", Value::Bytes(vec![8u8; 48]));
@@ -3467,11 +3491,11 @@ mod tests {
                 .document_type_for_name("contactRequestV2")
                 .expect("expected the loaded contactRequestV2 document type")
                 .properties(),
-            "the stored hybrid request properties are the ones DashPay v4 loads with"
+            "the stored contactRequestV2 properties are the ones DashPay v4 loads with"
         );
         assert_eq!(
-            hybrid_type.properties().keys().skip(8).collect::<Vec<_>>(),
-            HYBRID_PROPERTIES
+            hybrid_type.properties().keys().skip(6).collect::<Vec<_>>(),
+            ["keyExchangeId"]
         );
         assert!(dashpay_v3
             .document_type_for_name("contactRequestV2")
@@ -3489,14 +3513,66 @@ mod tests {
         let mut platform_state_16 = PlatformState::clone(&platform_state);
         platform_state_16.set_current_protocol_version_in_consensus(16);
 
-        // A hybrid request is written, to the same contact under the same account reference:
-        // the unique index it is held to is the new type's own
+        // The upgrade also wrote the key exchange contract. An exchange between the two
+        // identities, written by the sender, as a block that created it leaves it.
+        let key_exchange_contract = platform
+            .drive
+            .cache
+            .system_data_contracts
+            .load_key_exchange(platform_version_16)
+            .expect("expected the key exchange contract");
+        let exchange = Document::V0(dpp::document::DocumentV0 {
+            id: Identifier::from([0x4b; 32]),
+            owner_id: identity.id(),
+            properties: BTreeMap::from([
+                (
+                    key_exchange::properties::TO_USER_ID.to_string(),
+                    Value::Identifier(recipient.id().to_buffer()),
+                ),
+                (
+                    key_exchange::properties::RECIPIENT_KEY_INDEX.to_string(),
+                    Value::U32(2),
+                ),
+                (
+                    key_exchange::properties::KEM_CIPHERTEXT.to_string(),
+                    Value::Bytes(vec![0x4b; key_exchange::KEM_CIPHERTEXT_LENGTH]),
+                ),
+                (
+                    key_exchange::properties::SENDER_RECOVERY.to_string(),
+                    Value::Bytes(vec![0x5c; key_exchange::SENDER_RECOVERY_LENGTH]),
+                ),
+            ]),
+            created_at: Some(2_000_000),
+            ..Default::default()
+        });
+        platform
+            .drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentInfo::DocumentRefInfo((&exchange, None)),
+                        owner_id: None,
+                    },
+                    contract: &key_exchange_contract,
+                    document_type: key_exchange_contract
+                        .document_type_for_name(key_exchange::NAME)
+                        .expect("expected the keyExchange document type"),
+                },
+                false,
+                BlockInfo::default(),
+                true,
+                None,
+                platform_version_16,
+            )
+            .expect("expected to store the key exchange");
+
+        // A contact request that names it is written, to the same contact under the same
+        // account reference: the unique index it is held to is the new type's own
         let (mut hybrid, entropy) = contact_request(hybrid_type, 0, 3, platform_version_16);
         hybrid.set(
-            "kemCiphertext",
-            Value::Bytes(vec![0x4b; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]),
+            "keyExchangeId",
+            Value::Identifier(exchange.id().to_buffer()),
         );
-        hybrid.set("senderRecovery", Value::Bytes(vec![0x5c; 60]));
         assert_matches!(
             process(
                 create(hybrid.clone(), hybrid_type, entropy, 3, platform_version_16)
@@ -3549,9 +3625,9 @@ mod tests {
         assert_eq!(
             stored_hybrid[0].properties(),
             &as_stored(&hybrid),
-            "the hybrid request is stored with both hybrid properties"
+            "the request is stored with the exchange it names"
         );
-        assert_eq!(stored_hybrid[0].properties().len(), 10);
+        assert_eq!(stored_hybrid[0].properties().len(), 7);
 
         // The earlier type holds the request written at 15, as it was, and nothing more
         assert_eq!(
@@ -4120,6 +4196,170 @@ mod tests {
             diffs.is_empty(),
             "the trees of the decision proposals contract differ between a chain born at \
              version 15 and one upgraded to it:\n{}",
+            diffs.join("\n"),
+        );
+    }
+
+    /// A chain born at protocol version 15 has no key exchange contract; the upgrade to 16
+    /// inserts it, and from then on the system contract cache serves it.
+    #[test]
+    fn should_insert_key_exchange_on_transition_to_version_16() {
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+        let platform_version = PlatformVersion::latest();
+        let key_exchange_id = SystemDataContract::KeyExchange.id();
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        assert!(
+            platform
+                .drive
+                .fetch_contract(
+                    key_exchange_id.to_buffer(),
+                    None,
+                    None,
+                    Some(&transaction),
+                    platform_version_15,
+                )
+                .value
+                .expect("expected to query the key exchange contract")
+                .is_none(),
+            "the key exchange contract must not exist before transition_to_version_16"
+        );
+        assert!(platform
+            .drive
+            .cache
+            .system_data_contracts
+            .find_by_id(key_exchange_id, platform_version_15)
+            .expect("expected the pre-activation lookup to succeed")
+            .is_none());
+
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+
+        platform
+            .transition_to_version_16(&block_info, &transaction, platform_version)
+            .expect("expected the transition to succeed");
+
+        let stored = platform
+            .drive
+            .fetch_contract(
+                key_exchange_id.to_buffer(),
+                None,
+                None,
+                Some(&transaction),
+                platform_version,
+            )
+            .value
+            .expect("expected to fetch the key exchange contract")
+            .expect("the key exchange contract must exist after transition_to_version_16");
+
+        assert_eq!(stored.contract.id(), key_exchange_id);
+        assert_eq!(stored.contract.owner_id(), Identifier::from([0u8; 32]));
+        assert!(stored
+            .contract
+            .document_type_for_name("keyExchange")
+            .is_ok());
+        assert_eq!(stored.contract.document_types().len(), 1);
+        assert!(stored.contract.is_held_as_definitions());
+        assert_eq!(
+            platform
+                .drive
+                .fetch_contract_version(
+                    key_exchange_id.to_buffer(),
+                    Some(&transaction),
+                    platform_version
+                )
+                .expect("expected to read the version item"),
+            Some(stored.contract.version()),
+            "the key exchange contract has its version item after the transition"
+        );
+        assert!(platform
+            .drive
+            .cache
+            .system_data_contracts
+            .find_by_id(key_exchange_id, platform_version)
+            .expect("expected the post-activation lookup to succeed")
+            .is_some());
+    }
+
+    /// The key exchange contract the upgrade to 16 registers is stored without storage flags,
+    /// as a chain born at 16 stores it at genesis: its contract element and every tree created
+    /// with it are byte-identical on the two.
+    #[test]
+    fn should_store_the_key_exchange_contract_as_a_chain_born_at_16_does() {
+        let platform_version = PlatformVersion::get(16).expect("expected protocol version 16");
+        let born_at_16 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+        upgraded
+            .transition_to_version_16(&block_info, &transaction, platform_version)
+            .expect("expected version 16 transition to succeed");
+
+        let element = |platform: &Platform<MockCoreRPCLike>,
+                       transaction: Option<&Transaction>,
+                       path: &[Vec<u8>],
+                       key: &[u8]| {
+            platform
+                .drive
+                .grove_get_raw(
+                    path.into(),
+                    key,
+                    DirectQueryType::StatefulDirectQuery,
+                    transaction,
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("expected to read the element")
+                .expect("expected the element to exist")
+        };
+
+        let contracts = vec![vec![RootTree::DataContractDocuments as u8]];
+        let id = SystemDataContract::KeyExchange.id().to_buffer();
+        let upgraded_element = element(&upgraded, Some(&transaction), &contracts, &id);
+        assert_eq!(
+            upgraded_element.get_flags(),
+            &None,
+            "the key exchange contract is stored without storage flags"
+        );
+        assert_eq!(
+            element(&born_at_16, None, &contracts, &id),
+            upgraded_element,
+            "the key exchange contract differs between a chain born at version 16 and one \
+             upgraded to it"
+        );
+
+        let mut root_path = contracts.clone();
+        root_path.push(id.to_vec());
+        let diffs = collect_subtree_diffs(&born_at_16, &upgraded, &transaction, root_path);
+        assert!(
+            diffs.is_empty(),
+            "the trees of the key exchange contract differ between a chain born at version 16 \
+             and one upgraded to it:\n{}",
             diffs.join("\n"),
         );
     }

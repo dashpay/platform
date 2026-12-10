@@ -324,7 +324,7 @@ mod tests {
             // contract is DashPay v4, whose profile holds a post-quantum Platform address in a
             // new property, with a rule for it and one for the address of the earlier types,
             // and which has the hybrid contact request, the document type `contactRequestV2`.
-            _ => "6d0e0e79b070bcbf5aa8a61e492aa46654f32ea169545e71d8201a13ee333e3b",
+            _ => "61eeedcfed5ba6164a9c222d51087093cc9cb1dd550a5b41e82fd4c37d7adbf3",
         };
 
         assert_eq!(

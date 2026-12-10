@@ -941,9 +941,9 @@ mod deletion_tests {
             .expect("expected the dashpay system contract");
         let dashpay_contract = dashpay.clone();
 
-        // DashPay v4's contact request, which the random fill gives its two more required
-        // properties: `contactRequest`, as immutable and as undeletable, takes no new
-        // document from protocol version 16.
+        // DashPay v4's contact request: `contactRequest`, as immutable and as undeletable,
+        // takes no new document from protocol version 16. A `contactRequestV2` names a key
+        // exchange between its two identities, stored below.
         let contact_request_document_type = dashpay_contract
             .document_type_for_name("contactRequestV2")
             .expect("expected the contact request document type");
@@ -977,8 +977,19 @@ mod deletion_tests {
             "toUserId",
             Value::Identifier(other_identity.id().to_buffer()),
         );
-        document.set("recipientKeyIndex", Value::U32(1));
-        document.set("senderKeyIndex", Value::U32(1));
+        document.set(
+            "keyExchangeId",
+            Value::Identifier(
+                store_key_exchange(
+                    &platform,
+                    identity.id(),
+                    other_identity.id(),
+                    0x4b,
+                    platform_version,
+                )
+                .to_buffer(),
+            ),
+        );
         document.set("accountReference", Value::U32(0));
         // an IV plus whole AES blocks, the shape of the label and of the shielded address
         document.set("encryptedAccountLabel", Value::Bytes(vec![0u8; 48]));
@@ -987,7 +998,7 @@ mod deletion_tests {
         let mut altered_document = document.clone();
 
         altered_document.set_revision(Some(1));
-        altered_document.set("senderKeyIndex", Value::U32(2));
+        altered_document.set("accountReference", Value::U32(2));
 
         let documents_batch_create_transition =
             BatchTransition::new_document_creation_transition_from_document(

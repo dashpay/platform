@@ -760,17 +760,50 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       one happens in clients, outside consensus.
 ///     - It is not a key type of platform addresses (note 12): it signs nothing.
 ///
-/// 24. **A DashPay contact request is a hybrid one, `contactRequestV2`**: DashPay contract v4
-///     (note 22) also adds a document type, a contact request encrypted under a key from the
-///     key encapsulation of note 23 in place of the secp256k1 key exchange of DIP-15, and
-///     closes `contactRequest` to new documents.
-///     - `contactRequestV2` has every property of `contactRequest`, at the same position and
-///       size and as required or optional as there, the same four indices and the same key
-///       bounds, and two more required properties, the last two in position: `kemCiphertext`
-///       (exactly 1,137 bytes, the ciphertext of the encapsulation to the recipient's key)
-///       and `senderRecovery` (exactly 60 bytes, the encapsulated secret encrypted to the
-///       sender). A request without either, or with either at another size, is refused by
-///       the schema (`JsonSchemaError`, 10101), paid.
+/// 24. **The key exchange contract**: a system contract in which two identities establish one
+///     secret, for any application to use from its own documents
+///     (`SystemDataContract::KeyExchange`, `KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION`).
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5`'s `key_exchange: 1` selects its schema: it is
+///     registered at genesis from this version (`create_genesis_state` v1, behind a `>= 16`
+///     branch) and written to state by the upgrade to it (`transition_to_version_16`), without
+///     storage flags, as every system contract is. Below this version it does not exist.
+///     - Its one document type, `keyExchange`, is written by the identity that starts: a key
+///       encapsulation to a key of the other identity (note 23). Both derive what they need
+///       from the secret it carries, so the other identity writes nothing back. A document is
+///       never replaced or deleted, so a document of another contract can refer to it for
+///       good.
+///     - `toUserId` is the other identity and `recipientKeyIndex` the id of its key. They are
+///       a reference to an identity key (`refersTo` `identityPublicKey`): the key must exist,
+///       not be disabled, have the purpose DECRYPTION and be bound to this document type
+///       (`requiresIdentityDecryptionBoundedKey` 2, any number of keys with a pointer to the
+///       newest). `toUserId` may not be the writer (`distinctFrom`). The check is one billed
+///       read of the key when the document is created.
+///     - The contract language has no requirement on a key's type, so consensus does not hold
+///       the key to ML_KEM_768_ECDH_P384: a key of another type that a decryption key may have
+///       can be bound to the type and named. It never reads `kemCiphertext` (1,137 bytes) or
+///       `senderRecovery` (60 bytes) either, only their sizes. A document whose ciphertext
+///       its recipient cannot open is the writer's loss alone.
+///     - Three indexes, none unique: the exchanges an identity started, those addressed to
+///       it, and those one identity started with one other, each in order of `$createdAt`. A
+///       pair may exchange again.
+///     - No fee number and no limit changes.
+///
+/// 25. **A DashPay contact request refers to a key exchange, `contactRequestV2`**: DashPay
+///     contract v4 (note 22) also adds a document type, a contact request encrypted under a
+///     key from a key exchange of note 24 in place of the secp256k1 key exchange of DIP-15,
+///     and closes `contactRequest` to new documents.
+///     - `contactRequestV2` has `toUserId`, `encryptedPublicKey`, `accountReference`,
+///       `encryptedAccountLabel`, `autoAcceptProof` and `encryptedShieldedAddress` as
+///       `contactRequest` has them, with the same sizes and the same four indices, and one
+///       more required property, `keyExchangeId`: the id of a `keyExchange` document between
+///       the request's writer and its `toUserId`. It has neither `senderKeyIndex` nor
+///       `recipientKeyIndex`, since the exchange names the key, and requires no bounded key.
+///     - `keyExchangeId` is a reference into the key exchange contract (`refersTo`, an
+///       `anyOf` of two `permanentDocument` operands): the document must exist, and its
+///       `$ownerId` and `toUserId` must be the request's `$ownerId` and `toUserId`, or the
+///       reverse, so either of the two may have written it and nobody else. A request that
+///       names no such exchange is refused, paid. The check is billed reads of the exchange
+///       document when the request is created.
 ///     - `contactRequest` stays in the contract and takes no new document: its
 ///       `creationRestrictionMode` is 2, so a create of one is refused, paid
 ///       (`DocumentCreationNotAllowedError`, 10416). Nothing else of the type changes: a
@@ -785,20 +818,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       they declare no `encryptedFor`, whose one scheme is the secp256k1 exchange, so
 ///       consensus checks their sizes and not that a size is an IV and whole blocks
 ///       (`InvalidEncryptedPropertyShapeError`, 10420, is not raised for this type).
-///       Consensus does not check that `kemCiphertext` is a ciphertext for the key
-///       `recipientKeyIndex` names, as it checks no ciphertext, nor the type of the keys the
-///       two indexes name.
-///     - An identity binds an `ML_KEM_768_ECDH_P384` ENCRYPTION or DECRYPTION key to
-///       `contactRequestV2` as it binds a secp256k1 one to `contactRequest`: contract bounds
-///       validation reads the key's purpose and never its type, so either type takes either
-///       kind of key.
 ///     - The unique index over the sender, the recipient and the account reference is the
 ///       type's own: a `contactRequestV2` to a contact does not collide with a
 ///       `contactRequest` stored to the same contact, which is how an existing contact is
 ///       requested again under the new encryption.
-///     - No fee number changes. A `contactRequestV2` stores 1,197 bytes more than a
-///       `contactRequest` with the same optional properties, the two new ones, and pays for
-///       them at the storage rates.
+///     - No fee number changes.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
@@ -817,7 +841,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22) and which adds the hybrid contact request `contactRequestV2` and takes no new `contactRequest` (note 24)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22), which adds the contact request `contactRequestV2` and takes no new `contactRequest` (note 25); the key exchange contract (note 24)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };
