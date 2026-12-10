@@ -638,6 +638,32 @@ impl Sdk {
             .await
     }
 
+    /// The kind of contact request this network takes a new one of: a hybrid one where
+    /// DashPay keeps the `contactRequest` type for the requests already stored and takes no
+    /// new one (`creationRestrictionMode` 2, protocol version 16), a classical one otherwise.
+    /// Read from the DashPay contract, as [`Sdk::prepare_contact_request`] reads its refusal:
+    /// what a caller asks before it chooses keys for a request.
+    ///
+    /// An SDK that knows the network runs protocol version 16 or later and holds the DashPay
+    /// from before it reads the network's again first.
+    pub async fn new_contact_request_kind(&self) -> Result<ContactRequestKind, Error> {
+        let dashpay_contract = self
+            .dashpay_contract_for_contact_request(false, false)
+            .await?;
+        let closed = dashpay_contract
+            .document_type_for_name(CONTACT_REQUEST)
+            .map_err(|_| {
+                Error::Generic("DashPay contactRequest document type not found".to_string())
+            })?
+            .creation_restriction_mode()
+            == CreationRestrictionMode::NoCreationAllowed;
+        Ok(if closed {
+            ContactRequestKind::Hybrid
+        } else {
+            ContactRequestKind::Classical
+        })
+    }
+
     /// [`Sdk::prepare_contact_request`] for a classical request, and
     /// [`Sdk::prepare_hybrid_contact_request`] for a `hybrid` one.
     async fn prepare_contact_request_of_kind(
@@ -2997,6 +3023,18 @@ mod tests {
         sdk.prepare_hybrid_contact_request(None)
             .await
             .expect("the hybrid request is prepared");
+
+        // Which is the kind the network takes a new one of, and a classical one where
+        // DashPay still takes it.
+        assert_eq!(
+            sdk.new_contact_request_kind().await.expect("the kind"),
+            ContactRequestKind::Hybrid
+        );
+        let (before, _before_directory) = sdk_on_the_classical_network(classical()).await;
+        assert_eq!(
+            before.new_contact_request_kind().await.expect("the kind"),
+            ContactRequestKind::Classical
+        );
     }
 
     /// The same SDK reads hybrid requests: a query names their document type, which the held
