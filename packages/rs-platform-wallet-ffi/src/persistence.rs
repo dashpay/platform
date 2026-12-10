@@ -68,8 +68,8 @@ use crate::dpns_name_state_persistence::{
     build_dpns_name_state_entries, free_dpns_name_state_entries, DpnsNameStateFFI,
 };
 use crate::identity_persistence::{
-    free_identity_entry_ffi, free_identity_key_entry_ffi, IdentityEntryFFI, IdentityKeyEntryFFI,
-    IdentityKeyRemovalFFI,
+    free_identity_entry_ffi, free_identity_key_entry_ffi, platform_address_from_buffer,
+    IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
 };
 use crate::invitation_persistence::{build_invitation_entries, InvitationEntryFFI};
 use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
@@ -514,6 +514,34 @@ pub type LoadWalletLockedOutpointsFn = unsafe extern "C" fn(
 pub type FreeWalletLockedOutpointsFn =
     unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize);
 
+/// Reset the stored address pools of the `count` accounts in `specs`: once
+/// the round commits, each account's pool holds only the rows this round's
+/// later pool callbacks write, and every other stored row of it is gone.
+/// The account rows themselves stay. Each account is registered in the same
+/// round, and an account registered again under another xpub derives other
+/// addresses at the same pool indices. A host may write a row the round
+/// carries again in place. Nothing the host deletes together with an address
+/// row may stay attached to a dropped one (a coin, in a store that links
+/// coins to their address row). Each spec names its account only: the xpub
+/// pointer is null and its length zero. A host that keeps a highest-used
+/// index per pool beside the rows resets it with them. Fired inside the
+/// round's begin/end bracket, after the account registrations and before
+/// the pool snapshots, only on rounds that carry a reset. An account with
+/// no stored rows is not an error. A non-zero return fails the round like
+/// any other per-kind callback.
+///
+/// The reset deletes, so it is asked only of a host whose rounds commit or
+/// roll back whole: one that wires the begin/end pair and attests
+/// [`PersistenceCapabilities::ATOMIC_CHANGESETS`]. Any other host could not
+/// take the deletion back when a later callback of the round fails, and is
+/// not asked.
+pub type ResetAccountAddressPoolsFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    specs: *const AccountSpecFFI,
+    count: usize,
+) -> i32;
+
 /// Carries a round's `P2pqkh` platform addresses (see
 /// [`P2pqkhAddressEntryFFI`]): newly derived addresses, new proven states,
 /// or both. The host keeps one row per `(wallet_id, account_index,
@@ -831,6 +859,21 @@ pub struct PersistenceCallbacksExtension {
     pub on_load_wallet_locked_outpoints_free_fn: Option<
         unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize),
     >,
+    /// See [`ResetAccountAddressPoolsFn`]. Appended under the same version as
+    /// every slot above. A host whose `struct_size` stops before it, that
+    /// leaves it null, or whose rounds are not atomic, is not asked to reset
+    /// anything and keeps the stored rows of a rebuilt outbound DashPay
+    /// account: the next launch then finds a pool the account does not
+    /// derive and rebuilds the account, as every host did before the slot
+    /// existed.
+    pub on_reset_account_address_pools_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            specs: *const AccountSpecFFI,
+            count: usize,
+        ) -> i32,
+    >,
     /// The round's `P2pqkh` platform addresses (see
     /// [`PersistP2pqkhAddressesFn`]). Wired together with the load + free
     /// pair below: the `PLATFORM_P2PQKH_ADDRESSES` capability is attested
@@ -892,6 +935,7 @@ impl Default for PersistenceCallbacksExtension {
             on_persist_wallet_changeset_outpoint_locks_fn: None,
             on_load_wallet_locked_outpoints_fn: None,
             on_load_wallet_locked_outpoints_free_fn: None,
+            on_reset_account_address_pools_fn: None,
             on_persist_p2pqkh_addresses_fn: None,
             on_load_wallet_p2pqkh_addresses_fn: None,
             on_load_wallet_p2pqkh_addresses_free_fn: None,
@@ -926,6 +970,7 @@ pub struct PersistenceExtensionCallbacks {
     pub wallet_changeset_outpoint_locks: Option<PersistWalletChangesetOutpointLocksFn>,
     pub load_wallet_locked_outpoints: Option<LoadWalletLockedOutpointsFn>,
     pub load_wallet_locked_outpoints_free: Option<FreeWalletLockedOutpointsFn>,
+    pub reset_account_address_pools: Option<ResetAccountAddressPoolsFn>,
     pub persist_p2pqkh_addresses: Option<PersistP2pqkhAddressesFn>,
     pub load_wallet_p2pqkh_addresses: Option<LoadWalletP2pqkhAddressesFn>,
     pub load_wallet_p2pqkh_addresses_free: Option<FreeWalletP2pqkhAddressesFn>,
@@ -1885,6 +1930,9 @@ pub struct FFIPersister {
     wallet_changeset_outpoint_locks_callback: Option<PersistWalletChangesetOutpointLocksFn>,
     load_wallet_locked_outpoints_callback: Option<LoadWalletLockedOutpointsFn>,
     load_wallet_locked_outpoints_free_callback: Option<FreeWalletLockedOutpointsFn>,
+    /// Extension-negotiated reset of an account's stored address pool. A
+    /// host without it keeps the rows of a rebuilt outbound DashPay account.
+    reset_account_address_pools_callback: Option<ResetAccountAddressPoolsFn>,
     /// Extension-negotiated `P2pqkh` platform address trio (persist / load /
     /// free). A wallet whose host lacks it holds no such address.
     persist_p2pqkh_addresses_callback: Option<PersistP2pqkhAddressesFn>,
@@ -2019,6 +2067,7 @@ impl FFIPersister {
             load_wallet_locked_outpoints_callback: extensions.load_wallet_locked_outpoints,
             load_wallet_locked_outpoints_free_callback: extensions
                 .load_wallet_locked_outpoints_free,
+            reset_account_address_pools_callback: extensions.reset_account_address_pools,
             persist_p2pqkh_addresses_callback: extensions.persist_p2pqkh_addresses,
             load_wallet_p2pqkh_addresses_callback: extensions.load_wallet_p2pqkh_addresses,
             load_wallet_p2pqkh_addresses_free_callback: extensions
@@ -2744,6 +2793,38 @@ impl PlatformWalletPersistence for FFIPersister {
                         eprintln!("Failed to encode account registration specs: {}", e);
                         outcome.record_fatal();
                     }
+                }
+            }
+        }
+
+        // Accounts registered again in this round drop their stored pool
+        // rows after their registration and before the round's snapshots:
+        // rebuilt under another xpub, an account derives other addresses at
+        // the same indices. The slot is size-negotiated; a host without it
+        // is not asked and keeps the old rows, as before the slot existed.
+        // Neither is a host whose rounds are not atomic: it could not take
+        // the deletion back when a later callback of this round fails.
+        if !changeset.account_pool_resets.is_empty()
+            && self
+                .persistence_capabilities()
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+        {
+            if let Some(cb) = self.reset_account_address_pools_callback {
+                let specs = build_account_pool_reset_specs(&changeset.account_pool_resets);
+                let result = unsafe {
+                    cb(
+                        self.callbacks.context,
+                        wallet_id.as_ptr(),
+                        specs.as_ptr(),
+                        specs.len(),
+                    )
+                };
+                if result != 0 {
+                    eprintln!(
+                        "Account address pool reset callback returned error code {}",
+                        result
+                    );
+                    outcome.record(result);
                 }
             }
         }
@@ -5404,6 +5485,20 @@ fn build_account_specs_for_callback(
     Ok((specs, xpub_buffers))
 }
 
+/// Build the `Vec<AccountSpecFFI>` array for
+/// `on_reset_account_address_pools_fn`: one spec per account, naming the
+/// account only (null xpub pointer, zero length).
+fn build_account_pool_reset_specs(accounts: &[AccountType]) -> Vec<AccountSpecFFI> {
+    accounts
+        .iter()
+        .map(|account_type| {
+            let mut spec = build_account_spec_ffi(account_type, &[]);
+            spec.account_xpub_bytes = std::ptr::null();
+            spec
+        })
+        .collect()
+}
+
 /// Build the `Vec<AccountAddressPoolFFI>` array for
 /// `on_persist_account_address_pools_fn`.
 ///
@@ -7554,9 +7649,11 @@ unsafe fn profile_from_restore_row(row: &ContactProfileRestoreEntryFFI) -> DashP
         core_payment_address: row
             .core_payment_address_present
             .then(|| row.core_payment_address.to_vec()),
-        platform_payment_address: row
-            .platform_payment_address_present
-            .then(|| row.platform_payment_address.to_vec()),
+        platform_payment_address: platform_address_from_buffer(
+            &row.platform_payment_address,
+            row.platform_payment_address_len,
+            row.platform_payment_address_present,
+        ),
         shielded_address: row
             .shielded_address_present
             .then(|| row.shielded_address.to_vec()),
@@ -11356,6 +11453,171 @@ mod tests {
         );
     }
 
+    /// A rebuilt outbound account reaches the host as one round: its row,
+    /// then the reset of its stored pool, then the new pool. The reset names
+    /// the account and carries no xpub. A host without the slot is not asked
+    /// and stores the rest of the round, as before the slot existed, and
+    /// neither is a host that does not attest atomic rounds, which could not
+    /// take the deletion back; a host whose reset fails fails the round.
+    #[test]
+    fn should_reset_an_account_pool_between_its_registration_and_its_pool_snapshot() {
+        use key_wallet::account::AccountType;
+        use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
+        use key_wallet::managed_account::address_pool::AddressPoolType;
+        use key_wallet::mnemonic::Mnemonic;
+        use platform_wallet::changeset::{AccountAddressPoolEntry, AccountRegistrationEntry};
+
+        #[derive(Default)]
+        struct Host {
+            calls: Mutex<Vec<String>>,
+            ended_with_success: Mutex<Vec<bool>>,
+            fail_reset: bool,
+        }
+        unsafe extern "C" fn end(ctx: *mut c_void, _: *const u8, success: bool) -> i32 {
+            (*(ctx as *const Host))
+                .ended_with_success
+                .lock()
+                .push(success);
+            0
+        }
+        unsafe extern "C" fn registrations(
+            ctx: *mut c_void,
+            _: *const u8,
+            _: *const AccountSpecFFI,
+            count: usize,
+        ) -> i32 {
+            (*(ctx as *const Host))
+                .calls
+                .lock()
+                .push(format!("registrations {count}"));
+            0
+        }
+        unsafe extern "C" fn pools(
+            ctx: *mut c_void,
+            _: *const u8,
+            _: *const AccountAddressPoolFFI,
+            count: usize,
+        ) -> i32 {
+            (*(ctx as *const Host))
+                .calls
+                .lock()
+                .push(format!("pools {count}"));
+            0
+        }
+        unsafe extern "C" fn reset(
+            ctx: *mut c_void,
+            _: *const u8,
+            specs: *const AccountSpecFFI,
+            count: usize,
+        ) -> i32 {
+            let host = &*(ctx as *const Host);
+            for spec in slice::from_raw_parts(specs, count) {
+                host.calls.lock().push(format!(
+                    "reset type {} user {:02x} friend {:02x} xpub {}",
+                    spec.type_tag,
+                    spec.user_identity_id[0],
+                    spec.friend_identity_id[0],
+                    if spec.account_xpub_bytes.is_null() && spec.account_xpub_bytes_len == 0 {
+                        "none"
+                    } else {
+                        "some"
+                    },
+                ));
+            }
+            i32::from(host.fail_reset)
+        }
+
+        let account_type = AccountType::DashpayExternalAccount {
+            index: ChildIndex::ZERO,
+            user_identity_id: [0x0A; 32],
+            friend_identity_id: [0x0B; 32],
+        };
+        let seed = Mnemonic::from_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .expect("static BIP-39 vector")
+        .to_seed("");
+        let master =
+            ExtendedPrivKey::new_master(dashcore::Network::Testnet, &*seed).expect("master");
+        let round = PlatformWalletChangeSet {
+            account_registrations: vec![AccountRegistrationEntry {
+                account_type,
+                account_xpub: ExtendedPubKey::from_priv(&master),
+            }],
+            account_address_pools: vec![AccountAddressPoolEntry {
+                account_type,
+                pool_type: AddressPoolType::Absent,
+                addresses: Vec::new(),
+            }],
+            account_pool_resets: vec![account_type],
+            ..PlatformWalletChangeSet::default()
+        };
+        let persister = |host: &Host, slot: bool, capabilities: PersistenceCapabilities| {
+            FFIPersister::new_with_persistence_capabilities_and_extensions(
+                PersistenceCallbacks {
+                    context: host as *const Host as *mut c_void,
+                    on_changeset_begin_fn: Some(noop_begin),
+                    on_changeset_end_fn: Some(end),
+                    on_persist_account_registrations_fn: Some(registrations),
+                    on_persist_account_address_pools_fn: Some(pools),
+                    ..PersistenceCallbacks::default()
+                },
+                capabilities,
+                PersistenceExtensionCallbacks {
+                    reset_account_address_pools: slot.then_some(reset as _),
+                    ..Default::default()
+                },
+            )
+        };
+
+        let atomic = PersistenceCapabilities::ATOMIC_CHANGESETS;
+        let host = Host::default();
+        persister(&host, true, atomic)
+            .store([42; 32], round.clone())
+            .expect("a rebuild round stores");
+        assert_eq!(
+            *host.calls.lock(),
+            vec![
+                "registrations 1".to_owned(),
+                format!(
+                    "reset type {} user 0a friend 0b xpub none",
+                    AccountTypeTagFFI::DashpayExternalAccount as u8
+                ),
+                "pools 1".to_owned(),
+            ]
+        );
+        assert_eq!(*host.ended_with_success.lock(), vec![true]);
+
+        let host = Host::default();
+        persister(&host, false, atomic)
+            .store([42; 32], round.clone())
+            .expect("a host without the slot stores the rest of the round");
+        assert_eq!(*host.calls.lock(), vec!["registrations 1", "pools 1"]);
+        assert_eq!(*host.ended_with_success.lock(), vec![true]);
+
+        let host = Host::default();
+        persister(&host, true, PersistenceCapabilities::NONE)
+            .store([42; 32], round.clone())
+            .expect("a host without atomic rounds stores the rest of the round");
+        assert_eq!(
+            *host.calls.lock(),
+            vec!["registrations 1", "pools 1"],
+            "a host that could not roll the deletion back is not asked to reset"
+        );
+
+        let host = Host {
+            fail_reset: true,
+            ..Host::default()
+        };
+        assert!(
+            persister(&host, true, atomic)
+                .store([42; 32], round)
+                .is_err(),
+            "a reset the host could not apply fails the round"
+        );
+        assert_eq!(*host.ended_with_success.lock(), vec![false]);
+    }
+
     /// The restore side of dashpay/platform#4302: a wallet-restore entry
     /// carrying the record decodes into the start state's
     /// `dashpay_backfill` in canonical form, and an entry without it — the
@@ -12429,6 +12691,16 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_load_wallet_locked_outpoints_free_fn
             ) + std::mem::size_of::<Option<FreeWalletLockedOutpointsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_reset_account_address_pools_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_reset_account_address_pools_fn
+            ) + std::mem::size_of::<Option<ResetAccountAddressPoolsFn>>(),
             std::mem::offset_of!(
                 PersistenceCallbacksExtension,
                 on_persist_p2pqkh_addresses_fn
@@ -14110,8 +14382,9 @@ mod tests {
                 avatar_fingerprint_present: true,
                 core_payment_address: transparent_address(0x00, 0xC1),
                 core_payment_address_present: true,
-                platform_payment_address: [0; 21],
+                platform_payment_address: [0; 33],
                 platform_payment_address_present: false,
+                platform_payment_address_len: 0,
                 shielded_address: shielded_fixture(),
                 shielded_address_present: true,
                 public_message: public_message.as_ptr(),
@@ -14128,8 +14401,9 @@ mod tests {
                 avatar_fingerprint_present: false,
                 core_payment_address: [0; 21],
                 core_payment_address_present: false,
-                platform_payment_address: [0; 21],
+                platform_payment_address: [0; 33],
                 platform_payment_address_present: false,
+                platform_payment_address_len: 0,
                 shielded_address: [0; 43],
                 shielded_address_present: false,
                 public_message: std::ptr::null(),
@@ -14224,8 +14498,9 @@ mod tests {
             avatar_fingerprint_present: false,
             core_payment_address: transparent_address(0x05, 0xC1),
             core_payment_address_present: true,
-            platform_payment_address: transparent_address(0x01, 0xD1),
+            platform_payment_address: platform_buffer(&transparent_address(0x01, 0xD1)),
             platform_payment_address_present: true,
+            platform_payment_address_len: 21,
             shielded_address: [0xFF; 43],
             shielded_address_present: true,
             public_message: std::ptr::null(),
@@ -14239,6 +14514,67 @@ mod tests {
             Some(transparent_address(0x01, 0xD1).to_vec())
         );
         assert_eq!(profile.shielded_address, None);
+    }
+
+    /// `address` at the start of the buffer a restore row carries a Platform
+    /// address in.
+    fn platform_buffer(address: &[u8]) -> [u8; 33] {
+        let mut buffer = [0u8; 33];
+        buffer[..address.len()].copy_from_slice(address);
+        buffer
+    }
+
+    /// A restore row carries the Platform address a profile publishes at its
+    /// own length: 21 bytes for a P2PKH or P2SH address, 33 for a
+    /// post-quantum one. A length that is not the address's own, or one past
+    /// the buffer, restores no address and keeps the rest of the profile.
+    #[test]
+    fn should_restore_a_platform_address_of_either_size_at_its_length() {
+        use crate::wallet_restore_types::ContactProfileRestoreEntryFFI;
+        use dpp::address_funds::PlatformAddress;
+
+        let name = std::ffi::CString::new("Carol").unwrap();
+        let restore = |buffer: [u8; 33], len: u8, present: bool| {
+            let row = ContactProfileRestoreEntryFFI {
+                contact_id: [0xDD; 32],
+                display_name: name.as_ptr(),
+                bio: std::ptr::null(),
+                avatar_url: std::ptr::null(),
+                avatar_hash: [0; 32],
+                avatar_hash_present: false,
+                avatar_fingerprint: [0; 8],
+                avatar_fingerprint_present: false,
+                core_payment_address: [0; 21],
+                core_payment_address_present: false,
+                platform_payment_address: buffer,
+                platform_payment_address_present: present,
+                platform_payment_address_len: len,
+                shielded_address: [0; 43],
+                shielded_address_present: false,
+                public_message: std::ptr::null(),
+                checked_at_ms: 0,
+            };
+            let profile = unsafe { profile_from_restore_row(&row) };
+            assert_eq!(profile.display_name.as_deref(), Some("Carol"));
+            profile.platform_payment_address
+        };
+
+        for address in PlatformAddress::one_of_each_type() {
+            let bytes = address.to_bytes();
+            let buffer = platform_buffer(&bytes);
+            assert_eq!(
+                restore(buffer, bytes.len() as u8, true),
+                Some(bytes.clone()),
+                "{address:?}"
+            );
+            assert_eq!(restore(buffer, bytes.len() as u8, false), None);
+            assert_eq!(restore(buffer, bytes.len() as u8 - 1, true), None);
+            assert_eq!(restore(buffer, 0, true), None);
+            // Past the buffer: not cut down to the 33 bytes that would fit, which
+            // for a post-quantum address are the address itself.
+            assert_eq!(restore(buffer, 34, true), None, "{address:?}");
+            assert_eq!(restore(buffer, u8::MAX, true), None, "{address:?}");
+        }
     }
 
     /// Regression: ignored senders must be restored at load so a

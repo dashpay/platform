@@ -5,6 +5,7 @@
 //! signs the same update with the same key. The Rust wallet (`rs-platform-wallet`) and the
 //! JavaScript SDK (`wasm-sdk`'s `identityUpdate`) use it.
 
+use crate::platform::emergency_switches::StoppedKeyTypes;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
@@ -30,6 +31,13 @@ pub enum UpdateSigningKey<'a> {
 /// key id, the first `signer` can sign with. A disabled key cannot sign a transition. A MASTER
 /// key carries no budget or expiry, so none is spent or expired.
 ///
+/// The keys of the types in `stopped`, those an emergency switch stops
+/// ([`Sdk::stopped_key_types`](crate::Sdk::stopped_key_types)), come after every other key, in
+/// the same order among themselves: Platform refuses an update signed with one, so one is
+/// taken only when the signer can sign with no key of another type, and the refusal is then
+/// Platform's to give. An identity that holds a MASTER key of a stopped type and one of
+/// another type can so disable the first.
+///
 /// A `BLS12_381` MASTER key is never chosen, whatever the signer holds: Platform accepts an
 /// update it signs, but no client that uses this rule signs BLS. A caller whose signer does
 /// names that key itself (`IdentityUpdateTransition::try_from_identity_with_signer` takes the
@@ -37,9 +45,15 @@ pub enum UpdateSigningKey<'a> {
 pub fn update_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> UpdateSigningKey<'a> {
-    let mut eligible = KeyType::PRIVATE_KEY_SIGNING_TYPES
-        .iter()
+    let mut eligible = [false, true]
+        .into_iter()
+        .flat_map(|is_stopped| {
+            KeyType::PRIVATE_KEY_SIGNING_TYPES
+                .iter()
+                .filter(move |key_type| stopped.contains(**key_type) == is_stopped)
+        })
         .flat_map(|key_type| {
             identity.public_keys().values().filter(move |key| {
                 key.key_type() == *key_type
@@ -124,12 +138,65 @@ mod tests {
         old_master.set_disabled_at(1);
         let identity = identity(vec![old_master, master(4, KeyType::ML_DSA_65)]);
         assert_eq!(
-            update_signing_key(&identity, &SignsFor(vec![0, 4])),
+            update_signing_key(&identity, &SignsFor(vec![0, 4]), &StoppedKeyTypes::none()),
             UpdateSigningKey::Signable(&identity.public_keys()[&4])
         );
         assert_eq!(
-            update_signing_key(&identity, &SignsFor(vec![0])),
+            update_signing_key(&identity, &SignsFor(vec![0]), &StoppedKeyTypes::none()),
             UpdateSigningKey::NotSignable(&identity.public_keys()[&4])
+        );
+    }
+
+    /// The case of the issue: while the switch of ECDSA_SECP256K1 stops it, an identity that
+    /// also holds an ML_DSA_65 master key signs its update with that one, so it can disable
+    /// the ECDSA key. The same holds between two post-quantum types.
+    #[test]
+    fn should_sign_with_a_master_key_of_a_type_no_switch_stops() {
+        let identity = identity(vec![
+            master(0, KeyType::ECDSA_SECP256K1),
+            master(1, KeyType::ML_DSA_44),
+            master(2, KeyType::ML_DSA_65),
+        ]);
+        let picked = |stopped: &[KeyType]| {
+            update_signing_key(
+                &identity,
+                &SignsFor(vec![0, 1, 2]),
+                &StoppedKeyTypes::new(stopped.iter().copied()),
+            )
+        };
+        let key = |id: KeyID| UpdateSigningKey::Signable(&identity.public_keys()[&id]);
+        assert_eq!(picked(&[]), key(0));
+        assert_eq!(picked(&[KeyType::ECDSA_SECP256K1]), key(1));
+        assert_eq!(
+            picked(&[KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_44]),
+            key(2)
+        );
+        assert_eq!(picked(&[KeyType::ML_DSA_65]), key(0));
+    }
+
+    /// A key of a stopped type is still taken when the signer can sign with no other, so the
+    /// refusal is Platform's: when every eligible key is of a stopped type, and when the
+    /// signer does not hold the key of another type. With none signable, the key named is the
+    /// first of a type that is not stopped.
+    #[test]
+    fn should_take_a_master_key_of_a_stopped_type_only_when_no_other_can_sign() {
+        let identity = identity(vec![
+            master(0, KeyType::ECDSA_SECP256K1),
+            master(1, KeyType::ML_DSA_65),
+        ]);
+        let ecdsa_stopped = StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1]);
+        let both_stopped = StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65]);
+        assert_eq!(
+            update_signing_key(&identity, &SignsFor(vec![0, 1]), &both_stopped),
+            UpdateSigningKey::Signable(&identity.public_keys()[&0])
+        );
+        assert_eq!(
+            update_signing_key(&identity, &SignsFor(vec![0]), &ecdsa_stopped),
+            UpdateSigningKey::Signable(&identity.public_keys()[&0])
+        );
+        assert_eq!(
+            update_signing_key(&identity, &SignsFor(vec![]), &ecdsa_stopped),
+            UpdateSigningKey::NotSignable(&identity.public_keys()[&1])
         );
     }
 
@@ -142,7 +209,11 @@ mod tests {
             master(2, KeyType::ML_DSA_65),
             master(3, KeyType::ECDSA_SECP256K1),
         ]);
-        let picked = |ids: Vec<KeyID>| match update_signing_key(&identity, &SignsFor(ids)) {
+        let picked = |ids: Vec<KeyID>| match update_signing_key(
+            &identity,
+            &SignsFor(ids),
+            &StoppedKeyTypes::none(),
+        ) {
             UpdateSigningKey::Signable(key) => Some(key.id()),
             _ => None,
         };
@@ -160,7 +231,7 @@ mod tests {
         disabled.set_disabled_at(1);
         let identity = identity(vec![disabled, master(1, KeyType::BLS12_381)]);
         assert_eq!(
-            update_signing_key(&identity, &SignsFor(vec![0, 1])),
+            update_signing_key(&identity, &SignsFor(vec![0, 1]), &StoppedKeyTypes::none()),
             UpdateSigningKey::NoEligibleKey
         );
     }

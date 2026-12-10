@@ -15,7 +15,12 @@ enum class DashPayPaymentAddressKind(val ffiValue: Int) {
     /** `corePaymentAddress`, shown as a Base58Check Core address. */
     CORE(0),
 
-    /** `platformPaymentAddress`, shown as a bech32m Platform address. */
+    /**
+     * The profile's Platform address, shown as a bech32m Platform address:
+     * `postQuantumPlatformPaymentAddress` (33 stored bytes, protocol version
+     * 16) or `platformPaymentAddress` (P2PKH or P2SH, 21 bytes). The wallet
+     * routes a set address to the property of its type.
+     */
     PLATFORM(1),
 
     /** `shieldedAddress`, shown as a bech32m Orchard address. */

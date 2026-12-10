@@ -115,6 +115,7 @@ pub use wallet::identity::network::{
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;
 pub use wallet::identity::types::dashpay::profile::{
+    is_post_quantum_platform_address, published_platform_address, valid_platform_payment_address,
     valid_transparent_payment_address, validated_shielded_address,
 };
 pub use wallet::identity::{

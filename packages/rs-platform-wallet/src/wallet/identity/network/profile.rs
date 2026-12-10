@@ -16,8 +16,10 @@ use dpp::prelude::Identifier;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::dashpay::ProfileFields;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::Fetch;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contracts::SystemDataContract;
 use dpp::prelude::DataContract;
 
@@ -25,13 +27,17 @@ use super::signing_key::SigningAttempts;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::types::dashpay::payment_address::{
+    PLATFORM_PAYMENT_ADDRESS, POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS,
+};
+use crate::wallet::identity::types::dashpay::profile::platform_address_updates;
 use crate::wallet::identity::{
     calculate_avatar_hash, calculate_dhash_fingerprint, normalize_persisted_profile,
     ContactProfileEntry, DashPayProfile, PaymentAddressUpdate, ProfileUpdate,
 };
 use crate::{
-    valid_transparent_payment_address, validated_shielded_address, ProfilePaymentAddressKind,
-    ProfilePaymentAddressSupport,
+    published_platform_address, valid_platform_payment_address, valid_transparent_payment_address,
+    validated_shielded_address, ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
 };
 
 // Profile documents require HIGH or CRITICAL authentication; MASTER is reserved
@@ -42,6 +48,7 @@ fn profile_signing_key<'a>(
     identity: &'a Identity,
     dashpay_contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     super::usable_authentication_key(
         identity,
@@ -50,6 +57,7 @@ fn profile_signing_key<'a>(
         "profile",
         &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
         &WALLET_SIGNING_KEY_TYPES,
+        stopped,
     )
 }
 
@@ -59,8 +67,9 @@ fn required_profile_signing_key(
     identity: &Identity,
     dashpay_contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
-    profile_signing_key(identity, dashpay_contract_id, signer)?
+    profile_signing_key(identity, dashpay_contract_id, signer, stopped)?
         .cloned()
         .ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
@@ -174,9 +183,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. The DashPay data contract (process-wide cache).
-        let dashpay_contract = super::dashpay_contract()?;
-        self.validate_payment_address_update(&input).await?;
+        // 1. The DashPay data contract the write is built and judged against.
+        let dashpay_contract = self.profile_write_contract(&input).await?;
 
         // 2. The profile fields, with avatar hashes computed from any raw bytes.
         let fields = profile_fields(input)?;
@@ -225,9 +233,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. The DashPay contract (process-wide cache).
-        let dashpay_contract = super::dashpay_contract()?;
-        self.validate_payment_address_update(&input).await?;
+        // 1. The DashPay data contract the write is built and judged against.
+        let dashpay_contract = self.profile_write_contract(&input).await?;
 
         // 2. The profile fields; avatar hashes are computed only when new
         //    bytes are provided. The SDK merges them onto the on-platform
@@ -264,6 +271,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await)
     }
 
+    /// The DashPay contract a profile write of `input` is built and judged
+    /// against, once `input` sets no address the connected network would not
+    /// take ([`Self::validate_payment_address_update`]).
+    ///
+    /// A write that sets an address uses the contract just fetched from the
+    /// connected network, so the SDK refuses, before signing, what the rules
+    /// of that network refuse: from DashPay v4 (protocol version 16) a P2PKH
+    /// or P2SH Platform address the profile does not already hold. Any other
+    /// write uses the bundled contract (process-wide cache, no round trip):
+    /// a write that sets no address breaks no rule of a newer contract that
+    /// an older network would let pass.
+    async fn profile_write_contract(
+        &self,
+        input: &ProfileUpdate,
+    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+        match self.validate_payment_address_update(input).await? {
+            Some(network_contract) => Ok(network_contract),
+            None => super::dashpay_contract(),
+        }
+    }
+
     /// The key a profile write of `identity_id` is signed with
     /// ([`required_profile_signing_key`]), chosen from the identity as the
     /// wallet holds it now: each attempt of a write reads it again, so a key
@@ -286,7 +314,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
             managed.identity.clone()
         };
-        required_profile_signing_key(&identity, dashpay_contract_id, signer)
+        required_profile_signing_key(
+            &identity,
+            dashpay_contract_id,
+            signer,
+            &self.sdk.stopped_key_types(),
+        )
     }
 
     /// Keep what a confirmed profile write of an own identity proved: the
@@ -318,8 +351,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 // ---------------------------------------------------------------------------
 
 /// The SDK profile fields for a [`ProfileUpdate`]. The avatar hash and dHash
-/// fingerprint are computed only when new avatar bytes are provided.
+/// fingerprint are computed only when new avatar bytes are provided, and the
+/// change to the Platform address becomes a change to each of the two
+/// properties that can hold one ([`platform_address_updates`]).
 fn profile_fields(input: ProfileUpdate) -> Result<ProfileFields, PlatformWalletError> {
+    let (platform_payment_address, post_quantum_platform_payment_address) =
+        platform_address_updates(input.platform_payment_address);
     let (avatar_hash, avatar_fingerprint) = if let Some(bytes) = &input.avatar_bytes {
         let hash = calculate_avatar_hash(bytes);
         let fingerprint =
@@ -335,8 +372,9 @@ fn profile_fields(input: ProfileUpdate) -> Result<ProfileFields, PlatformWalletE
         avatar_hash,
         avatar_fingerprint,
         core_payment_address: input.core_payment_address,
-        platform_payment_address: input.platform_payment_address,
+        platform_payment_address,
         shielded_address: input.shielded_address,
+        post_quantum_platform_payment_address,
     })
 }
 
@@ -375,6 +413,7 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
         .get("avatarFingerprint")
         .and_then(|v: &Value| v.as_bytes_slice().ok())
         .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok());
+    let address = |property: &str| props.get(property).and_then(|v| v.as_bytes_slice().ok());
 
     normalize_persisted_profile(DashPayProfile {
         display_name: text("displayName"),
@@ -384,19 +423,14 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
         avatar_fingerprint,
         public_message,
         // The raw bytes only: `normalize_persisted_profile` is the one place
-        // that decides whether they are an address.
-        core_payment_address: props
-            .get(ProfilePaymentAddressKind::Core.property_name())
-            .and_then(|v| v.as_bytes_slice().ok())
-            .map(|bytes| bytes.to_vec()),
-        platform_payment_address: props
-            .get(ProfilePaymentAddressKind::Platform.property_name())
-            .and_then(|v| v.as_bytes_slice().ok())
-            .map(|bytes| bytes.to_vec()),
-        shielded_address: props
-            .get(ProfilePaymentAddressKind::Shielded.property_name())
-            .and_then(|v| v.as_bytes_slice().ok())
-            .map(|bytes| bytes.to_vec()),
+        // that decides whether they are an address. The Platform address is
+        // the one of the profile's two that it publishes for payment.
+        core_payment_address: address("corePaymentAddress").map(<[u8]>::to_vec),
+        platform_payment_address: published_platform_address(
+            address(POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS),
+            address(PLATFORM_PAYMENT_ADDRESS),
+        ),
+        shielded_address: address("shieldedAddress").map(<[u8]>::to_vec),
     })
 }
 
@@ -774,6 +808,51 @@ mod tests {
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &("update", error));
     }
 
+    /// The case of the issue, through the wallet: once the SDK has read that the switch of
+    /// ECDSA_SECP256K1 stops it, a profile write of an identity that also holds an ML_DSA_65
+    /// key chooses that key; before, it chooses the ECDSA key, whose signature is smaller.
+    #[tokio::test]
+    async fn should_choose_a_profile_key_of_a_type_no_emergency_switch_stops() {
+        use super::super::signing_key::tests::{sdk_stopping, wallet_with_identity_on};
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+
+        let identity = || {
+            let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+            for (id, key_type) in [(1, KeyType::ECDSA_SECP256K1), (2, KeyType::ML_DSA_65)] {
+                identity.add_public_key(
+                    IdentityPublicKeyV0 {
+                        id,
+                        ..profile_key(key_type, SecurityLevel::HIGH)
+                    }
+                    .into(),
+                );
+            }
+            identity
+        };
+        let chosen = |sdk: dash_sdk::Sdk| async move {
+            let wallet = wallet_with_identity_on(sdk, identity()).await;
+            wallet
+                .identity()
+                .dashpay()
+                .profile_signing_key_now(
+                    &Identifier::default(),
+                    Identifier::from(DASHPAY),
+                    &KeyFilter(|_| true),
+                )
+                .await
+                .map(|key| key.id())
+        };
+
+        let no_switch = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        assert_eq!(chosen(no_switch).await.unwrap(), 1);
+        assert_eq!(
+            chosen(sdk_stopping(KeyType::ECDSA_SECP256K1).await)
+                .await
+                .unwrap(),
+            2
+        );
+    }
+
     /// Each attempt of a profile write chooses its key from the identity as the wallet holds
     /// it then. Key 2 is disabled while the host refuses key 1, so the write goes on with
     /// key 3, not with the key a copy taken before signing would still offer.
@@ -822,7 +901,13 @@ mod tests {
     const DASHPAY: [u8; 32] = [0xDA; 32];
 
     fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
-        profile_signing_key(identity, Identifier::from(DASHPAY), &KeyFilter(|_| true)).unwrap()
+        profile_signing_key(
+            identity,
+            Identifier::from(DASHPAY),
+            &KeyFilter(|_| true),
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1050,78 +1135,91 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn payment_address_support(
         &self,
     ) -> Result<ProfilePaymentAddressSupport, PlatformWalletError> {
-        let mut support = self.network_payment_address_fields().await?;
-        support.shielded &= cfg!(feature = "shielded");
-        Ok(support)
+        let contract = self.network_dashpay_contract().await?;
+        let profile = profile_type(&contract)?;
+        // A kind can be set when the network has a property that holds it.
+        let has = |kind: ProfilePaymentAddressKind| {
+            kind.property_names()
+                .iter()
+                .any(|property| profile.properties().contains_key(*property))
+        };
+        Ok(ProfilePaymentAddressSupport {
+            core: has(ProfilePaymentAddressKind::Core),
+            platform: has(ProfilePaymentAddressKind::Platform),
+            // The shielded address also needs a build that can publish it.
+            shielded: has(ProfilePaymentAddressKind::Shielded) && cfg!(feature = "shielded"),
+        })
     }
 
-    /// The payment address properties the network's DashPay `profile` type
-    /// has, whatever this build supports.
-    async fn network_payment_address_fields(
-        &self,
-    ) -> Result<ProfilePaymentAddressSupport, PlatformWalletError> {
-        let contract = DataContract::fetch(&self.sdk, SystemDataContract::Dashpay.id())
+    /// The DashPay contract of the connected network, fetched from it: the
+    /// bundled latest contract does not prove the network has activated it.
+    async fn network_dashpay_contract(&self) -> Result<DataContract, PlatformWalletError> {
+        DataContract::fetch(&self.sdk, SystemDataContract::Dashpay.id())
             .await?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(
                     "DashPay contract is not available".to_string(),
                 )
-            })?;
-        let profile = contract
-            .document_type_for_name("profile")
-            .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))?;
-        let has = |kind: ProfilePaymentAddressKind| {
-            profile.properties().contains_key(kind.property_name())
-        };
-        Ok(ProfilePaymentAddressSupport {
-            core: has(ProfilePaymentAddressKind::Core),
-            platform: has(ProfilePaymentAddressKind::Platform),
-            shielded: has(ProfilePaymentAddressKind::Shielded),
-        })
+            })
     }
 
     /// Refuse an update that sets a payment address the network would not
-    /// take: bytes that are not an address of the field's kind, or a field
-    /// the DashPay contract on the connected network does not have yet.
-    /// An update that sets none is not checked, so an address can be removed
-    /// (and the other fields written) before the network has the fields.
+    /// take: bytes that are not an address of the field's kind, or an address
+    /// whose property the DashPay contract on the connected network does not
+    /// have yet (a post-quantum Platform address before protocol version 16).
+    /// Returns that network's contract, which the write is then judged
+    /// against. An update that sets none is not checked and returns `None`,
+    /// so an address can be removed (and the other fields written) before the
+    /// network has the fields.
     async fn validate_payment_address_update(
         &self,
         input: &ProfileUpdate,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> Result<Option<Arc<DataContract>>, PlatformWalletError> {
         let updates = payment_address_updates(input);
         if updates
             .iter()
             .all(|(_, patch)| !matches!(patch, PaymentAddressUpdate::Set(_)))
         {
-            return Ok(());
+            return Ok(None);
         }
         for (kind, patch) in updates {
             if let PaymentAddressUpdate::Set(bytes) = patch {
-                let valid = if kind == ProfilePaymentAddressKind::Shielded {
-                    validated_shielded_address(bytes).is_some()
-                } else {
-                    valid_transparent_payment_address(bytes)
+                let valid = match kind {
+                    ProfilePaymentAddressKind::Core => valid_transparent_payment_address(bytes),
+                    ProfilePaymentAddressKind::Platform => valid_platform_payment_address(bytes),
+                    ProfilePaymentAddressKind::Shielded => {
+                        validated_shielded_address(bytes).is_some()
+                    }
                 };
                 if !valid {
                     return Err(PlatformWalletError::InvalidIdentityData(format!(
                         "Invalid or unsupported {}",
-                        kind.property_name()
+                        kind.property_name_of(bytes)
                     )));
                 }
             }
         }
-        let fields = self.network_payment_address_fields().await?;
+        let contract = self.network_dashpay_contract().await?;
+        let profile = profile_type(&contract)?;
         for (kind, patch) in updates {
-            if matches!(patch, PaymentAddressUpdate::Set(_)) && !fields.supports(kind) {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
-                    "The connected network does not support {} yet",
-                    kind.property_name()
-                )));
+            if let PaymentAddressUpdate::Set(bytes) = patch {
+                let property = kind.property_name_of(bytes);
+                if !profile.properties().contains_key(property) {
+                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "The connected network does not support {property} yet"
+                    )));
+                }
             }
         }
-        Ok(())
+        Ok(Some(Arc::new(contract)))
     }
+}
+
+/// The `profile` document type of the DashPay `contract`.
+fn profile_type(contract: &DataContract) -> Result<DocumentTypeRef<'_>, PlatformWalletError> {
+    contract
+        .document_type_for_name("profile")
+        .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))
 }
 
 #[cfg(test)]
@@ -1354,6 +1452,284 @@ mod address_patch_tests {
         assert_eq!(
             snapshot.dashpay_profile.unwrap().shielded_address,
             Some(raw.to_vec())
+        );
+    }
+
+    /// A wallet holding the identity `Identifier::default()` with signing
+    /// keys, on a network at `platform_version`: its DashPay contract is that
+    /// version's, and the identity's stored profile there has `stored` as its
+    /// properties.
+    async fn wallet_with_a_stored_profile_on_a_network_at(
+        platform_version: &'static dpp::version::PlatformVersion,
+        stored: std::collections::BTreeMap<String, Value>,
+    ) -> Arc<crate::PlatformWallet> {
+        use super::super::signing_key::tests::wallet_with_signing_keys_on;
+        use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+        use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
+        use dash_sdk::{platform::DocumentQuery, Sdk};
+        use dpp::document::DocumentV0;
+        use dpp::system_data_contracts::load_system_data_contract;
+
+        let owner = Identifier::default();
+        let contract =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version).unwrap();
+        let query = DocumentQuery::new(Arc::new(contract.clone()), "profile")
+            .unwrap()
+            .with_where(WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::In,
+                value: Value::Array(vec![owner.into()]),
+            })
+            .with_order_by(OrderClause {
+                field: "$ownerId".into(),
+                ascending: true,
+            })
+            .with_limit(100);
+        let document = Document::V0(DocumentV0 {
+            id: Identifier::from([0x62; 32]),
+            owner_id: owner,
+            revision: Some(1),
+            properties: stored,
+            ..Default::default()
+        });
+        let mut sdk: Sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(key_wallet::Network::Testnet)
+            .with_version(platform_version)
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(SystemDataContract::Dashpay.id(), Some(contract.clone()))
+            .await
+            .expect("expects the contract read");
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(
+                query,
+                Some([(document.id(), Some(document))].into()),
+            )
+            .await
+            .expect("expects the profile read");
+        sdk.mock()
+            .expect_fetch(
+                (owner, contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        wallet_with_signing_keys_on(
+            sdk,
+            Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        )
+        .await
+    }
+
+    /// The stored profile of an owner who published a P2SH Platform address.
+    fn profile_with_an_older_platform_address() -> std::collections::BTreeMap<String, Value> {
+        [
+            ("displayName".to_string(), Value::Text("Alice".into())),
+            (
+                "platformPaymentAddress".to_string(),
+                Value::Bytes(dpp::address_funds::PlatformAddress::P2sh([1; 20]).to_bytes()),
+            ),
+        ]
+        .into()
+    }
+
+    /// Whether the write went as far as its one broadcast, which the mock
+    /// refuses: it was built, passed every check made before signing, and was
+    /// signed.
+    fn reached_the_broadcast(error: &PlatformWalletError) -> bool {
+        format!("{error:?}").contains("BroadcastStateTransitionRequest")
+    }
+
+    /// On a network whose DashPay is v4 (protocol version 16), a profile
+    /// keeps the P2PKH or P2SH Platform address it holds and cannot change
+    /// it or publish a new one. The wallet refuses both before anything is
+    /// signed, with the rule of the network's contract that refuses them, and
+    /// lets the owner send the stored address back, or replace it with a
+    /// post-quantum one.
+    #[tokio::test]
+    async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_v4_network() {
+        use super::super::signing_key::tests::MismatchedStoredKeys;
+        use dpp::address_funds::PlatformAddress;
+        use dpp::version::PlatformVersion;
+
+        let owner = Identifier::default();
+        let update = |address: PlatformAddress| ProfileUpdate {
+            platform_payment_address: PaymentAddressUpdate::Set(address.to_bytes()),
+            ..Default::default()
+        };
+
+        for (changed_to, kept) in [
+            (PlatformAddress::P2sh([2; 20]), false),
+            (PlatformAddress::P2pkh([1; 20]), false),
+            // The address the profile holds
+            (PlatformAddress::P2sh([1; 20]), true),
+            (PlatformAddress::P2pqkh([3; 32]), true),
+            (PlatformAddress::P2pqsh([3; 32]), true),
+        ] {
+            let wallet = wallet_with_a_stored_profile_on_a_network_at(
+                PlatformVersion::latest(),
+                profile_with_an_older_platform_address(),
+            )
+            .await;
+            let signer = MismatchedStoredKeys::new(&[]);
+            let error = wallet
+                .identity()
+                .dashpay()
+                .update_profile_with_external_signer(&owner, update(changed_to), &signer)
+                .await
+                .unwrap_err();
+            if kept {
+                assert!(reached_the_broadcast(&error), "{changed_to:?}: {error:?}");
+                assert_eq!(signer.asked(), vec![1], "{changed_to:?}");
+            } else {
+                assert!(
+                    error.to_string().contains("platformPaymentAddressKept"),
+                    "{changed_to:?}: {error}"
+                );
+                assert!(
+                    signer.asked().is_empty(),
+                    "{changed_to:?}: nothing is signed"
+                );
+            }
+        }
+
+        // A new profile has no address to keep.
+        for (address, taken) in [
+            (PlatformAddress::P2pkh([1; 20]), false),
+            (PlatformAddress::P2pqkh([3; 32]), true),
+        ] {
+            let wallet = wallet_with_a_stored_profile_on_a_network_at(
+                PlatformVersion::latest(),
+                Default::default(),
+            )
+            .await;
+            let signer = MismatchedStoredKeys::new(&[]);
+            let error = wallet
+                .identity()
+                .dashpay()
+                .create_profile_with_external_signer(&owner, update(address), &signer)
+                .await
+                .unwrap_err();
+            if taken {
+                assert!(reached_the_broadcast(&error), "{address:?}: {error:?}");
+            } else {
+                assert!(
+                    error.to_string().contains("platformPaymentAddressKept"),
+                    "{address:?}: {error}"
+                );
+                assert!(signer.asked().is_empty(), "{address:?}: nothing is signed");
+            }
+        }
+    }
+
+    /// This build bundles DashPay v4, and a network still at protocol version
+    /// 15 has v3: an owner there changes a P2PKH or P2SH Platform address as
+    /// before, and is told that a post-quantum one has no property yet. The
+    /// write is judged against the network's contract, not the bundled one.
+    #[tokio::test]
+    async fn should_change_an_older_platform_address_on_a_network_before_dashpay_v4() {
+        use super::super::signing_key::tests::MismatchedStoredKeys;
+        use dpp::address_funds::PlatformAddress;
+        use dpp::version::PlatformVersion;
+
+        let owner = Identifier::default();
+        let version_15 = PlatformVersion::get(15).unwrap();
+        let update = |address: PlatformAddress| ProfileUpdate {
+            platform_payment_address: PaymentAddressUpdate::Set(address.to_bytes()),
+            ..Default::default()
+        };
+
+        let wallet = wallet_with_a_stored_profile_on_a_network_at(
+            version_15,
+            profile_with_an_older_platform_address(),
+        )
+        .await;
+        let signer = MismatchedStoredKeys::new(&[]);
+        let error = wallet
+            .identity()
+            .dashpay()
+            .update_profile_with_external_signer(
+                &owner,
+                update(PlatformAddress::P2pkh([2; 20])),
+                &signer,
+            )
+            .await
+            .unwrap_err();
+        assert!(reached_the_broadcast(&error), "{error:?}");
+        assert_eq!(signer.asked(), vec![1]);
+
+        let wallet = wallet_with_a_stored_profile_on_a_network_at(
+            version_15,
+            profile_with_an_older_platform_address(),
+        )
+        .await;
+        let signer = MismatchedStoredKeys::new(&[]);
+        let error = wallet
+            .identity()
+            .dashpay()
+            .update_profile_with_external_signer(
+                &owner,
+                update(PlatformAddress::P2pqkh([3; 32])),
+                &signer,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("does not support postQuantumPlatformPaymentAddress yet"),
+            "{error}"
+        );
+        assert!(signer.asked().is_empty());
+    }
+
+    /// The Platform address of a profile is the post-quantum one when the
+    /// profile has it, and a profile whose only property is that address is a
+    /// profile, not an absent one.
+    #[test]
+    fn should_read_the_post_quantum_platform_address_of_a_profile() {
+        use dpp::address_funds::PlatformAddress;
+
+        let post_quantum = PlatformAddress::P2pqsh([3; 32]).to_bytes();
+        let older = PlatformAddress::P2pkh([1; 20]).to_bytes();
+        let properties = |addresses: &[(&str, &Vec<u8>)]| {
+            addresses
+                .iter()
+                .map(|(property, bytes)| (property.to_string(), Value::Bytes((*bytes).clone())))
+                .collect::<std::collections::BTreeMap<String, Value>>()
+        };
+
+        let only = cacheable_profile(&properties(&[(
+            "postQuantumPlatformPaymentAddress",
+            &post_quantum,
+        )]))
+        .expect("a profile with a post-quantum address alone is present");
+        assert_eq!(only.platform_payment_address, Some(post_quantum.clone()));
+
+        let both = profile_from_properties(&properties(&[
+            ("postQuantumPlatformPaymentAddress", &post_quantum),
+            ("platformPaymentAddress", &older),
+        ]));
+        assert_eq!(both.platform_payment_address, Some(post_quantum));
+
+        let kept = profile_from_properties(&properties(&[("platformPaymentAddress", &older)]));
+        assert_eq!(kept.platform_payment_address, Some(older.clone()));
+
+        // Bytes that are not a post-quantum address do not hide the older one, and
+        // are not shown on their own.
+        let not_an_address = vec![1; 33];
+        let beside = profile_from_properties(&properties(&[
+            ("postQuantumPlatformPaymentAddress", &not_an_address),
+            ("platformPaymentAddress", &older),
+        ]));
+        assert_eq!(beside.platform_payment_address, Some(older));
+        assert_eq!(
+            cacheable_profile(&properties(&[(
+                "postQuantumPlatformPaymentAddress",
+                &not_an_address
+            )])),
+            None
         );
     }
 

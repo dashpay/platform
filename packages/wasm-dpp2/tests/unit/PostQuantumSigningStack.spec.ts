@@ -144,6 +144,7 @@ describe('post-quantum signing stack use', () => {
     EDDSA_25519_HASH160: 'Invalid signature type',
     ML_KEM_768: 'Invalid signature type',
     ML_KEM_1024: 'Invalid signature type',
+    ML_KEM_768_ECDH_P384: 'Invalid signature type',
   };
 
   // The key types whose private key is not 32 bytes, which `signByPrivateKey` and its 32 byte

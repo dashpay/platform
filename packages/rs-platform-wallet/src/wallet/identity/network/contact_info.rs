@@ -625,6 +625,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 "contactInfo",
                 &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
                 &WALLET_SIGNING_KEY_TYPES,
+                &self.sdk.stopped_key_types(),
             )?
             .cloned()
             .ok_or_else(|| {

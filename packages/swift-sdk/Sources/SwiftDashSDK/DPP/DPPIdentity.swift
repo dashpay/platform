@@ -50,6 +50,13 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     /// expands from, and a signature is 2,420 bytes. `KeychainSigner` signs
     /// with a stored seed through Rust.
     case mlDsa44 = 12
+    /// Post-quantum composite encryption key of ML-KEM-768 and ECDH on P-384
+    /// (`id-MLKEM768-ECDH-P384-SHA3-256`); the shared secret stays hidden
+    /// while either scheme holds. The 1,233-byte public key is stored (the
+    /// 1,184-byte ML-KEM-768 encapsulation key, then the 49-byte compressed
+    /// P-384 point); the private key is 112 bytes (the 64-byte ML-KEM seed,
+    /// then the 48-byte P-384 scalar). Like `mlKem768` it never signs.
+    case mlKem768EcdhP384 = 13
 
     public var name: String {
         switch self {
@@ -66,6 +73,7 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
         case .ecdsaP384: return "ECDSA P-384"
         case .mlDsa65EcdsaP384: return "ML-DSA-65 ECDSA P-384"
         case .mlDsa44: return "ML-DSA-44"
+        case .mlKem768EcdhP384: return "ML-KEM-768 ECDH P-384"
         }
     }
 
