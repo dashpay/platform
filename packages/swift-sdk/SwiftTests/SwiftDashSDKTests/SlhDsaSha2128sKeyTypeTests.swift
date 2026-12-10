@@ -4,10 +4,11 @@ import XCTest
 @testable import SwiftDashSDK
 
 /// Identity key type 8, SLH-DSA-SHA2-128s (FIPS 205, hash-based): a 32-byte
-/// public key whose private key is a 32-byte seed. The wallet does not derive
-/// such a key; it stores and shows it, and signs with a stored seed through
-/// Rust in the SLH-DSA-SHA2-128s scheme. A key type byte this SDK does not
-/// know must never be stored under a substitute type.
+/// public key whose private key is a 32-byte seed. The wallet derives such a
+/// key in the hardened tree and signs for it through the mnemonic resolver at
+/// its breadcrumb; it also stores and shows it, and signs with a stored seed
+/// through Rust in the SLH-DSA-SHA2-128s scheme. A key type byte this SDK does
+/// not know must never be stored under a substitute type.
 @MainActor
 final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
 
@@ -15,8 +16,8 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
     private let identityId = Data(repeating: 0xE2, count: 32)
     private let slhDsaPublicKey = Data(repeating: 0x8A, count: 32)
     private let ecdsaPublicKey = Data(repeating: 0x02, count: 33)
-    /// A key type byte no pull request assigns: 6, 7, 9, 10 and 11 are taken
-    /// by other key types, so the test must not borrow them.
+    /// A key type byte no pull request assigns: 6, 7, 9, 10, 11, 12 and 13
+    /// are taken by other key types, so the test must not borrow them.
     private let unknownKeyType: UInt8 = 200
     /// The seed the signer tests store as the private key.
     private let storedSeed = Data(repeating: 0x42, count: 32)
@@ -283,15 +284,28 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
         )
     }
 
-    /// A stored SLH-DSA-SHA2-128s row gets no derive-sign breadcrumb even
-    /// when it carries a wallet id and derivation path: the resolver
-    /// derive-signs ECDSA, so the key goes straight to its stored seed and is
-    /// signed in its own scheme.
-    func testSlhDsaSha2128sRowYieldsNoDeriveSignBreadcrumb() throws {
+    /// A stored SLH-DSA-SHA2-128s row with a breadcrumb gets its derive-sign
+    /// context (the resolver signs for SLH-DSA-SHA2-128s keys), but its path
+    /// here is the ECDSA path at the slot, which is no SLH-DSA key's path:
+    /// Rust answers `NotFound` before reading any mnemonic, and the signer
+    /// falls back to the stored seed, signing in the key's own scheme.
+    func testSlhDsaSha2128sRowWithAnotherTypesPathSignsWithItsStoredSeed() throws {
         let publicKey = try identityKeyData(privateKey: storedSeed, keyType: .slhDsaSha2128s)
         let signer = try signerWithStoredSlhDsaSha2128sSeed(publicKeyData: publicKey, breadcrumb: true)
 
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: publicKey))
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: publicKey, keyType: KeyType.slhDsaSha2128s.rawValue),
+            .breadcrumb(walletId: walletId, derivationPath: "m/9'/1'/5'/0'/0'/0'/2'")
+        )
+        let resolverResult = signer.signIdentityKeyOnDemand(
+            publicKey: publicKey,
+            keyType: KeyType.slhDsaSha2128s.rawValue,
+            data: payload
+        )
+        guard case .failure(.derivedKeyNotTheKey(let keyType, _))? = resolverResult else {
+            return XCTFail("expected derivedKeyNotTheKey, got \(String(describing: resolverResult))")
+        }
+        XCTAssertEqual(keyType, KeyType.slhDsaSha2128s.rawValue)
         let signature = try signer.signOnDemand(
             publicKey: publicKey,
             keyType: KeyType.slhDsaSha2128s.rawValue,
@@ -299,17 +313,26 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
         ).get()
         XCTAssertEqual(signature.count, 7856)
 
-        // Control: the same row stored as ECDSA secp256k1 does get its
-        // breadcrumb, so the nil above comes from the key type alone.
+        // The same row stored as ECDSA secp256k1 serves an ECDSA request
+        // with the same breadcrumb, and refuses an SLH-DSA-SHA2-128s one.
         let ecdsaSigner = try signerWithStoredSlhDsaSha2128sSeed(keyType: .ecdsaSecp256k1, breadcrumb: true)
-        let resolved = ecdsaSigner.resolveIdentityKeyContext(publicKey: slhDsaPublicKey)
-        XCTAssertEqual(resolved?.walletId, walletId)
-        XCTAssertEqual(resolved?.derivationPath, "m/9'/1'/5'/0'/0'/0'/2'")
+        XCTAssertEqual(
+            ecdsaSigner.resolveIdentityKeyContext(publicKey: slhDsaPublicKey, keyType: ecdsa),
+            .breadcrumb(walletId: walletId, derivationPath: "m/9'/1'/5'/0'/0'/0'/2'")
+        )
+        XCTAssertEqual(
+            ecdsaSigner.resolveIdentityKeyContext(
+                publicKey: slhDsaPublicKey,
+                keyType: KeyType.slhDsaSha2128s.rawValue
+            ),
+            .keyTypeDiffers(storedKeyType: ecdsa)
+        )
     }
 
     /// Rust decides which identity key types a stored private key signs. A
     /// stored row of any other type (BLS, BIP13 script hash, EdDSA, ML-KEM,
-    /// ECDSA P-384, ML-DSA-65 ECDSA P-384) is neither reported signable nor
+    /// ML-KEM-768 ECDH P-384, ECDSA P-384, ML-DSA-65 ECDSA P-384) is neither
+    /// reported signable nor
     /// signed, whichever type the request names; a stored row of a type Rust
     /// signs preflights as signable. A byte that names no key type is
     /// refused, and the platform-address tag is not taken for an identity key
@@ -317,9 +340,11 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
     func testSignerRefusesStoredKeysOfExactlyTheTypesRustDoesNotSign() throws {
         let refused: [KeyType] = [
             .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlKem768, .mlKem1024, .ecdsaP384,
-            .mlDsa65EcdsaP384,
+            .mlDsa65EcdsaP384, .mlKem768EcdhP384,
         ]
-        let signed: [KeyType] = [.ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256]
+        let signed: [KeyType] = [
+            .ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44,
+        ]
         XCTAssertEqual(Set(refused + signed), Set(KeyType.allCases), "every key type is placed")
 
         for keyType in refused {
@@ -356,9 +381,10 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
         }
     }
 
-    /// Rust's resolver predicate decides; it never derive-signs SLH-DSA-SHA2-128s.
-    func testResolverCannotDeriveSignSlhDsaSha2128s() {
-        XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: KeyType.slhDsaSha2128s.rawValue))
+    /// Rust's resolver predicate decides; it derive-signs SLH-DSA-SHA2-128s
+    /// keys, which the wallet derives in the hardened tree.
+    func testResolverDeriveSignsSlhDsaSha2128s() {
+        XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: KeyType.slhDsaSha2128s.rawValue))
     }
 
     func testStoredPrivateKeyUnusableErrorNamesTheSlhDsaSha2128sType() {

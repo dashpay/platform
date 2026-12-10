@@ -8,6 +8,7 @@ use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
+use crate::wallet::persister::NotDurable;
 
 use super::super::manager::AssetLockManager;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -128,6 +129,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     lock.shielded_recipient,
                 )
             })
+    }
+
+    /// Whether the tracked lock is one this wallet built itself for a funding
+    /// that is no wallet drain: its row carries the shielded recipient
+    /// recorded when it was built, and no drain operation id. Both come from
+    /// one read: a row can be swept and reconstructed from the chain, which
+    /// drops both, so two reads could pair a drain's recipient with the
+    /// reconstructed row's missing operation id.
+    pub(crate) async fn built_here_for_no_wallet_drain(&self, out_point: &OutPoint) -> bool {
+        let wm = self.wallet_manager.read().await;
+        wm.get_wallet_info(&self.wallet_id)
+            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .is_some_and(|lock| lock.shielded_recipient.is_some() && lock.operation_id.is_none())
     }
 
     /// The wallet-drain operation a tracked lock belongs to, if any.
@@ -330,7 +344,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// The row moves to [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain),
     /// whose contract is deliberately nonterminal: Core finality is known, but
     /// Platform consumption is not. The proof is retained so a future explicit
-    /// recovery remains possible.
+    /// recovery remains possible. A row already consumed is left as it is and
+    /// the call fails as [`PlatformWalletError::AssetLockAlreadyConsumed`].
     ///
     /// Unlike the ordinary queued status updates, this user-visible recovery
     /// marker is stored and flushed synchronously. A failure rolls back the
@@ -370,6 +385,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .tracked_asset_locks
                 .get_mut(out_point)
                 .ok_or_else(|| PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            // A tombstone is absorbing here as in `advance_asset_lock_status`:
+            // another consumer of this lock may have recorded its spend while
+            // this report was on its way, and an unauthenticated report never
+            // takes that record back.
+            if entry.status.is_consumed() {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            }
             let previous = entry.clone();
             entry.status = AssetLockStatus::RecoveredFromChain;
             entry.proof = Some(chain_proof);
@@ -379,20 +401,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             (previous, candidate, cs)
         };
 
-        let store_commits_inline = self.persister.store_commits_inline();
-        let persist_failure = match self.persister.store(PlatformWalletChangeSet {
+        // Durable only once no other flush of the wallet's records can have
+        // dropped the row (`WalletPersister::store_durably`). The row is
+        // rolled back in memory only when it is gone for good: a transient
+        // failure keeps it buffered, and a flush still unsettled may yet
+        // write it. A backend that commits the store in one step refuses it
+        // before staging anything, so its refusal leaves nothing to write
+        // later, whatever its kind.
+        let refusal_stages_nothing = self.persister.offers_store_and_commit();
+        let persist_failure = match self.persister.store_durably(PlatformWalletChangeSet {
             asset_locks: Some(cs.clone()),
             ..Default::default()
         }) {
-            Err(error) => Some((error, true)),
-            Ok(()) => self.persister.flush().err().map(|error| {
-                let may_rollback = !store_commits_inline;
-                (error, may_rollback)
-            }),
+            Err(not_durable) => {
+                let may_rollback = match &not_durable {
+                    NotDurable::Store(error) => refusal_stages_nothing || !error.is_transient(),
+                    NotDurable::Flush(error) => !error.is_transient(),
+                    NotDurable::Lost => true,
+                    NotDurable::OtherFlushUnsettled => false,
+                };
+                Some((not_durable.to_string(), may_rollback))
+            }
+            // The store was the commit, so the flush only notifies the host:
+            // its failure is reported and takes nothing back.
+            Ok(()) if self.persister.store_commits_inline() => self
+                .persister
+                .flush()
+                .err()
+                .map(|error| (error.to_string(), false)),
+            Ok(()) => None,
         };
         if let Some((error, may_rollback)) = persist_failure {
-            if error.is_transient() || !may_rollback {
-                return Err(PlatformWalletError::Persistence(error.to_string()));
+            if !may_rollback {
+                return Err(PlatformWalletError::Persistence(error));
             }
             let mut wm = self.wallet_manager.write().await;
             if let Some(current) = wm
@@ -405,7 +446,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     *current = previous;
                 }
             }
-            return Err(PlatformWalletError::Persistence(error.to_string()));
+            return Err(PlatformWalletError::Persistence(error));
         }
 
         Ok(cs)

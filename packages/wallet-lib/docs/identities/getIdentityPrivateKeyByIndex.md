@@ -1,9 +1,19 @@
 **Usage**: `await identities.getIdentityPrivateKeyByIndex(identityIndex, keyIndex, keyType)`
-**Description**: This method returns the private key of the identity key of `keyType` at `identityIndex` and `keyIndex`, as the bytes dpp signs with.
+**Description**: This method returns the private key of the identity key of `keyType` at `identityIndex` and `keyIndex`, in the form dpp takes it.
 
-A secp256k1 key (`ECDSA_SECP256K1`, `ECDSA_HASH160`) is derived with BIP32 at the DIP-9 identity path, as [`getIdentityHDKeyByIndex()`](getIdentityHDKeyByIndex.md) derives it. A post-quantum key (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`) is derived from the wallet's BIP39 seed in the Dash hardened tree, as the Rust wallet derives it, so one mnemonic gives the same keys in every client. Its private key is the 32 byte seed of the key pair.
+A secp256k1 key (`ECDSA_SECP256K1`, `ECDSA_HASH160`) is derived with BIP32 at the DIP-9 identity path, as [`getIdentityHDKeyByIndex()`](getIdentityHDKeyByIndex.md) derives it. The post-quantum and composite keys are derived from the wallet's BIP39 seed in the Dash hardened tree, as the Rust wallet derives them, so one mnemonic gives the same keys in every client. The length of the private key depends on the key type:
 
-A wallet made from an HD private key has no BIP39 seed: it derives secp256k1 keys only, and this method rejects a post-quantum key type for it. `identities.hasBIP39Seed()` tells whether the wallet has one.
+| Key type | Private key |
+|---|---|
+| `ECDSA_SECP256K1`, `ECDSA_HASH160` | 32 bytes, the secp256k1 private key |
+| `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256` | 32 bytes, the seed of the key pair |
+| `ML_KEM_768`, `ML_KEM_1024` | 64 bytes, the seed `d \|\| z` of the key pair; an ML-KEM key decrypts and never signs |
+| `ML_DSA_65_ECDSA_P384` | 80 bytes, the ML-DSA-65 seed followed by the P-384 scalar |
+| `ML_KEM_768_ECDH_P384` | 112 bytes, the ML-KEM seed `d \|\| z` followed by the P-384 scalar; it decrypts and never signs |
+
+A standalone `ECDSA_P384` key is derived in another tree, which this method does not reach: it rejects that key type, as it rejects BLS.
+
+A wallet made from an HD private key has no BIP39 seed: it derives secp256k1 keys only, and this method rejects every other key type for it. `identities.hasBIP39Seed()` tells whether the wallet has one.
 
 Parameters:
 

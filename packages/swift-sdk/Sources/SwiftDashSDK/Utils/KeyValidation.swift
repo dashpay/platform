@@ -10,34 +10,8 @@ public enum KeyValidation {
         keyType: KeyType,
         network: Network = .testnet
     ) -> Bool {
-        // Convert key type to FFI representation
-        let ffiKeyType: UInt8
-        switch keyType {
-        case .ecdsaSecp256k1:
-            ffiKeyType = 0
-        case .bls12_381:
-            ffiKeyType = 1
-        case .ecdsaHash160:
-            ffiKeyType = 2
-        case .bip13ScriptHash:
-            ffiKeyType = 3
-        case .eddsa25519Hash160:
-            ffiKeyType = 4
-        case .mlDsa65:
-            ffiKeyType = 5
-        case .mlKem768:
-            ffiKeyType = 6
-        case .mlKem1024:
-            ffiKeyType = 7
-        case .slhDsaSha2128s:
-            ffiKeyType = 8
-        case .mlDsa65Hash256:
-            ffiKeyType = 9
-        case .ecdsaP384:
-            ffiKeyType = 10
-        case .mlDsa65EcdsaP384:
-            ffiKeyType = 11
-        }
+        // The key type's FFI value, the dpp `KeyType` number
+        let ffiKeyType = keyType.ffiValue
 
         let result = privateKeyHex.withCString { privateKeyCStr in
             publicKeyHex.withCString { publicKeyCStr in
@@ -106,8 +80,16 @@ public enum KeyValidation {
         return Data(secret)
     }
 
-    /// Match a private key to its corresponding public key in a list of public keys
-    /// Returns the matching public key or nil if no match found
+    /// The key of `publicKeys` that a private key belongs to, or nil when
+    /// none holds it (`dash_sdk_identity_public_key_id_for_private_key`).
+    ///
+    /// Rust picks the key: of the keys dpp's ownership check matches, an
+    /// enabled key first, then the lowest key id. So when an identity holds
+    /// one point twice (stored uncompressed and since disabled, beside its
+    /// compressed, enabled replacement), the private key is matched to the
+    /// enabled key. A key whose type takes no private key of this size
+    /// matches nothing. This only marshals the keys in and maps the key id
+    /// Rust returns back to its key in `publicKeys`.
     public static func matchPrivateKeyToPublicKeys(
         privateKeyData: Data,
         publicKeys: [IdentityPublicKey],
@@ -115,19 +97,53 @@ public enum KeyValidation {
     ) -> IdentityPublicKey? {
         let privateKeyHex = privateKeyData.toHexString()
 
+        // Every key's data in one buffer, so each candidate's pointer into
+        // it stays valid for the one call.
+        var keyBytes: [UInt8] = []
+        var offsets: [Int] = []
+        offsets.reserveCapacity(publicKeys.count)
         for publicKey in publicKeys {
-            let publicKeyHex = publicKey.data.toHexString()
+            offsets.append(keyBytes.count)
+            keyBytes.append(contentsOf: publicKey.data)
+        }
 
-            if validatePrivateKeyForPublicKey(
-                privateKeyHex: privateKeyHex,
-                publicKeyHex: publicKeyHex,
-                keyType: publicKey.keyType,
-                network: network
-            ) {
-                return publicKey
+        var found = false
+        var keyId: KeyID = 0
+        let result = privateKeyHex.withCString { privateKeyCStr in
+            keyBytes.withUnsafeBufferPointer { bytes in
+                let candidates = zip(publicKeys, offsets).map { publicKey, offset in
+                    DashSDKIdentityPublicKeyCandidate(
+                        id: publicKey.id,
+                        key_type: publicKey.keyType.ffiValue,
+                        data: publicKey.data.isEmpty ? nil : bytes.baseAddress.map { $0 + offset },
+                        data_len: UInt(publicKey.data.count),
+                        disabled_at: publicKey.disabledAt ?? 0
+                    )
+                }
+                return candidates.withUnsafeBufferPointer { candidatesPtr in
+                    dash_sdk_identity_public_key_id_for_private_key(
+                        privateKeyCStr,
+                        candidatesPtr.baseAddress,
+                        UInt(candidatesPtr.count),
+                        network.ffiValue,
+                        &found,
+                        &keyId
+                    )
+                }
             }
         }
 
-        return nil
+        // On success the call allocates nothing; only an error is freed.
+        if let error = result.error {
+            defer { dash_sdk_error_free(error) }
+            let message = error.pointee.message.map { String(cString: $0) } ?? "Unknown"
+            print("Key match error: \(message)")
+            return nil
+        }
+
+        guard found else {
+            return nil
+        }
+        return publicKeys.first { $0.id == keyId }
     }
 }

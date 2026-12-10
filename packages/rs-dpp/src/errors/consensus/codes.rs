@@ -331,6 +331,7 @@ impl ErrorWithCode for SignatureError {
             Self::BasicSLHDSAError(_) => 20020,
             Self::BasicECDSAP384Error(_) => 20021,
             Self::BasicMLDSAECDSAP384Error(_) => 20022,
+            Self::BasicMLDSA44Error(_) => 20023,
         }
     }
 }
@@ -565,6 +566,9 @@ impl ErrorWithCode for StateError {
             Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
             Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
             Self::EmergencySwitchAlreadyOffError(_) => 41406,
+
+            // Withdrawal Errors: 41500-41549
+            Self::LargeWithdrawalTotalCreditsTooLowError(_) => 41500,
         }
     }
 }

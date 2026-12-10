@@ -226,17 +226,22 @@ mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::test::helpers::setup::TestPlatformBuilder;
     use assert_matches::assert_matches;
+    use dpp::balances::credits::CREDITS_PER_DUFF;
     use dpp::block::block_info::BlockInfo;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
     use dpp::dashcore::{Network, PrivateKey};
     use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::KeyType::ECDSA_SECP256K1;
-    use dpp::identity::{Identity, IdentityPublicKey, IdentityV0};
+    use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
     use dpp::native_bls::NativeBlsModule;
+    use dpp::prelude::AssetLockProof;
     use dpp::prelude::Identifier;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
+    use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
     use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
@@ -369,8 +374,9 @@ mod tests {
             PlatformVersion::latest().protocol_version,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            3976780,
-            99807914220,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4298780,
+            99807592220,
         )
         .await;
     }
@@ -509,6 +515,267 @@ mod tests {
             .expect("expected there to be an identity balance for this identity");
 
         assert_eq!(identity_balance, expected_identity_balance);
+    }
+
+    /// The credits an asset-lock identity create registering `keys`, submitted with
+    /// `user_fee_increase`, takes from its lock at `protocol_version`, on a chain with the system
+    /// contracts: the lock's value less the new identity's balance.
+    async fn credits_an_identity_create_takes(
+        protocol_version: dpp::version::ProtocolVersion,
+        keys: Vec<(IdentityPublicKey, [u8; 32])>,
+        user_fee_increase: dpp::prelude::UserFeeIncrease,
+    ) -> dpp::fee::Credits {
+        let platform_version = PlatformVersion::get(protocol_version)
+            .expect("expected platform version for the requested protocol_version");
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(protocol_version)
+            .with_config(PlatformConfig {
+                testing_configs: PlatformTestConfig {
+                    disable_instant_lock_signature_verification: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load();
+
+        let mut signer = SimpleSigner::default();
+        let mut public_keys = BTreeMap::new();
+        for (key, private_key) in keys {
+            signer.add_identity_public_key(key.clone(), private_key);
+            public_keys.insert(key.id(), key);
+        }
+
+        let mut rng = StdRng::seed_from_u64(567);
+        let (_, pk) = ECDSA_SECP256K1
+            .random_public_and_private_key_data(&mut rng, platform_version)
+            .unwrap();
+        let asset_lock_proof = instant_asset_lock_proof_fixture(
+            Some(PrivateKey::from_byte_array(&pk, Network::Testnet).unwrap()),
+            None,
+        );
+        let lock_value = match &asset_lock_proof {
+            AssetLockProof::Instant(instant) => instant
+                .output()
+                .expect("expected the credit output")
+                .value
+                .checked_mul(CREDITS_PER_DUFF)
+                .expect("expected the lock's credits"),
+            AssetLockProof::Chain(_) => panic!("expected an instant proof"),
+        };
+        let identity: Identity = IdentityV0 {
+            id: asset_lock_proof
+                .create_identifier()
+                .expect("expected an identifier"),
+            public_keys,
+            balance: 0,
+            revision: 0,
+        }
+        .into();
+
+        let transition: StateTransition =
+            IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
+                &identity,
+                asset_lock_proof,
+                pk.as_slice(),
+                &signer,
+                &NativeBlsModule,
+                user_fee_increase,
+                platform_version,
+            )
+            .await
+            .expect("expected an identity create transition");
+
+        let transaction = platform.drive.grove.start_transaction();
+        let processing_result = platform
+            .platform
+            .process_raw_state_transitions(
+                &[transition.serialize_to_bytes().expect("serializes")],
+                &platform_state,
+                &BlockInfo::default(),
+                &transaction,
+                platform_version,
+                false,
+                None,
+            )
+            .expect("expected to process state transition");
+        assert_eq!(
+            processing_result.valid_count(),
+            1,
+            "{:?}",
+            processing_result.execution_results()
+        );
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit");
+
+        let identity_balance = platform
+            .drive
+            .fetch_identity_balance(identity.id().into_buffer(), None, platform_version)
+            .expect("expected to get identity balance")
+            .expect("expected there to be an identity balance for this identity");
+        lock_value - identity_balance
+    }
+
+    /// The keys of `roles` (purpose, security level, key type, contract bounds) at key ids
+    /// `0..`, each with its private key.
+    fn keys_in_roles(
+        roles: &[(Purpose, SecurityLevel, KeyType, Option<ContractBounds>)],
+        platform_version: &PlatformVersion,
+    ) -> Vec<(IdentityPublicKey, [u8; 32])> {
+        let mut rng = StdRng::seed_from_u64(9);
+        (0u32..)
+            .zip(roles)
+            .map(|(id, (purpose, security_level, key_type, bounds))| {
+                IdentityPublicKey::random_key_with_known_attributes(
+                    id,
+                    &mut rng,
+                    *purpose,
+                    *security_level,
+                    *key_type,
+                    bounds.clone(),
+                    platform_version,
+                )
+                .expect("expected a key")
+            })
+            .collect()
+    }
+
+    /// The estimate a wallet sizes an identity's asset lock by
+    /// (`IdentityCreateTransition::estimated_fee_for_keys`) never falls short of what Drive takes
+    /// from the lock, and errs high by at most a quarter, for the key sets a wallet registers:
+    /// two `ML_DSA_65` keys, the four of a new identity, those four with the DashPay pair, and
+    /// before protocol version 16 the four classical keys, with and without the pair; and for
+    /// the four keys submitted with a user fee increase of 100 percent, which Drive applies to
+    /// the processing component only, before it checks that the lock can pay (an estimate that
+    /// raised the storage too would be twice the fee). Every case checks both bounds, so a
+    /// change to Drive's storage layout that moves the fee past the estimate, or more than a
+    /// quarter below it, fails here. The funding estimate (`estimated_funding_for_keys`) is the
+    /// larger of that and the version's processing floor, which a classical set's fee is below
+    /// and which no fee increase raises.
+    #[tokio::test]
+    async fn should_estimate_at_least_the_fee_an_identity_create_takes_and_at_most_a_quarter_more()
+    {
+        use dpp::data_contracts::SystemDataContract;
+        use dpp::identity::KeyType::{ECDSA_SECP256K1 as SECP256K1, ML_DSA_65};
+        use dpp::identity::Purpose::{AUTHENTICATION, DECRYPTION, ENCRYPTION, TRANSFER};
+        use dpp::identity::SecurityLevel::{CRITICAL, HIGH, MASTER, MEDIUM};
+        use dpp::state_transition::StateTransitionEstimatedFeeValidation;
+
+        let latest = PlatformVersion::latest().protocol_version;
+        let dashpay_pair = [
+            (
+                ENCRYPTION,
+                MEDIUM,
+                SECP256K1,
+                Some(ContractBounds::SingleContractDocumentType {
+                    id: SystemDataContract::Dashpay.id(),
+                    document_type_name: "contactRequest".to_string(),
+                }),
+            ),
+            (
+                DECRYPTION,
+                MEDIUM,
+                SECP256K1,
+                Some(ContractBounds::SingleContractDocumentType {
+                    id: SystemDataContract::Dashpay.id(),
+                    document_type_name: "contactRequest".to_string(),
+                }),
+            ),
+        ];
+        let post_quantum = [
+            (AUTHENTICATION, MASTER, ML_DSA_65, None),
+            (AUTHENTICATION, HIGH, ML_DSA_65, None),
+            (AUTHENTICATION, CRITICAL, ML_DSA_65, None),
+            (TRANSFER, CRITICAL, ML_DSA_65, None),
+        ];
+        let classical = [
+            (AUTHENTICATION, MASTER, SECP256K1, None),
+            (AUTHENTICATION, CRITICAL, SECP256K1, None),
+            (AUTHENTICATION, HIGH, SECP256K1, None),
+            (TRANSFER, CRITICAL, SECP256K1, None),
+        ];
+        let with_pair = |keys: &[_]| -> Vec<_> {
+            keys.iter()
+                .cloned()
+                .chain(dashpay_pair.iter().cloned())
+                .collect()
+        };
+        for (label, protocol_version, roles, user_fee_increase) in [
+            (
+                "two ML_DSA_65 keys",
+                latest,
+                vec![post_quantum[0].clone(), post_quantum[2].clone()],
+                0,
+            ),
+            (
+                "the new identity's four keys",
+                latest,
+                post_quantum.to_vec(),
+                0,
+            ),
+            (
+                "the four keys and the DashPay pair",
+                latest,
+                with_pair(&post_quantum),
+                0,
+            ),
+            (
+                "the four keys with a fee increase of 100 percent",
+                latest,
+                post_quantum.to_vec(),
+                100,
+            ),
+            ("the classical four keys", 15, classical.to_vec(), 0),
+            (
+                "the classical four keys and the DashPay pair",
+                15,
+                with_pair(&classical),
+                0,
+            ),
+        ] {
+            let platform_version = PlatformVersion::get(protocol_version).expect("a version");
+            let keys = keys_in_roles(&roles, platform_version);
+            let public_keys: Vec<IdentityPublicKey> =
+                keys.iter().map(|(key, _)| key.clone()).collect();
+            let taken =
+                credits_an_identity_create_takes(protocol_version, keys, user_fee_increase).await;
+            let estimate = IdentityCreateTransition::estimated_fee_for_keys(
+                &public_keys,
+                user_fee_increase,
+                platform_version,
+            )
+            .expect("an estimate");
+            assert!(
+                estimate >= taken,
+                "{label}: the estimate {estimate} is below the {taken} credits taken"
+            );
+            assert!(
+                estimate <= taken + taken / 4,
+                "{label}: the estimate {estimate} is more than a quarter above the {taken} \
+                 credits taken"
+            );
+            let floor = IdentityCreateTransition::from(IdentityCreateTransitionV0 {
+                public_keys: public_keys.iter().map(Into::into).collect(),
+                ..Default::default()
+            })
+            .calculate_min_required_fee(platform_version)
+            .expect("a floor");
+            assert_eq!(
+                IdentityCreateTransition::estimated_funding_for_keys(
+                    &public_keys,
+                    user_fee_increase,
+                    platform_version
+                )
+                .expect("an estimate"),
+                floor.max(estimate),
+                "{label}"
+            );
+        }
     }
 
     /// The asset lock's one-time key is checked by recovering the public key, which takes any S
@@ -1443,8 +1710,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }
@@ -2429,8 +2697,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }
@@ -2887,7 +3156,7 @@ mod tests {
             /// keys
             MlDsa65,
             /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
-            /// ML-KEM key type
+            /// key type to encrypt to: an ML-KEM key type, or ML_KEM_768_ECDH_P384
             MlKem(KeyType),
             /// The valid keys, except that the master key and the critical key are
             /// SLH_DSA_SHA2_128S keys
@@ -2903,6 +3172,9 @@ mod tests {
             EcdsaP384(SecurityLevel),
             /// The valid keys, except that the master key is an ML_DSA_65_ECDSA_P384 key
             MlDsa65EcdsaP384,
+            /// The valid keys, except that the master key and the critical key are ML_DSA_44
+            /// keys
+            MlDsa44,
         }
 
         /// How an identity create proves its asset lock.
@@ -2986,6 +3258,15 @@ mod tests {
                     None,
                     platform_version,
                 ),
+                Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
+                    0,
+                    &mut StdRng::seed_from_u64(58),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    KeyType::ML_DSA_44,
+                    None,
+                    platform_version,
+                ),
                 Keys::SlhDsaSha2128s | Keys::ThreeSlhDsaSha2128s => {
                     IdentityPublicKey::random_key_with_known_attributes(
                         0,
@@ -3030,6 +3311,15 @@ mod tests {
                     Purpose::AUTHENTICATION,
                     SecurityLevel::CRITICAL,
                     ML_DSA_65,
+                    None,
+                    platform_version,
+                ),
+                Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
+                    1,
+                    &mut StdRng::seed_from_u64(999),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::CRITICAL,
+                    KeyType::ML_DSA_44,
                     None,
                     platform_version,
                 ),
@@ -3786,13 +4076,18 @@ mod tests {
         }
 
         /// An identity is created with ML-KEM keys to encrypt to beside the keys it signs with:
-        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768) or 1,568 bytes
-        /// (ML_KEM_1024), neither with a proof of possession. check_tx admits it, and a block
+        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768), 1,568 bytes
+        /// (ML_KEM_1024) or 1,233 bytes (ML_KEM_768_ECDH_P384, the composite with a P-384 key
+        /// exchange), neither with a proof of possession. check_tx admits it, and a block
         /// creates the identity with both keys.
         #[tokio::test]
         async fn should_create_an_identity_with_ml_kem_keys() {
             let platform_version = PlatformVersion::latest();
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 
@@ -3840,7 +4135,11 @@ mod tests {
         async fn should_refuse_unpaid_an_identity_create_with_ml_kem_keys_before_protocol_version_16(
         ) {
             let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 
@@ -4092,6 +4391,102 @@ mod tests {
             assert_eq!(key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
             assert_eq!(key.security_level(), SecurityLevel::MASTER);
             assert_eq!(key.data().len(), 2001);
+        }
+
+        /// A new identity's master key and critical key may be ML_DSA_44 keys, each with its
+        /// 2,420 byte proof of possession: check_tx admits the create, and a block creates the
+        /// identity with the keys and charges at least one ML_DSA_44 check for each proof. The
+        /// key type is post-quantum, so the rule that refuses a new classical key lets it be
+        /// a master key.
+        #[tokio::test]
+        async fn should_create_an_identity_with_ml_dsa_44_master_and_critical_keys() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa44, platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            let [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] =
+                created.as_slice()
+            else {
+                panic!("expected the identity create to succeed: {created:?}");
+            };
+            assert!(
+                fee_result.processing_fee
+                    > 2 * platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_44,
+                "{fee_result:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for (id, security_level) in [(0, SecurityLevel::MASTER), (1, SecurityLevel::CRITICAL)] {
+                let key = identity
+                    .public_keys()
+                    .get(&id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), KeyType::ML_DSA_44);
+                assert_eq!(key.security_level(), security_level);
+                assert_eq!(key.data().len(), 1312);
+            }
+        }
+
+        /// The key type exists from protocol version 16: before it an identity create
+        /// registering an ML_DSA_44 key is not active. check_tx refuses it and a block refuses
+        /// it unpaid, as software that cannot decode the key type does: the asset lock is not
+        /// used and no identity is created.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_ml_dsa_44_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa44, platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+
+            let refused = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform, &registration, platform_version),
+                None
+            );
         }
 
         /// An identity create may register an ECDSA_P384 key at the MEDIUM security level,

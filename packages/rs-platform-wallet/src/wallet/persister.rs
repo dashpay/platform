@@ -707,11 +707,15 @@ impl WalletPersister {
     }
 
     /// Keep contact-pool snapshots in reservation order across Core and
-    /// withdrawal sends, including a Core broadcast rejection's pool rollback.
+    /// withdrawal sends, including a Core broadcast rejection's pool rollback,
+    /// and keep the round that registers an outbound contact account, which
+    /// resets the account's stored pool, after the snapshots of the account
+    /// it replaces.
     ///
     /// The gate is shared by clones of this handle, not by every handle for
     /// the same `wallet_id`: each [`Self::new`] mints its own. Ordering holds
-    /// because the only lockers (the DashPay payment paths) run on the handle
+    /// because the only lockers (the DashPay payment paths and the outbound
+    /// account registration) run on the handle
     /// `PlatformWallet::new` builds once per wallet. Any new writer of DashPay
     /// external-account pool snapshots must lock through a clone of that
     /// handle; a separately constructed one (such as the incoming-payment
@@ -729,6 +733,10 @@ impl WalletPersister {
     /// was later dropped, or a host that skips account writes — would be
     /// trusted on restart beside the previous account. The in-memory marker is
     /// untouched, so the running process keeps its rotation self-heal.
+    ///
+    /// A store says nothing of the disk on a backend that buffers. A caller
+    /// that acts on the record being durable uses [`Self::store_durably`],
+    /// and does not follow this with a flush of its own.
     pub(crate) fn store(&self, changeset: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
         self.inner
             .store(self.wallet_id, self.as_the_backend_keeps_it(changeset))
@@ -756,6 +764,13 @@ impl WalletPersister {
     /// [`persists_outbound_account_markers`](crate::changeset::persists_outbound_account_markers)).
     pub(crate) fn persists_outbound_account_markers(&self) -> bool {
         crate::changeset::persists_outbound_account_markers(self.inner.as_ref())
+    }
+
+    /// Whether [`Self::store_durably`] commits a store in one step on this
+    /// backend ([`PlatformWalletPersistence::store_and_commit`]). Every
+    /// [`NotDurable::Store`] then says nothing of the changeset was staged.
+    pub(crate) fn offers_store_and_commit(&self) -> bool {
+        self.inner.offers_store_and_commit()
     }
 
     /// Preserve backend failure kinds, granting retry only when the backend
@@ -801,8 +816,21 @@ impl WalletPersister {
         }
     }
 
+    /// Drop what the store holds of this wallet's platform address state,
+    /// whole or not at all
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`]).
+    pub(crate) fn reset_platform_address_state(&self) -> Result<(), PersistenceError> {
+        self.inner.reset_platform_address_state(self.wallet_id)
+    }
+
     /// Flush this wallet's records, counted in the ledger of its id
     /// ([`FlushLedger::flush`]).
+    ///
+    /// Its success is no proof that a record stored before it is on disk:
+    /// another flush may have taken the record and dropped it
+    /// ([`Self::store_durably`] answers for one changeset, `flush_durably`
+    /// for everything stored earlier). After a store
+    /// that was the commit it only notifies the host.
     pub(crate) fn flush(&self) -> Result<(), PersistenceError> {
         self.flush_ledger.flush(self.inner.as_ref(), self.wallet_id)
     }
@@ -1189,6 +1217,14 @@ impl WalletPersister {
     /// Feature-specific persistence contracts exposed by the backend.
     pub(crate) fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.inner.persistence_capabilities()
+    }
+
+    /// Whether the backend stores and restores the wallet's `P2pqkh` platform
+    /// addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]). A
+    /// wallet holds such addresses only when it does.
+    pub(crate) fn persists_p2pqkh_addresses(&self) -> bool {
+        self.persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
     }
 
     /// Whether the backend stores and restores the private contact request

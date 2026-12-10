@@ -1735,7 +1735,7 @@ dependencies = [
 [[package]]
 name = "dash-network"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "dash-params",
  "grovedb-bincode",
@@ -1746,7 +1746,7 @@ dependencies = [
 [[package]]
 name = "dash-network-seeds"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "dash-network",
 ]
@@ -1882,6 +1882,7 @@ dependencies = [
  "envy",
  "futures",
  "grovedb-commitment-tree",
+ "grovedb-merk",
  "hex",
  "http",
  "js-sys",
@@ -1902,6 +1903,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "web-time",
  "zeroize",
 ]
 
@@ -1922,7 +1924,7 @@ dependencies = [
 [[package]]
 name = "dash-spv"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "async-trait",
  "bip324",
@@ -1970,7 +1972,7 @@ dependencies = [
 [[package]]
 name = "dashcore"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1996,7 +1998,7 @@ dependencies = [
 [[package]]
 name = "dashcore-crypto"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "base58ck",
  "bitcoin-crypto",
@@ -2013,6 +2015,7 @@ dependencies = [
  "ml-kem",
  "p384",
  "serde",
+ "sha3",
  "slh-dsa",
  "thiserror 2.0.21",
  "tracing",
@@ -2022,12 +2025,12 @@ dependencies = [
 [[package]]
 name = "dashcore-private"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 
 [[package]]
 name = "dashcore-rpc"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "dashcore",
  "dashcore-rpc-json",
@@ -2043,7 +2046,7 @@ dependencies = [
 [[package]]
 name = "dashcore-rpc-json"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "dashcore",
  "grovedb-bincode",
@@ -2058,7 +2061,7 @@ dependencies = [
 [[package]]
 name = "dashcore_hashes"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "bitcoin_hashes 1.2.0",
  "dash-pow",
@@ -2128,7 +2131,7 @@ dependencies = [
  "cbc",
  "dbus",
  "fastrand",
- "hkdf",
+ "hkdf 0.12.4",
  "num",
  "once_cell",
  "openssl",
@@ -2416,6 +2419,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dpp-default-features-tests"
+version = "5.1.1"
+dependencies = [
+ "dpp",
+ "platform-version",
+ "strum",
+]
+
+[[package]]
 name = "dpp-json-convertible-derive"
 version = "5.1.1"
 dependencies = [
@@ -2474,6 +2486,7 @@ dependencies = [
  "arc-swap",
  "assert_matches",
  "async-trait",
+ "base64 0.22.1",
  "blake3",
  "bytes",
  "chrono",
@@ -2497,6 +2510,7 @@ dependencies = [
  "grovedb-commitment-tree",
  "grovedb-path",
  "grovedb-storage",
+ "h2",
  "hex",
  "hyper-util",
  "indexmap 2.14.2",
@@ -2670,6 +2684,7 @@ dependencies = [
  "digest 0.11.3",
  "ff 0.14.0",
  "group 0.14.0",
+ "hkdf 0.13.0",
  "hybrid-array",
  "rand_core 0.10.1",
  "sec1",
@@ -3236,7 +3251,7 @@ dependencies = [
 [[package]]
 name = "git-state"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 
 [[package]]
 name = "glob"
@@ -3780,6 +3795,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
 dependencies = [
  "hmac 0.12.1",
+]
+
+[[package]]
+name = "hkdf"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+dependencies = [
+ "hmac 0.13.0",
 ]
 
 [[package]]
@@ -4504,12 +4528,13 @@ dependencies = [
 [[package]]
 name = "key-wallet"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "async-trait",
  "bip39 3.0.0",
  "bitflags 2.13.2",
  "dashcore",
+ "dashcore-crypto",
  "dashcore_hashes",
  "getrandom 0.4.3",
  "grovedb-bincode",
@@ -4525,7 +4550,7 @@ dependencies = [
 [[package]]
 name = "key-wallet-manager"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c#2cb9e4a169f2dc9939751c4dfc250fb0baa03b5c"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
 dependencies = [
  "async-trait",
  "dashcore",
@@ -6793,6 +6818,7 @@ dependencies = [
 name = "rs-scripts"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "clap",
@@ -6867,6 +6893,7 @@ dependencies = [
  "hex",
  "js-sys",
  "lru",
+ "platform-version",
  "reqwest 0.12.28",
  "rs-dapi-client",
  "serde",
@@ -7229,6 +7256,17 @@ name = "sdd"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "490dcfcbfef26be6800d11870ff2df8774fa6e86d047e3e8c8a76b25655e41ca"
+
+[[package]]
+name = "sdk-address-scan-tests"
+version = "5.1.1"
+dependencies = [
+ "dash-sdk",
+ "drive",
+ "rs-dapi-client",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "sec1"
@@ -9225,6 +9263,7 @@ dependencies = [
  "wasm-dpp2",
  "wasm-sdk",
  "web-time",
+ "zeroize",
 ]
 
 [[package]]

@@ -1747,6 +1747,13 @@ async fn should_complete_a_removal_while_an_identity_create_waits_for_its_signer
         .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![anchor])))
         .await
         .unwrap();
+    // The network is proved at the SDK's own version, where a classical
+    // master key is accepted, so the create gets past its key check to the
+    // signer.
+    wallet
+        .sdk
+        .mock_verified_protocol_version(wallet.sdk.version().protocol_version)
+        .unwrap();
     let (identity_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
         0,
         Some(1),
@@ -1756,7 +1763,7 @@ async fn should_complete_a_removal_while_an_identity_create_waits_for_its_signer
     let rows_before = host.activity_rows.load(Ordering::SeqCst);
 
     let signer = Arc::new(ParkedSigner::default());
-    let create = {
+    let mut create = {
         let wallet = Arc::clone(&wallet);
         let signer = Arc::clone(&signer);
         tokio::spawn(async move {
@@ -1778,9 +1785,14 @@ async fn should_complete_a_removal_while_an_identity_create_waits_for_its_signer
                 .await
         })
     };
-    tokio::time::timeout(Duration::from_secs(900), signer.reached.notified())
-        .await
-        .expect("the build reaches the identity signer");
+    tokio::time::timeout(Duration::from_secs(900), async {
+        tokio::select! {
+            () = signer.reached.notified() => {}
+            ended = &mut create => panic!("the create ended before its signer: {ended:?}"),
+        }
+    })
+    .await
+    .expect("the build reaches the identity signer");
 
     tokio::time::timeout(
         Duration::from_secs(30),

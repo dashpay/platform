@@ -58,7 +58,9 @@ run time: which switches exist at a protocol version is
 | `KeyTypeSlhDsaSha2128s` | State transitions signed with an `SLH_DSA_SHA2_128S` identity key, adding one, and spending from a P2PQKH or a P2PQSH platform address with an `SLH_DSA_SHA2_128S` key. |
 | `KeyTypeMlDsa65Hash256` | State transitions signed with an `ML_DSA_65_HASH256` identity key, the hashed form of `ML_DSA_65`, and adding one. |
 | `KeyTypeEcdsaP384` | State transitions signed with an `ECDSA_P384` identity key, and adding one. |
-| `KeyTypeMlDsa65EcdsaP384` | State transitions signed with an `ML_DSA_65_ECDSA_P384` identity key, and adding one. |
+| `KeyTypeMlDsa65EcdsaP384` | State transitions signed with an `ML_DSA_65_ECDSA_P384` identity key, adding one, and spending from a P2PQKH or a P2PQSH platform address with an `ML_DSA_65_ECDSA_P384` key. |
+| `KeyTypeMlDsa44` | State transitions signed with an `ML_DSA_44` identity key, and adding one. `KeyTypeMlDsa65` does not reach it. |
+| `KeyTypeMlKem768EcdhP384` | Adding an `ML_KEM_768_ECDH_P384` key (it signs nothing). Keys already registered stay readable, and encrypting to one is done by clients. `KeyTypeMlKem768` and `KeyTypeEcdsaP384` do not reach it. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.
@@ -73,11 +75,14 @@ Things worth knowing before anyone flips one:
   `PlatformAddressSpends` does not gate them, and neither does an ECDSA key
   type switch, as their keys are post-quantum.
 - **A post-quantum key type switch also stops the addresses of that scheme.**
-  `KeyTypeMlDsa65` and `KeyTypeSlhDsaSha2128s` gate identity keys of the type,
-  spends from P2PQKH addresses whose witness names it, in either form of the
-  witness, and spends from P2PQSH addresses that a key of the type signs. A
-  P2PQSH set with a backup key of another scheme still spends through the
-  backup.
+  `KeyTypeMlDsa65`, `KeyTypeSlhDsaSha2128s` and `KeyTypeMlDsa65EcdsaP384` gate
+  identity keys of the type, spends from P2PQKH addresses whose witness names
+  it, in either form of the witness, and spends from P2PQSH addresses that a
+  key of the type signs. A P2PQSH set with a backup key of another scheme still
+  spends through the backup. The composite key type has a switch of its own
+  here too: `KeyTypeMlDsa65` does not stop an address of an
+  `ML_DSA_65_ECDSA_P384` key, whose signature still needs its P-384 half, and
+  `KeyTypeMlDsa65EcdsaP384` does not stop an address of an `ML_DSA_65` key.
 - **A key type that goes off freezes every identity whose keys are all of that
   type.** Such an identity cannot sign the update that would add a key of
   another type. Bringing it back takes a protocol version with a recovery path.
@@ -200,10 +205,49 @@ const switches = await sdk.voting.emergencySwitches();
 const core = switches.find((s) => s.emergencySwitch === 'stopTransfersToCore');
 if (core.off) {
   // withdrawals to Core are off
-} else if (core.pausedUntilMs !== undefined) {
-  // paused while the chain's block time is before core.pausedUntilMs
+} else if (core.paused) {
+  // paused at the block that answered, until core.pausedUntilMs
 }
 ```
+
+### A client that picks its own signing key
+
+An identity can hold keys of several types, and the clients that pick the
+signing key themselves take the type with the smallest signature first: an
+ECDSA key before a post-quantum one, an `ML_DSA_44` key before an `ML_DSA_65`
+one. While the switch of that first type refuses, the identity's other keys
+still sign, so the shared Rust client code steps past the stopped type:
+
+- `Sdk::stopped_key_types()` gives the key types a switch stops, as far as the
+  SDK knows. It reads nothing.
+- The SDK does not read the switches before each state transition. It reads
+  them, with a proof, when a transition it broadcast is refused with 41400 for
+  the switch of a key type, by the node that took it or in the result it
+  waited for. What the refusal claims is not used, only the
+  proved read. A client that reads the switches itself with
+  `Sdk::emergency_switch_snapshot()` gives the SDK the same knowledge.
+- From a read on, a key type that is off stays stopped, and a paused one until
+  its pause ends, by the block time of the read and the time passed since.
+  Check tx decides a pause at the time of the last block, so while no block
+  is committed the SDK can count a pause as ended before the nodes do. A
+  transition sent then is refused once more.
+  Every later refusal by the switch of a key type reads again.
+- The rules that pick a key take the stopped types from their caller:
+  `update_signing_key` in `rs-sdk` (the key of an identity update, also used by
+  the JavaScript SDK) and `usable_signing_key` in `rs-platform-wallet` (every
+  key the wallet picks). A key of a stopped type is taken only when no key of
+  another type can sign. It is not refused by the client: Platform gives the
+  refusal, which names the switch and the end of the pause.
+
+So the first transition signed with a stopped key type is still refused, in
+each run of a client that has not read the switches. The refusal is not
+charged. The same call made again picks another key when the read that
+followed the refusal succeeded and the signer holds another key that may sign
+the operation, of a type that is not stopped. When the read failed, the call
+may be refused again, and the SDK then reads again. An SDK built with proofs
+turned off does not make the read, which is a
+proved one, so a refusal teaches it no stopped type. A key the caller names is
+never replaced.
 
 ## Adding a switch
 

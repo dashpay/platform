@@ -5,11 +5,11 @@
 //! and `wallet::asset_lock::build`.
 
 use std::collections::BTreeMap;
-#[cfg(all(test, feature = "shielded"))]
-use std::sync::atomic::AtomicUsize;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use dashcore::blockdata::script::Builder;
@@ -51,12 +51,11 @@ use crate::broadcaster::SpvBroadcaster;
 #[cfg(test)]
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::changeset::changeset::fold_same_txid_records;
-#[cfg(all(test, feature = "shielded"))]
-use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformWalletChangeSet,
-};
 #[cfg(test)]
-use crate::changeset::{DurableCursors, PlatformWalletPersistence};
+use crate::changeset::{
+    ClientStartState, DurableCursors, PersistenceCapabilities, PersistenceError,
+    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
+};
 #[cfg(test)]
 use crate::events::PlatformEventManager;
 #[cfg(test)]
@@ -1005,6 +1004,11 @@ where
     target
 }
 
+pub mod persistence_conformance;
+pub mod persisters;
+
+pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};
+
 /// No-op persister satisfying [`PlatformWalletManager`] construction for tests
 /// that need a full [`PlatformWallet`] but no real persistence pipeline.
 pub struct NoopTestPersister;
@@ -1026,6 +1030,173 @@ impl crate::changeset::PlatformWalletPersistence for NoopTestPersister {
         &self,
     ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
         Ok(crate::changeset::ClientStartState::default())
+    }
+}
+
+/// As [`NoopTestPersister`], but declares that it stores the wallet's `P2pqkh` platform
+/// addresses, so a wallet registered on it holds them. For tests that need a wallet which
+/// owns such addresses and never read a store back.
+pub struct P2pqkhStoringTestPersister;
+
+impl crate::changeset::PlatformWalletPersistence for P2pqkhStoringTestPersister {
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        _changeset: crate::changeset::PlatformWalletChangeSet,
+    ) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn load(
+        &self,
+    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
+        Ok(crate::changeset::ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+        crate::changeset::PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+    }
+}
+
+/// What a [`DurabilityTestPersister`] answers a flush with.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) enum FlushAnswer {
+    /// The flush succeeds.
+    #[default]
+    Commits,
+    /// The flush fails with this kind.
+    Fails(PersistenceErrorKind),
+    /// The flush succeeds over a buffer another drain of the backend emptied
+    /// and dropped, which the backend reports
+    /// ([`PlatformWalletPersistence::buffered_writes_dropped`]).
+    FindsTheBufferDropped,
+}
+
+/// A backend for tests of a write that has to be durable: it buffers or
+/// commits a store inline as it is built, answers every flush as it was last
+/// told to, and counts its stores and flushes.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct DurabilityTestPersister {
+    commits_inline: bool,
+    commits_in_one_step: bool,
+    refuses_before_staging: Mutex<Option<PersistenceErrorKind>>,
+    capabilities: PersistenceCapabilities,
+    flush_answer: Mutex<FlushAnswer>,
+    pub(crate) stored: Mutex<Vec<PlatformWalletChangeSet>>,
+    pub(crate) flushes: AtomicUsize,
+    dropped: AtomicU64,
+}
+
+#[cfg(test)]
+impl DurabilityTestPersister {
+    /// One that buffers what is stored until a flush.
+    pub(crate) fn buffered(capabilities: PersistenceCapabilities) -> Self {
+        Self {
+            capabilities,
+            ..Self::default()
+        }
+    }
+
+    /// One whose store is the commit.
+    pub(crate) fn inline(capabilities: PersistenceCapabilities) -> Self {
+        Self {
+            commits_inline: true,
+            capabilities,
+            ..Self::default()
+        }
+    }
+
+    /// One that stores and commits a changeset in one step
+    /// ([`PlatformWalletPersistence::store_and_commit`]).
+    pub(crate) fn one_step(capabilities: PersistenceCapabilities) -> Self {
+        Self {
+            commits_in_one_step: true,
+            capabilities,
+            ..Self::default()
+        }
+    }
+
+    /// Refuse every one-step store from now on before staging it, with
+    /// `kind`.
+    pub(crate) fn refuse_before_staging_with(&self, kind: PersistenceErrorKind) {
+        *self.refuses_before_staging.lock().expect("refusal") = Some(kind);
+    }
+
+    /// Answer every flush from now on with `answer`.
+    pub(crate) fn answer_flushes_with(&self, answer: FlushAnswer) {
+        *self.flush_answer.lock().expect("flush answer") = answer;
+    }
+
+    pub(crate) fn flush_count(&self) -> usize {
+        self.flushes.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl PlatformWalletPersistence for DurabilityTestPersister {
+    fn store_commits_inline(&self) -> bool {
+        self.commits_inline
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        self.capabilities
+    }
+
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        self.stored.lock().expect("stored").push(changeset);
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        self.flushes.fetch_add(1, Ordering::SeqCst);
+        let answer = *self.flush_answer.lock().expect("flush answer");
+        match answer {
+            FlushAnswer::Commits => Ok(()),
+            FlushAnswer::Fails(kind) => Err(PersistenceError::backend_with_kind(
+                kind,
+                "injected flush failure",
+            )),
+            FlushAnswer::FindsTheBufferDropped => {
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+    }
+
+    fn offers_store_and_commit(&self) -> bool {
+        self.commits_in_one_step
+    }
+
+    fn store_and_commit(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), StoreAndCommitError> {
+        if let Some(kind) = *self.refuses_before_staging.lock().expect("refusal") {
+            return Err(StoreAndCommitError::NotStaged(
+                PersistenceError::backend_with_kind(kind, "injected refusal before staging"),
+            ));
+        }
+        self.stored.lock().expect("stored").push(changeset);
+        Ok(())
+    }
+
+    fn buffered_writes_dropped(&self, _wallet_id: WalletId) -> Option<u64> {
+        Some(self.dropped.load(Ordering::SeqCst))
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
     }
 }
 
@@ -1104,15 +1275,29 @@ pub async fn test_platform_wallet_manager_with<P>(
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
 {
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-
-    let sdk = Arc::new(
+    test_platform_wallet_manager_on(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
             .build()
             .expect("mock sdk"),
-    );
+        persister,
+    )
+    .await
+}
+
+/// [`test_platform_wallet_manager_with`] on a caller-built SDK, for tests whose behaviour
+/// depends on the protocol version the SDK builds at.
+pub async fn test_platform_wallet_manager_on<P>(
+    sdk: dash_sdk::Sdk,
+    persister: Arc<P>,
+) -> (Arc<crate::PlatformWalletManager<P>>, WalletId)
+where
+    P: crate::changeset::PlatformWalletPersistence + 'static,
+{
+    use key_wallet::mnemonic::Mnemonic;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    let sdk = Arc::new(sdk);
     let event_handler: Arc<dyn crate::events::PlatformEventHandler> =
         Arc::new(NoopTestEventHandler);
     let manager = Arc::new(crate::PlatformWalletManager::new(
@@ -1301,7 +1486,7 @@ pub(crate) fn platform_address_wallet_in(
         Arc::new(SpvBroadcaster::new(spv)),
         persister.clone(),
     ));
-    PlatformAddressWallet::new(sdk, wallet_manager, wallet_id, asset_locks, persister)
+    PlatformAddressWallet::new_unbound(sdk, wallet_manager, wallet_id, asset_locks, persister)
 }
 
 /// An unpinned testnet mock SDK still at its starting protocol version (14), as an SDK is

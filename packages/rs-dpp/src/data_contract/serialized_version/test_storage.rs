@@ -124,15 +124,19 @@ mod tests {
     use crate::version::PlatformVersion;
     use serde_json::json;
 
-    /// Whether the native validator of the contract's `note` is built.
+    /// Whether the native validator of the contract's `note` is built, in either way
+    /// generation 0 reads a `type` that names an integer type.
     fn holds_a_built_validator(contract: &DataContract) -> bool {
-        contract
+        let validators = contract
             .document_types()
             .get("note")
             .expect("expected the document type")
-            .json_schema_validator_ref()
-            .native(0)
-            .is_some_and(|slot| slot.get().is_some())
+            .json_schema_validator_ref();
+        [false, true].into_iter().any(|integer_type_names| {
+            validators
+                .native(0, integer_type_names)
+                .is_some_and(|slot| slot.get().is_some())
+        })
     }
 
     /// A contract held as definitions builds each document type's validator from its
@@ -209,7 +213,7 @@ mod tests {
             Some(json!({
                 "shared": {
                     "type": "object",
-                    "properties": { "v": { "type": "integer", "position": 0 } },
+                    "properties": { "v": { "type": "i64", "position": 0 } },
                     "additionalProperties": false,
                 },
             })),
@@ -292,7 +296,7 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let leaf = json!({
             "type": "object",
-            "properties": { "v": { "type": "integer", "position": 0 } },
+            "properties": { "v": { "type": "i64", "position": 0 } },
             "additionalProperties": false,
         });
         let referring = |name: &str, position: u32| json!({ "$ref": format!("#/$defs/{name}"), "position": position });
@@ -344,7 +348,7 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let leaf = json!({
             "type": "object",
-            "properties": { "v": { "type": "integer", "position": 0 } },
+            "properties": { "v": { "type": "i64", "position": 0 } },
             "additionalProperties": false,
         });
         let definitions: serde_json::Map<_, _> = (0..60)
@@ -359,7 +363,7 @@ mod tests {
                         if document_type % 2 == 0 {
                             json!({ "$ref": format!("#/$defs/d{document_type}"), "position": position })
                         } else {
-                            json!({ "type": "integer", "position": position })
+                            json!({ "type": "i64", "position": position })
                         }
                     };
                     let mut properties = serde_json::Map::new();

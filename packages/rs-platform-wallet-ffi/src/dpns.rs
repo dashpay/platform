@@ -89,8 +89,11 @@ pub unsafe extern "C" fn platform_wallet_register_dpns_name_with_signer(
     });
     let result = unwrap_option_or_return!(option);
     let full_name = unwrap_result_or_return!(result);
-    let cstr = unwrap_result_or_return!(CString::new(full_name));
-    unsafe { *out_full_domain_name = cstr.into_raw() };
+    let full_name = unwrap_result_or_return!(paid_output_c_string(
+        full_name,
+        "the registered name contained an interior NUL"
+    ));
+    unsafe { *out_full_domain_name = full_name };
     PlatformWalletFFIResult::ok()
 }
 

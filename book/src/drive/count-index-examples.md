@@ -15,7 +15,7 @@ The widget document type carries three properties (`brand`, `color`, `serial`), 
   "properties": {
     "brand":  { "type": "string", "position": 0, "maxLength": 32 },
     "color":  { "type": "string", "position": 1, "maxLength": 32 },
-    "serial": { "type": "integer", "position": 2 }
+    "serial": { "type": "i64", "position": 2 }
   },
   "required": ["brand", "color", "serial"],
   "indices": [

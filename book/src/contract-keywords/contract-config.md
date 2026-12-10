@@ -173,7 +173,9 @@ Let identities add encryption, or decryption, keys bound to the whole contract, 
 | **Since** | protocol version 9 |
 | **On update** | May be turned on, not off (40002) |
 
-With `true`, each integer property is stored in the smallest width its `minimum`, `maximum` or `enum` allow: `"minimum": 0, "maximum": 100` takes one byte. With `false`, every integer is a signed 8-byte value. Turning it off would make stored documents unreadable, so it is refused. Turning it on is allowed by the config check, but it changes the width of every bounded integer of the existing document types, and an update that changes how an existing property's values are stored is refused (`DocumentTypeUpdateError`, 40212); in practice it can only be turned on when it leaves the width of every existing integer property unchanged.
+From protocol version 16 a property names its integer type (`"type": "u16"`; see [Integer types](property-schemas.md#integer-types)), and this key no longer decides anything for a contract registered or updated from that version: the type is the one named, with the key on or off. The key stays in the config, and may still be turned on and not off.
+
+Before protocol version 16, with `true`, each integer property was stored in the smallest width its `minimum`, `maximum` or `enum` allow: `"minimum": 0, "maximum": 100` took one byte. With `false`, every integer was a signed 8-byte value. The first block of protocol version 16 writes into each registered contract the type each of its integer properties is stored as under this rule, so an `integer` of a contract with the key off becomes an `i64`. Turning the key off would have made stored documents unreadable, so it is refused. Turning it on was allowed by the config check, but it changed the width of every bounded integer of the existing document types, and an update that changes how an existing property's values are stored is refused (`DocumentTypeUpdateError`, 40212).
 
 The width also decides what a summed property may be: see [Counts, Sums and Averages](aggregates.md#documentssummable).
 

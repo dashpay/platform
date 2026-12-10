@@ -34,6 +34,7 @@ use super::index::{
     Ranked, RankedAt, SkipIfAbsent, SortOrder, TimeRange,
 };
 use super::nested::Nested;
+use super::permissions::{PermissionAction, PermissionRule};
 use super::property::{
     EncryptedFor, EncryptionScheme, Format, GeneratedFrom, Literal, Property, SystemFunction,
     ValueType, ValueTypes,
@@ -361,11 +362,15 @@ fn declared_order() -> Vec<String> {
             Float(Finite),
         }
     );
+    declared!(lines:
+        PermissionRule,
+        PermissionAction,
+    );
     lines
 }
 
 /// The files that declare the grammar.
-const SOURCES: [&str; 8] = [
+const SOURCES: [&str; 9] = [
     include_str!("../mod.rs"),
     include_str!("mod.rs"),
     include_str!("property.rs"),
@@ -374,6 +379,7 @@ const SOURCES: [&str; 8] = [
     include_str!("rule.rs"),
     include_str!("abilities.rs"),
     include_str!("support.rs"),
+    include_str!("permissions.rs"),
 ];
 
 /// The names of the enums and of the groups of keywords the grammar's files declare, their
@@ -520,6 +526,7 @@ DocumentTypeDefinitionV0 bit 36 "minProperties": u64
 DocumentTypeDefinitionV0 bit 37 "maxProperties": u64
 DocumentTypeDefinitionV0 bit 38 "dependentRequired": OrderedMap<Vec<String>>
 DocumentTypeDefinitionV0 bit 39 "$comment": String
+DocumentTypeDefinitionV0 bit 40 "permissions": OrderedMap<PermissionRule>
 Transferable at 0 code 0
 Transferable at 1 code 1
 TradeMode at 0 code 0
@@ -579,6 +586,14 @@ ValueType at 3 "boolean"
 ValueType at 4 "array"
 ValueType at 5 "object"
 ValueType at 6 "null"
+ValueType at 7 "u8"
+ValueType at 8 "u16"
+ValueType at 9 "u32"
+ValueType at 10 "u64"
+ValueType at 11 "i8"
+ValueType at 12 "i16"
+ValueType at 13 "i32"
+ValueType at 14 "i64"
 Format at 0 "date"
 Format at 1 "date-time"
 Format at 2 "email"
@@ -883,4 +898,15 @@ Integer at 2 Whole(Whole)
 Number at 0 Unsigned(u64)
 Number at 1 Signed(Negative)
 Number at 2 Float(Finite)
+PermissionRule always 0 "roles": OneOrMany<String>
+PermissionRule always 1 "actions": Vec<PermissionAction>
+PermissionRule bit 0 "fields": Vec<String>
+PermissionRule bit 1 "when": Rule
+PermissionAction at 0 "create"
+PermissionAction at 1 "replace"
+PermissionAction at 2 "delete"
+PermissionAction at 3 "erase"
+PermissionAction at 4 "transfer"
+PermissionAction at 5 "update_price"
+PermissionAction at 6 "purchase"
 "#;

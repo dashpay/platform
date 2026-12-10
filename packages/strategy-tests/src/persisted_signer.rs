@@ -3,8 +3,10 @@
 //!
 //! Strategies are persisted (Dash Evo Tool saves them) with the signer as the last field. That
 //! field was an `Option<SimpleSigner>`, when `SimpleSigner` had four maps of keys. It has since
-//! gained two maps, of the keys of `P2pqkh` addresses, and then a map of the private keys that
-//! are not 32 bytes (those of `ECDSA_P384` keys). Encoded as `Option<SimpleSigner>` still, a
+//! gained two maps, of the keys of `P2pqkh` addresses, then a map of the private keys that are
+//! not 32 bytes (those of `ECDSA_P384` keys), and then a map of the keys of `P2pqkh` addresses
+//! whose private key is not 32 bytes (`ML_DSA_65_ECDSA_P384` keys). Encoded as
+//! `Option<SimpleSigner>` still, a
 //! strategy holding such keys would be read by an older binary as the four maps it knows (a
 //! decode ignores the bytes after the value), losing the other keys when it saved the strategy
 //! again, and a strategy an older binary saved would not decode here.
@@ -43,6 +45,21 @@ pub(crate) struct SimpleSignerV1 {
     p2pqkh_address_private_keys_in_creation: BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
 }
 
+/// `SimpleSigner`'s fields before it held the keys of `P2pqkh` addresses whose private key is
+/// not 32 bytes, in their order, so that [`PersistedSigner::V2`] keeps the bytes it was given
+/// when it was the latest layout. It never gains a field: a binary of that time reads these
+/// seven maps and nothing more.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct SimpleSignerV2 {
+    private_keys: BTreeMap<IdentityPublicKey, [u8; 32]>,
+    private_keys_in_creation: BTreeMap<IdentityPublicKey, [u8; 32]>,
+    address_private_keys: BTreeMap<[u8; 20], [u8; 32]>,
+    address_private_keys_in_creation: BTreeMap<[u8; 20], [u8; 32]>,
+    p2pqkh_address_private_keys: BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
+    p2pqkh_address_private_keys_in_creation: BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
+    private_keys_of_other_sizes: BTreeMap<IdentityPublicKey, Vec<u8>>,
+}
+
 /// The signer of a persisted strategy. What is persisted is a variant's position, so the
 /// variants keep their order.
 #[derive(Clone, Encode, Decode)]
@@ -56,16 +73,22 @@ pub(crate) enum PersistedSigner {
     /// bytes: index 2 and the six maps. An older binary refuses index 2, which is no tag of its
     /// `Option`, rather than read the four maps and drop the rest.
     V1(SimpleSignerV1),
-    /// A signer holding a private key of another size than 32 bytes (an `ECDSA_P384` key):
-    /// index 3 and `SimpleSigner` as it is, the six maps of [`SimpleSignerV1`] followed by
-    /// `private_keys_of_other_sizes`. A binary that knows [`PersistedSigner::V1`] at most
+    /// A signer holding a private key of another size than 32 bytes (an `ECDSA_P384` key) and
+    /// no such key of a `P2pqkh` address: index 3, the six maps of [`SimpleSignerV1`] followed
+    /// by `private_keys_of_other_sizes`. A binary that knows [`PersistedSigner::V1`] at most
     /// refuses index 3 rather than drop those keys.
+    V2(SimpleSignerV2),
+    /// A signer holding the key of a `P2pqkh` address whose private key is not 32 bytes (an
+    /// `ML_DSA_65_ECDSA_P384` key): index 4 and `SimpleSigner` as it is, the seven maps of
+    /// [`SimpleSignerV2`] followed by `p2pqkh_address_private_keys_of_other_sizes`. A binary
+    /// that knows [`PersistedSigner::V2`] at most refuses index 4 rather than drop those keys.
     ///
     /// The bytes are `SimpleSigner`'s derived encoding, which a field added to `SimpleSigner`
     /// changes. Such a change freezes the fields of today in a struct of their own, as
-    /// [`SimpleSignerV0`] and [`SimpleSignerV1`] do, and adds a variant; the conversion from
-    /// `Option<SimpleSigner>` names every field, so it does not compile until then.
-    V2(SimpleSigner),
+    /// [`SimpleSignerV0`], [`SimpleSignerV1`] and [`SimpleSignerV2`] do, and adds a variant;
+    /// the conversion from `Option<SimpleSigner>` names every field, so it does not compile
+    /// until then.
+    V3(SimpleSigner),
 }
 
 impl From<Option<SimpleSigner>> for PersistedSigner {
@@ -78,12 +101,24 @@ impl From<Option<SimpleSigner>> for PersistedSigner {
             p2pqkh_address_private_keys,
             p2pqkh_address_private_keys_in_creation,
             private_keys_of_other_sizes,
+            p2pqkh_address_private_keys_of_other_sizes,
         }) = signer
         else {
             return PersistedSigner::None;
         };
-        if !private_keys_of_other_sizes.is_empty() {
-            PersistedSigner::V2(SimpleSigner {
+        if !p2pqkh_address_private_keys_of_other_sizes.is_empty() {
+            PersistedSigner::V3(SimpleSigner {
+                private_keys,
+                private_keys_in_creation,
+                address_private_keys,
+                address_private_keys_in_creation,
+                p2pqkh_address_private_keys,
+                p2pqkh_address_private_keys_in_creation,
+                private_keys_of_other_sizes,
+                p2pqkh_address_private_keys_of_other_sizes,
+            })
+        } else if !private_keys_of_other_sizes.is_empty() {
+            PersistedSigner::V2(SimpleSignerV2 {
                 private_keys,
                 private_keys_in_creation,
                 address_private_keys,
@@ -133,6 +168,7 @@ impl From<PersistedSigner> for Option<SimpleSigner> {
                 p2pqkh_address_private_keys: BTreeMap::new(),
                 p2pqkh_address_private_keys_in_creation: BTreeMap::new(),
                 private_keys_of_other_sizes: BTreeMap::new(),
+                p2pqkh_address_private_keys_of_other_sizes: BTreeMap::new(),
             }),
             PersistedSigner::V1(SimpleSignerV1 {
                 private_keys,
@@ -151,8 +187,29 @@ impl From<PersistedSigner> for Option<SimpleSigner> {
                 // A signer persisted in this layout holds no private key of another size than
                 // 32 bytes.
                 private_keys_of_other_sizes: BTreeMap::new(),
+                p2pqkh_address_private_keys_of_other_sizes: BTreeMap::new(),
             }),
-            PersistedSigner::V2(signer) => Some(signer),
+            PersistedSigner::V2(SimpleSignerV2 {
+                private_keys,
+                private_keys_in_creation,
+                address_private_keys,
+                address_private_keys_in_creation,
+                p2pqkh_address_private_keys,
+                p2pqkh_address_private_keys_in_creation,
+                private_keys_of_other_sizes,
+            }) => Some(SimpleSigner {
+                private_keys,
+                private_keys_in_creation,
+                address_private_keys,
+                address_private_keys_in_creation,
+                p2pqkh_address_private_keys,
+                p2pqkh_address_private_keys_in_creation,
+                private_keys_of_other_sizes,
+                // A signer persisted in this layout holds no key of a `P2pqkh` address whose
+                // private key is not 32 bytes.
+                p2pqkh_address_private_keys_of_other_sizes: BTreeMap::new(),
+            }),
+            PersistedSigner::V3(signer) => Some(signer),
         }
     }
 }
@@ -208,6 +265,29 @@ mod tests {
         None,
         V0(SignerOfOlderBinaries),
         V1(SignerOfP2pqkhBinaries),
+    }
+
+    /// `SimpleSigner` as binaries encoded it when it held private keys of other sizes than 32
+    /// bytes and no such key of a `P2pqkh` address, written out here for the same reason.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct SignerOfP384Binaries {
+        private_keys: BTreeMap<IdentityPublicKey, [u8; 32]>,
+        private_keys_in_creation: BTreeMap<IdentityPublicKey, [u8; 32]>,
+        address_private_keys: BTreeMap<[u8; 20], [u8; 32]>,
+        address_private_keys_in_creation: BTreeMap<[u8; 20], [u8; 32]>,
+        p2pqkh_address_private_keys: BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
+        p2pqkh_address_private_keys_in_creation:
+            BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
+        private_keys_of_other_sizes: BTreeMap<IdentityPublicKey, Vec<u8>>,
+    }
+
+    /// The persisted signer as those binaries have it: four variants.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    enum PersistedSignerOfP384Binaries {
+        None,
+        V0(SignerOfOlderBinaries),
+        V1(SignerOfP2pqkhBinaries),
+        V2(SignerOfP384Binaries),
     }
 
     type SerializedContractsWithUpdates = Vec<(Vec<u8>, Option<BTreeMap<u64, Vec<u8>>>)>;
@@ -499,6 +579,82 @@ mod tests {
             matches!(refusal, DecodeError::UnexpectedVariant { found: 3, .. }),
             "{refusal:?}"
         );
+    }
+
+    /// A signer holding the private key of an `ECDSA_P384` key and no key of a `P2pqkh` address
+    /// whose private key is not 32 bytes keeps the bytes binaries gave it before such an
+    /// address key could be held.
+    #[test]
+    fn should_encode_a_signer_without_address_keys_of_other_sizes_as_p384_binaries_do() {
+        let platform_version = PlatformVersion::latest();
+        let signer = signer_with_a_p384_key(&mut StdRng::seed_from_u64(7), platform_version);
+        assert!(signer.p2pqkh_address_private_keys_of_other_sizes.is_empty());
+        let expected = bincode::encode_to_vec(
+            PersistedSignerOfP384Binaries::V2(SignerOfP384Binaries {
+                private_keys: signer.private_keys.clone(),
+                private_keys_in_creation: signer.private_keys_in_creation.clone(),
+                address_private_keys: signer.address_private_keys.clone(),
+                address_private_keys_in_creation: signer.address_private_keys_in_creation.clone(),
+                p2pqkh_address_private_keys: signer.p2pqkh_address_private_keys.clone(),
+                p2pqkh_address_private_keys_in_creation: signer
+                    .p2pqkh_address_private_keys_in_creation
+                    .clone(),
+                private_keys_of_other_sizes: signer.private_keys_of_other_sizes.clone(),
+            }),
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .expect("expected to encode");
+        let persisted = bincode::encode_to_vec(
+            super::PersistedSigner::from(Some(signer.clone())),
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .expect("expected to encode");
+        assert_eq!(persisted, expected);
+        let strategy = strategy_with(Some(signer));
+        assert_eq!(
+            deserialize(&serialize(&strategy, platform_version), platform_version),
+            strategy
+        );
+    }
+
+    /// A strategy whose signer holds the key of a `P2pqkh` address of an `ML_DSA_65_ECDSA_P384`
+    /// key, whose private key is 80 bytes, decodes with it, whatever else the signer holds, and
+    /// a binary that knows the layouts up to the `ECDSA_P384` one refuses it rather than drop
+    /// the key.
+    #[test]
+    fn should_round_trip_a_signer_holding_a_composite_address_key_and_be_refused_by_earlier_binaries(
+    ) {
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(8);
+        let mut with_a_p384_key = signer_with_a_p384_key(&mut rng, platform_version);
+        let mut classical = classical_signer(&mut rng, platform_version);
+        for signer in [&mut with_a_p384_key, &mut classical] {
+            signer
+                .add_random_ml_dsa_65_ecdsa_p384_address_key(&mut rng)
+                .expect("expected an address");
+            assert!(!signer.p2pqkh_address_private_keys_of_other_sizes.is_empty());
+        }
+        for signer in [with_a_p384_key, classical] {
+            let strategy = strategy_with(Some(signer.clone()));
+            assert_eq!(
+                deserialize(&serialize(&strategy, platform_version), platform_version),
+                strategy
+            );
+            let persisted = bincode::encode_to_vec(
+                super::PersistedSigner::from(Some(signer)),
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .expect("expected to encode");
+            let refusal = bincode::decode_from_slice::<PersistedSignerOfP384Binaries, _>(
+                &persisted,
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .expect_err("expected an earlier binary to refuse the signer");
+            assert!(
+                matches!(refusal, DecodeError::UnexpectedVariant { found: 4, .. }),
+                "{refusal:?}"
+            );
+        }
     }
 
     /// An older binary refuses a strategy whose signer holds keys of `P2pqkh` addresses, on

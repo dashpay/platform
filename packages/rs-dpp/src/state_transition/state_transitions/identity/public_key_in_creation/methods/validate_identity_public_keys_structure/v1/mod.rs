@@ -11,9 +11,11 @@ use crate::state_transition::public_key_in_creation::accessors::{
 };
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::util::ecdsa_p384;
+use crate::util::ml_dsa_44;
 use crate::util::ml_dsa_65;
 use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::util::ml_kem;
+use crate::util::ml_kem_768_ecdh_p384;
 use crate::util::slh_dsa_sha2_128s;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::{ProtocolError, PublicKeyValidationError};
@@ -25,12 +27,13 @@ const HASH_KEY_DATA_SIZE: usize = 20;
 
 impl IdentityPublicKeyInCreation {
     /// v1 runs the v0 checks, then decides which keys may carry a budget or an expiry, then
-    /// refuses an ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_KEM_768, ML_KEM_1024 or
-    /// ECDSA_P384 key for a purpose it cannot serve, then refuses an ECDSA_P384 key above
-    /// MEDIUM without an expiry, then checks the size of each hash key's, each ML_DSA_65 key's,
-    /// each SLH_DSA_SHA2_128S key's, each ECDSA_P384 key's and each ML-KEM key's data, that the
-    /// data of an ML-KEM key is an encapsulation key, and that the data of an ECDSA_P384 key is
-    /// a compressed point of the curve.
+    /// refuses an ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_KEM_768, ML_KEM_1024,
+    /// ML_KEM_768_ECDH_P384 or ECDSA_P384 key for a purpose it cannot serve, then refuses an
+    /// ECDSA_P384 key above MEDIUM without an expiry, then checks the size of each hash key's,
+    /// each ML_DSA_65 key's, each SLH_DSA_SHA2_128S key's, each ECDSA_P384 key's, each ML-KEM
+    /// key's and each ML_KEM_768_ECDH_P384 key's data, that the data of an ML-KEM key is an
+    /// encapsulation key, that the data of an ECDSA_P384 key is a compressed point of the
+    /// curve, and that the data of an ML_KEM_768_ECDH_P384 key is both, one after the other.
     ///
     /// Limits exist to hand an application a key that can only do so much, so they are only
     /// allowed on AUTHENTICATION keys below the MASTER security level: the master key is what
@@ -60,6 +63,13 @@ impl IdentityPublicKeyInCreation {
     /// anyone holds the private key, and an ML-KEM key gives no proof of possession: it
     /// carries no signature. Both key types exist from protocol version 16, like ML_DSA_65.
     ///
+    /// An ML_KEM_768_ECDH_P384 key is the composite of an ML-KEM-768 key and a P-384 key
+    /// exchange, and is held to the rules of an ML-KEM key: registered for ENCRYPTION or
+    /// DECRYPTION only, with no proof of possession. Its data must be 1,233 bytes, the first
+    /// 1,184 passing the encapsulation key check of FIPS 203 section 7.2 and the last 49 a
+    /// compressed point of the P-384 curve, checked in that order. It exists from protocol
+    /// version 16 only.
+    ///
     /// An SLH_DSA_SHA2_128S key is held to the same two rules, for the same reasons: its data
     /// must be the 32 bytes of an encoded public key, every string of that size being one, and
     /// it signs, so it is refused for ENCRYPTION and DECRYPTION. It exists from protocol
@@ -68,6 +78,11 @@ impl IdentityPublicKeyInCreation {
     /// An ML_DSA_65_HASH256 key is the hash of an ML_DSA_65 key and is held to the same two
     /// rules: its data must be the 32 bytes of a SHA-256, and it is refused for ENCRYPTION and
     /// DECRYPTION. It also exists from protocol version 16 only.
+    ///
+    /// An ML_DSA_44 key is the smaller parameter set of ML-DSA and is held to the two rules of
+    /// an ML_DSA_65 key: its data must be the 1,312 bytes of an encoded public key, every string
+    /// of that size being one, and it signs, so it is refused for ENCRYPTION and DECRYPTION. It
+    /// also exists from protocol version 16 only.
     ///
     /// An ECDSA_P384 key is a classical key, which a quantum computer breaks, and is allowed in
     /// two places only. It is registered for AUTHENTICATION and refused for every other purpose.
@@ -136,16 +151,21 @@ impl IdentityPublicKeyInCreation {
                 );
                 match identity_public_key.key_type() {
                     // A key that signs cannot encrypt or decrypt, and neither can its hash. In
-                    // place for ML_DSA_65_ECDSA_P384, which no transition before protocol version
-                    // 16 can carry: it signs, as an ML_DSA_65 key does.
+                    // place for ML_DSA_65_ECDSA_P384 and ML_DSA_44, which no transition before
+                    // protocol version 16 can carry: they sign, as an ML_DSA_65 key does.
                     KeyType::ML_DSA_65
                     | KeyType::SLH_DSA_SHA2_128S
                     | KeyType::ML_DSA_65_HASH256
-                    | KeyType::ML_DSA_65_ECDSA_P384 => for_encryption_or_decryption,
+                    | KeyType::ML_DSA_65_ECDSA_P384
+                    | KeyType::ML_DSA_44 => for_encryption_or_decryption,
                     // A classical key alone authenticates and does nothing else.
                     KeyType::ECDSA_P384 => identity_public_key.purpose() != Purpose::AUTHENTICATION,
-                    // A key to encrypt to cannot sign.
-                    KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => !for_encryption_or_decryption,
+                    // A key to encrypt to cannot sign. In place for ML_KEM_768_ECDH_P384, which
+                    // no transition before protocol version 16 can carry: it encrypts and
+                    // signs nothing, as an ML_KEM_768 key does.
+                    KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
+                        !for_encryption_or_decryption
+                    }
                     KeyType::ECDSA_SECP256K1
                     | KeyType::BLS12_381
                     | KeyType::ECDSA_HASH160
@@ -220,6 +240,10 @@ impl IdentityPublicKeyInCreation {
                     KeyType::ECDSA_P384 => ecdsa_p384::PUBLIC_KEY_SIZE,
                     // Unreachable before protocol version 16 in the same way.
                     KeyType::ML_DSA_65_ECDSA_P384 => ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE,
+                    // Unreachable before protocol version 16 in the same way.
+                    KeyType::ML_DSA_44 => ml_dsa_44::PUBLIC_KEY_SIZE,
+                    // Unreachable before protocol version 16 in the same way.
+                    KeyType::ML_KEM_768_ECDH_P384 => ml_kem_768_ecdh_p384::ENCAPSULATION_KEY_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
                 let problem = if data.len() != required_size {
@@ -239,6 +263,14 @@ impl IdentityPublicKeyInCreation {
                     ml_dsa_65_ecdsa_p384::validate_public_key(data.as_slice())
                         .err()
                         .map(|error| format!("{key_type} key data is not a public key: {error}"))
+                } else if key_type == KeyType::ML_KEM_768_ECDH_P384 {
+                    // The modulus check of FIPS 203 section 7.2 on its ML-KEM-768 half, then its
+                    // P-384 half a compressed point of the curve.
+                    ml_kem_768_ecdh_p384::validate_encapsulation_key(data.as_slice())
+                        .err()
+                        .map(|error| {
+                            format!("{key_type} key data is not an encapsulation key: {error}")
+                        })
                 } else {
                     // The modulus check of FIPS 203 section 7.2, for data of the right size.
                     key_type
@@ -266,8 +298,8 @@ impl IdentityPublicKeyInCreation {
         }
 
         // No two keys of types that are not unique may have the same hash: an identity is
-        // listed once under such a hash. The data of an ML-KEM key or of an ML_DSA_65_HASH256
-        // key is not its hash, so a hash key whose data is the hash of such a key of the same
+        // listed once under such a hash. The data of an ML-KEM key, of an ML_KEM_768_ECDH_P384
+        // key or of an ML_DSA_65_HASH256 key is not its hash, so a hash key whose data is the hash of such a key of the same
         // set differs from it in data and is the same key to the key hash index. In place: before protocol version 16 the
         // only types that are not unique are the hash key types, whose hash is their data, so
         // two keys with one hash have the same data and v0 has refused them above. The sizes
@@ -299,6 +331,7 @@ impl IdentityPublicKeyInCreation {
 mod tests {
     use super::*;
     use crate::consensus::basic::BasicError;
+    use crate::consensus::codes::ErrorWithCode;
     use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use crate::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
     use platform_value::BinaryData;
@@ -860,6 +893,127 @@ mod tests {
         }
     }
 
+    fn ml_dsa_44_key(
+        id: u32,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+    ) -> IdentityPublicKeyInCreation {
+        IdentityPublicKeyInCreationV0 {
+            id,
+            key_type: KeyType::ML_DSA_44,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 1312]),
+            signature: BinaryData::default(),
+        }
+        .into()
+    }
+
+    /// Every string of 1,312 bytes is an encoded ML-DSA-44 public key and no other is, so data
+    /// of another size is refused here, before any proof of possession is looked at: the 1,952
+    /// bytes of an ML-DSA-65 key included.
+    #[test]
+    fn should_reject_ml_dsa_44_key_data_that_is_not_1312_bytes() {
+        for data_len in [0, 20, 33, 1311, 1313, 1952] {
+            let result = validate(&[key_with_data(1, KeyType::ML_DSA_44, data_len)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{data_len} bytes: {:?}",
+                result.errors
+            );
+        }
+        let result = validate(&[key_with_data(1, KeyType::ML_DSA_44, 1312)]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// An ML_DSA_44 key is placed where an ML_DSA_65 key is: every purpose a key signs for, at
+    /// every security level open to it. The same key set of ML_DSA_65 keys is answered the
+    /// same way at every purpose and security level there is, the ones no key may have
+    /// included.
+    #[test]
+    fn should_accept_an_ml_dsa_44_key_wherever_an_ml_dsa_65_key_is_accepted() {
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[ml_dsa_44_key(1, purpose, security_level)]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+        for purpose in [
+            Purpose::AUTHENTICATION,
+            Purpose::ENCRYPTION,
+            Purpose::DECRYPTION,
+            Purpose::TRANSFER,
+            Purpose::SYSTEM,
+            Purpose::VOTING,
+            Purpose::OWNER,
+        ] {
+            for security_level in [
+                SecurityLevel::MASTER,
+                SecurityLevel::CRITICAL,
+                SecurityLevel::HIGH,
+                SecurityLevel::MEDIUM,
+            ] {
+                let ml_dsa_44 = validate(&[ml_dsa_44_key(1, purpose, security_level)]);
+                let ml_dsa_65 = validate(&[ml_dsa_65_key(1, purpose, security_level)]);
+                assert_eq!(
+                    ml_dsa_44.is_valid(),
+                    ml_dsa_65.is_valid(),
+                    "{purpose:?}/{security_level:?}: {:?} against {:?}",
+                    ml_dsa_44.errors,
+                    ml_dsa_65.errors
+                );
+                assert_eq!(
+                    ml_dsa_44
+                        .errors
+                        .iter()
+                        .map(|error| error.code())
+                        .collect::<Vec<_>>(),
+                    ml_dsa_65
+                        .errors
+                        .iter()
+                        .map(|error| error.code())
+                        .collect::<Vec<_>>(),
+                    "{purpose:?}/{security_level:?}"
+                );
+            }
+        }
+    }
+
+    /// It signs and cannot encrypt or decrypt.
+    #[test]
+    fn should_reject_an_ml_dsa_44_key_for_encryption_or_decryption() {
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let result = validate(&[ml_dsa_44_key(1, purpose, SecurityLevel::MEDIUM)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::ML_DSA_44
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
     const ML_KEM_KEY_TYPES: [KeyType; 2] = [KeyType::ML_KEM_768, KeyType::ML_KEM_1024];
 
     /// The encapsulation key of the seed filled with `seed_byte`, for `key_type`.
@@ -1127,6 +1281,271 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The encapsulation key of the ML_KEM_768_ECDH_P384 private key filled with `byte`.
+    fn ml_kem_768_ecdh_p384_key_data(byte: u8) -> Vec<u8> {
+        ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+            &[byte; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+        )
+        .expect("expected an encapsulation key")
+    }
+
+    /// An ML_KEM_768_ECDH_P384 key is a key to encrypt to, as an ML-KEM key is: it is good for
+    /// ENCRYPTION and for DECRYPTION, at any security level.
+    #[test]
+    fn should_accept_an_ml_kem_768_ecdh_p384_key_for_encryption_and_for_decryption() {
+        let key_type = KeyType::ML_KEM_768_ECDH_P384;
+        let result = validate(&[
+            ml_kem_key(
+                1,
+                key_type,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                ml_kem_768_ecdh_p384_key_data(1),
+            ),
+            ml_kem_key(
+                2,
+                key_type,
+                Purpose::DECRYPTION,
+                SecurityLevel::MEDIUM,
+                ml_kem_768_ecdh_p384_key_data(2),
+            ),
+        ]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// An ML_KEM_768_ECDH_P384 key signs nothing, so one registered for a purpose that signs
+    /// could never do what the purpose is for. Every such key of the set is reported.
+    #[test]
+    fn should_reject_an_ml_kem_768_ecdh_p384_key_for_a_purpose_that_signs() {
+        let key_type = KeyType::ML_KEM_768_ECDH_P384;
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[ml_kem_key(
+                1,
+                key_type,
+                purpose,
+                security_level,
+                ml_kem_768_ecdh_p384_key_data(1),
+            )]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == key_type
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+
+        let result = validate(&[
+            ml_kem_key(
+                0,
+                key_type,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                ml_kem_768_ecdh_p384_key_data(1),
+            ),
+            ml_kem_key(
+                1,
+                key_type,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                ml_kem_768_ecdh_p384_key_data(2),
+            ),
+            ml_kem_key(
+                2,
+                key_type,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
+                ml_kem_768_ecdh_p384_key_data(3),
+            ),
+        ]);
+        let reported_key_ids: Vec<_> = result
+            .errors
+            .iter()
+            .map(|error| match error {
+                ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e),
+                ) => e.public_key_id(),
+                other => panic!("unexpected error {other:?}"),
+            })
+            .collect();
+        assert_eq!(reported_key_ids, vec![0, 2]);
+    }
+
+    /// The data of an ML_KEM_768_ECDH_P384 key must be 1,233 bytes: 1,184 that pass the
+    /// encapsulation key check of FIPS 203 section 7.2, then the 49 of a compressed point of
+    /// the P-384 curve. Either half alone, and either half malformed, is refused, and the
+    /// error says which half.
+    #[test]
+    fn should_reject_ml_kem_768_ecdh_p384_key_data_that_is_not_a_composite_encapsulation_key() {
+        let key_type = KeyType::ML_KEM_768_ECDH_P384;
+        let valid = ml_kem_768_ecdh_p384_key_data(1);
+        let point_at = ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE;
+        // The first coefficient is the low 12 bits of the first two bytes.
+        let with_first_coefficient = |coefficient: u16| {
+            let mut data = valid.clone();
+            data[0] = (coefficient & 0xff) as u8;
+            data[1] = (data[1] & 0xf0) | (coefficient >> 8) as u8;
+            data
+        };
+        let with_point_byte = |byte: u8| {
+            let mut data = valid.clone();
+            data[point_at] = byte;
+            data
+        };
+        let mut any_matrix_seed = valid.clone();
+        any_matrix_seed[point_at - 32..point_at].fill(0xff);
+        // The other point with the same x coordinate is a point of the curve too.
+        let other_sign = with_point_byte(valid[point_at] ^ 0x01);
+
+        for (data, label) in [
+            (with_first_coefficient(3328), "the largest coefficient"),
+            (any_matrix_seed, "any seed of the matrix"),
+            (other_sign, "the point of the other sign"),
+        ] {
+            let result = validate(&[ml_kem_key(
+                1,
+                key_type,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                data,
+            )]);
+            assert!(result.is_valid(), "{label}: {:?}", result.errors);
+        }
+
+        let mut x_not_in_the_field = valid.clone();
+        x_not_in_the_field[point_at + 1..].fill(0xff);
+        for (data, label, text) in [
+            (vec![], "no data", "must be 1233 bytes, got 0"),
+            (vec![1; 20], "the size of a hash", "must be 1233 bytes"),
+            (
+                valid[..point_at].to_vec(),
+                "an ML-KEM-768 key alone",
+                "must be 1233 bytes, got 1184",
+            ),
+            (
+                valid[point_at..].to_vec(),
+                "a P-384 point alone",
+                "must be 1233 bytes, got 49",
+            ),
+            (valid[1..].to_vec(), "a byte short", "got 1232"),
+            ([valid.clone(), vec![0]].concat(), "a byte long", "got 1234"),
+            (
+                // The uncompressed point the specification writes: 48 bytes longer.
+                [valid.clone(), vec![0; 48]].concat(),
+                "the size with an uncompressed point",
+                "got 1281",
+            ),
+            (
+                with_first_coefficient(3329),
+                "a coefficient at the modulus",
+                "ML-KEM-768 half",
+            ),
+            (
+                with_first_coefficient(0xfff),
+                "a coefficient above the modulus",
+                "ML-KEM-768 half",
+            ),
+            (
+                with_point_byte(0x04),
+                "the first byte of an uncompressed point",
+                "P-384 half",
+            ),
+            (
+                with_point_byte(0x00),
+                "the first byte of the point at infinity",
+                "P-384 half",
+            ),
+            (
+                x_not_in_the_field,
+                "an x coordinate that is not below the modulus of the field",
+                "P-384 half",
+            ),
+        ] {
+            let result = validate(&[ml_kem_key(
+                1,
+                key_type,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                data,
+            )]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1 && e.validation_error().contains(text)
+                ),
+                "{label}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// An ML_KEM_768_ECDH_P384 key is found by the hash of its data, as an ML-KEM key is, so a
+    /// hash key carrying that hash is the same entry of the key hash index under other data.
+    /// The later of the two is reported.
+    #[test]
+    fn should_reject_a_hash_key_whose_data_is_the_hash_of_an_ml_kem_768_ecdh_p384_key_of_the_same_set(
+    ) {
+        let composite = ml_kem_key(
+            1,
+            KeyType::ML_KEM_768_ECDH_P384,
+            Purpose::ENCRYPTION,
+            SecurityLevel::MEDIUM,
+            ml_kem_768_ecdh_p384_key_data(1),
+        );
+        let hash = composite.hash().expect("expected the key's hash");
+        let hash_key = |data: Vec<u8>| {
+            ml_kem_key(
+                2,
+                KeyType::ECDSA_HASH160,
+                Purpose::DECRYPTION,
+                SecurityLevel::MEDIUM,
+                data,
+            )
+        };
+        for keys in [
+            [composite.clone(), hash_key(hash.to_vec())],
+            [hash_key(hash.to_vec()), composite.clone()],
+        ] {
+            let later_key_id = keys[1].id();
+            let result = validate(&keys);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DuplicatedIdentityPublicKeyBasicError(e)
+                    )] if e.duplicated_public_keys_ids() == &vec![later_key_id]
+                ),
+                "{:?}",
+                result.errors
+            );
+        }
+
+        // The ML_KEM_768 key that is the first half of the composite key is another key, found
+        // by another hash, and stands beside it.
+        let half = ml_kem_key(
+            2,
+            KeyType::ML_KEM_768,
+            Purpose::ENCRYPTION,
+            SecurityLevel::MEDIUM,
+            ml_kem_768_ecdh_p384_key_data(1)[..ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE].to_vec(),
+        );
+        let result = validate(&[composite, half]);
+        assert!(result.is_valid(), "{:?}", result.errors);
     }
 
     /// An ML_DSA_65_HASH256 key is found by the hash of its 32 bytes of data, so it meets the

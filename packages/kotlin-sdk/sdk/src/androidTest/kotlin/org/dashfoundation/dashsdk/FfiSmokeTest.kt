@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
@@ -14,17 +15,26 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsGiveUpNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
+import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
 import org.dashfoundation.dashsdk.ffi.IdentityNative
+import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
 import org.dashfoundation.dashsdk.ffi.IdentityWithdrawalsNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVotingKeyNative
+import org.dashfoundation.dashsdk.ffi.MnemonicNative
+import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.SdkNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
+import org.dashfoundation.dashsdk.identity.IdentityPubkey
+import org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec
+import org.dashfoundation.dashsdk.identity.KeyPurpose
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
@@ -35,6 +45,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -77,6 +88,46 @@ class FfiSmokeTest {
         assertTrue(DpnsGiveUpNative.clearsMainName("alice7.dash", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName("Keeper77", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName(null, "Alice7"))
+    }
+
+    @Test
+    fun handbackFailureCarriesTheWalletsClass() {
+        NativeLoader.ensureLoaded()
+        val failure = assertThrows(DashSDKException::class.java) {
+            HandbackNative.throwFailure("the output: unreadable")
+        }
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 5, failure.code)
+        assertEquals("the output: unreadable", failure.message)
+        assertEquals(PaymentDelivery.MAYBE_SENT, failure.paymentDelivery)
+        assertFalse(failure.retryable)
+    }
+
+    /**
+     * Loading maps Rust's prepared failures: the handback failure is Rust's
+     * (`ErrorSerialization`, MAYBE_SENT, not retryable), and each class falls
+     * back where `support::fallback_for` sends it.
+     */
+    @Test
+    fun loadingMapsRustsPreparedFallbacks() {
+        NativeLoader.ensureLoaded()
+        val handback = checkNotNull(DashSdkError.preparedHandbackFailure)
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, handback.native?.code)
+        assertEquals(PaymentDelivery.MAYBE_SENT, handback.delivery)
+        assertFalse(handback.isRetryable)
+        // One slot per `PlatformWalletFFIPaymentDelivery` class, at its
+        // discriminant (None 0 … Unknown 4).
+        assertEquals(5, DashSdkError.preparedFallbackSlots)
+        for ((delivery, expected) in listOf(0 to null, 1 to null, 2 to handback, 3 to handback)) {
+            val native = DashSDKException(1006, "failure", 0, 0, delivery, false)
+            assertSame("class $delivery", expected, DashSdkError.preparedFallback(native))
+        }
+        val unclassified = checkNotNull(
+            DashSdkError.preparedFallback(DashSDKException(1099, "failure", 0, 0, 4, false)),
+        )
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, unclassified.native?.code)
+        assertNull(unclassified.delivery)
+        assertFalse(unclassified.isRetryable)
+        assertNull(DashSdkError.preparedFallback(DashSDKException(3, "network")))
     }
 
     @Test
@@ -216,17 +267,50 @@ class FfiSmokeTest {
     @Test
     fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
         NativeLoader.ensureLoaded()
-        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S and
-        // ML_DSA_65_HASH256.
-        for (keyType in listOf(0, 2, 5, 8, 9)) {
+        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
+        // ML_DSA_65_HASH256 and ML_DSA_44.
+        for (keyType in listOf(0, 2, 5, 8, 9, 12)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
         // ML_KEM_1024, ECDSA_P384 and ML_DSA_65_ECDSA_P384 (Rust does not
-        // sign either from a stored private key yet), a number that names no
+        // sign either from a stored private key yet), ML_KEM_768_ECDH_P384
+        // (which signs nothing, as an ML-KEM key), a number that names no
         // key type, the platform-address tag, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 200, 0xFF, 256, -1)) {
+        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 13, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
+        }
+    }
+
+    @Test
+    fun identityPrivateKeyMatchSymbolBindsAndReturnsRustsVerdict() {
+        NativeLoader.ensureLoaded()
+        // The secp256k1 private key 1, and its public key: the generator
+        // point, compressed.
+        val privateKeyOne = ByteArray(32).also { it[31] = 1 }
+        val generator = (
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val privateKeyTwo = ByteArray(32).also { it[31] = 2 }
+        // The raw code the bridge returns, asserted before it is decoded:
+        // IdentityPrivateKeyMatch.fromCode reads any unknown code as
+        // CANNOT_CHECK, so a decoded assertion alone would let a bridge that
+        // returns, say, 99 pass as CANNOT_CHECK. The codes are the bridge
+        // contract: 0 matches, 1 does not match, 2 cannot check.
+        fun match(keyType: Int, publicKey: ByteArray, privateKey: ByteArray, expectedCode: Int) {
+            val code = SignerNative.identityPrivateKeyMatch(keyType, publicKey, privateKey, 1)
+            assertEquals("raw verdict code for key type $keyType", expectedCode, code)
+            assertEquals(expectedCode, IdentityPrivateKeyMatch.fromCode(code).code)
+        }
+
+        match(0, generator, privateKeyOne, expectedCode = 0)
+        match(0, generator, privateKeyTwo, expectedCode = 1)
+        // A private key of the wrong size.
+        match(0, generator, privateKeyOne.copyOf(31), expectedCode = 1)
+        // BIP13_SCRIPT_HASH, a number that names no key type, and a value
+        // outside a byte: never a mismatch.
+        for (keyType in listOf(3, 200, 256, -1)) {
+            match(keyType, ByteArray(20) { 1 }, privateKeyOne, expectedCode = 2)
         }
     }
 
@@ -406,6 +490,96 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+    }
+
+    /**
+     * `IdentityNative.newIdentityKeys` binds with its descriptor `(JJI)[B` and
+     * its arguments arrive in order, without touching the network: a negative
+     * identity index is refused in the JNI layer (code 1), a null resolver
+     * handle by `platform_wallet_new_identity_keys` (3, shifted by the
+     * platform-wallet offset), and a wallet handle Rust does not know with a
+     * live resolver is `NotFound` (98, shifted), answered before the resolver
+     * or the network is asked.
+     */
+    @Test
+    fun newIdentityKeysSymbolBindsAndRejectsInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknownWallet = Long.MAX_VALUE
+        var asked = false
+        val resolver = MnemonicNative.createResolver(
+            object : NativeMnemonicBridge() {
+                override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_NOT_FOUND
+                }
+            },
+        )
+        try {
+            assertEquals(1, code { IdentityNative.newIdentityKeys(unknownWallet, resolver, -1) })
+            assertEquals(1000 + 3, code { IdentityNative.newIdentityKeys(unknownWallet, 0L, 0) })
+            assertEquals(1000 + 98, code { IdentityNative.newIdentityKeys(unknownWallet, resolver, 0) })
+            assertFalse("the resolver is not asked for an unknown wallet", asked)
+        } finally {
+            MnemonicNative.destroyResolver(resolver)
+        }
+    }
+
+    /**
+     * `IdentityNative.newIdentityFundingMinimum` binds with its descriptor
+     * `(JZ)J` and `IdentityNative.registerIdentityFromAddressesAuto` with
+     * `(JI[BJIJ)[B`, and their arguments arrive in order, without touching
+     * the network or signing anything: an unknown wallet handle is `NotFound`
+     * (98, shifted by the platform-wallet offset) for the minimum, with
+     * either value of the flag, before the network is asked; the
+     * registration refuses a negative identity index, a negative account
+     * index and an amount that is not positive in the JNI layer (code 1,
+     * each naming its argument), and, with every argument valid and the key
+     * rows decoded, a null signer at the export's pointer check (3, shifted)
+     * before any wallet handle is read.
+     */
+    @Test
+    fun newIdentityFundingSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        for (includeDashpayKeys in listOf(true, false)) {
+            assertEquals(
+                1000 + 98,
+                refusal { IdentityNative.newIdentityFundingMinimum(unknownWallet, includeDashpayKeys) }.code,
+            )
+        }
+
+        val keys = IdentityPubkeyCodec.encode(
+            listOf(
+                IdentityPubkey(
+                    keyId = 0,
+                    keyType = KeyType.ECDSA_SECP256K1,
+                    purpose = KeyPurpose.AUTHENTICATION,
+                    securityLevel = SecurityLevel.MASTER,
+                    pubkeyBytes = ByteArray(33) { 2 },
+                ),
+            ),
+        )
+        fun register(identityIndex: Int, accountIndex: Int, amountCredits: Long) = refusal {
+            IdentityNative.registerIdentityFromAddressesAuto(
+                unknownWallet,
+                identityIndex,
+                keys,
+                0L,
+                accountIndex,
+                amountCredits,
+            )
+        }
+        for ((refused, argument) in listOf(
+            register(identityIndex = -1, accountIndex = 0, amountCredits = 1L) to "identityIndex",
+            register(identityIndex = 0, accountIndex = -1, amountCredits = 1L) to "accountIndex",
+            register(identityIndex = 0, accountIndex = 0, amountCredits = 0L) to "amountCredits",
+        )) {
+            assertEquals(1, refused.code)
+            assertTrue("${refused.message}", refused.message.orEmpty().contains(argument))
+        }
+        assertEquals(1000 + 3, register(identityIndex = 0, accountIndex = 0, amountCredits = 1L).code)
     }
 
     /**

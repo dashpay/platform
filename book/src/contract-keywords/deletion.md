@@ -240,7 +240,7 @@ Rules the stored document must meet for its owner to delete it. `canBeDeleted: t
       "refersTo": { "type": "deletableDocument", "documentType": "poll" },
       "position": 0
     },
-    "choice": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 }
+    "choice": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 }
   },
   "required": ["pollId", "choice"],
   "indices": [

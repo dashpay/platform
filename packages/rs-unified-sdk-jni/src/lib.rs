@@ -16,6 +16,7 @@
 
 mod address_history;
 mod address_private_key;
+mod address_public_keys;
 mod contract_moderation;
 mod contract_update;
 mod credits;
@@ -28,6 +29,7 @@ mod dpns_marketplace;
 mod emergency_switches;
 mod events;
 mod funding;
+mod handback;
 mod identity;
 mod identity_key_limits;
 mod identity_removal;
@@ -37,6 +39,7 @@ mod mnemonic;
 mod multiple_choice_proposals;
 mod parse_state_transition;
 mod persistence;
+mod platform_address_text;
 mod platform_blocks;
 mod private_document_create;
 mod private_documents;
@@ -73,6 +76,11 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
             .with_tag("DashSDK"),
     );
 
+    // The handback failure is built now, while the heap is not under the
+    // pressure that could keep a paid call's output from Kotlin later.
+    if let Ok(mut env) = vm.get_env() {
+        support::prepare_handback_failure(&mut env);
+    }
     let _ = support::JVM.set(vm);
     JNI_VERSION_1_6
 }

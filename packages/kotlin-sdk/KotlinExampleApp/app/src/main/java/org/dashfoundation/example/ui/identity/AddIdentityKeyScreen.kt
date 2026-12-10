@@ -63,9 +63,8 @@ import org.dashfoundation.example.util.hexToBytes
  * persist → [org.dashfoundation.dashsdk.identity.IdentityPubkey]) and then
  * `PlatformWalletManager.identityUpdates.update` — the same
  * `platform_wallet_update_identity_with_signer` call Swift makes. The
- * derive step currently surfaces
- * [IdentityKeyAdditionFlow.UnbridgedSlotDeriver]'s named gap (the bridged
- * slot-derive returns the private scalar without the public half).
+ * derive step runs `PlatformWalletManager.deriveIdentityKeyPair` with the
+ * picked key type.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -329,16 +328,18 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                             identityIndex = ident.identityIndex,
                             walletStorage = container.walletStorage,
                             walletId = w.walletId,
-                            // Real slot derive: keypair (public half incl.)
-                            // via the manager's resolver-keyed FFI.
-                            deriver = { identityIndex, keyId ->
-                                val (priv, pub) = mgr.deriveIdentityKeyPair(
+                            // Real slot derive of the spec's key type via the
+                            // manager's resolver-keyed FFI; Rust gives the
+                            // key's data as the identity will hold it.
+                            deriver = { identityIndex, keyId, keyType ->
+                                val (priv, publicKeyData) = mgr.deriveIdentityKeyPair(
                                     walletId = w.walletId,
+                                    keyType = keyType,
                                     identityIndex = identityIndex,
                                     keyIndex = keyId,
                                 )
                                 IdentityKeyAdditionFlow.DerivedKey(
-                                    publicKey = pub,
+                                    publicKeyData = publicKeyData,
                                     privateKey = priv,
                                 )
                             },
@@ -412,6 +413,8 @@ private fun KeyType.displayName(): String = when (this) {
     KeyType.ML_DSA_65_HASH256 -> "ML-DSA-65 Hash256"
     KeyType.ECDSA_P384 -> "ECDSA P-384"
     KeyType.ML_DSA_65_ECDSA_P384 -> "ML-DSA-65 ECDSA P-384"
+    KeyType.ML_DSA_44 -> "ML-DSA-44"
+    KeyType.ML_KEM_768_ECDH_P384 -> "ML-KEM-768 ECDH P-384"
 }
 
 private fun KeyPurpose.displayName(): String = when (this) {

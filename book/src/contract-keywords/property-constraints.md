@@ -17,12 +17,12 @@
 "order": {
   "type": "object",
   "properties": {
-    "price": { "type": "integer", "minimum": 0, "maximum": 1000000000, "position": 0 },
-    "fee": { "type": "integer", "minimum": 0, "maximum": 1000000, "position": 1 },
-    "quantity": { "type": "integer", "minimum": 1, "maximum": 10000, "position": 2 },
-    "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+    "price": { "type": "u32", "minimum": 0, "maximum": 1000000000, "position": 0 },
+    "fee": { "type": "u32", "minimum": 0, "maximum": 1000000, "position": 1 },
+    "quantity": { "type": "u16", "minimum": 1, "maximum": 10000, "position": 2 },
+    "deposit": { "type": "u64", "minimum": 0, "position": 3 },
     "status": { "type": "string", "enum": ["open", "pending", "closed"], "position": 4 },
-    "closedAt": { "type": "integer", "minimum": 0, "position": 5 }
+    "closedAt": { "type": "u64", "minimum": 0, "position": 5 }
   },
   "required": ["price", "quantity", "deposit", "status"],
   "propertyConstraints": {
@@ -65,7 +65,7 @@ Why a rule fails, as the error reports it:
 | overflow | A value it reads, or a result it computes on the way, does not fit a 128-bit signed integer |
 | division by zero | A `divide` or `modulo` whose divisor evaluates to 0 |
 | negative exponent | A `power` whose exponent evaluates to a negative number |
-| not an integer | A value it reads for an integer property is a float with no fractional part, such as `5.0`, which the schema's `integer` type admits but an integer property cannot store |
+| not an integer | A value it reads for an integer property is a float with no fractional part, such as `5.0`, which an integer property cannot store. The `integer` type of a contract kept as it was registered before protocol version 16 admits it; a property that names its integer type refuses it as a value of the wrong `type` first |
 
 ## Conditions
 
@@ -557,6 +557,30 @@ Four nodes: the `in`, the `byteAt` and two values. An address starting with `0x0
 }
 ```
 
+When no admitted type byte is 0, the short form no longer lets a profile leave the address out, because the missing byte reads as 0. The rule then tests for the property first. From protocol version 16 the DashPay `profile` holds its post-quantum Platform address, whose type byte is `0x02` or `0x03`, this way:
+
+```json
+"postQuantumPlatformPaymentAddressType": {
+  "ifThen": [
+    { "present": "postQuantumPlatformPaymentAddress" },
+    { "in": [{ "byteAt": ["postQuantumPlatformPaymentAddress", 0] }, [2, 3]] }
+  ]
+}
+```
+
+**A value that may stay but not be set.** The same contract retires the 21-byte `platformPaymentAddress` of earlier versions, an address that can no longer be paid, without touching the profiles that hold one:
+
+```json
+"platformPaymentAddressKept": {
+  "anyOf": [
+    { "absent": "platformPaymentAddress" },
+    { "startsWith": ["platformPaymentAddress", "$old.platformPaymentAddress"] }
+  ]
+}
+```
+
+The property has one fixed size, so the new array starts with the stored one only when the two are the same bytes. A replace that keeps the address as stored, or leaves it out, passes. A replace that adds or changes one does not, and neither does a create, which has nothing under `$old.`. The property keeps its name, so software built with this contract still reads and writes the profiles of a network running the earlier one.
+
 `startsWith` is the one to reach for when a run of bytes is checked: `{ "startsWith": ["content", { "const": "1220" }] }` holds a multihash of a SHA-256 digest in 3 nodes, where two `byteAt` comparisons in an `allOf` take 7.
 
 **A vote on a poll.** A single-choice ballot names its poll and an option by index. The poll holds two to three options, may close at `endsAt`, and may take several choices from one voter (`multiChoice`):
@@ -571,7 +595,7 @@ Four nodes: the `in`, the `byteAt` and two values. An address starting with `0x0
       "refersTo": { "type": "deletableDocument", "documentType": "poll" },
       "position": 0
     },
-    "choice": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 }
+    "choice": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 }
   },
   "required": ["pollId", "choice", "$createdAt"],
   "propertyConstraints": {

@@ -85,6 +85,66 @@ describe('deriveRenewalGuidance', () => {
     expect(guidance.issuanceStatus).to.equal(ISSUANCE_STATUS.UNCERTAIN);
   });
 
+  // An outdated helper refused before it asked for anything, so nothing is
+  // outstanding and asking is safe. While the certificate works there is no
+  // reason to: the helper renews by itself once the node runs the newer
+  // dashmate. Once it has stopped working, the certificate has to come first -
+  // as a plain request, because the helper's hourly retries refuse the same
+  // way and leaving it to them never repairs anything.
+  it('should allow a request for an outdated helper only once the certificate has stopped working', () => {
+    const record = failed(RENEWAL_FAILURE_CODES.HELPER_OUTDATED);
+
+    expect(deriveRenewalGuidance({ record, isCertificateUsable: false }).safeAction)
+      .to.equal(SAFE_ACTION.OBTAIN);
+    expect(deriveRenewalGuidance({ record, isCertificateUsable: true }).safeAction)
+      .to.equal(SAFE_ACTION.DO_NOT_OBTAIN);
+  });
+
+  it('should keep withholding for an outdated helper when an earlier issuance is outstanding', () => {
+    [
+      { issuanceUncertainAt: new Date().toISOString() },
+      { issuanceSpentAt: new Date().toISOString() },
+    ].forEach((marker) => {
+      const record = failed(RENEWAL_FAILURE_CODES.HELPER_OUTDATED, marker);
+
+      expect(deriveRenewalGuidance({ record, isCertificateUsable: false }).safeAction)
+        .to.equal(SAFE_ACTION.DO_NOT_OBTAIN);
+    });
+  });
+
+  // A working certificate is already saved and only waits to be loaded, so
+  // asking the authority for another is never the next step - whatever the
+  // cause would allow on its own. The cause still needs repairing, and the
+  // renewal after it comes back around by itself.
+  it('should allow no request while a working replacement waits to be loaded', () => {
+    [
+      RENEWAL_FAILURE_CODES.PORT_80_IN_USE,
+      RENEWAL_FAILURE_CODES.PROVIDER_UNREACHABLE,
+      RENEWAL_FAILURE_CODES.QUOTA_EXHAUSTED,
+      RENEWAL_FAILURE_CODES.CERTIFICATE_FILE_MISSING,
+    ].forEach((code) => {
+      expect(deriveRenewalGuidance({
+        record: failed(code),
+        isCertificateUsable: true,
+        isReplacementSaved: true,
+      }).safeAction, code).to.equal(SAFE_ACTION.WAIT_AFTER_LOCAL_FIX);
+    });
+  });
+
+  it('should keep withholding while a working replacement waits to be loaded', () => {
+    [
+      failed(RENEWAL_FAILURE_CODES.HELPER_OUTDATED),
+      failed(RENEWAL_FAILURE_CODES.UNKNOWN),
+      failed(RENEWAL_FAILURE_CODES.PORT_80_IN_USE, { issuanceUncertainAt: new Date().toISOString() }),
+    ].forEach((record) => {
+      expect(deriveRenewalGuidance({
+        record,
+        isCertificateUsable: true,
+        isReplacementSaved: true,
+      }).safeAction, record.getCode()).to.equal(SAFE_ACTION.DO_NOT_OBTAIN);
+    });
+  });
+
   it('should carry the address prerequisite whatever the cause says', () => {
     expect(deriveRenewalGuidance({ hasNoExternalIp: true }).prerequisites)
       .to.contain('EXTERNAL_IP');

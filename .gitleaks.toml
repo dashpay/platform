@@ -47,6 +47,7 @@ paths = [
   '''^packages/kotlin-sdk/KotlinExampleApp/app/src/main/java/org/dashfoundation/example/ui/contracts/QueryRegistry\.kt$''',
   '''^packages/rs-dpp/src/(?:data_contract/associated_token/(?:token_distribution_key\.rs|token_distribution_rules/mod\.rs)|tokens/token_payment_info/mod\.rs)$''',
   '''^packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/(?:AppState|Views/(?:DiagnosticsView|LocalDataContractsView))\.swift$''',
+  '''^packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests\.swift$''',
   '''^packages/wasm-dpp2/tests/unit/TokenDistributionRules\.spec\.ts$''',
   '''^packages/wasm-sdk/tests/(?:functional/transitions/tokens\.spec\.ts|unit/fixtures/data-contract-v1-with-docs-tokens-groups\.ts)$''',
 ]
@@ -82,6 +83,18 @@ paths = [
 ]
 regexes = [
   '''^keyOneVotingAddressHex[ \t]*=[ \t]*"[a-f0-9]{40}"$''',
+]
+
+[[rules.allowlists]]
+description = "Public secp256k1 points G and 2G in the Kotlin keystore signer test"
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerInstrumentedTest\.kt$''',
+]
+regexes = [
+  '''^keyOneHex[ \t]*=[ \t]*"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"$''',
+  '''^keyTwoHex[ \t]*=[ \t]*"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"$''',
 ]
 
 [[rules.allowlists]]
@@ -352,6 +365,20 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''^packages/dashmate/src/tenderdash/parseTenderdashNodeKey\.js$''']
 regexes = ['''^ED25519_KEY_TYPE = 'tendermint/PrivKeyEd25519'$''']
+
+[[rules.allowlists]]
+description = "ML-DSA test key data derived from a fixed seed"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlDsa/index\.(?:ts|js)$''']
+regexes = ['''^mlDsa65Hash256KeyDataHex[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
+
+[[rules.allowlists]]
+description = "ML-DSA-65 test key derived from the public BIP-39 test mnemonic"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/wasm-sdk/tests/unit/identity-keys\.spec\.ts$''']
+regexes = ['''^PINNED_PRIVATE_KEY[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
 
 [[rules]]
 id = "private-key"

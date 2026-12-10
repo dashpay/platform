@@ -153,7 +153,8 @@ use dpp::consensus::basic::identity::{
     IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
 };
 use dpp::consensus::signature::{
-    BasicECDSAP384Error, BasicMLDSAECDSAP384Error, BasicMLDSAError, BasicSLHDSAError,
+    BasicECDSAP384Error, BasicMLDSA44Error, BasicMLDSAECDSAP384Error, BasicMLDSAError,
+    BasicSLHDSAError,
     PublicKeyBudgetExhaustedError,
     PublicKeyExpiredError,
     PublicKeyWithLimitsCannotSignDataContractTransitionError,
@@ -214,6 +215,7 @@ use dpp::consensus::state::emergency_switch::emergency_switch_flip_unchanged_err
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use dpp::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
 };
@@ -874,6 +876,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::EmergencySwitchAlreadyOffError(e) => {
             generic_consensus_error!(EmergencySwitchAlreadyOffError, e).into()
+        }
+        StateError::LargeWithdrawalTotalCreditsTooLowError(e) => {
+            generic_consensus_error!(LargeWithdrawalTotalCreditsTooLowError, e).into()
         }
     }
 }
@@ -1589,6 +1594,9 @@ fn from_signature_error(signature_error: &SignatureError) -> JsValue {
         SignatureError::BasicSLHDSAError(e) => generic_consensus_error!(BasicSLHDSAError, e).into(),
         SignatureError::BasicECDSAP384Error(e) => {
             generic_consensus_error!(BasicECDSAP384Error, e).into()
+        }
+        SignatureError::BasicMLDSA44Error(e) => {
+            generic_consensus_error!(BasicMLDSA44Error, e).into()
         }
         SignatureError::BasicMLDSAECDSAP384Error(e) => {
             generic_consensus_error!(BasicMLDSAECDSAP384Error, e).into()

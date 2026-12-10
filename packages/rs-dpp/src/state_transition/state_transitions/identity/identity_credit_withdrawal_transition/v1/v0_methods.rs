@@ -16,6 +16,8 @@ use crate::{
 #[cfg(feature = "state-transition-signing")]
 use platform_version::version::{FeatureVersion, PlatformVersion};
 
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 use crate::state_transition::identity_credit_withdrawal_transition::methods::IdentityCreditWithdrawalTransitionMethodsV0;
 use crate::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 
@@ -35,19 +37,6 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
         _platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
-        let mut transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
-            identity_id: identity.id(),
-            amount,
-            core_fee_per_byte,
-            pooling,
-            output_script,
-            nonce,
-            user_fee_increase,
-            signature_public_key_id: 0,
-            signature: Default::default(),
-        }
-        .into();
-
         let identity_public_key = match signing_withdrawal_key_to_use {
             Some(key) => {
                 if signer.can_sign_with(key) {
@@ -62,23 +51,35 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                 }
             }
             None => {
+                // Disabled keys are never offered: Platform refuses a withdrawal signed with
+                // one at every protocol version (`PublicKeyIsDisabledError`), and
+                // `sign_external` refuses one before the signer is asked. Nor is an OWNER key
+                // offered for a withdrawal to a chosen address, which Platform refuses it for
+                // (`validate_withdrawal_output_script`).
+                let owner_key = || {
+                    identity
+                        .get_first_public_key_matching(
+                            Purpose::OWNER,
+                            SecurityLevel::full_range().into(),
+                            KeyType::all_key_types().into(),
+                            false,
+                        )
+                        .filter(|key| {
+                            validate_withdrawal_output_script(key, output_script.as_ref()).is_ok()
+                        })
+                };
                 let mut key: Option<&IdentityPublicKey>;
 
                 match preferred_key_purpose_for_signing_withdrawal {
                     PreferredKeyPurposeForSigningWithdrawal::OwnerPreferred => {
-                        key = identity.get_first_public_key_matching(
-                            Purpose::OWNER,
-                            SecurityLevel::full_range().into(),
-                            KeyType::all_key_types().into(),
-                            true,
-                        );
+                        key = owner_key();
 
                         if key.is_none() || !signer.can_sign_with(key.unwrap()) {
                             key = identity.get_first_public_key_matching(
                                 Purpose::TRANSFER,
                                 SecurityLevel::full_range().into(),
                                 KeyType::all_key_types().into(),
-                                true,
+                                false,
                             );
                         }
                     }
@@ -88,32 +89,22 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                             Purpose::TRANSFER,
                             SecurityLevel::full_range().into(),
                             KeyType::all_key_types().into(),
-                            true,
+                            false,
                         );
 
                         if key.is_none() || !signer.can_sign_with(key.unwrap()) {
-                            key = identity.get_first_public_key_matching(
-                                Purpose::OWNER,
-                                SecurityLevel::full_range().into(),
-                                KeyType::all_key_types().into(),
-                                true,
-                            );
+                            key = owner_key();
                         }
                     }
                     PreferredKeyPurposeForSigningWithdrawal::OwnerOnly => {
-                        key = identity.get_first_public_key_matching(
-                            Purpose::OWNER,
-                            SecurityLevel::full_range().into(),
-                            KeyType::all_key_types().into(),
-                            true,
-                        );
+                        key = owner_key();
                     }
                     PreferredKeyPurposeForSigningWithdrawal::TransferOnly => {
                         key = identity.get_first_public_key_matching(
                             Purpose::TRANSFER,
                             SecurityLevel::full_range().into(),
                             KeyType::all_key_types().into(),
-                            true,
+                            false,
                         );
                     }
                 }
@@ -125,6 +116,19 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                 })?
             }
         };
+
+        let mut transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
+            identity_id: identity.id(),
+            amount,
+            core_fee_per_byte,
+            pooling,
+            output_script,
+            nonce,
+            user_fee_increase,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        }
+        .into();
 
         transition
             .sign_external(

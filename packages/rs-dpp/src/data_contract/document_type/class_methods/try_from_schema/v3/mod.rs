@@ -15,8 +15,8 @@
 //! table.
 //!
 //! From protocol version 15 (`check_document_type_schema` 1), full validation checks a
-//! schema natively ([`super::native_schema`]) instead of against the document meta-schema
-//! through the `jsonschema` crate, and requires the type to have a typed validation schema.
+//! schema by rules written out in code ([`super::native_schema`]) instead of against the
+//! document meta-schema as JSON Schema, and requires the type to have a typed validation schema.
 //!
 //! The parsing steps themselves are shared with the earlier generations in
 //! [`super::common`]. What stays here is what only generation 3 has: the ranked
@@ -954,7 +954,7 @@ fn parse_generation_3(
         if let Some(validator) =
             common::require_validation_schema(&v2.schema, schema_defs, typed, platform_version)?
         {
-            keep_native_validator(&v2.json_schema_validator, validator);
+            keep_native_validator(&v2.json_schema_validator, validator, platform_version)?;
         }
     }
 
@@ -2522,6 +2522,8 @@ impl DocumentType {
     }
 }
 
+#[cfg(all(test, feature = "validation"))]
+mod actor_reference_tests;
 #[cfg(all(test, feature = "validation"))]
 mod array_element_aggregate_tests;
 #[cfg(all(test, feature = "validation"))]

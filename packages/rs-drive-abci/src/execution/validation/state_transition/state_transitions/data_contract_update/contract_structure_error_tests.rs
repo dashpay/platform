@@ -1,6 +1,7 @@
 //! Updating a contract with a new document type that breaks a structural rule of the parser,
 //! through `check_tx` and block processing.
 
+use dpp::tests::json_document::written_for_protocol_version;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     add_ref_dag_document_type, add_token_with_trade_mode,
     assert_kept_out_of_the_mempool_and_executed_in_block, assert_paid_contract_structure_error,
@@ -233,6 +234,10 @@ async fn update_stored_contract(
 
     let mut updated_data_contract = data_contract.clone();
     updated_data_contract.set_version(2);
+    // From protocol version 16 an update names the type each integer property is stored as
+    let updated_data_contract =
+        written_for_protocol_version(updated_data_contract, platform_version)
+            .expect("expected the contract to name its integer types");
 
     let mut state_transition = DataContractUpdateTransition::new_from_data_contract(
         updated_data_contract,

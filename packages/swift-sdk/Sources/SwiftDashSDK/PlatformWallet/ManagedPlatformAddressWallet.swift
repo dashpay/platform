@@ -1108,6 +1108,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///     lock's outpoint (`AssetLockBuiltOutPoint`), before
     ///     the lock's row is persisted or the lock is broadcast. See
     ///     `AssetLockBuiltHandler`.
+    ///   - maxFeeDuffs: Highest Core miner fee the asset lock may pay, the
+    ///     fee the user approved; `nil` for none. A lock that would pay more
+    ///     is refused before anything is sent, with
+    ///     `PlatformWalletError.assetLockFeeAboveCeiling` carrying its fee.
     ///
     /// Returns the list of `UpdatedBalance`s for each recipient, with
     /// the new proof-attested credit balance.
@@ -1118,7 +1122,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         platformAccountIndex: UInt32,
         recipients: [FundFromAssetLockRecipient],
         signer: KeychainSigner,
-        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
         try Self.fundFromAssetLockPreflight(recipients: recipients)
         let handle = self.handle
@@ -1142,6 +1147,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                         platform_address_wallet_fund_from_asset_lock_signer(
                             handle,
                             amountDuffs,
+                            // UInt64.max sets no fee ceiling.
+                            maxFeeDuffs ?? .max,
                             fundingAccountIndex,
                             platformAccountIndex,
                             addrBp.baseAddress,
@@ -1273,6 +1280,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///     lock's outpoint (`AssetLockBuiltOutPoint`), before
     ///     the lock's row is persisted or the lock is broadcast. See
     ///     `AssetLockBuiltHandler`.
+    ///   - maxFeeDuffs: as for [`fundFromAssetLock`].
     ///
     /// Returns `[UpdatedBalance]` for the recipients that resolved to
     /// this wallet — in practice just the remainder/change address. The
@@ -1286,7 +1294,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         platformAccountIndex: UInt32,
         recipients: [FundFromAssetLockRecipient],
         signer: KeychainSigner,
-        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
         try Self.fundFromAssetLockExternalPreflight(recipients: recipients)
         let handle = self.handle
@@ -1307,6 +1316,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                         platform_address_wallet_fund_from_asset_lock_external_signer(
                             handle,
                             amountDuffs,
+                            // UInt64.max sets no fee ceiling.
+                            maxFeeDuffs ?? .max,
                             fundingAccountIndex,
                             platformAccountIndex,
                             addrBp.baseAddress,
@@ -1410,7 +1421,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Core L1 asset lock.
     ///
     /// The typed sibling of
-    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:)`:
+    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:maxFeeDuffs:)`:
     /// each recipient is a `PlatformAddressDestinationFunding`, whose
     /// destination (storage bytes, 21 or 33) can name a P2PQKH or P2PQSH
     /// address. A `FundFromAssetLockRecipient` holds a 20-byte hash and so a
@@ -1425,6 +1436,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// funding accepts P2PKH recipients only, which protocol version 16
     /// refuses: funding a P2PQKH or P2PQSH address waits on the wallet work
     /// tracked in dashpay/platform#6394.
+    ///
+    /// `maxFeeDuffs` is as for the fixed-size overload.
     @discardableResult
     public func fundFromAssetLock(
         amountDuffs: UInt64,
@@ -1432,7 +1445,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         platformAccountIndex: UInt32,
         destinations: [PlatformAddressDestinationFunding],
         signer: KeychainSigner,
-        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
         let handle = self.handle
         let signerHandle = signer.handle
@@ -1450,6 +1464,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                         platform_address_wallet_fund_from_asset_lock_signer_typed(
                             handle,
                             amountDuffs,
+                            // UInt64.max sets no fee ceiling.
+                            maxFeeDuffs ?? .max,
                             fundingAccountIndex,
                             platformAccountIndex,
                             addrBp.baseAddress,
@@ -1475,7 +1491,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `resumeFundFromAssetLock(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
     /// bridges `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
     /// Recipients are marshalled as in
-    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:)`.
+    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`.
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
@@ -1529,7 +1545,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Pay a THIRD PARTY's platform address, of any address type, from a
     /// Core L1 asset lock, keeping the remainder on one of this wallet's own
     /// addresses. The typed sibling of
-    /// `fundFromAssetLockExternal(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:)`;
+    /// `fundFromAssetLockExternal(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:maxFeeDuffs:)`;
     /// bridges `platform_address_wallet_fund_from_asset_lock_external_signer_typed`.
     ///
     /// Same contract as the fixed-size overload (bind the persisted
@@ -1537,8 +1553,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// with exactly that list through
     /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)`),
     /// except that the recipients are marshalled as in
-    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:)`
+    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`
     /// with no Swift pre-flight: `platform-wallet` owns the recipient rules.
+    /// `maxFeeDuffs` is as for the fixed-size overload.
     @discardableResult
     public func fundFromAssetLockExternal(
         amountDuffs: UInt64,
@@ -1546,7 +1563,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         platformAccountIndex: UInt32,
         destinations: [PlatformAddressDestinationFunding],
         signer: KeychainSigner,
-        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
         let handle = self.handle
         let signerHandle = signer.handle
@@ -1562,6 +1580,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                         platform_address_wallet_fund_from_asset_lock_external_signer_typed(
                             handle,
                             amountDuffs,
+                            // UInt64.max sets no fee ceiling.
+                            maxFeeDuffs ?? .max,
                             fundingAccountIndex,
                             platformAccountIndex,
                             addrBp.baseAddress,

@@ -7,14 +7,17 @@ use crate::data_contract::associated_token::token_configuration::TokenConfigurat
 use crate::data_contract::config::moderation::{
     document_schema_grants_moderator_abilities, DocumentTypeModeratorAbilities,
 };
-use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
+#[cfg(feature = "validation")]
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::first_index_listing_too_many_properties;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::validate_declared_roles;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::definition::first_expanded_definitions_size_error;
 use crate::data_contract::document_type::definition::{
@@ -30,6 +33,7 @@ use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
 use crate::data_contract::document_type::{DocumentType, HeldSchemaDefs};
+use crate::data_contract::errors::{DataContractNotWholeError, DataContractPartNotWhole};
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
@@ -86,6 +90,7 @@ pub mod property_names {
     pub const OWNER_ID: &str = "ownerId";
     pub const VERSION: &str = "version";
     pub const DEFINITIONS: &str = "$defs";
+    pub const CONFIG: &str = "config";
 }
 
 pub const CONTRACT_DESERIALIZATION_LIMIT: usize = 15000;
@@ -820,6 +825,11 @@ impl DataContractInSerializationFormat {
     /// contract for another rule first, so this is a refusal a block gives the contract, not
     /// always its first.
     ///
+    /// The shared roles a config declares are first held to the limits a block judges before it
+    /// compiles one (`validate_declared_roles`), whatever the format, so a mempool compiles no
+    /// role a block refuses before compiling it; that check refuses nothing where no parser reads
+    /// permissions.
+    ///
     /// The check runs from its generation 1 only, and accepts every contract at a platform
     /// version selecting generation 0: that generation takes time exponential in a `$defs`
     /// graph reaching one definition along many paths, which is what the check is there to
@@ -829,6 +839,15 @@ impl DataContractInSerializationFormat {
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ConsensusError>, ProtocolError> {
+        // The roles the config declares, held to the limits a block judges before it compiles
+        // one: their number, names, and the depth and operand count of each expression. The
+        // check is versioned on `validate_permissions`, which refuses nothing at a version whose
+        // parser reads no permissions
+        match validate_declared_roles(self.config(), platform_version) {
+            Ok(()) => {}
+            Err(ProtocolError::ConsensusError(error)) => return Ok(Some(*error)),
+            Err(error) => return Err(error),
+        }
         if platform_version
             .dpp
             .contract_versions
@@ -845,6 +864,7 @@ impl DataContractInSerializationFormat {
             if let Some(error) = first_expanded_definitions_size_error(
                 document_definitions,
                 self.definitions(),
+                self.config().roles(),
                 platform_version,
             )? {
                 return Ok(Some(error));
@@ -1195,10 +1215,18 @@ impl DataContractInSerializationFormat {
     /// a contract is refused, naming what would be lost ([`Self::ensure_carried_whole`]), as a
     /// moderated config is where the version cannot carry it. A contract that loses nothing
     /// converts exactly as before.
+    ///
+    /// A contract whose config is of a generation a network at `platform_version` does not
+    /// register is refused too ([`Self::ensure_config_generation_registered`]): a node would
+    /// refuse the transition once signed and sent. The config is not raised here. Its
+    /// generation is a compile input, so raising it on the way out would leave the client
+    /// holding another contract than the one registered: the client rebuilds the contract at
+    /// `platform_version` ([`DataContract::rebuild_at`]) and builds the transition from that.
     pub fn try_from_data_contract_for_transition(
         contract: &DataContract,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::ensure_config_generation_registered(contract, platform_version)?;
         match platform_version
             .dpp
             .contract_versions
@@ -1225,6 +1253,30 @@ impl DataContractInSerializationFormat {
         }
     }
 
+    /// Refuses `contract` where a network at `platform_version` registers no config of the
+    /// generation its config is in (`config.min_version`), with a
+    /// [`DataContractNotWholeError`] for registration naming the two generations. A contract
+    /// built at protocol version 1 to 8 holds a generation 0 config, and the minimum is 1
+    /// from protocol version 10; nodes refuse a create or update below it from protocol
+    /// version 12 (`data_contract_create` and `data_contract_update` basic structure 1).
+    ///
+    /// A client's refusal of a transition a node refuses: nothing a node accepts changes.
+    fn ensure_config_generation_registered(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let held = contract.config().version();
+        let minimum = platform_version.dpp.contract_versions.config.min_version;
+        if held < minimum {
+            return Err(DataContractNotWholeError::for_registration(
+                platform_version.protocol_version,
+                DataContractPartNotWhole::ConfigGeneration { held, minimum },
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     /// Refuses `contract` where the format and the config a transition built at
     /// `platform_version` carries cannot hold everything it declares, with a
     /// `ProtocolError::NotSupported` naming what would be lost:
@@ -1233,9 +1285,11 @@ impl DataContractInSerializationFormat {
     ///   tokens, groups, keywords or description;
     /// * config version 0 (`config.max_version` 0, the same versions) has no
     ///   `sizedIntegerTypes`, and lowering a config to it reads every integer property as a
-    ///   64-bit integer, so a contract whose config says otherwise would be another contract.
-    ///   Lowering a version 2 config to version 1 drops only the moderation declaration,
-    ///   which [`DataContractConfig::ensure_admitted_by_platform_version`] refuses already.
+    ///   64-bit integer, so a contract whose config says otherwise would be another contract
+    ///   ([`DataContractConfig::loses_sized_integer_types_at`], which a client's config edit
+    ///   refuses too). Lowering a version 2 config to version 1 drops only the moderation
+    ///   declaration, which [`DataContractConfig::ensure_admitted_by_platform_version`]
+    ///   refuses already.
     ///
     /// The time fields format version 0 does not hold are not refused: a node sets them itself.
     fn ensure_carried_whole(
@@ -1269,7 +1323,10 @@ impl DataContractInSerializationFormat {
                 return lost("description", format);
             }
         }
-        if contract_versions.config.max_version == 0 && contract.config().sized_integer_types() {
+        if contract
+            .config()
+            .loses_sized_integer_types_at(platform_version)
+        {
             return Err(ProtocolError::NotSupported(format!(
                 "a contract transition built at protocol version {} carries contract config \
                  version 0, which has no `sizedIntegerTypes`: the contract signed would read \

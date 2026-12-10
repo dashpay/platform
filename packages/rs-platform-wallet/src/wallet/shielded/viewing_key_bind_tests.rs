@@ -654,6 +654,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
         .expect("persist pending reservation");
     // Opening the durable tree recreates reservations from its redrive rows,
     // exactly as on launch, before the host's notes have been restored.
+    wallet2.detach_shielded_coordinator_for_test().await;
     drop(coordinator2);
     let coordinator2 = coordinator_at(&session2_dir);
     wallet2

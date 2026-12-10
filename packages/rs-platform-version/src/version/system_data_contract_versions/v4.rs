@@ -8,7 +8,7 @@ use crate::version::system_data_contract_versions::SystemDataContractVersions;
 // owner can delete it (not a contested one) or tombstone it, the new `tombstone`
 // type, which keeps the name from being registered again. v3 (dpns: 2) remains
 // for PROTOCOL_VERSION_14 chain replay. The token market contract does not exist yet (token_market: 0): the
-// token marketplace starts with protocol version 16.
+// token marketplace starts with protocol version 17.
 //
 // The DashPay contract v3 states the checks of its two data triggers as schema
 // keywords: a contact request's `toUserId` refers to an identity other than the

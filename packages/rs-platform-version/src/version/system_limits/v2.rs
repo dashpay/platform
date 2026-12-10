@@ -44,11 +44,13 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.
     max_transitions_in_documents_batch: 1,
     withdrawal_transactions_per_block_limit: 4,
+    withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,
     max_withdrawal_amount: 50_000_000_000_000, //500 Dash
     daily_withdrawal_limit_percent: None,      // relative daily withdrawal limit arrives in v14
     core_credit_pool_unlock_limit_percent: None,
     core_credit_pool_unlock_limit_floor: None,
+    large_withdrawal_min_total_credits: None, // large withdrawals are held to Platform's total credits from v16
     core_credit_pool_window_blocks: None,
     regtest_core_credit_pool_window_blocks: None,
     min_withdrawal_amount: 1_000_000, //1000 duffs (raised from 190 in v12)
@@ -129,5 +131,9 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
     max_rekey_batch_moves: None,        // read only by the protocol version 14 upgrade
     max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
+    max_permission_rules_per_document_type: 16, // read only by validate_permissions 0
+    max_contract_roles: 16,             // read only by validate_permissions 0
+    max_role_delegation_depth: 4,       // read only by validate_permissions 0
+    max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
     max_p2pqsh_keys: None,              // read only from protocol version 16
 };

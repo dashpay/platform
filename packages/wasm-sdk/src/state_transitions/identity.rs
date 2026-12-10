@@ -18,6 +18,8 @@ use dash_sdk::dpp::voting::vote_polls::VotePoll;
 use dash_sdk::dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dash_sdk::dpp::voting::votes::resource_vote::ResourceVote;
 use dash_sdk::dpp::voting::votes::Vote;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::identity_keys::check_identity_create_keys_now;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_identity::PutIdentity;
 use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -97,10 +99,12 @@ impl WasmSdk {
     /// Create a new identity on Dash Platform.
     ///
     /// This method handles the complete identity creation flow:
-    /// 1. Validates the asset lock proof
-    /// 2. Signs each public key with the corresponding private key
-    /// 3. Builds and signs the identity create transition
-    /// 4. Broadcasts and waits for confirmation
+    /// 1. Checks the identity's keys at the protocol version the network runs now
+    ///    (`checkIdentityCreateKeys`), refusing keys Platform would refuse before sending
+    /// 2. Validates the asset lock proof
+    /// 3. Signs each public key with the corresponding private key
+    /// 4. Builds and signs the identity create transition
+    /// 5. Broadcasts and waits for confirmation
     ///
     /// @param options - Creation options including identity, asset lock, and signer
     /// @returns Promise that resolves when the identity is created
@@ -126,6 +130,9 @@ impl WasmSdk {
         // Extract settings from options
         let settings =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+
+        // Platform charges a refused key set to the asset lock, so refuse it unsent.
+        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys().values()).await?;
 
         // Put identity to platform and wait
         identity
@@ -644,7 +651,8 @@ impl WasmSdk {
         let original_revision = identity.revision();
         identity.set_revision(original_revision + 1);
 
-        let master_key_id = update_master_key_id(&identity, &signer)?;
+        let master_key_id =
+            update_master_key_id(&identity, &signer, &self.inner_sdk().stopped_key_types())?;
 
         // Get keys to disable
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
@@ -949,12 +957,14 @@ impl WasmSdk {
 
 /// The id of the MASTER key an identity update of `identity` is signed with: the SDK's rule
 /// every client follows (`update_signing_key`), so this SDK and the wallet sign the same update
-/// with the same key.
+/// with the same key. A key of a type in `stopped`, the key types the SDK knows an emergency
+/// switch stops, is taken only when no other can sign.
 fn update_master_key_id(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<KeyID, WasmSdkError> {
-    match update_signing_key(identity, signer) {
+    match update_signing_key(identity, signer, stopped) {
         UpdateSigningKey::Signable(key) => Ok(key.id()),
         UpdateSigningKey::NotSignable(_) => Err(WasmSdkError::invalid_argument(
             "Signer does not have a private key for any of the identity's master keys",
@@ -1033,10 +1043,13 @@ mod update_master_key_tests {
                 .into(),
             )
             .expect("expected the ECDSA key to be added");
-        assert!(update_master_key_id(&identity, &signer).is_err());
+        assert!(update_master_key_id(&identity, &signer, &StoppedKeyTypes::none()).is_err());
         signer
             .add_identity_key(&new_master.into(), seed.to_vec())
             .expect("expected the seed to be added");
-        assert_eq!(update_master_key_id(&identity, &signer).ok(), Some(4));
+        assert_eq!(
+            update_master_key_id(&identity, &signer, &StoppedKeyTypes::none()).ok(),
+            Some(4)
+        );
     }
 }

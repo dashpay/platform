@@ -337,6 +337,34 @@ pub fn try_from_options_mut<T: RefMutFromWasmAbi<Abi = u32>>(
     Ok(unsafe { T::ref_mut_from_abi(ptr) })
 }
 
+/// [`try_from_options_mut`] for an optional property: `Ok(None)` when it is undefined or null.
+///
+/// The property is read once, so the object borrowed is the one checked, and an error reading
+/// it (a throwing getter) is returned rather than taken as an absent property.
+///
+/// # Example
+///
+/// ```ignore
+/// if let Some(mut signer) =
+///     try_from_options_optional_mut::<PlatformAddressSignerWasm>(&options, "signer", "PlatformAddressSigner")?
+/// {
+///     signer.add_key(&key)?;
+/// }
+/// ```
+pub fn try_from_options_optional_mut<T: RefMutFromWasmAbi<Abi = u32>>(
+    options: &JsValue,
+    property_name: &str,
+    class_name: &str,
+) -> WasmDppResult<Option<T::Anchor>> {
+    let value = read_property(options, property_name)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+
+    let ptr = wasm_ptr_of_js_val(&value, class_name)?;
+    Ok(Some(unsafe { T::ref_mut_from_abi(ptr) }))
+}
+
 /// Extract an optional property from a JS object and convert it using TryFrom.
 ///
 /// Returns `Ok(None)` if the property is undefined or null.

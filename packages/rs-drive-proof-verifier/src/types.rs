@@ -66,6 +66,42 @@ use dpp::{
     prelude::{DataContract, Identifier, IdentityPublicKey, Revision},
     util::deserializer::ProtocolVersion,
 };
+pub use drive::drive::identity::key::selection::{
+    ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityLookup, IdentityWithKeys,
+    SelectedIdentityKeys,
+};
+
+/// One page of all keys of an identity, as `getIdentityKeys` answers a request for all keys
+/// from protocol version 16.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IdentityKeysPage {
+    /// The id of the identity.
+    pub identity_id: Identifier,
+    /// The revision of the identity the page was read at. An identity update raises it; a
+    /// change of a key's limits and the keys a masternode identity is given do not. So two
+    /// pages of one revision are not known to be of the same keys: only two pages of one
+    /// block are, which the height in each page's metadata tells.
+    pub revision: Revision,
+    /// The keys of the page.
+    pub public_keys: BTreeMap<KeyID, IdentityPublicKey>,
+    /// The last key of a page that is full, to ask for the next page after. `None` for a
+    /// shorter page, which proves that no key follows.
+    pub next_start_after: Option<KeyID>,
+}
+
+impl IdentityKeysPage {
+    /// The page a verified answer to a request for all keys holds. Not for an answer to a
+    /// request that named its keys: that one holds no key to continue after, which in a page
+    /// says that no key follows.
+    pub(crate) fn from_all_keys_answer(identity: IdentityWithKeys) -> Self {
+        Self {
+            identity_id: identity.id,
+            revision: identity.revision,
+            public_keys: identity.public_keys,
+            next_start_after: identity.next_start_after,
+        }
+    }
+}
 use drive::grovedb::query_result_type::Path;
 use drive::grovedb::Element;
 // IndexMap is exposed to the public API

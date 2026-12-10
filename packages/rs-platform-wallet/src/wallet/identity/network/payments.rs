@@ -21,7 +21,7 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
-use crate::wallet::core::WalletGeneration;
+use crate::wallet::core::{funds_awaiting_finality, WalletGeneration};
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::reservations::release_reservation_after_rejected_broadcast;
@@ -1834,7 +1834,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     // restore-from-seed can perform, hiding it from
                     // sent-payment reconstruction.
                     release_unsent_contact_address(info, &key, &payment_address);
-                    return Err(PlatformWalletError::TransactionBuild(e.to_string()));
+                    // Coins that are not final yet would have funded it: say
+                    // so, as `finalize_transaction` does, so the host shows
+                    // "wait" and not a build failure.
+                    return Err(funds_awaiting_finality(&e)
+                        .unwrap_or_else(|| PlatformWalletError::TransactionBuild(e.to_string())));
                 }
             };
 
@@ -2145,7 +2149,7 @@ mod tests {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use super::super::contact_requests::ingest_sent_sweep;
+    use super::super::contact_requests::{ingest_sent_sweep, tear_down_stale_external_accounts};
     use crate::changeset::{
         ClientStartState, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
         PlatformWalletPersistence,
@@ -6675,6 +6679,206 @@ mod tests {
             .established_contacts()[&contact]
             .clone();
         assert_eq!(established.external_account_reference, Some(8));
+    }
+
+    /// The round that registers an outbound account resets the account's
+    /// stored pool before the pool snapshot it carries: a host keeps pool rows
+    /// by address, so the rebuild after a rotation would otherwise leave the
+    /// previous xpub's addresses under the account, and the next launch would
+    /// distrust the marker and rebuild again. The registration cannot tell a
+    /// replacement from a first build, so both reset. A receiving account is
+    /// never replaced and resets nothing.
+    #[tokio::test]
+    async fn should_reset_the_stored_pool_in_the_round_that_registers_an_outbound_account() {
+        use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
+        use key_wallet::account::AccountType;
+
+        let (manager, persister, wallet_id) = make_wallet().await;
+        let owner = Identifier::from([0xAA; 32]);
+        let contact = Identifier::from([0x01; 32]);
+        let shared_key = [0x55u8; 32];
+        // Two requests of one contact, carrying different xpubs.
+        let original = encrypted_contact_xpub(&owner, &Identifier::from([0x02; 32]), &shared_key);
+        let rotated = encrypted_contact_xpub(&owner, &contact, &shared_key);
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let iw = wallet.identity();
+        let established = |account_reference: u32, payload: Vec<u8>| {
+            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0);
+            let incoming =
+                ContactRequest::new(contact, owner, 0, 0, account_reference, payload, 100, 0);
+            EstablishedContact::new(contact, outgoing, incoming)
+        };
+        {
+            let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
+            let mut wm = iw.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            info.identity_manager
+                .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
+                .expect("add owner");
+            info.identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .apply_established_contact(established(7, original.clone()));
+        }
+        let register = |payload: Vec<u8>| {
+            let iw = iw.clone();
+            async move {
+                iw.dashpay()
+                    .register_external_contact_account(
+                        &owner,
+                        &bare_identity(contact.to_buffer()),
+                        &payload,
+                        zeroize::Zeroizing::new(shared_key),
+                    )
+                    .await
+                    .expect("register")
+            }
+        };
+        let account_type = AccountType::DashpayExternalAccount {
+            index: ChildIndex::ZERO,
+            user_identity_id: owner.to_buffer(),
+            friend_identity_id: contact.to_buffer(),
+        };
+        // The one round that registered an account since the stores were
+        // last cleared: the accounts it resets, and the addresses of the
+        // pool snapshots it carries for the outbound account.
+        let registration_round = || {
+            let stores = persister.stores.lock().unwrap();
+            let mut rounds = stores
+                .iter()
+                .map(|(_, cs)| cs)
+                .filter(|cs| !cs.account_registrations.is_empty());
+            let round = rounds.next().expect("the account was stored");
+            assert!(rounds.next().is_none(), "one registration round");
+            let addresses: Vec<_> = round
+                .account_address_pools
+                .iter()
+                .filter(|pool| pool.account_type == account_type)
+                .flat_map(|pool| pool.addresses.iter().map(|info| info.address.clone()))
+                .collect();
+            (round.account_pool_resets.clone(), addresses)
+        };
+
+        // A first build: nothing is stored yet, and the round resets anyway.
+        persister.stores.lock().unwrap().clear();
+        assert_eq!(register(original).await, ExternalAccountRegistration::Built);
+        let (resets, first_pool) = registration_round();
+        assert_eq!(resets, vec![account_type]);
+        assert!(!first_pool.is_empty(), "the round carries the new pool");
+
+        // The contact rotates; the sweep tears the stale account down and the
+        // rebuild registers it again from the rotated request.
+        {
+            let mut wm = iw.wallet_manager.write().await;
+            let (wallet, info) = wm
+                .get_wallet_mut_and_info_mut(&wallet_id)
+                .expect("wallet and info");
+            info.identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .apply_established_contact(established(8, rotated.clone()));
+            tear_down_stale_external_accounts(wallet, info, &owner, vec![contact]);
+        }
+        persister.stores.lock().unwrap().clear();
+        assert_eq!(register(rotated).await, ExternalAccountRegistration::Built);
+        let (resets, rebuilt_pool) = registration_round();
+        assert_eq!(
+            resets,
+            vec![account_type],
+            "the rebuild drops the stored pool of the xpub it replaces"
+        );
+        assert!(
+            !rebuilt_pool.is_empty() && rebuilt_pool.iter().all(|a| !first_pool.contains(a)),
+            "and the same account now holds the rotated xpub's addresses"
+        );
+
+        // A receiving account is built once from our own xpub.
+        persister.stores.lock().unwrap().clear();
+        iw.dashpay()
+            .register_contact_account(&owner, &contact, 0, test_receiving_xpub(&owner, &contact))
+            .await
+            .expect("register the receiving account");
+        let (resets, _) = registration_round();
+        assert!(resets.is_empty(), "a receiving account resets nothing");
+    }
+
+    /// The registration's round resets the account's stored pool, so it
+    /// waits for the contact-payment gate before it takes the manager lock:
+    /// a payment that reserved an address of the account being replaced
+    /// stores its pool snapshot under that gate, and the reset has to come
+    /// after that snapshot, not before it.
+    #[tokio::test]
+    async fn should_register_an_outbound_account_only_once_the_contact_payment_gate_is_free() {
+        use crate::wallet::identity::network::contacts::{
+            registration_rendezvous, ExternalAccountRegistration,
+        };
+
+        let (manager, persister, wallet_id) = make_wallet().await;
+        let owner = Identifier::from([0xAA; 32]);
+        // A contact no other test registers, so the rendezvous holds only
+        // this registration.
+        let contact = Identifier::from([0x7D; 32]);
+        let shared_key = [0x55u8; 32];
+        let payload = encrypted_contact_xpub(&owner, &contact, &shared_key);
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let iw = wallet.identity();
+        {
+            let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
+            let mut wm = iw.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            info.identity_manager
+                .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
+                .expect("add owner");
+        }
+        let registered = || {
+            persister
+                .stores
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, cs)| !cs.account_registrations.is_empty())
+        };
+        persister.stores.lock().unwrap().clear();
+
+        let contact_identity = bare_identity(contact.to_buffer());
+        let dashpay = iw.dashpay();
+        let mut registration = std::pin::pin!(dashpay.register_external_contact_account(
+            &owner,
+            &contact_identity,
+            &payload,
+            zeroize::Zeroizing::new(shared_key),
+        ));
+
+        // A payment holds the gate. The registration is met at the
+        // rendezvous right before it asks for the gate, so everything it
+        // does ahead of that is done and only the gate can keep it pending:
+        // it writes nothing, and it is not holding the manager lock while it
+        // waits.
+        let payment = iw.persister.lock_contact_payments().await;
+        registration_rendezvous::install(contact, 2);
+        tokio::select! {
+            _ = registration_rendezvous::wait(&contact) => {}
+            _ = &mut registration => panic!("the registration finished while the gate was held"),
+        }
+        registration_rendezvous::remove(&contact);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut registration)
+                .await
+                .is_err(),
+            "the registration waits for the gate"
+        );
+        assert!(!registered(), "nothing is stored while the gate is held");
+        assert!(
+            iw.wallet_manager.try_write().is_ok(),
+            "the manager lock is not held while waiting for the gate"
+        );
+
+        drop(payment);
+        assert_eq!(
+            registration.await.expect("register"),
+            ExternalAccountRegistration::Built
+        );
+        assert!(registered());
     }
 
     /// Outbound registrations of one account are serialized: the durable
@@ -14139,6 +14343,67 @@ mod tests {
             entry.amount_duffs, amount,
             "recorded payment amount is the send amount"
         );
+    }
+
+    /// A contact payment builds outside `finalize_transaction`, and spends
+    /// only final coins as well: over a coin that is neither confirmed nor
+    /// InstantSend-locked it is refused as waiting, and it is sent once the
+    /// coin is locked.
+    #[tokio::test]
+    async fn should_report_funds_awaiting_finality_for_a_contact_payment_over_waiting_coins() {
+        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
+
+        let (manager, _persister, wallet_id, owner_id, contact_id) =
+            register_sender_and_external_account().await;
+        let funded = 500_000u64;
+        fund_bip44_account_0(&manager, wallet_id, 0xF1, funded).await;
+
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let iw = with_accepting_broadcaster(wallet.identity());
+        let wallet_manager = Arc::clone(&iw.wallet_manager);
+        let set_finality = |is_confirmed: bool, is_instantlocked: bool| {
+            let wallet_manager = Arc::clone(&wallet_manager);
+            async move {
+                let mut wm = wallet_manager.write().await;
+                let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+                let account = info
+                    .core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&ChildIndex::ZERO)
+                    .expect("BIP-44 managed account 0");
+                for utxo in account.utxos.values_mut() {
+                    utxo.is_confirmed = is_confirmed;
+                    utxo.is_instantlocked = is_instantlocked;
+                }
+            }
+        };
+
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid mnemonic")
+            .to_seed("");
+        let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+        let signer = SeedSigner::new(*seed, Network::Testnet);
+
+        set_finality(false, false).await;
+        let err = iw
+            .dashpay()
+            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
+            .await
+            .expect_err("the only coin is not final");
+        assert!(
+            matches!(
+                err,
+                PlatformWalletError::CoreFundsAwaitingFinality { waiting } if waiting == funded
+            ),
+            "expected a waiting refusal naming the coin, got {err:?}"
+        );
+
+        set_finality(false, true).await;
+        iw.dashpay()
+            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
+            .await
+            .expect("an InstantSend-locked coin funds the payment");
     }
 
     /// The control case: when the change clears the dust threshold the

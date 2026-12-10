@@ -1,7 +1,7 @@
 use crate::version::dpp_versions::dpp_contract_versions::v7::CONTRACT_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_contract_versions::{
     DPPContractVersions, DataContractMethodVersions, DocumentTypeClassMethodVersions,
-    DocumentTypeVersions,
+    DocumentTypeSchemaVersions, DocumentTypeVersions,
 };
 
 /// Introduced in protocol version 16. Differs from v7 in:
@@ -59,8 +59,22 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   moderation team can delete any document of at any time (the team holds
 ///   `DeleteDocuments`, the interim is not `NoModeration`, the owner is not protected from
 ///   the team, and the type sets no `deleteWithin`), except the values a deletion keeps
-///   public, and `max_field_value_size` (5,120) on any other, as before. The rest of the
-///   checks are generation 2's.
+///   public, and `max_field_value_size` (5,120) on any other, as before; a byte array the
+///   type declares is measured as one value whether it arrives as bytes or as a list of
+///   bytes, where generation 2 measures a list one element at a time. The rest of the checks
+///   are generation 2's, and it runs them in generation 2's order, with one difference in how
+///   and none in what: the document type's schema is checked on the document's properties as
+///   the platform values they are (`DocumentSchemaValidator::validate_value`), where
+///   generation 2 converts them to JSON first. Every document gets the same verdict and,
+///   refused, the same error; a value with no JSON form is refused with the error of the
+///   conversion.
+/// - `schema.integer_type_names`, `Some(0)` rather than `None`: an integer property names the
+///   type it is stored as (`"type": "u16"`). A typed definition, which a contract transition
+///   carries from this version, holds the name and no bare `"type": "integer"` outside
+///   `contains`; the type is the one named, `minimum`, `maximum`, `enum` and `const` lie
+///   inside it, and the document validator holds a value to its range. A contract a node
+///   keeps as JSON schemas is still read with `"type": "integer"` and the type its bounds
+///   give.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -81,6 +95,10 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
             ..CONTRACT_VERSIONS_V7
                 .document_type_versions
                 .class_method_versions
+        },
+        schema: DocumentTypeSchemaVersions {
+            integer_type_names: Some(0),
+            ..CONTRACT_VERSIONS_V7.document_type_versions.schema
         },
         ..CONTRACT_VERSIONS_V7.document_type_versions
     },

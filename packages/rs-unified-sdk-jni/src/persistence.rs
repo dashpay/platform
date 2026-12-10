@@ -51,6 +51,7 @@ use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
 use jni::JNIEnv;
+use platform_wallet_ffi::{platform_address_buffer, platform_address_bytes};
 use platform_wallet_ffi::{
     AccountAddressPoolFFI, AccountChangeSetFFI, AccountSpecFFI, AddressBalanceEntryFFI,
     AssetLockEntryFFI, ContactIgnoredSenderFFI, ContactProfileRestoreEntryFFI, ContactRequestFFI,
@@ -1921,7 +1922,10 @@ unsafe fn persist_identity_upsert(
     let platform_address = address_opt(
         env,
         e.dashpay_profile_platform_payment_address_present,
-        &e.dashpay_profile_platform_payment_address,
+        platform_address_bytes(
+            &e.dashpay_profile_platform_payment_address,
+            e.dashpay_profile_platform_payment_address_len,
+        ),
     )?;
     let shielded_address = address_opt(
         env,
@@ -1989,7 +1993,10 @@ unsafe fn persist_identity_upsert(
             let platform_address = address_opt(
                 env,
                 row.platform_payment_address_present,
-                &row.platform_payment_address,
+                platform_address_bytes(
+                    &row.platform_payment_address,
+                    row.platform_payment_address_len,
+                ),
             )?;
             let shielded_address =
                 address_opt(env, row.shielded_address_present, &row.shielded_address)?;
@@ -4358,9 +4365,14 @@ fn build_contact_profile_restore(
     // (`normalize_persisted_profile`).
     let (core_payment_address, core_payment_address_present) =
         fixed_bytes::<21>(&read_bytes_field_vec(env, holder, "corePaymentAddress")?);
-    let (platform_payment_address, platform_payment_address_present) = fixed_bytes::<21>(
-        &read_bytes_field_vec(env, holder, "platformPaymentAddress")?,
-    );
+    // The Platform address is 21 or 33 bytes by its type, so it rides at its
+    // own length.
+    let (platform_payment_address, platform_payment_address_len, platform_payment_address_present) =
+        platform_address_buffer(Some(&read_bytes_field_vec(
+            env,
+            holder,
+            "platformPaymentAddress",
+        )?));
     let (shielded_address, shielded_address_present) =
         fixed_bytes::<43>(&read_bytes_field_vec(env, holder, "shieldedAddress")?);
 
@@ -4378,6 +4390,7 @@ fn build_contact_profile_restore(
             core_payment_address_present,
             platform_payment_address,
             platform_payment_address_present,
+            platform_payment_address_len,
             shielded_address,
             shielded_address_present,
             public_message: ptr::null(),

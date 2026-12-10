@@ -17,7 +17,7 @@ mod costs;
 mod index;
 mod nested;
 mod property;
-mod rules;
+pub(super) mod rules;
 mod storage;
 mod validation_schema;
 
@@ -155,6 +155,16 @@ pub struct DocumentTypeInSerializationFormatV0 {
 }
 
 impl DocumentTypeInSerializationFormatV0 {
+    /// This compiled type with each name of an integer type in what its documents are
+    /// checked against read as `integer` (`StoredValidation::with_integer_type_names_as_integer`).
+    #[cfg(feature = "validation")]
+    pub(in crate::data_contract::document_type::serialized_version) fn with_integer_type_names_as_integer(
+        mut self,
+    ) -> Result<Self, ProtocolError> {
+        self.validation = self.validation.with_integer_type_names_as_integer()?;
+        Ok(self)
+    }
+
     /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled. A
     /// type parsed by an earlier generation into an earlier structure is compiled as the latest
     /// structure holds it. Refuses a protocol version whose index structure builder
@@ -249,6 +259,7 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_ttl_seconds,
             derived_index_properties,
             private_document,
+            permissions: _,
         } = document_type.as_ref();
         Ok(DocumentTypeInSerializationFormatV0 {
             properties: stored_properties(properties),
@@ -367,6 +378,42 @@ impl DocumentTypeInSerializationFormatV0 {
                 DocumentTypeRef::V1(v1) => v1.clone().into(),
                 DocumentTypeRef::V2(v2) => v2.clone(),
             };
+            let read_back = self.clone().into_document_type(
+                &parsed.name,
+                parsed.data_contract_id,
+                parsed.schema.clone(),
+            )?;
+            Ok(read_back == DocumentType::V2(parsed))
+        }
+    }
+
+    /// Whether this stored form is what `document_type` compiles to in this generation's form
+    /// ([`Self::try_from_document_type`], which leaves its permissions out), what generation 1
+    /// stores beside them.
+    pub(super) fn is_compiled_from_ignoring_permissions(
+        &self,
+        document_type: DocumentTypeRef,
+        contract_definitions: ContractSchemaDefinitions,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        #[cfg(feature = "validation")]
+        {
+            Ok(*self
+                == Self::try_from_document_type(
+                    document_type,
+                    contract_definitions,
+                    platform_version,
+                )?)
+        }
+        #[cfg(not(feature = "validation"))]
+        {
+            let _ = (contract_definitions, platform_version);
+            let mut parsed: DocumentTypeV2 = match document_type {
+                DocumentTypeRef::V0(v0) => v0.clone().into(),
+                DocumentTypeRef::V1(v1) => v1.clone().into(),
+                DocumentTypeRef::V2(v2) => v2.clone(),
+            };
+            parsed.permissions = None;
             let read_back = self.clone().into_document_type(
                 &parsed.name,
                 parsed.data_contract_id,
@@ -559,6 +606,7 @@ impl DocumentTypeInSerializationFormatV0 {
                 .map(|(name, derived)| Ok((name, derived.try_into()?)))
                 .collect::<Result<_, ProtocolError>>()?,
             private_document,
+            permissions: None,
         }))
     }
 }

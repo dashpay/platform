@@ -78,8 +78,8 @@ impl IdentitySignerWasm {
     }
 
     /// Adds the private key of an identity key, for any key type a private key signs for:
-    /// the 32 byte seed of an ML_DSA_65, ML_DSA_65_HASH256 or SLH_DSA_SHA2_128S key (which need
-    /// not be a valid ECDSA private key), or the 32 byte secp256k1 private key of an
+    /// the 32 byte seed of an ML_DSA_44, ML_DSA_65, ML_DSA_65_HASH256 or SLH_DSA_SHA2_128S key
+    /// (which need not be a valid ECDSA private key), or the 32 byte secp256k1 private key of an
     /// ECDSA_SECP256K1 or ECDSA_HASH160 key. The signer then signs for that key in the scheme
     /// of its type.
     ///
@@ -142,6 +142,18 @@ impl IdentitySignerWasm {
     pub fn inner(&self) -> &Self {
         self
     }
+
+    /// [`Self::add_identity_key`] for a caller in Rust that holds the private key already
+    /// wiped on drop, so that no unwiped copy is made on the way in.
+    pub fn add_identity_key_with_private_key(
+        &mut self,
+        public_key: &IdentityPublicKey,
+        private_key: Zeroizing<Vec<u8>>,
+    ) -> WasmDppResult<()> {
+        self.signer
+            .add_identity_key(public_key, private_key, PRIVATE_KEY_CHECK_NETWORK)?;
+        Ok(())
+    }
 }
 
 impl_try_from_js_value!(IdentitySignerWasm, "IdentitySigner");
@@ -155,7 +167,7 @@ mod tests {
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
-    use dpp::util::{ml_dsa_65, slh_dsa_sha2_128s};
+    use dpp::util::{ml_dsa_44, ml_dsa_65, slh_dsa_sha2_128s};
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
@@ -195,6 +207,7 @@ mod tests {
         let seed = [0xFF; 32];
         let data = b"signable bytes";
         for (key_type, size) in [
+            (KeyType::ML_DSA_44, ml_dsa_44::SIGNATURE_SIZE),
             (KeyType::ML_DSA_65, ml_dsa_65::SIGNATURE_SIZE),
             (
                 KeyType::ML_DSA_65_HASH256,

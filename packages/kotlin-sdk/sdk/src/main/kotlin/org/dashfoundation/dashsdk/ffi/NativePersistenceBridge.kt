@@ -149,13 +149,13 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE: Long = 1L shl 15
 
         /**
-         * `PersistenceCapabilities::SHIELDED_STATE_WIPE` (bit 17,
-         * `0x20000`): the store deletes its shielded rows for a network when
+         * `PersistenceCapabilities::SHIELDED_STATE_WIPE` (bit 18,
+         * `0x40000`): the store deletes its shielded rows for a network when
          * native Clear asks ([onWipeShieldedState]). Native Clear refuses
          * without it. The one Kotlin home of this bit, aliased by the public
          * diagnostic mirror.
          */
-        const val CAPABILITY_SHIELDED_STATE_WIPE: Long = 1L shl 17
+        const val CAPABILITY_SHIELDED_STATE_WIPE: Long = 1L shl 18
 
         /**
          * Packed row widths of [onPersistPrivateContactScanState] and
@@ -595,9 +595,10 @@ abstract class NativePersistenceBridge {
     /**
      * One `IdentityEntryFFI` upsert. DPNS labels + acquired-at timestamps
      * ride as parallel arrays. The own DashPay profile's payment addresses
-     * ([dashpayCorePaymentAddress] and [dashpayPlatformPaymentAddress], 21
-     * bytes each; [dashpayShieldedAddress], 43 bytes) are null when the
-     * profile publishes none. Descriptor
+     * ([dashpayCorePaymentAddress], 21 bytes; [dashpayPlatformPaymentAddress],
+     * 21 bytes for a P2PKH or P2SH address and 33 for a post-quantum one;
+     * [dashpayShieldedAddress], 43 bytes) are null when the profile publishes
+     * none. Descriptor
      * `([B[BJJZIBZ[B[Ljava/lang/String;[JZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ[BZLjava/lang/String;[B[B[B)I`.
      */
     @Suppress("LongParameterList")
@@ -843,7 +844,9 @@ abstract class NativePersistenceBridge {
      * upsert-only pipeline would show the stale name/avatar forever).
      * Gate [avatarHash] / [avatarFingerprint] on their paired `_present`
      * flags — all-zero is a valid hash value. The contact's payment
-     * addresses are null when its profile publishes none.
+     * addresses are null when its profile publishes none; its
+     * [platformPaymentAddress] is 21 bytes for a P2PKH or P2SH address and
+     * 33 for a post-quantum one.
      */
     @Suppress("LongParameterList")
     open fun onPersistContactProfileDelta(
@@ -1592,9 +1595,11 @@ class PaymentRestoreData(
  * `ContactProfileRestoreEntryFFI`. [avatarHash] / [avatarFingerprint]
  * are null when absent (the trampoline derives the FFI `_present` flags
  * from nullability + length: 32 / 8 bytes respectively). The payment
- * addresses follow the same rule: 21 bytes for [corePaymentAddress] and
- * [platformPaymentAddress], 43 for [shieldedAddress]; the wallet decides
- * at restore whether the bytes are an address.
+ * addresses follow the same rule: 21 bytes for [corePaymentAddress], 43 for
+ * [shieldedAddress], and [platformPaymentAddress] at its own length (21 for
+ * a P2PKH or P2SH address, 33 for a post-quantum one; longer bytes are
+ * handed over as no address). The wallet decides at restore whether the
+ * bytes are an address.
  */
 class ContactProfileRestoreData(
     @JvmField val contactId: ByteArray,

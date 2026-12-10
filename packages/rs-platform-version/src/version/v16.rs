@@ -1,10 +1,12 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
+use crate::version::drive_abci_versions::drive_abci_query_versions::v4::DRIVE_ABCI_QUERY_VERSIONS_V4;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
@@ -25,25 +27,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// v16 hosts these consensus changes:
 ///
-/// 1. **Token marketplace state**: the token marketplace starts with this version
-///    (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). This version admits tradeable tokens
-///    (`marketplaceRules.tradeMode` `Tradeable`) and creates the escrow trees and the token
-///    market contract that listings and offers will use; the transitions that place and fill
-///    orders come in follow-ups. Protocol v15 and earlier hold none of it (v15 note 17).
-///    - A token configuration, or a configuration update, that makes a token tradeable is
-///      admitted; before this version it is refused unpaid as not active.
-///    - `create_initial_state_structure` 5 (`DRIVE_VERSION_V11`) creates the two escrow trees at
-///      genesis, and the upgrade to this version (`transition_to_version_16`) inserts them
-///      through the same helper, `Drive::insert_token_order_escrow_trees`.
-///    - `calculate_total_tokens_balance` 2 counts the escrowed tokens in the token
-///      conservation check, and the escrow methods (`order_escrow`) are active
-///      (`DRIVE_TOKEN_METHOD_VERSIONS_V3`).
-///    - The escrow keys sit deeper in their layers than the keys beside them, so the cost
-///      estimators of the balances, the token balances, the prefunded specialized balances and
-///      the contract fee pots keep a deeper description of those layers (`DRIVE_VERSION_V11`).
-///    - The token market contract v1 (`token_market: 1`, `SYSTEM_DATA_CONTRACT_VERSIONS_V5`) is
-///      registered at genesis and stored without storage flags by the upgrade. Its `ask` and
-///      `bid` types hold the open orders.
+/// 1. **Token marketplace state**: not part of this version. The token marketplace starts with
+///    protocol version 17 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), the version that brings
+///    the transitions placing and filling its orders. This version holds none of it, as
+///    protocol v15 holds none (v15 note 17):
+///    - A token configuration, or a configuration update, that makes a token tradeable
+///      (`marketplaceRules.tradeMode` `Tradeable`) is refused unpaid as not active.
+///    - Genesis creates no escrow trees and registers no token market contract, and the upgrade
+///      to this version (`transition_to_version_16`) inserts neither.
+///    - The tables keep the token methods, the cost estimators and the system contract versions
+///      of protocol v15 (`DRIVE_TOKEN_METHOD_VERSIONS_V2`, `token_market: 0`), and
+///      `create_initial_state_structure` 5 creates no escrow tree: generation 6 adds them. The marketplace's
+///      code is selected by no protocol version and is tested under the mock version
+///      `TEST_PLATFORM_V6`.
 ///
 /// 2. **Emergency switches**: off switches for single features, defined in code and flipped by
 ///    the evonodes (`EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION`). A share of the evonodes
@@ -159,6 +155,16 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      register somebody else's public key first and keep its owner from registering it.
 ///    - `KeyType::signature_verify_cost` is 0 for both: there is no signature to check. Adding
 ///      a key is charged for the bytes it stores, like every key.
+///    - Adding a key of either type is also charged for the hash the key is found by, which
+///      the node computes from the key's 1,184 or 1,568 bytes:
+///      `insert_reference_to_non_unique_key` 1 (`DRIVE_VERSION_V11`) returns the
+///      `Sha256RipeMD160` operation, 101,000 and 131,000 credits at the hashing rates of the
+///      fee schedule, when the cost is estimated and when the key is written. Generation 0
+///      built that operation and left it out of what it returned, which cost nothing while
+///      the data of every key of a type that is not unique was its hash already. An
+///      ML_DSA_65_HASH256 key (note 8) is found by a hash of its 32 bytes and pays for it the
+///      same way, 11,000 credits. A key of the three hash key types, whose data is the hash,
+///      pays nothing for one, as before.
 ///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
 ///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
 ///      refuses adding a key of the type. Keys already registered stay readable, and
@@ -322,6 +328,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A larger value is refused with `DocumentFieldMaxSizeExceededError` (10417), naming
 ///      the cap of its type, in check tx and with a fee in a block, as before. The same cap
 ///      holds a moderator's `changeFields`.
+///    - A byte array the document type declares is measured as one value whether it arrives
+///      as bytes or as a list of bytes, which the document is stored with as the same bytes,
+///      on every document type and in the kept values; before, a list was measured one
+///      element at a time. Every other list is measured element by element, as before.
 ///    - Nothing else changes: a value is still paid per byte stored, and the whole transition
 ///      is still held to `max_state_transition_size` (note 9).
 ///
@@ -333,7 +343,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     (`StateTransition::active_version_range`), as software that cannot decode it does.
 ///     - `PlatformAddress::P2pqkh` holds 32 bytes: the tagged hash (BIP-340), under the tag
 ///       `DASH_PLATFORM_P2PQKH`, of the number of a key type as one byte followed by a public
-///       key of that type. The key type is `ML_DSA_65` or `SLH_DSA_SHA2_128S`; no other is taken.
+///       key of that type. The key type is `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
+///       `ML_DSA_65_ECDSA_P384` (note 16); no other is taken, an `ECDSA_P384` key by itself
+///       and an `ML_DSA_44` key (note 17) included.
 ///       The address is stored under type byte 2 and its hash, 33 bytes, and is written
 ///       `dash1q…` (bech32m type byte 0).
 ///     - `AddressWitness::P2pqkh` carries the key type, the public key, a signature and a flag
@@ -359,9 +371,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       (`store_address_public_key` `Some(0)`, `DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3`). A
 ///       key is written once and never rewritten or removed, whatever its address holds; a
 ///       request for an address that already has one writes nothing.
+///     - An `ML_DSA_65_ECDSA_P384` key is used as the other key types are: its 2,001 bytes
+///       are hashed to the address under its own key type, 11, and are what is stored, and a
+///       witness of it carries one signature of 3,405 bytes, which verifies only if its
+///       ML-DSA-65 half and its P-384 half both do. The context string of the witness's form
+///       is the `ctx` of the composite (note 16), inside the message both halves sign, so it
+///       binds both. A witness that carries the key is 5,415 bytes and one that leaves it out
+///       3,410, where those of an ML-DSA-65 key are 5,270 and 3,314.
 ///     - Fees: each signature is charged at the verification fee of its key type
-///       (`verify_signature_ml_dsa_65`, `verify_signature_slh_dsa_sha2_128s`), the hashing of
-///       a carried public key by its SHA-256 blocks (31 for an ML-DSA-65 key), and each
+///       (`verify_signature_ml_dsa_65`, `verify_signature_slh_dsa_sha2_128s`,
+///       `verify_signature_ml_dsa_65_ecdsa_p384`), the hashing of
+///       a carried public key by its SHA-256 blocks (31 for an ML-DSA-65 key, 32 for an
+///       ML_DSA_65_ECDSA_P384 key), and each
 ///       stored key read at `fetch_address_public_key_processing_cost`, 10,000 credits, a new
 ///       entry of the processing fee table that no earlier version reads. Storing a key is
 ///       charged as the storage it takes, and a request to store one also pays for the hash
@@ -379,13 +400,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
 ///       stored under type byte 3 and written `dash1m…` (bech32m type byte 0xd8). A set
 ///       holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
-///       type `ML_DSA_65` or `SLH_DSA_SHA2_128S`, no key twice, and a threshold from 1 to its
+///       type `ML_DSA_65`, `SLH_DSA_SHA2_128S` or `ML_DSA_65_ECDSA_P384`, no key twice, and a
+///       threshold from 1 to its
 ///       number of keys. No other key type is taken: a key of a set is post-quantum. Its
 ///       largest witness, the `threshold` keys with the largest key and signature signing
 ///       and the others given by their hashes, encoded exactly, is at most
 ///       `max_state_transition_size` (note 9), so that any `threshold` of its keys can spend
-///       the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys or
-///       8 SLH-DSA-SHA2-128s keys.
+///       the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys,
+///       12 ML_DSA_65_ECDSA_P384 keys or 8 SLH-DSA-SHA2-128s keys.
 ///     - `AddressWitness::P2pqsh` lists every key of the set in order, each with its public
 ///       key and signature when it signs or the hash of its public key when it does not. It
 ///       verifies when the set is within those rules, hashes to the address, and exactly
@@ -461,7 +483,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256 or ML_DSA_65_ECDSA_P384 (note 16).
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16) or ML_DSA_44
+///       (note 17).
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
@@ -494,23 +517,267 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       signature fee table that no earlier version reads.
 ///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384`, id 15 (note
 ///       2); the switches of ML_DSA_65 and ECDSA_P384 do not reach it.
+///     - It is also a key type of platform addresses (note 12): a `P2pqkh` address may be
+///       the hash of one, and a `P2pqsh` set may hold one. There it signs under the context
+///       string of the witness and not under the empty one, so a signature made for an
+///       identity is not a witness, and its switch gates the spend.
+///
+/// 17. **ML_DSA_44 identity keys**: the smaller parameter set of the ML-DSA scheme of FIPS 204
+///     exists from this version (`ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION`), beside ML_DSA_65
+///     (note 4): security category 2 where ML-DSA-65 is at category 3, with a 1,312 byte key
+///     and a 2,420 byte signature against 1,952 and 3,309. Like note 4 it names no table of
+///     its own: the key type is refused while a transition is decoded before this version.
+///     - `KeyType::ML_DSA_44` is 12, which is also the branch of the hardened tree a wallet
+///       derives the key under. Its data is the 1,312 byte public key, stored whole; key
+///       structure validation 1 refuses data of another size
+///       (`InvalidIdentityPublicKeyDataError`, 10511). It belongs to one identity, is found by
+///       `RIPEMD160(SHA256(data))` and is added with a proof of possession.
+///     - A signature is 2,420 bytes over the signable bytes themselves, with the empty context
+///       string, as for ML_DSA_65. The private key is the 32 byte seed; one seed gives a key
+///       pair of each parameter set, two different keys, and a signature by one is not a
+///       signature by the other. A proof of possession that does not verify is
+///       `BasicMLDSA44Error` (20023, a new error appended to `SignatureError`); a transition
+///       signature that does not is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
+///       and security level a key that signs may have, a MASTER key and a VOTING key included;
+///       not ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540). Key structure validation 2 (note 15) allows it.
+///     - Checking one signature costs `verify_signature_ml_dsa_44`, 60,000 credits, a new
+///       entry of the signature fee table that no earlier version reads: a check takes about
+///       0.58 times the processor time of an ML_DSA_65 check.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa44`, id 16 (note 2); the
+///       switch of ML_DSA_65 does not reach it.
+///     - It is not a key type of platform addresses (note 12): a `P2pqkh` address and a
+///       `P2pqsh` set take an ML-DSA key of the ML-DSA-65 parameter set only.
+///
+/// 18. **An integer property names its type**: from this version a property that holds a
+///     whole number declares the type it is stored as, `"type": "u8"`, `"u16"`, `"u32"`,
+///     `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` (`integer_type_names` `Some(0)`,
+///     `CONTRACT_VERSIONS_V8`). Before, it declared `"type": "integer"`, and the type was read
+///     off its bounds: the narrowest that holds its `minimum` and `maximum`, or the integers
+///     of its `enum`, in a contract whose config sets `sizedIntegerTypes`, and a 64-bit signed
+///     integer in any other.
+///     - A typed definition, the form a contract transition carries from this version (note
+///       3), holds the name. The type is the one named: nothing is read off the bounds, and
+///       the contract's `sizedIntegerTypes` is not read for a contract held as definitions.
+///       A definition that says `"type": "integer"` for a value its document type stores, a
+///       property, a member of an object or an element of a typed array, is refused
+///       (`InvalidDocumentTypeDefinitionError` under the rules of registration). Inside a
+///       `contains`, which stores nothing, `integer` stays any whole number.
+///     - Registration holds the `minimum`, `maximum`, `enum` and `const` of a property that
+///       names its type to whole numbers inside that type.
+///     - A key id property (`refersTo` with `identityProperty`) names `u32`, the 32 bits it
+///       was always stored in, with the bounds it had to declare before.
+///     - The document validator holds a value to the type named: an integer, in any of the
+///       forms a document carries one in, inside the range of the type. A value outside it,
+///       and a number written with a fraction, fails the property's `type`
+///       (`JsonSchemaError`, 10101). Before, such a value passed the document's schema, which
+///       knew `integer` alone, and was refused where the document was encoded for storage.
+///     - The first block of this version names the types of the contracts already in state
+///       when it rewrites them as definitions (note 6): each integer property names the type
+///       it is stored as (`DataContract::naming_integer_types`), and is stored as that type
+///       still. The system contracts, whose sources say `"type": "integer"` for the protocol
+///       versions below this one, are loaded with their types named the same way, so a chain
+///       born at this version stores them as an upgraded one does.
+///     - A contract the rewrite keeps as stored still says `"type": "integer"` and is read as
+///       before: the schema parser, the schema check and the builder of the document
+///       validator read both forms from this version. An update of such a contract names
+///       the type each integer property is stored as (`validate_update` 3).
+///     - Only the eight types the bounds could give are named: there is no `u128` or `i128`
+///       property.
+///
+/// 19. **Largest withdrawal 4000 Dash**: the output of one withdrawal is at most 4000 Dash
+///     (`SYSTEM_LIMITS_V6.max_withdrawal_amount`), the collateral of an evonode, where protocol
+///     versions 1 to 15 let a withdrawal carry 500 Dash.
+///     - The limit applies after the Core fee. From protocol version 14 that fee is carved out of
+///       the withdrawn amount, so under a limit on the amount no withdrawal pays out the limit
+///       itself. `max_withdrawal_amount_with_core_fee` `Some(0)` (`DPP_METHOD_VERSIONS_V5`) is the
+///       most a withdrawal may reserve for Core: the limit plus the Core fee of the asset unlock
+///       at the withdrawal's rate. A withdrawal of 4000 Dash plus its Core fee pays out exactly
+///       4000 Dash. The identity, address and shielded withdrawal validations compare the amount
+///       against it. It is `None` up to protocol version 15, where it is `max_withdrawal_amount`
+///       itself and they compare as they did.
+///     - `daily_withdrawal_limit` 3 (`DPP_METHOD_VERSIONS_V5`) floors the daily limit at the most
+///       one withdrawal may reserve at the highest Core fee rate, 4000.0128535 Dash, where version
+///       2 floors it at `max_withdrawal_amount`. As before, no accepted withdrawal is larger than
+///       the daily limit of a day in which nothing else was pooled. The daily limit of a Platform
+///       holding less than about 26,667 Dash rises to that floor with it, from 15% of its credits
+///       and at least 500 Dash; the Core-anchored limit still holds such a Platform to what Core's
+///       credit pool may give up. The floor applies once the total credits of a day ago are
+///       recorded. On a chain younger than a day the daily limit is the flat 2000 Dash of
+///       version 1 plus the credits that came in since, as under version 2, so a withdrawal that
+///       reserves more than that stays queued until the first day-old total exists.
+///     - The Core-anchored limit of protocol version 14 (v14 note 74) is unchanged: the pool may
+///       drop by 15% of its window start balance, at least 1500 Dash. Its floor cannot follow the
+///       largest withdrawal, because Core's own is 2000 Dash, so a withdrawal can now be larger
+///       than the limit ever gets: a 4000 Dash withdrawal fits only while Core's credit pool holds
+///       about 26,667 Dash or received as much inside the window. Until then it stays queued; a
+///       queued withdrawal cannot be cancelled.
+///     - `validate_large_withdrawal_total_credits` `Some(0)` (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`)
+///       therefore accepts a withdrawal that reserves more than that 1500 Dash floor only while
+///       Platform holds at least 50,000 Dash of credits
+///       (`SYSTEM_LIMITS_V6.large_withdrawal_min_total_credits`), on the identity, the address
+///       and the shielded path alike. Platform's total credits drop when a withdrawal is
+///       accepted, so they are what Core's credit pool keeps once every accepted withdrawal is
+///       paid, less what Core holds that Platform has not credited yet. 15% of 50,000 Dash is
+///       7500 Dash: a withdrawal accepted there stays within the Core-anchored limit until
+///       withdrawals accepted after it have taken 23,333 Dash more out of the pool ahead of it.
+///       The refusal is `LargeWithdrawalTotalCreditsTooLowError` (41500), without a fee: check
+///       tx gives it, a proposer leaves the withdrawal out and a block holding it is rejected.
+///       A withdrawal of 1500 Dash or less is accepted whatever Platform holds.
+///     - `pool_withdrawals_into_transactions_queue` 3 (`DRIVE_ABCI_METHOD_VERSIONS_V12`, the
+///       generation of note 2) keeps such a withdrawal from holding the queue. It reads the first
+///       16 queued withdrawals (`SYSTEM_LIMITS_V6.withdrawal_pooling_candidates_per_block_limit`)
+///       in the queue's order, by pooling type, then Core fee rate, then age, passes over one that
+///       does not fit what the daily limit and the Core-anchored limit have left, and pools the
+///       ones behind it that fit, up to the 4 a block pools; version 2 stops at the first that
+///       does not fit. A withdrawal passed over stays queued, keeps its place in that order, and
+///       is pooled in a later block where the limits have that much left when it is read. The
+///       queue is therefore no longer served strictly in order: while the limits are short, a
+///       smaller withdrawal is pooled before a larger one read ahead of it.
+///     - Dash Core before its V24 fork admits no asset unlock above 2000 Dash (`LimitAmountV22`),
+///       so it does not mine a larger withdrawal. This version does not wait for V24: a network
+///       must have V24 active on Core before it activates protocol version 16.
+///
+/// 20. **A unique key pays for the hash it is found by**: a key of a unique type (an
+///     ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S, ECDSA_P384,
+///     ML_DSA_65_ECDSA_P384 or ML_DSA_44 key) is found by a hash the node computes from the
+///     key's data, and from this version registering one pays for that hash, as registering a
+///     key of a type that is not unique does (note 5).
+///     - `insert_reference_to_unique_key` 1 (`DRIVE_VERSION_V11`) returns the `Sha256RipeMD160`
+///       operation, when the cost is estimated and when the key is written. Generation 0 built
+///       that operation and left it out of what it returned, so in protocol versions 1 to 15
+///       no unique key pays for its hash.
+///     - The price is that of the hashing rates the fee schedule already has, 6,000 credits
+///       and 5,000 for each 64 byte block of the key's data: 11,000 credits for an
+///       ECDSA_SECP256K1 key (16,000 for one registered uncompressed, 65 bytes), a BLS12_381,
+///       an SLH_DSA_SHA2_128S and an ECDSA_P384 key, 111,000 for an ML_DSA_44 key (1,312
+///       bytes), 161,000 for an ML_DSA_65 key (1,952 bytes) and 166,000 for an
+///       ML_DSA_65_ECDSA_P384 key (2,001 bytes). No fee number changes.
+///     - It is a processing fee of every transition that registers a unique key:
+///       `IdentityCreate`, `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool` and
+///       an `IdentityUpdate` that adds one. The storage fee of a key does not change.
+///     - Of the classical unique types, a transition of this version registers only the keys
+///       note 15 still allows (a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
+///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
+///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
+///       data) are charged to nobody, as before.
+///
+/// 21. **An identity request says which keys it wants**: an identity holds any number of keys,
+///     and a key of this version is up to 2,001 bytes, so an answer holding every key can be
+///     larger than a client accepts. From this version `getIdentity` and
+///     `getIdentityByPublicKeyHash` accept request V1 and `getIdentityByNonUniquePublicKeyHash`
+///     request V2 (`DRIVE_ABCI_QUERY_VERSIONS_V4`), answered with the identity's balance and
+///     revision and the keys the request selects. This changes no state and no block: it is a
+///     query, proof and client change.
+///     - A request selects named key ids, the last key of a purpose and security level (the
+///       last entry of that kind in the identity's key index, a disabled key included), and
+///       the current key bound to a contract or to one of its document types, at most
+///       `max_returned_elements` (100) in all; or the first page of all keys, the first
+///       `max_returned_elements` in storage order. Storage order is key id order for ids
+///       below 128 only.
+///     - `getIdentityKeys` accepts request V1, which names the key a page of all keys starts
+///       after and is answered with a proof of that page and of the identity's revision.
+///     - `fetch_identity_with_keys` `Some(0)` and `prove_identity_with_keys` `Some(0)`
+///       (`DRIVE_VERSION_V11`) read and prove it, the proof as one GroveDB proof, and
+///       `verify_identity_with_keys` `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) verifies
+///       it. A page that is full names the key to continue after; a shorter one proves that
+///       no key follows.
+///     - The earlier request versions are still accepted and still answered with the whole
+///       identity, as a client that has not yet verified an answer of this version sends them.
+///
+/// 22. **A DashPay profile publishes a post-quantum Platform address**:
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract v4, loaded at genesis from
+///     this version and written over v3 by the upgrade to it (`transition_to_version_16`), as
+///     the upgrade to 15 wrote v3: without the contract update checks and without storage
+///     flags. Only `profile` changes. Since note 13 the Platform address a v3 profile
+///     publishes, a `P2pkh` or a `P2sh` one, can no longer be paid.
+///     - `postQuantumPlatformPaymentAddress` is a new property of 33 bytes, last in position:
+///       the storage form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address
+///       (note 12). The `postQuantumPlatformPaymentAddressType` rule holds the type byte to 2
+///       or 3 when the profile carries the property; any other is
+///       `DocumentPropertyConstraintViolatedError` (10422), paid, and a value that is not 33
+///       bytes is refused by the property's schema.
+///     - `platformPaymentAddress` keeps its name, its position and its 21 bytes, so a profile
+///       stored before this version reads back as it was written and nothing stored is
+///       rewritten. The `platformPaymentAddressKept` rule takes the place of v3's
+///       `platformPaymentAddressType`: a replace carries the address the stored profile
+///       holds, byte for byte, or none. A create that carries one, and a replace that adds
+///       or changes one, is refused (10422). An address already published stays until its
+///       owner removes it.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
+///       them. The contract has no data trigger, as from protocol version 15.
+///     - No fee number changes. The rule reads the stored profile a replace has fetched
+///       already, so it adds no state read.
+///
+/// 23. **ML_KEM_768_ECDH_P384 identity keys**: the composite of an ML-KEM-768 key and a P-384
+///     key exchange, the key encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of the
+///     IETF Composite ML-KEM specification (draft-ietf-lamps-pq-composite-kem), exists from
+///     this version (`ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION`). The secret it shares
+///     stays hidden while either scheme holds. Like note 4 it names no table of its own: the
+///     key type is refused while a transition is decoded before this version. It is held to
+///     the rules of an ML-KEM key (note 5).
+///     - `KeyType::ML_KEM_768_ECDH_P384` is 13, which is also the branch of the hardened tree
+///       a wallet derives the key under. Its data is 1,233 bytes: the 1,184 byte ML-KEM-768
+///       encapsulation key, then the 49 byte compressed P-384 point. The specification writes
+///       the point uncompressed; the encoding differs only there, as that of an
+///       ML_DSA_65_ECDSA_P384 key does (note 16), and the shared secret is the specified one.
+///       It is one key type and not an ML_KEM_768 key beside an ECDSA_P384 key: the
+///       specification forbids using either half by itself or in another key.
+///     - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///       this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///     - Key structure validation 1 refuses a key of the type registered for a purpose other
+///       than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540), and key data that is not an encapsulation key: another size, a first half
+///       that fails the encapsulation key check of FIPS 203 section 7.2, or a second half that
+///       is no compressed point of the curve, checked in that order
+///       (`InvalidIdentityPublicKeyDataError`, 10511). Key structure validation 2 (note 15)
+///       allows it: it is a post-quantum key.
+///     - The key signs nothing. It carries no proof of possession: a signature beside one is
+///       refused (`SignatureShouldNotBePresentError`, 20008). A transition that names one as
+///       its signing key is refused unpaid (`InvalidIdentityPublicKeyTypeError`, 20001).
+///     - Without a proof of possession the type is not unique, as an ML-KEM key type is not:
+///       any number of identities may register the same key, which is found by its hash among
+///       the non-unique key hashes. An update adding a key the identity already holds is
+///       refused with a fee by identity update state validation 2
+///       (`DuplicatedIdentityPublicKeyStateError`, 40206).
+///     - `KeyType::signature_verify_cost` is 0: there is no signature to check. Adding a key
+///       is charged for the bytes it stores and for the hash it is found by, which the node
+///       computes from the key's 1,233 bytes (`insert_reference_to_non_unique_key` 1):
+///       106,000 credits at the hashing rates of the fee schedule, 6,000 and 5,000 for each
+///       of 20 blocks of 64 bytes. No fee number is added or changed. Checking the key data
+///       takes about 18 microseconds, 16 of them for the point, where an ECDSA_P384 signature
+///       check priced at 400,000 credits takes about 350 on the same machine; it is not
+///       charged by itself, as the check of an ML-KEM key and the point check of an
+///       ECDSA_P384 key are not.
+///     - No limit changes. A key fits the 4,096 bytes one stored key may take, and a
+///       transition adding the six keys `max_public_keys_in_creation` allows carries 7,398
+///       bytes of key data.
+///     - The key type has its own emergency switch, `KeyTypeMlKem768EcdhP384`, id 17 (note
+///       2), which refuses adding a key of the type; the switches of ML_KEM_768 and
+///       ECDSA_P384 do not reach it. Keys already registered stay readable, and encrypting to
+///       one happens in clients, outside consensus.
+///     - It is not a key type of platform addresses (note 12): it signs nothing.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18)
+        methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

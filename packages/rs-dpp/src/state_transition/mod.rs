@@ -46,6 +46,11 @@ use crate::util::ecdsa;
 #[cfg(feature = "state-transition-validation")]
 use crate::util::ecdsa_p384;
 use crate::util::hash::{hash_double_to_vec, hash_single};
+#[cfg(any(
+    feature = "state-transition-validation",
+    feature = "state-transition-signing"
+))]
+use crate::util::ml_dsa_44;
 #[cfg(feature = "state-transition-validation")]
 use crate::util::ml_dsa_65;
 #[cfg(any(
@@ -1165,8 +1170,8 @@ pub struct StateTransitionSigningOptions {
 
 /// The protocol version the newest key type among `keys` exists from, when one of them is of a
 /// type Platform did not start with (`KeyType::initial_protocol_version`): 16 for an ML_DSA_65,
-/// an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256 or an ECDSA_P384
-/// key.
+/// an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256, an ECDSA_P384, an
+/// ML_DSA_65_ECDSA_P384, an ML_DSA_44 or an ML_KEM_768_ECDH_P384 key.
 fn later_key_type_initial_protocol_version(
     keys: &[IdentityPublicKeyInCreation],
 ) -> Option<ProtocolVersion> {
@@ -1178,10 +1183,10 @@ fn later_key_type_initial_protocol_version(
 
 /// The active range of a transition carrying `keys`: from the protocol version its newest key
 /// type exists from when one of them is of a type added after the first protocol version (16
-/// for an ML_DSA_65, an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256
-/// or an ECDSA_P384 key), from protocol version 14 when one of them is bound to a contract
-/// group or is a version 1 key (the format that can carry a budget or an expiry), `otherwise`
-/// when none is.
+/// for an ML_DSA_65, an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256,
+/// an ECDSA_P384, an ML_DSA_65_ECDSA_P384, an ML_DSA_44 or an ML_KEM_768_ECDH_P384 key), from
+/// protocol version 14 when one of them is bound to a contract group or is a version 1 key (the
+/// format that can carry a budget or an expiry), `otherwise` when none is.
 ///
 /// Binaries from before protocol version 16 cannot decode those key types, so an earlier
 /// version must reject the transition without charging as they do. This is also what keeps the
@@ -1201,6 +1206,20 @@ fn active_version_range_for_keys_in_creation(
     }
 }
 
+impl IdentityPublicKeyInCreation {
+    /// The protocol versions at which an identity create funded by an asset lock
+    /// (`StateTransition::IdentityCreate`) carrying `keys` is active, the range
+    /// [`StateTransition::active_version_range`] gives it: a transition carrying a key the
+    /// network's version does not admit yet (a key type added after the first protocol
+    /// version, a key bound to a contract group, a version 1 key) is refused without charging.
+    /// The one rule a client checks the keys of a registration against before it funds one.
+    pub fn identity_create_active_version_range(
+        keys: &[IdentityPublicKeyInCreation],
+    ) -> RangeInclusive<ProtocolVersion> {
+        active_version_range_for_keys_in_creation(keys, ALL_VERSIONS)
+    }
+}
+
 /// The active range of a transition carrying `contract`: from protocol version 14 when its
 /// config is version 2 (the format that can declare moderation), otherwise whatever the
 /// contract's own format admits. Binaries from before protocol version 14 cannot decode a
@@ -1217,12 +1236,17 @@ fn active_version_range_for_keys_in_creation(
 /// charging, as they do. From that version a contract is registered and updated from its
 /// definitions only, so formats 0 and 1, which carry JSON schemas, are active up to the version
 /// before it, whatever their config.
+///
+/// A config of version 3 carries the contract's shared roles, which only document permissions
+/// read. It is active at no protocol version: no protocol version admits permissions, and an
+/// earlier binary could not decode the config.
 fn active_version_range_for_contract(
     contract: &DataContractInSerializationFormat,
 ) -> RangeInclusive<ProtocolVersion> {
     let last_version_carrying_schemas = CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
     match contract {
         DataContractInSerializationFormat::V2(_) => NO_VERSION,
+        _ if matches!(contract.config(), DataContractConfig::V3(_)) => NO_VERSION,
         DataContractInSerializationFormat::V3(_) => {
             CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
         }
@@ -1337,23 +1361,20 @@ impl StateTransition {
         // inactive before format version 3 existed (format 1 below protocol version 9, a
         // version 2 config or a generation 1 create below 14), which builds without
         // `validation` decoded until then; that is intended. Every other transition decodes as
-        // it did. dpp's own tests always build with `validation` (its dev-dependency on itself
-        // enables it), so this branch was verified from a crate outside the workspace depending
-        // on dpp with its default features: schemas refused at 8 and 16 and decoded at 15,
-        // definitions refused at 15 and decoded at 16, a generation 1 create carrying format 1
-        // with a version 1 config refused at 13 and decoded at 14 and 15, a version 1 batch
-        // decoded at 1.
+        // it did.
         //
         // It holds a transition registering a key of a type added after the first protocol
-        // version (ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256 and
-        // ECDSA_P384, all from 16) to its active range in the same way. Before those key types existed their number did not
-        // decode in any build, so a build without `validation` refused such bytes at every
-        // version; it now refuses them below 16, as a network does, and decodes them from 16.
-        // A key set without such a key decodes as it did. Verified the same way, from a crate
-        // outside the workspace on dpp's default features: an identity update adding a key of
-        // each of the first four types refused at 15 and decoded at 16, one adding an ECDSA key
-        // decoded at 1. A later run of the same kind showed an identity update adding an
-        // ML_DSA_65_HASH256 key refused at 15 and decoded at 16 as well.
+        // version (every type from ML_DSA_65 on, all from 16) to its active range in the same
+        // way. Before those key types existed their number did not decode in any build, so a
+        // build without `validation` refused such bytes at every version; it now refuses them
+        // below 16, as a network does, and decodes them from 16. A key set without such a key
+        // decodes as it did.
+        //
+        // dpp's own tests always build with `validation` (its dev-dependency on itself enables
+        // it), so this branch is tested from `packages/rs-dpp-default-features-tests`, which CI
+        // builds on its own, without the feature: at every protocol version, the contract
+        // formats and create generations, every key type and platform address type added
+        // later, and a format 1 batch decoding at every version.
         #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
         {
             let registers_a_later_key_type =
@@ -1457,11 +1478,12 @@ impl StateTransition {
                 }
             }
             // A key bound to a contract group, and a version 1 key, exist from protocol version
-            // 14, and an ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256
-            // or ECDSA_P384 key from 16, so a transition carrying one is inactive before that: an earlier version
-            // rejects it without charging, exactly as a binary that cannot decode it does.
+            // 14, and an ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256,
+            // ECDSA_P384, ML_DSA_65_ECDSA_P384, ML_DSA_44 or ML_KEM_768_ECDH_P384 key from 16, so
+            // a transition carrying one is inactive before that: an earlier version rejects it
+            // without charging, exactly as a binary that cannot decode it does.
             StateTransition::IdentityCreate(st) => {
-                active_version_range_for_keys_in_creation(st.public_keys(), ALL_VERSIONS)
+                IdentityPublicKeyInCreation::identity_create_active_version_range(st.public_keys())
             }
             StateTransition::IdentityUpdate(st) => {
                 active_version_range_for_keys_in_creation(st.public_keys_to_add(), ALL_VERSIONS)
@@ -2288,15 +2310,15 @@ impl StateTransition {
         &self,
         identity_public_key: &IdentityPublicKey,
     ) -> Result<(), ProtocolError> {
-        if identity_public_key.purpose() != Purpose::AUTHENTICATION {
-            return Ok(());
-        }
-        let Some(bounds) = identity_public_key.contract_bounds() else {
-            return Ok(());
-        };
         match self {
             StateTransition::Batch(batch) => {
                 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+                if identity_public_key.purpose() != Purpose::AUTHENTICATION {
+                    return Ok(());
+                }
+                let Some(bounds) = identity_public_key.contract_bounds() else {
+                    return Ok(());
+                };
                 if batch.transitions_iter().all(|member| {
                     bounds.check_batched_transition(member) != BatchedTransitionBoundsCheck::Denied
                 }) {
@@ -2307,6 +2329,7 @@ impl StateTransition {
                     )))
                 }
             }
+            _ if identity_public_key.can_sign_non_batch() => Ok(()),
             _ => Err(ProtocolError::ConsensusError(Box::new(
                 ContractBoundedKeyNonBatchError::new(identity_public_key.id()).into(),
             ))),
@@ -2456,17 +2479,35 @@ impl StateTransition {
                 let data = self.signable_bytes()?;
                 self.sign_with_ml_dsa_65_ecdsa_p384_key_pair(&key_pair, &data)
             }
+            KeyType::ML_DSA_44 => {
+                // The seed is expanded once, for the comparison and for the signature:
+                // expanding it costs about what signing does.
+                let key_pair =
+                    ml_dsa_44::KeyPair::from_seed(ml_dsa_44::seed_from_private_key(private_key)?);
+
+                if key_pair.public_key().as_slice() != identity_public_key.data().as_slice() {
+                    return Err(ProtocolError::InvalidSignaturePublicKeyError(
+                        InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
+                    ));
+                }
+                let data = self.signable_bytes()?;
+                self.sign_with_ml_dsa_44_key_pair(&key_pair, &data)
+            }
 
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransitionIdentitySigned.js#L108
             // is to return the error for the BIP13_SCRIPT_HASH
-            // An ML-KEM key encapsulates and cannot sign.
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange.
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
-                InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
-            )),
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => {
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
+                ))
+            }
         }?;
 
         self.set_signature_public_key_id(identity_public_key.id());
@@ -2558,18 +2599,48 @@ impl StateTransition {
                 self.sign_with_ml_dsa_65_ecdsa_p384_key_pair(&key_pair, &data)?;
             }
 
+            KeyType::ML_DSA_44 => {
+                let key_pair =
+                    ml_dsa_44::KeyPair::from_seed(ml_dsa_44::seed_from_private_key(private_key)?);
+                self.sign_with_ml_dsa_44_key_pair(&key_pair, &data)?;
+            }
+
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
             // is to return the error for the BIP13_SCRIPT_HASH
-            // An ML-KEM key encapsulates and cannot sign.
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange.
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => {
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => {
                 return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key_type),
                 ))
             }
+        };
+        Ok(())
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    /// Signs `signable_bytes`, the signable bytes of this transition, with an ML_DSA_44 key
+    /// pair the caller expanded, so that a caller who also compares its public key expands the
+    /// seed once and the bytes are encoded once.
+    fn sign_with_ml_dsa_44_key_pair(
+        &mut self,
+        key_pair: &ml_dsa_44::KeyPair,
+        signable_bytes: &[u8],
+    ) -> Result<(), ProtocolError> {
+        let signature = key_pair
+            .sign(signable_bytes)
+            .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+        if !self.set_signature(signature.into()) {
+            return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
+                needed: self.required_number_of_private_keys(),
+                using: 1,
+                msg: "failed to set ML-DSA-44 signature",
+            });
         };
         Ok(())
     }
@@ -2858,6 +2929,34 @@ impl StateTransition {
         }
         let data = self.signable_bytes()?;
         ml_dsa_65::verify_data_signature(&data, signature.as_slice(), public_key).map_err(|e| {
+            ProtocolError::from(ConsensusError::SignatureError(
+                SignatureError::InvalidStateTransitionSignatureError(
+                    InvalidStateTransitionSignatureError::new(e.to_string()),
+                ),
+            ))
+        })
+    }
+
+    #[cfg(feature = "state-transition-validation")]
+    /// Verifies an ML-DSA-44 signature over the signable bytes with the public key
+    fn verify_ml_dsa_44_signature_by_public_key(
+        &self,
+        public_key: &[u8],
+    ) -> Result<(), ProtocolError> {
+        let Some(signature) = self.signature() else {
+            return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
+                needed: self.required_number_of_private_keys(),
+                using: 1,
+                msg: "This state transition type should a single signature",
+            });
+        };
+        if signature.is_empty() {
+            return Err(ProtocolError::StateTransitionIsNotSignedError(
+                StateTransitionIsNotSignedError::new(self.clone()),
+            ));
+        }
+        let data = self.signable_bytes()?;
+        ml_dsa_44::verify_data_signature(&data, signature.as_slice(), public_key).map_err(|e| {
             ProtocolError::from(ConsensusError::SignatureError(
                 SignatureError::InvalidStateTransitionSignatureError(
                     InvalidStateTransitionSignatureError::new(e.to_string()),
@@ -3800,6 +3899,55 @@ mod tests {
         ))
     }
 
+    #[cfg(feature = "state-transition-signing")]
+    #[test]
+    fn should_refuse_only_a_contract_bound_authentication_key_for_a_non_batch_transition() {
+        use crate::consensus::signature::ContractBoundedKeyNonBatchError;
+        use crate::identity::contract_bounds::ContractBounds;
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use strum::IntoEnumIterator;
+
+        let every_bounds = [
+            None,
+            Some(ContractBounds::SingleContract {
+                id: Identifier::from([2; 32]),
+            }),
+            Some(ContractBounds::SingleContractDocumentType {
+                id: Identifier::from([2; 32]),
+                document_type_name: "preorder".to_string(),
+            }),
+            Some(ContractBounds::ContractGroup {
+                id: Identifier::from([3; 32]),
+            }),
+        ];
+        let transfer = sample_transfer_st();
+        for purpose in Purpose::iter() {
+            for contract_bounds in &every_bounds {
+                let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                    id: 7,
+                    purpose,
+                    contract_bounds: contract_bounds.clone(),
+                    ..Default::default()
+                }
+                .into();
+                let expected = purpose != Purpose::AUTHENTICATION || contract_bounds.is_none();
+                assert_eq!(
+                    key.can_sign_non_batch(),
+                    expected,
+                    "{purpose:?} {contract_bounds:?}"
+                );
+                match transfer.verify_identity_key_bounds(&key) {
+                    Ok(()) => assert!(expected, "{purpose:?} {contract_bounds:?}"),
+                    Err(ProtocolError::ConsensusError(error)) => {
+                        assert!(!expected, "{purpose:?} {contract_bounds:?}");
+                        assert_eq!(*error, ContractBoundedKeyNonBatchError::new(7).into());
+                    }
+                    Err(other) => panic!("{purpose:?} {contract_bounds:?}: {other:?}"),
+                }
+            }
+        }
+    }
+
     #[cfg(all(feature = "state-transition-signing", feature = "bls-signatures"))]
     #[test]
     fn should_enforce_contract_bounds_before_private_key_signing() {
@@ -4111,6 +4259,105 @@ mod tests {
         ));
     }
 
+    // An ML_DSA_44 key signs the signable bytes themselves, and only its own signature over them
+    // verifies: not that of another ML_DSA_44 key, and not that of the ML_DSA_65 key the same
+    // seed expands into. The private key is the 32 byte seed the key pair is expanded from.
+    #[cfg(feature = "state-transition-signing")]
+    #[test]
+    fn should_sign_with_an_ml_dsa_44_key_and_verify_only_its_signature() {
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [1; 32];
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ML_DSA_44,
+            data: ml_dsa_44::public_key_from_seed(&private_key).into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut signed = sample_transfer_st();
+        signed
+            .sign(&key, &private_key, &bls)
+            .expect("the key signs the transfer");
+        assert_eq!(
+            signed.signature().expect("a signed transfer").len(),
+            ml_dsa_44::SIGNATURE_SIZE
+        );
+        assert_eq!(signed.signature_public_key_id(), Some(11));
+
+        let platform_version = PlatformVersion::latest();
+        signed
+            .verify_identity_signed_signature(&key, &bls, platform_version)
+            .expect("a signature by the key verifies");
+
+        // The same transfer signed by another ML_DSA_44 key, by the ML_DSA_65 key of the same
+        // seed, a signature of the right size that is not well formed, and a signature of the
+        // size an ECDSA key makes
+        let mut by_another_key = signed.clone();
+        by_another_key
+            .sign_by_private_key(&[8; 32], KeyType::ML_DSA_44, &bls)
+            .expect("another key signs the transfer");
+        let mut by_the_ml_dsa_65_key_of_the_seed = signed.clone();
+        by_the_ml_dsa_65_key_of_the_seed
+            .sign_by_private_key(&private_key, KeyType::ML_DSA_65, &bls)
+            .expect("the ML_DSA_65 key of the seed signs the transfer");
+        let mut not_well_formed = signed.clone();
+        not_well_formed.set_signature(BinaryData::new(vec![0xff; ml_dsa_44::SIGNATURE_SIZE]));
+        let mut of_ecdsa_size = signed.clone();
+        of_ecdsa_size.set_signature(BinaryData::new(vec![1; 65]));
+
+        for (transition, label) in [
+            (by_another_key, "signed by another key"),
+            (
+                by_the_ml_dsa_65_key_of_the_seed,
+                "signed by the ML_DSA_65 key of the same seed",
+            ),
+            (not_well_formed, "not well formed"),
+            (of_ecdsa_size, "of the size of an ECDSA signature"),
+        ] {
+            let error = transition
+                .verify_identity_signed_signature(&key, &bls, platform_version)
+                .expect_err(label);
+            assert!(
+                matches!(&error, ProtocolError::ConsensusError(consensus_error)
+                if matches!(&**consensus_error, ConsensusError::SignatureError(
+                    SignatureError::InvalidStateTransitionSignatureError(_)
+                ))),
+                "{label}: {error:?}"
+            );
+        }
+
+        // The signature does not verify under the ML_DSA_65 key of the same seed either.
+        let ml_dsa_65_key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ML_DSA_65,
+            data: ml_dsa_65::public_key_from_seed(&private_key).into(),
+            ..Default::default()
+        }
+        .into();
+        assert!(signed
+            .verify_identity_signed_signature(&ml_dsa_65_key, &bls, platform_version)
+            .is_err());
+
+        // A private key that is not the key's own is refused before anything is signed, and so
+        // is one that is not a 32 byte seed.
+        let mut unsigned = sample_transfer_st();
+        assert!(matches!(
+            unsigned.sign(&key, &[8; 32], &bls),
+            Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+        ));
+        assert!(matches!(
+            unsigned.sign(&key, &[1; 31], &bls),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+    }
+
     // An SLH_DSA_SHA2_128S key signs the signable bytes themselves, and only its own signature
     // over them verifies. The private key is the 32 byte seed the key pair is generated from.
     #[cfg(feature = "state-transition-signing")]
@@ -4294,6 +4541,67 @@ mod tests {
                 expected: 80,
                 got: 48
             })
+        ));
+    }
+
+    // The chain the legacy JavaScript SDK signs a withdrawal through with a composite key its
+    // wallet derives: the key derived from the mnemonic (wasm-dpp's
+    // `deriveHardenedIdentityPrivateKey`), its public key data (`publicKeyDataFromPrivateKey`),
+    // and the transition signed with the key (`StateTransition.sign`). The signature verifies
+    // under the key; the key at another slot is refused before anything is signed.
+    #[cfg(all(feature = "state-transition-signing", feature = "core_key_wallet"))]
+    #[test]
+    fn should_sign_a_withdrawal_with_the_composite_key_a_wallet_derives() {
+        use crate::dashcore::Network;
+        use crate::identity::identity_public_key::hardened_derivation::derive_hardened_identity_private_key;
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use key_wallet::Mnemonic;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let seed = Mnemonic::from_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .expect("valid mnemonic")
+        .to_seed("");
+        let derive = |key_index| {
+            derive_hardened_identity_private_key(
+                &seed,
+                Network::Testnet,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                0,
+                key_index,
+            )
+            .expect("the wallet derives the composite key")
+        };
+        let private_key = derive(3);
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 3,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            data: KeyType::ML_DSA_65_ECDSA_P384
+                .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                .expect("the composite public key")
+                .into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut withdrawal = sample_withdrawal_st();
+        withdrawal
+            .sign(&key, &private_key, &bls)
+            .expect("the derived key signs the withdrawal");
+        assert_eq!(
+            withdrawal.signature().expect("signed").len(),
+            ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE
+        );
+        withdrawal
+            .verify_identity_signed_signature(&key, &bls, PlatformVersion::latest())
+            .expect("the signature verifies under the key");
+
+        assert!(matches!(
+            sample_withdrawal_st().sign(&key, &derive(4), &bls),
+            Err(ProtocolError::InvalidSignaturePublicKeyError(_))
         ));
     }
 
@@ -4757,6 +5065,77 @@ mod tests {
             signature_public_key_id: 7,
             signature: BinaryData::new(vec![0xEE; 65]),
         }))
+    }
+
+    #[test]
+    fn should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version() {
+        use crate::data_contract::config::role::ContractRole;
+        use crate::data_contract::config::v3::DataContractConfigV3;
+        use crate::serialization::PlatformSerializable;
+        use crate::version::TryIntoPlatformVersioned;
+        let carried: DataContractInSerializationFormat = sample_data_contract()
+            .try_into_platform_versioned(PlatformVersion::latest())
+            .expect("expected the contract to convert");
+        let DataContractInSerializationFormat::V1(mut carried) = carried else {
+            panic!("the latest version carries contracts in format 1");
+        };
+        carried.config = DataContractConfig::V3(DataContractConfigV3 {
+            roles: [(
+                "member".to_string(),
+                platform_value::from_value::<ContractRole>(platform_value::platform_value!({
+                    "$formatVersion": "0",
+                    "documentType": "member",
+                    "findBy": { "identityId": "." }
+                }))
+                .expect("the role reads"),
+            )]
+            .into(),
+            ..DataContractConfigV3::default()
+        });
+        let carried = DataContractInSerializationFormat::V1(carried);
+        let transitions = [
+            StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+                DataContractCreateTransitionV0 {
+                    data_contract: carried.clone(),
+                    identity_nonce: 1,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 2,
+                    signature: BinaryData::new(vec![0xAB; 65]),
+                },
+            )),
+            StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+                DataContractUpdateTransitionV0 {
+                    identity_contract_nonce: 4,
+                    data_contract: carried,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 6,
+                    signature: BinaryData::new(vec![0xCD; 65]),
+                },
+            )),
+        ];
+        for transition in transitions {
+            // The roles serve document permissions, which no protocol version admits
+            assert!(transition.active_version_range().is_empty());
+            let bytes =
+                PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("known version");
+                let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
+                    &bytes,
+                    platform_version,
+                );
+                assert!(
+                    matches!(
+                        decoded,
+                        Err(ProtocolError::StateTransitionError(
+                            StateTransitionIsNotActiveError { .. }
+                        ))
+                    ),
+                    "protocol version {protocol_version}: {decoded:?}"
+                );
+            }
+        }
     }
 
     // Format version 2 of a contract is the stored format, which only state holds. Software
@@ -5417,6 +5796,54 @@ mod tests {
         assert_eq!(
             StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_16)
                 .expect("expected protocol version 16 to decode an ML_DSA_65_ECDSA_P384 key"),
+            transition
+        );
+    }
+
+    #[test]
+    fn should_only_admit_an_ml_dsa_44_public_key_in_creation_from_protocol_version_16() {
+        use crate::serialization::PlatformSerializable;
+        use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+
+        let ml_dsa_44_key: IdentityPublicKeyInCreation = IdentityPublicKeyInCreationV0 {
+            id: 1,
+            key_type: KeyType::ML_DSA_44,
+            data: BinaryData::new(vec![2; ml_dsa_44::PUBLIC_KEY_SIZE]),
+            signature: BinaryData::new(vec![3; ml_dsa_44::SIGNATURE_SIZE]),
+            ..Default::default()
+        }
+        .into();
+
+        let transition = sample_identity_update_st_adding(ml_dsa_44_key.clone());
+        assert_eq!(transition.active_version_range(), 16..=LATEST_VERSION);
+
+        // The key type decides the range whatever the transition carrying the key allows.
+        for otherwise in [ALL_VERSIONS, 11..=LATEST_VERSION, 12..=LATEST_VERSION] {
+            assert_eq!(
+                active_version_range_for_keys_in_creation(
+                    std::slice::from_ref(&ml_dsa_44_key),
+                    otherwise
+                ),
+                16..=LATEST_VERSION
+            );
+        }
+
+        // Protocol version 15 refuses it while decoding, the way a binary that does not know
+        // the key type does; protocol version 16 decodes it.
+        let bytes = transition
+            .serialize_to_bytes()
+            .expect("expected to serialize");
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_15),
+            Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError { .. }
+            ))
+        ));
+        let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_16)
+                .expect("expected protocol version 16 to decode an ML_DSA_44 key"),
             transition
         );
     }

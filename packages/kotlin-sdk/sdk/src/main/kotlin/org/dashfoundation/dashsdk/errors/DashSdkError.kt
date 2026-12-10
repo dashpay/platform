@@ -73,13 +73,21 @@ sealed class DashSdkError(
      * cause chain: kotlinx.coroutines' stack-trace recovery (on whenever
      * assertions are, as in tests and debug builds) rethrows a copy of this
      * error across a suspension with the original as its cause, so the
-     * native exception is then the cause's cause.
+     * native exception is then the cause's cause. The walk allocates
+     * nothing, so a failed payment's [delivery] and retry read under heap
+     * pressure too.
      */
     internal val native: DashSDKException?
-        get() = generateSequence(cause) { it.cause }
-            .take(MAX_CAUSE_DEPTH)
-            .filterIsInstance<DashSDKException>()
-            .firstOrNull()
+        get() {
+            var link = cause
+            var depth = 0
+            while (link != null && depth < MAX_CAUSE_DEPTH) {
+                if (link is DashSDKException) return link
+                link = link.cause
+                depth++
+            }
+            return null
+        }
 
     /**
      * Whether the failed payment may have left the wallet, as the native
@@ -560,6 +568,11 @@ sealed class DashSdkError(
          * staying distinct from the rs-sdk-ffi top-level
          * [DashSdkError.NotFound] that codes 7/8 map to.
          *
+         * Also the lifecycle refusal of a new identity's keys
+         * (`IdentityRegistration.newIdentityKeys`): the wallet was removed, or
+         * re-created under its id, while its keys were derived or stored, so
+         * no key is handed over and nothing is sent.
+         *
          * Dashpay's managed-identity local reads never see this type:
          * `translateManagedIdentityNotFoundToZero` intercepts the RAW
          * code (offset + 98) on the [org.dashfoundation.dashsdk.ffi.DashSDKException]
@@ -934,8 +947,12 @@ sealed class DashSdkError(
         /**
          * `ErrorSdkPinnedBelowProtocolVersion` (native code 75). The SDK is
          * pinned below the protocol version the request needs, so it did not
-         * send it, whatever the network runs. A network upgrade does not lift
-         * it; only raising or removing the SDK's protocol version pin does: a
+         * send it, whatever the network runs. Also the refusal of a new
+         * identity's keys (`IdentityRegistration.newIdentityKeys`,
+         * `newIdentityFundingMinimumCredits`, the asset-lock registration's funding
+         * check) when the network admits keys the SDK's pinned protocol
+         * version cannot build. A network upgrade does not lift it; only
+         * raising or removing the SDK's protocol version pin does: a
          * developer's setting.
          * ← Swift `PlatformWalletError.sdkPinnedBelowProtocolVersion`.
          */
@@ -1122,6 +1139,35 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorIdentityFundingBelowMinimum` (native code 100). An
+         * asset-lock-funded identity registration would lock [fundingDuffs],
+         * less than [minimumDuffs], Rust's estimate of what the identity
+         * create registering its keys takes from the lock at the network's
+         * protocol version. From `IdentityRegistration.registerWithWalletFunding`,
+         * refused before any asset lock was built or funded; Rust classes it
+         * not sent and not retryable as it is: register again with at least
+         * [minimumDuffs], which
+         * `IdentityRegistration.newIdentityFundingMinimumCredits` gives ahead of
+         * time. From `IdentityRegistration.resumeWithExistingAssetLock`, for a
+         * lock the call would relay with no finality proof: the call withheld
+         * that relay, Rust names the lock as held ([heldAssetLock]), and an
+         * earlier send of it may still confirm. Both figures come
+         * from the native message, the stable JSON
+         * `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}`; a message that does
+         * not decode maps to [Generic] with code 100.
+         * ← Swift `PlatformWalletError.identityFundingBelowMinimum`.
+         */
+        class IdentityFundingBelowMinimum(
+            val fundingDuffs: ULong,
+            val minimumDuffs: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The funding of $fundingDuffs duffs is below the $minimumDuffs duffs the new " +
+                "identity's keys need.",
+            cause,
+        )
+
+        /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
          * Carries the platform-wallet [nativeCode] (already de-offset) and
          * the Rust-supplied message.
@@ -1150,8 +1196,100 @@ sealed class DashSdkError(
          */
         const val PLATFORM_WALLET_NOT_FOUND_CODE = 98
 
-        /** Map a native error code + message into the public hierarchy. */
-        fun fromNative(e: DashSDKException): DashSdkError {
+        /**
+         * Map a native error code + message into the public hierarchy.
+         *
+         * When the heap cannot hold the new error, the failure falls back to
+         * the error Rust prepared for its payment class
+         * ([preparedFallback]), mapped at load: a possibly sent payment keeps
+         * its no-retry class and an unclassified failure stays unclassified.
+         * A LOCK_HELD failure falls back to the handback failure, MAYBE_SENT
+         * without its [heldAssetLock] (Rust's `fallback_for`): no second
+         * payment is offered, and the lock is found again by its recovery.
+         * A class Rust gives no prepared fallback has no payment to protect,
+         * so the [OutOfMemoryError] propagates.
+         */
+        fun fromNative(e: DashSDKException): DashSdkError = classedOrPrepared(e) { mapNative(it) }
+
+        /**
+         * [fromNative] over [build]; tests replace it to raise the OOM.
+         * Inline, so nothing is allocated before the `try`.
+         */
+        internal inline fun classedOrPrepared(
+            e: DashSDKException,
+            build: (DashSDKException) -> DashSdkError,
+        ): DashSdkError =
+            try {
+                build(e)
+            } catch (oom: OutOfMemoryError) {
+                preparedFallback(e) ?: throw oom
+            }
+
+        /**
+         * Rust's prepared fallback for each payment class, indexed by the
+         * native class discriminant (`support::prepared_fallbacks` in
+         * `rs-unified-sdk-jni`), each mapped once by [prepareFallbacks].
+         */
+        @Volatile
+        private var preparedFallbacks: Array<DashSdkError?> = arrayOfNulls(0)
+
+        /**
+         * Rust's prepared handback failure (`support::HANDBACK_PREPARED`),
+         * mapped once by [prepareFallbacks]: the error for a paid output
+         * Kotlin cannot read when the heap cannot hold a fresh one. `null`
+         * until the native library is loaded.
+         */
+        @Volatile
+        internal var preparedHandbackFailure: DashSdkError? = null
+            private set
+
+        /**
+         * Map Rust's prepared exceptions once, while the native library loads
+         * and before any paid call can dispatch, so falling back to them
+         * later allocates nothing and loads no class. [fallbacks] is Rust's
+         * table, indexed by the native class discriminant (`null` where Rust
+         * falls back to a plain exception); an exception that appears more
+         * than once maps to one error.
+         */
+        internal fun prepareFallbacks(handback: DashSDKException, fallbacks: Array<DashSDKException?>) {
+            val handbackError = mapNative(handback)
+            val mapped = arrayOfNulls<DashSdkError>(fallbacks.size)
+            for (index in fallbacks.indices) {
+                val native = fallbacks[index] ?: continue
+                mapped[index] = if (native === handback) {
+                    handbackError
+                } else {
+                    (0 until index).firstNotNullOfOrNull { earlier ->
+                        mapped[earlier].takeIf { fallbacks[earlier] === native }
+                    } ?: mapNative(native)
+                }
+            }
+            preparedFallbacks = mapped
+            preparedHandbackFailure = handbackError
+        }
+
+        /** How many classes Rust's fallback table holds a slot for. */
+        internal val preparedFallbackSlots: Int get() = preparedFallbacks.size
+
+        /**
+         * The prepared error Rust falls back to for the class of [e], `null`
+         * when it has none, and for a class with no slot in the table.
+         * Allocates nothing.
+         */
+        internal fun preparedFallback(e: DashSDKException): DashSdkError? {
+            val table = preparedFallbacks
+            val slot = e.nativeDelivery
+            return if (slot >= 0 && slot < table.size) table[slot] else null
+        }
+
+        /**
+         * Whether [error] is one of the prepared errors, which are shared by
+         * every failure that falls back to them and so are never changed.
+         */
+        internal fun isPrepared(error: DashSdkError): Boolean =
+            error === preparedHandbackFailure || preparedFallbacks.any { it === error }
+
+        private fun mapNative(e: DashSDKException): DashSdkError {
             val message = e.message ?: "Unknown SDK error"
             if (e.code >= PLATFORM_WALLET_CODE_OFFSET) {
                 return fromPlatformWalletNative(e.code - PLATFORM_WALLET_CODE_OFFSET, message, e)
@@ -1236,6 +1374,9 @@ sealed class DashSdkError(
             // Nothing was broadcast, and unlike ReservationWalletMismatch (36)
             // no other live generation holds the payment either — so it is not
             // retryable. See dashpay/platform#4185.
+            //
+            // The new identity keys export returns it too, as not sent, for a
+            // wallet removed or re-created while its keys were derived or stored.
             PLATFORM_WALLET_NOT_FOUND_CODE ->
                 PlatformWallet.NotFound(message, cause)
             16 -> PlatformWallet.ShieldedBroadcastFailed(message, cause) // ErrorShieldedBroadcastFailed
@@ -1366,6 +1507,17 @@ sealed class DashSdkError(
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             91 -> PlatformWallet.ShieldedIdentityCreateInputsConsumed(message, cause) // ErrorShieldedIdentityCreateInputsConsumed
             93 -> PlatformWallet.ShieldedClearIncomplete(message, cause) // ErrorShieldedClearIncomplete
+            // ErrorIdentityFundingBelowMinimum: numbered after the 98/99
+            // sentinels (ERROR_CODE_REGISTRY.md).
+            100 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.IdentityFundingBelowMinimum(
+                        fundingDuffs = detail.requiredULong("fundingDuffs"),
+                        minimumDuffs = detail.requiredULong("minimumDuffs"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

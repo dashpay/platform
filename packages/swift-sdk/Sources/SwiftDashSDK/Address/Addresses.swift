@@ -3,7 +3,7 @@ import DashSDKFFI
 
 /// Service for fetching Platform address information
 public class Addresses: @unchecked Sendable {
-    private weak var sdk: SDK?
+    private(set) weak var sdk: SDK?
 
     init(sdk: SDK) {
         self.sdk = sdk
@@ -11,106 +11,117 @@ public class Addresses: @unchecked Sendable {
 
     // MARK: - Single Address Query
 
-    /// Fetch information about a single Platform address
+    /// Fetch the balance and nonce of a single Platform address
+    /// (`dash_sdk_address_fetch_info`).
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes: type byte + 20-byte hash)
+    /// The call blocks inside Rust until DAPI answers, so it runs on the
+    /// shared Platform query queue (see ``SDK/performBlockingQuery(_:)``)
+    /// and the caller only awaits.
+    ///
+    /// - Parameter addressBytes: the address in storage form, of any type:
+    ///   the type byte then the hash, 21 bytes for P2PKH or P2SH and 33 for
+    ///   P2PQKH or P2PQSH. Rust decodes it and refuses a malformed one.
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
-    /// - Throws: SDKError if the query fails
-    public func getInfo(addressBytes: Data) throws -> PlatformAddressInfo? {
-        guard let sdk = sdk, let handle = sdk.handle else {
+    /// - Throws: `SDKError` for bytes that are not an address (Rust's error)
+    ///   or a failed query
+    public nonisolated func getInfo(addressBytes: Data) async throws -> PlatformAddressInfo? {
+        guard let sdk = sdk else {
             throw SDKError.invalidState("SDK not initialized")
         }
+        return try await sdk.performBlockingQuery { handle in
+            // The bytes stay borrowed for the whole call.
+            let result = addressBytes.withUnsafeBytes { buffer in
+                dash_sdk_address_fetch_info(
+                    handle,
+                    buffer.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                    UInt(buffer.count)
+                )
+            }
 
-        guard addressBytes.count == 21 else {
-            throw SDKError.invalidParameter("Address bytes must be exactly 21 bytes (1 type + 20 hash), got \(addressBytes.count)")
+            if let error = result.error {
+                let sdkError = SDKError.fromDashSDKError(error.pointee)
+                dash_sdk_error_free(error)
+                throw sdkError
+            }
+
+            guard let dataPtr = result.data else {
+                return nil
+            }
+
+            // Parse DashSDKAddressInfo, then free the FFI struct
+            let infoPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfo.self)
+            let addressInfo = PlatformAddressInfo(from: infoPtr.pointee)
+            dash_sdk_address_info_free(infoPtr)
+
+            // Return nil if address not found (indicated by max values)
+            return addressInfo.isFound ? addressInfo : nil
         }
-
-        let result = addressBytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> DashSDKResult in
-            let ptr = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-            return dash_sdk_address_fetch_info(handle, ptr, UInt(addressBytes.count))
-        }
-
-        // Check for errors
-        if let error = result.error {
-            let sdkError = SDKError.fromDashSDKError(error.pointee)
-            dash_sdk_error_free(error)
-            throw sdkError
-        }
-
-        guard let dataPtr = result.data else {
-            return nil
-        }
-
-        // Parse DashSDKAddressInfo
-        let infoPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfo.self)
-        let ffiInfo = infoPtr.pointee
-        let addressInfo = PlatformAddressInfo(from: ffiInfo)
-
-        // Free the FFI struct
-        dash_sdk_address_info_free(infoPtr)
-
-        // Return nil if address not found (indicated by max values)
-        if !addressInfo.isFound {
-            return nil
-        }
-
-        return addressInfo
     }
 
-    /// Fetch information about a single Platform address using hex string
+    /// Fetch the balance and nonce of a single Platform address given as
+    /// the hex of its storage bytes (42 characters for a P2PKH or P2SH
+    /// address, 66 for a P2PQKH or P2PQSH one).
     ///
-    /// - Parameter addressHex: Hex-encoded address (42 characters for 21 bytes)
+    /// - Parameter addressHex: Hex of the address's storage bytes, two hex
+    ///   digits per byte (`Data(hexString:)` refuses an odd count or any
+    ///   other character)
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
-    /// - Throws: SDKError if the query fails or hex is invalid
-    public func getInfo(addressHex: String) throws -> PlatformAddressInfo? {
+    /// - Throws: SDKError if the hex is invalid, the bytes are not an address, or the query fails
+    public nonisolated func getInfo(addressHex: String) async throws -> PlatformAddressInfo? {
         guard let addressBytes = Data(hexString: addressHex) else {
             throw SDKError.invalidParameter("Invalid hex string for address")
         }
-        return try getInfo(addressBytes: addressBytes)
+        return try await getInfo(addressBytes: addressBytes)
     }
 
-    /// Fetch information about a single Platform address using bech32m string
+    /// Fetch the balance and nonce of a single Platform address given as a
+    /// bech32m string of any type. Rust reads the string
+    /// (``PlatformAddressText/storageBytes(fromBech32m:)``).
     ///
     /// - Parameter bech32mAddress: Bech32m-encoded address (e.g., "tdash1kzdl4c3apkekqevkqrzctgagv2v2ng5hysegt5x4")
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
-    /// - Throws: SDKError if the query fails or bech32m is invalid
-    public func getInfo(bech32mAddress: String) throws -> PlatformAddressInfo? {
-        guard let decoded = Bech32m.decode(bech32mAddress) else {
-            throw SDKError.invalidParameter("Invalid bech32m address")
-        }
-        guard let storageBytes = Bech32m.storageBytes(fromBech32mPayload: decoded.data) else {
-            throw SDKError.invalidParameter(
-                "Invalid Platform address: expected 21 bytes with a P2PKH (0xb0) or P2SH (0x80) type byte, got \(decoded.data.count) bytes")
-        }
-        return try getInfo(addressBytes: storageBytes)
+    /// - Throws: SDKError with Rust's reason for a string that is not a
+    ///   Platform address, or if the query fails
+    public nonisolated func getInfo(bech32mAddress: String) async throws -> PlatformAddressInfo? {
+        let storageBytes = try PlatformAddressText.storageBytes(fromBech32m: bech32mAddress)
+        return try await getInfo(addressBytes: storageBytes)
     }
 
-    /// Fetch information about a single Platform address (auto-detects format)
+    /// Fetch the balance and nonce of a single Platform address (auto-detects format)
     ///
-    /// - Parameter address: Address string - can be hex (42 chars) or bech32m (tdash1.../dash1...)
+    /// - Parameter address: Address string - bech32m (tdash1.../dash1...) or
+    ///   the hex of the storage bytes, of any address type
     /// - Returns: PlatformAddressInfo containing nonce and balance, or nil if address not found
     /// - Throws: SDKError if the query fails or address format is invalid
-    public func getInfo(address: String) throws -> PlatformAddressInfo? {
+    public nonisolated func getInfo(address: String) async throws -> PlatformAddressInfo? {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Check if it's a bech32m address (starts with the dash/tdash HRP)
         if Bech32m.looksLikePlatformAddress(trimmed) {
-            return try getInfo(bech32mAddress: trimmed)
+            return try await getInfo(bech32mAddress: trimmed)
         }
 
         // Otherwise try as hex
-        return try getInfo(addressHex: trimmed)
+        return try await getInfo(addressHex: trimmed)
     }
 
     // MARK: - Multiple Addresses Query
 
-    /// Fetch information about multiple Platform addresses
+    /// Fetch the balances and nonces of several Platform addresses
+    /// (`dash_sdk_addresses_fetch_infos`). An empty list returns an empty
+    /// result without a query.
     ///
-    /// - Parameter addressesBytesList: Array of address bytes (each 21 bytes)
+    /// The call blocks inside Rust until DAPI answers, so it runs on the
+    /// shared Platform query queue (see ``SDK/performBlockingQuery(_:)``)
+    /// and the caller only awaits.
+    ///
+    /// - Parameter addressesBytesList: addresses in storage form, of any type
+    ///   and mixed (21 or 33 bytes each). Rust decodes them and refuses a
+    ///   malformed one, naming its index.
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
-    /// - Throws: SDKError if the query fails
-    public func getInfos(addressesBytesList: [Data]) throws -> PlatformAddressInfosResult {
-        guard let sdk = sdk, let handle = sdk.handle else {
+    /// - Throws: SDKError for bytes that are not an address (Rust's error) or a failed query
+    public nonisolated func getInfos(addressesBytesList: [Data]) async throws -> PlatformAddressInfosResult {
+        guard let sdk = sdk else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
@@ -118,138 +129,75 @@ public class Addresses: @unchecked Sendable {
             return PlatformAddressInfosResult(infos: [:])
         }
 
-        // Validate all addresses
-        for (index, bytes) in addressesBytesList.enumerated() {
-            guard bytes.count == 21 else {
-                throw SDKError.invalidParameter("Address at index \(index) must be exactly 21 bytes, got \(bytes.count)")
+        return try await sdk.performBlockingQuery { handle in
+            // Every address stays pinned for the whole call.
+            let result = AddressQueryMarshalling.withAddressRows(addressesBytesList) { pointers, lengths, count in
+                dash_sdk_addresses_fetch_infos(handle, pointers, lengths, count)
             }
-        }
 
-        // Prepare arrays for FFI call
-        var addressPointers: [UnsafePointer<UInt8>?] = []
-        var addressLengths: [UInt] = []
-        var addressData: [Data] = [] // Keep data alive during the call
-
-        for bytes in addressesBytesList {
-            addressData.append(bytes)
-        }
-
-        // Create pointers
-        for data in addressData {
-            let pointer = data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> UnsafePointer<UInt8>? in
-                return buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+            if let error = result.error {
+                let sdkError = SDKError.fromDashSDKError(error.pointee)
+                dash_sdk_error_free(error)
+                throw sdkError
             }
-            addressPointers.append(pointer)
-            addressLengths.append(UInt(data.count))
-        }
 
-        // Call FFI
-        let result = addressPointers.withUnsafeBufferPointer { pointersBuffer -> DashSDKResult in
-            addressLengths.withUnsafeBufferPointer { lengthsBuffer -> DashSDKResult in
-                return dash_sdk_addresses_fetch_infos(
-                    handle,
-                    pointersBuffer.baseAddress,
-                    lengthsBuffer.baseAddress,
-                    UInt(addressesBytesList.count)
-                )
+            guard let dataPtr = result.data else {
+                return PlatformAddressInfosResult(infos: [:])
             }
+
+            // Parse DashSDKAddressInfoMap, then free the FFI map
+            let mapPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfoMap.self)
+            defer { dash_sdk_address_info_map_free(mapPtr) }
+            return PlatformAddressInfosResult(infos: AddressQueryMarshalling.infos(of: mapPtr.pointee))
         }
-
-        // Check for errors
-        if let error = result.error {
-            let sdkError = SDKError.fromDashSDKError(error.pointee)
-            dash_sdk_error_free(error)
-            throw sdkError
-        }
-
-        guard let dataPtr = result.data else {
-            return PlatformAddressInfosResult(infos: [:])
-        }
-
-        // Parse DashSDKAddressInfoMap
-        let mapPtr = dataPtr.assumingMemoryBound(to: DashSDKAddressInfoMap.self)
-        let map = mapPtr.pointee
-
-        var infos: [Data: PlatformAddressInfo] = [:]
-
-        if map.count > 0 && map.entries != nil {
-            for i in 0..<map.count {
-                let entry = map.entries![Int(i)]
-
-                let addressBytes: Data
-                if entry.address != nil && entry.address_len > 0 {
-                  addressBytes = Data(bytes: entry.address!, count: Int(entry.address_len))
-                } else {
-                    continue
-                }
-
-                let info = PlatformAddressInfo(
-                    addressBytes: addressBytes,
-                    nonce: entry.nonce,
-                    balance: entry.balance
-                )
-
-                infos[addressBytes] = info
-            }
-        }
-
-        // Free the FFI map
-        dash_sdk_address_info_map_free(mapPtr)
-
-        return PlatformAddressInfosResult(infos: infos)
     }
 
-    /// Fetch information about multiple Platform addresses using hex strings
+    /// Fetch the balances and nonces of several Platform addresses given as
+    /// the hex of their storage bytes, of any address type
     ///
-    /// - Parameter addressHexList: Array of hex-encoded addresses
+    /// - Parameter addressHexList: Array of hex-encoded addresses, two hex
+    ///   digits per byte (`Data(hexString:)` refuses an odd count or any
+    ///   other character)
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
     /// - Throws: SDKError if the query fails or any hex is invalid
-    public func getInfos(addressHexList: [String]) throws -> PlatformAddressInfosResult {
+    public nonisolated func getInfos(addressHexList: [String]) async throws -> PlatformAddressInfosResult {
         let addressesBytesList = try addressHexList.enumerated().map { (index, hex) -> Data in
             guard let bytes = Data(hexString: hex) else {
                 throw SDKError.invalidParameter("Invalid hex string at index \(index)")
             }
             return bytes
         }
-        return try getInfos(addressesBytesList: addressesBytesList)
+        return try await getInfos(addressesBytesList: addressesBytesList)
     }
 
-    /// Fetch information about multiple Platform addresses using bech32m strings
+    /// Fetch the balances and nonces of several Platform addresses given as
+    /// bech32m strings of any type. Rust reads each string
+    /// (``PlatformAddressText/storageBytes(fromBech32m:)``).
     ///
     /// - Parameter bech32mAddresses: Array of bech32m-encoded addresses
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
-    /// - Throws: SDKError if the query fails or any bech32m is invalid
-    public func getInfos(bech32mAddresses: [String]) throws -> PlatformAddressInfosResult {
+    /// - Throws: SDKError if the query fails or any string is not a Platform
+    ///   address (Rust's reason, with its index)
+    public nonisolated func getInfos(bech32mAddresses: [String]) async throws -> PlatformAddressInfosResult {
         let addressesBytesList = try bech32mAddresses.enumerated().map { (index, bech32m) -> Data in
-            guard let decoded = Bech32m.decode(bech32m) else {
-                throw SDKError.invalidParameter("Invalid bech32m address at index \(index)")
-            }
-            guard let storageBytes = Bech32m.storageBytes(fromBech32mPayload: decoded.data) else {
-                throw SDKError.invalidParameter("Invalid Platform address at index \(index): expected 21 bytes with a P2PKH/P2SH type byte")
-            }
-            return storageBytes
+            try Self.storageBytes(fromBech32m: bech32m, at: index)
         }
-        return try getInfos(addressesBytesList: addressesBytesList)
+        return try await getInfos(addressesBytesList: addressesBytesList)
     }
 
-    /// Fetch information about multiple Platform addresses (auto-detects format)
+    /// Fetch the balances and nonces of several Platform addresses (auto-detects format)
     ///
-    /// - Parameter addresses: Array of address strings - can be hex or bech32m (mixed formats allowed)
+    /// - Parameter addresses: Array of address strings - bech32m or the hex
+    ///   of the storage bytes, of any address type (mixed formats and types allowed)
     /// - Returns: PlatformAddressInfosResult containing info for all queried addresses
     /// - Throws: SDKError if the query fails or any address format is invalid
-    public func getInfos(addresses: [String]) throws -> PlatformAddressInfosResult {
+    public nonisolated func getInfos(addresses: [String]) async throws -> PlatformAddressInfosResult {
         let addressesBytesList = try addresses.enumerated().map { (index, address) -> Data in
             let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
 
             // Check if it's a bech32m address
             if Bech32m.looksLikePlatformAddress(trimmed) {
-                guard let decoded = Bech32m.decode(trimmed) else {
-                    throw SDKError.invalidParameter("Invalid bech32m address at index \(index)")
-                }
-                guard let storageBytes = Bech32m.storageBytes(fromBech32mPayload: decoded.data) else {
-                    throw SDKError.invalidParameter("Invalid Platform address at index \(index): expected 21 bytes with a P2PKH/P2SH type byte")
-                }
-                return storageBytes
+                return try Self.storageBytes(fromBech32m: trimmed, at: index)
             }
 
             // Otherwise try as hex
@@ -258,7 +206,17 @@ public class Addresses: @unchecked Sendable {
             }
             return bytes
         }
-        return try getInfos(addressesBytesList: addressesBytesList)
+        return try await getInfos(addressesBytesList: addressesBytesList)
+    }
+
+    /// The storage bytes of the bech32m address at `index` of a list, with
+    /// the index added to Rust's reason when it refuses the string.
+    private static func storageBytes(fromBech32m address: String, at index: Int) throws -> Data {
+        do {
+            return try PlatformAddressText.storageBytes(fromBech32m: address)
+        } catch SDKError.invalidParameter(let reason) {
+            throw SDKError.invalidParameter("Address at index \(index): \(reason)")
+        }
     }
 
     // MARK: - Trunk State Query
@@ -1135,38 +1093,42 @@ public class Addresses: @unchecked Sendable {
 
     /// Get the balance for a single address
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes)
+    /// - Parameter addressBytes: The address in storage form, of any type
+    ///   (21 or 33 bytes); Rust decodes it
     /// - Returns: Balance in credits, or nil if address not found
     /// - Throws: SDKError if the query fails
-    public func getBalance(addressBytes: Data) throws -> UInt64? {
-        return try getInfo(addressBytes: addressBytes)?.balance
+    public nonisolated func getBalance(addressBytes: Data) async throws -> UInt64? {
+        return try await getInfo(addressBytes: addressBytes)?.balance
     }
 
     /// Get the nonce for a single address
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes)
+    /// - Parameter addressBytes: The address in storage form, of any type
+    ///   (21 or 33 bytes); Rust decodes it
     /// - Returns: Nonce value, or nil if address not found
     /// - Throws: SDKError if the query fails
-    public func getNonce(addressBytes: Data) throws -> UInt32? {
-        return try getInfo(addressBytes: addressBytes)?.nonce
+    public nonisolated func getNonce(addressBytes: Data) async throws -> UInt32? {
+        return try await getInfo(addressBytes: addressBytes)?.nonce
     }
 
     /// Check if an address exists on Platform
     ///
-    /// - Parameter addressBytes: Address bytes (21 bytes)
+    /// - Parameter addressBytes: The address in storage form, of any type
+    ///   (21 or 33 bytes); Rust decodes it
     /// - Returns: true if the address has been used on Platform
     /// - Throws: SDKError if the query fails
-    public func exists(addressBytes: Data) throws -> Bool {
-        return try getInfo(addressBytes: addressBytes) != nil
+    public nonisolated func exists(addressBytes: Data) async throws -> Bool {
+        return try await getInfo(addressBytes: addressBytes) != nil
     }
 
     /// Get total balance across multiple addresses
     ///
-    /// - Parameter addressesBytesList: Array of address bytes
+    /// - Parameter addressesBytesList: Addresses in storage form, of any
+    ///   type and mixed; Rust decodes them
     /// - Returns: Total balance in credits across all found addresses
     /// - Throws: SDKError if the query fails
-    public func getTotalBalance(addressesBytesList: [Data]) throws -> UInt64 {
-        let result = try getInfos(addressesBytesList: addressesBytesList)
+    public nonisolated func getTotalBalance(addressesBytesList: [Data]) async throws -> UInt64 {
+        let result = try await getInfos(addressesBytesList: addressesBytesList)
         return result.totalBalance
     }
 

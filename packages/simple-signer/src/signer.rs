@@ -16,6 +16,7 @@ use dpp::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 use dpp::util::ecdsa::random_secret_key;
 use dpp::util::ecdsa_p384;
 use dpp::util::hash::ripemd160_sha256;
+use dpp::util::ml_dsa_44;
 use dpp::util::ml_dsa_65;
 use dpp::util::ml_dsa_65_ecdsa_p384;
 use dpp::util::slh_dsa_sha2_128s;
@@ -50,6 +51,13 @@ pub struct SimpleSigner {
     /// Private keys that are not 32 bytes, by public key: the 48 byte scalar of an ECDSA_P384
     /// key, the 80 byte seed and scalar of an ML_DSA_65_ECDSA_P384 key.
     pub private_keys_of_other_sizes: BTreeMap<IdentityPublicKey, Vec<u8>>,
+
+    /// Maps the hash of a `P2pqkh` address (32 bytes) to the type and the private key of the
+    /// key the address is the hash of, for a private key that is not 32 bytes: the 80 byte
+    /// seed and scalar of an ML_DSA_65_ECDSA_P384 key. Held from when it is added, as
+    /// `private_keys_of_other_sizes` is.
+    pub p2pqkh_address_private_keys_of_other_sizes:
+        BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, Vec<u8>)>,
 }
 
 /// Prints the public keys the signer holds a private key for, never the private keys: a
@@ -179,15 +187,53 @@ impl SimpleSigner {
         Ok(PlatformAddress::P2pqkh(address_hash))
     }
 
+    /// Generate a new random ML_DSA_65_ECDSA_P384 key pair, the composite of an ML-DSA-65 key
+    /// and an ECDSA P-384 key, and the `P2pqkh` address of its public key, store the private
+    /// key so this signer can spend from the address, and return the address. The key pair
+    /// comes from 80 bytes of `rng`: the ML-DSA-65 seed, then the P-384 scalar.
+    ///
+    /// The signer spends from the address as it does from one
+    /// [`Self::add_random_p2pqkh_address_key`] makes, and holds the key from now on, not from
+    /// the end of the block.
+    ///
+    /// This is only for tests.
+    ///
+    /// # Errors
+    /// As `AddressPublicKey::from_private_key`: 48 bytes of `rng` that are no P-384 scalar,
+    /// which is zero or not below the order of the curve, about one draw in 2^190.
+    // The error is dpp's, as the signer's other methods return it.
+    #[allow(clippy::result_large_err)]
+    pub fn add_random_ml_dsa_65_ecdsa_p384_address_key<R: RngCore + ?Sized>(
+        &mut self,
+        rng: &mut R,
+    ) -> Result<PlatformAddress, ProtocolError> {
+        let mut private_key = vec![0u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        rng.fill_bytes(&mut private_key);
+        let public_key =
+            AddressPublicKey::from_private_key(KeyType::ML_DSA_65_ECDSA_P384, &private_key)?;
+        let address_hash = public_key.hash();
+
+        self.p2pqkh_address_private_keys_of_other_sizes
+            .insert(address_hash, (KeyType::ML_DSA_65_ECDSA_P384, private_key));
+
+        Ok(PlatformAddress::P2pqkh(address_hash))
+    }
+
     /// The type and the private key of the key the `P2pqkh` address of `hash` is the hash of,
-    /// when this signer holds it.
+    /// when this signer holds it: 32 bytes, or the 80 of an ML_DSA_65_ECDSA_P384 key.
     fn p2pqkh_address_private_key(
         &self,
         hash: &[u8; P2PQKH_HASH_SIZE],
-    ) -> Option<&(KeyType, [u8; 32])> {
+    ) -> Option<(KeyType, &[u8])> {
         self.p2pqkh_address_private_keys
             .get(hash)
             .or_else(|| self.p2pqkh_address_private_keys_in_creation.get(hash))
+            .map(|(key_type, private_key)| (*key_type, private_key.as_slice()))
+            .or_else(|| {
+                self.p2pqkh_address_private_keys_of_other_sizes
+                    .get(hash)
+                    .map(|(key_type, private_key)| (*key_type, private_key.as_slice()))
+            })
     }
 }
 
@@ -198,13 +244,13 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
         identity_public_key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        // An ML-KEM key encapsulates and cannot sign: refused before any private key is
-        // looked up, as the signer holds none for it.
-        if identity_public_key
-            .key_type()
-            .ml_kem_parameter_set()
-            .is_some()
-        {
+        // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a P-384
+        // key exchange: refused before any private key is looked up, as the signer holds none
+        // for it.
+        if matches!(
+            identity_public_key.key_type(),
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384
+        ) {
             return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
             ));
@@ -265,6 +311,11 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
             }
+            KeyType::ML_DSA_44 => {
+                ml_dsa_44::sign(data, private_key_of_32_bytes.ok_or_else(wrong_size)?)
+                    .map(Into::into)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
             KeyType::SLH_DSA_SHA2_128S => {
                 slh_dsa_sha2_128s::sign(data, private_key_of_32_bytes.ok_or_else(wrong_size)?)
                     .map(Into::into)
@@ -299,8 +350,9 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             KeyType::BIP13_SCRIPT_HASH => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
             )),
-            // An ML-KEM key encapsulates and cannot sign
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
                 ))
@@ -341,14 +393,21 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
             }
+            KeyType::ML_DSA_44 => {
+                // An address takes no ML-DSA-44 key
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(key.key_type()),
+                ))
+            }
             KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 => {
                 // ML-DSA-65 keys are not supported for address witnesses
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
             }
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
-                // ML-KEM keys cannot sign, so they give no address witness
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
+                // ML-KEM keys cannot sign, alone or in a composite, so they give no address
+                // witness
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
@@ -366,7 +425,8 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                 ))
             }
             KeyType::ML_DSA_65_ECDSA_P384 => {
-                // No address type is a composite key's (yet)
+                // An identity key signs under another context than a witness of a `P2pqkh`
+                // address does, so an identity key gives no address witness
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
@@ -406,7 +466,7 @@ impl Signer<PlatformAddress> for SimpleSigner {
                     .p2pqkh_address_private_key(hash)
                     .ok_or_else(|| missing_address_key(address))?;
                 return AddressPublicKey::sign_witness(
-                    *key_type,
+                    key_type,
                     private_key,
                     P2pqkhWitnessForm::CarriesPublicKey,
                     data,
@@ -448,7 +508,7 @@ impl Signer<PlatformAddress> for SimpleSigner {
                 let (key_type, private_key) = self
                     .p2pqkh_address_private_key(hash)
                     .ok_or_else(|| missing_address_key(key))?;
-                AddressWitness::p2pqkh_from_private_key(*key_type, private_key, data, false)
+                AddressWitness::p2pqkh_from_private_key(key_type, private_key, data, false)
             }
             PlatformAddress::P2pqsh(_) => Err(ProtocolError::Generic(
                 "P2PQSH addresses not supported".to_string(),
@@ -530,11 +590,15 @@ mod tests {
         signer
     }
 
-    /// An ML-KEM key cannot sign, and the signer says so whether or not it was handed a
-    /// private key under that key.
+    /// An ML-KEM key cannot sign, by itself or in the composite with a P-384 key exchange, and
+    /// the signer says so whether or not it was handed a private key under that key.
     #[test]
     fn should_refuse_to_sign_with_an_ml_kem_key() {
-        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+        for key_type in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ML_KEM_768_ECDH_P384,
+        ] {
             let key = key_of(key_type, vec![7; key_type.default_size()]);
             let mut signer = signer_holding_a_private_key();
             for _ in 0..2 {
@@ -742,6 +806,73 @@ mod tests {
                 )
                 .expect("expected the witness to verify");
             // `sign` gives the signature the witness carries: signing is deterministic.
+            assert_eq!(
+                finish_now(Signer::<PlatformAddress>::sign(&signer, &address, data))
+                    .expect("expected a signature"),
+                signature
+            );
+        }
+    }
+
+    /// A `P2pqkh` address of an ML_DSA_65_ECDSA_P384 key comes from 80 bytes of the rng, the
+    /// seed and then the scalar, and the signer spends from it with a witness that carries its
+    /// 2,001 byte key and a signature both halves of which verify.
+    #[test]
+    fn should_spend_from_a_p2pqkh_address_of_an_ml_dsa_65_ecdsa_p384_key() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut expected_rng = rng.clone();
+        let mut private_key = [0; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        expected_rng.fill_bytes(&mut private_key);
+        let expected_public_key =
+            AddressPublicKey::from_private_key(KeyType::ML_DSA_65_ECDSA_P384, &private_key)
+                .expect("expected a key pair");
+
+        let mut signer = SimpleSigner::default();
+        let address = signer
+            .add_random_ml_dsa_65_ecdsa_p384_address_key(&mut rng)
+            .expect("expected an address");
+        assert_eq!(address, expected_public_key.address());
+        assert_eq!(rng.next_u64(), expected_rng.next_u64());
+        let PlatformAddress::P2pqkh(hash) = address else {
+            panic!("expected a P2pqkh address, got {address}");
+        };
+        assert_eq!(
+            signer.p2pqkh_address_private_keys_of_other_sizes[&hash],
+            (KeyType::ML_DSA_65_ECDSA_P384, private_key.to_vec())
+        );
+
+        let data = b"signable bytes";
+        // Held from when it is added, and kept when the keys of a block are committed.
+        for commit in [false, true] {
+            if commit {
+                signer.commit_block_keys();
+            }
+            assert!(Signer::<PlatformAddress>::can_sign_with(&signer, &address));
+            let witness =
+                finish_now(signer.sign_create_witness(&address, data)).expect("expected a witness");
+            let AddressWitness::P2pqkh {
+                key_type,
+                public_key,
+                signature,
+                store_public_key,
+            } = witness
+            else {
+                panic!("expected a P2pqkh witness, got {witness:?}");
+            };
+            assert_eq!(key_type, KeyType::ML_DSA_65_ECDSA_P384);
+            assert!(!store_public_key);
+            assert_eq!(public_key.len(), ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE);
+            assert_eq!(signature.len(), ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE);
+            let public_key =
+                AddressPublicKey::new(key_type, public_key).expect("expected a public key");
+            assert_eq!(public_key, expected_public_key);
+            public_key
+                .verify_witness_signature(
+                    P2pqkhWitnessForm::CarriesPublicKey,
+                    data,
+                    signature.as_slice(),
+                )
+                .expect("expected the witness to verify");
             assert_eq!(
                 finish_now(Signer::<PlatformAddress>::sign(&signer, &address, data))
                     .expect("expected a signature"),
