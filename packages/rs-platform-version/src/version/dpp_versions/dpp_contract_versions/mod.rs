@@ -320,6 +320,19 @@ pub struct DocumentTypeSchemaVersions {
     /// the shorthands: the schema is returned as sent, and every earlier
     /// meta-schema refuses both.
     pub expand_property_type_shorthands: OptionalFeatureVersion,
+    /// Reads a property whose `type` names the integer it is stored as: `u8`, `u16`, `u32`,
+    /// `u64`, `i8`, `i16`, `i32` or `i64`. The property is stored as the type named, whatever
+    /// the contract's `sizedIntegerTypes` says, its `minimum`, `maximum`, `enum` and `const`
+    /// lie inside that type, and a document's value is held to its range. `None` on versions
+    /// that predate the names: a document schema naming one is refused as naming no type, as
+    /// before, and an integer property is `"type": "integer"`, stored as the type its bounds
+    /// give. 0 (protocol version 16): the schema parser, the schema check of registration and
+    /// the builder of the document validator read the names, and still read `"type":
+    /// "integer"` as before, for the contracts a node keeps as JSON schemas. A typed
+    /// definition, which only this version carries, takes the name and no bare `"integer"`
+    /// outside `contains` (`DocumentTypeDefinition::try_from_schema`,
+    /// `DocumentPropertyType::try_from_definition`).
+    pub integer_type_names: OptionalFeatureVersion,
     /// Parses the `when` of a document type's `permissions` rules
     /// (`DocumentPermissions`): a `propertyConstraints` condition that may also compare
     /// `$actorId`, the identity signing the transition, whose every read of a value the

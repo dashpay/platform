@@ -24,6 +24,19 @@ enum IdentityRegistrationKeys {
     /// contract that declares `requiresIdentityEncryptionBoundedKey`.
     static let dashpayContactRequestDocumentType = "contactRequest"
 
+    /// The number of keys `makeDashpayKeyPair` adds: one Encryption key, one
+    /// Decryption key.
+    static let dashpayKeyPairCount = 2
+
+    /// The key id the DashPay pair starts at, after `baseKeys`, the rows
+    /// `prePersistIdentityKeysForRegistration(identityIndex:)` returned for
+    /// the new identity. Rust numbers those keys from 0 in key id order, so
+    /// the next free id is their count, whatever set the network's protocol
+    /// version gave.
+    static func dashpayFirstKeyId(after baseKeys: [ManagedPlatformWallet.IdentityPubkey]) -> UInt32 {
+        UInt32(baseKeys.count)
+    }
+
     /// Derive + persist the DashPay Encryption (kid=firstKeyId) + Decryption
     /// (kid=firstKeyId+1) key pair for a registering/claiming identity, bounded
     /// to DashPay's `contactRequest` document type, MEDIUM security level,

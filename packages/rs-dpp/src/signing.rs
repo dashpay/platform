@@ -148,9 +148,10 @@ impl PlatformMessageSignable for &[u8] {
                     SimpleConsensusValidationResult::default()
                 }
             }
-            // An ML-KEM key encapsulates and cannot sign, so it has no proof of possession to
-            // give: any signature beside it is refused, as beside a hash key.
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange, so it has no proof of possession to give: any signature
+            // beside it is refused, as beside a hash key.
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
                 if !signature.is_empty() {
                     SimpleConsensusValidationResult::new_with_error(
                         SignatureError::SignatureShouldNotBePresentError(
@@ -262,10 +263,10 @@ impl PlatformMessageSignable for &[u8] {
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidSigningKeyTypeError(format!(
-                "key type {} can not sign",
-                key_type
-            ))),
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => Err(ProtocolError::InvalidSigningKeyTypeError(
+                format!("key type {} can not sign", key_type),
+            )),
 
             // The 48 byte scalar. Not in `KeyType::sign_with_private_key`, whose answer wallet
             // and mobile signers take, as they do not sign the key type yet.

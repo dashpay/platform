@@ -32,6 +32,7 @@ use crate::changeset::{DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameState
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 
 use super::super::contact_requests::GatedSigner;
+use super::super::signing_key::SigningAttempts;
 use super::super::{usable_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::{now_ms, DpnsDomainState, IdentityWallet, DPNS_DOCUMENT_TYPE};
 
@@ -439,15 +440,22 @@ impl IdentityWallet {
                 )
             }
         };
-        let signing_key = self
-            .select_give_up_signing_key(
+        // A key the signer reports unavailable when asked to sign is passed over and the next
+        // eligible key signs (`SigningAttempts`, the innermost signer, below `GatedSigner` and
+        // `HoldWhenSigned`): the refused signature took no gate and no hold, and the SDK
+        // signs before it broadcasts, so nothing was sent with a key passed over. The first
+        // key is chosen here, before anything else is read.
+        let attempts = SigningAttempts::new(signer);
+        let select_signing_key = || {
+            self.select_give_up_signing_key(
                 owner_identity_id,
                 &current_contract,
                 &document_types,
                 scope,
-                signer,
+                &attempts,
             )
-            .await?;
+        };
+        let first_signing_key = select_signing_key().await?;
 
         // The give-up is held as unresolved from the moment the host's signature returns
         // and the wallet is still current, the last step before the transition can leave
@@ -457,7 +465,7 @@ impl IdentityWallet {
         // on delivery decides the rest: a result it reports unconfirmed keeps the hold, any
         // other failure releases it.
         let unresolved_key = (*owner_identity_id, target.state.normalized_label.clone());
-        let gated = GatedSigner::new(signer, self);
+        let gated = GatedSigner::new(&attempts, self);
         // This attempt's number once it holds the name; 0 until then
         let attempt = std::sync::atomic::AtomicU64::new(0);
         let own_attempt =
@@ -482,26 +490,53 @@ impl IdentityWallet {
             }
             give_up_error(error, name)
         };
-        let outcome = match method {
-            DpnsNameGiveUpMethod::Delete => {
-                let DocumentDeleteResult::Deleted(_) = self
-                    .sdk
-                    .delete_dpns_domain(target.domain.clone(), &signing_key, &held)
-                    .await
-                    .map_err(sent_error)?;
-                DpnsNameGiveUpOutcome::Deleted
-            }
-            DpnsNameGiveUpMethod::Tombstone => {
-                let tombstone = self
-                    .sdk
-                    .tombstone_dpns_name(name, *owner_identity_id, signing_key, &held)
-                    .await
-                    .map_err(sent_error)?;
-                DpnsNameGiveUpOutcome::Tombstoned {
-                    tombstone_id: tombstone.id(),
-                }
-            }
-        };
+        let (held, sent_error, checked) = (&held, &sent_error, &target);
+        // A fallback key signs a tombstone only while the name is still the registration the
+        // user was shown: another session may have deleted and registered it again during the
+        // refused attempt, and a tombstone consumes whichever domain the owner and name match
+        // (a delete names the checked document itself). The first attempt follows the check
+        // above.
+        let fallback = &std::sync::atomic::AtomicBool::new(false);
+        let outcome = attempts
+            .sign_with_a_usable_key_after(
+                first_signing_key,
+                select_signing_key,
+                |signing_key| async move {
+                    let is_fallback = fallback.swap(true, std::sync::atomic::Ordering::Relaxed);
+                    if is_fallback && method == DpnsNameGiveUpMethod::Tombstone {
+                        let now = self.dpns_give_up_target(owner_identity_id, name).await?;
+                        if now.choices.document_id != *expected_document_id {
+                            return Err(PlatformWalletError::InvalidParameter(format!(
+                                "DPNS name {name:?} was registered again since it was checked \
+                                 (document {} instead of {expected_document_id}): check it \
+                                 again before giving it up",
+                                now.choices.document_id
+                            )));
+                        }
+                    }
+                    Ok(match method {
+                        DpnsNameGiveUpMethod::Delete => {
+                            let DocumentDeleteResult::Deleted(_) = self
+                                .sdk
+                                .delete_dpns_domain(checked.domain.clone(), &signing_key, held)
+                                .await
+                                .map_err(sent_error)?;
+                            DpnsNameGiveUpOutcome::Deleted
+                        }
+                        DpnsNameGiveUpMethod::Tombstone => {
+                            let tombstone = self
+                                .sdk
+                                .tombstone_dpns_name(name, *owner_identity_id, signing_key, held)
+                                .await
+                                .map_err(sent_error)?;
+                            DpnsNameGiveUpOutcome::Tombstoned {
+                                tombstone_id: tombstone.id(),
+                            }
+                        }
+                    })
+                },
+            )
+            .await?;
         self.dpns_operation_gate
             .release(&unresolved_key, own_attempt());
         // Still under the generation's lifecycle gate the signature took (`gated` lives to
@@ -721,6 +756,7 @@ impl IdentityWallet {
             &security_levels,
             &WALLET_SIGNING_KEY_TYPES,
             scope,
+            &self.sdk.stopped_key_types(),
         )?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {

@@ -493,6 +493,11 @@ struct DashPayPaymentAddressEditorSection: View {
 
             if kind != .platform {
                 useWalletButton(kind, row: row, prefix: prefix)
+            } else {
+                Text("Any Platform address type is accepted here; whether the connected network takes it is checked when you save. From protocol version 16 a profile publishes a post-quantum one.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("\(prefix).typeNote")
             }
 
             if kind == .core, row.filledFromWallet {

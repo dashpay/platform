@@ -23,7 +23,9 @@ use dpp::data_contract::associated_token::token_configuration_localization::v0::
 use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
 use dpp::data_contract::associated_token::token_marketplace_rules::accessors::v0::TokenMarketplaceRulesV0Setters;
 use dpp::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode;
+use dpp::data_contract::config::v1::DataContractConfigGettersV1;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use dpp::data_contract::document_type::DocumentType;
 use dpp::data_contract::errors::DataContractError;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
@@ -206,8 +208,10 @@ pub(in crate::execution) fn terminal_without_index_only_schema() -> Value {
 /// it carries them in. Format versions 0 and 1 hold schemas, edited in place. Format version 3,
 /// which a transition carries from protocol version 16, holds typed definitions: they are written
 /// back to schemas, edited, and read again as definitions, the translation a client does
-/// (`DocumentTypeDefinition::try_from_schema`). Panics where an edited schema does not read as a
-/// definition, as no transition carries such a schema from protocol version 16.
+/// (`DocumentTypeDefinition::try_from_schema`), each integer property an edit adds naming the
+/// type its bounds give (`DocumentType::schema_naming_integer_types`). Panics where an edited
+/// schema does not read as a definition, as no transition carries such a schema from protocol
+/// version 16.
 pub(in crate::execution) fn edit_carried_schemas(
     contract: &mut DataContractInSerializationFormat,
     edit: impl FnOnce(&mut BTreeMap<String, Value>, &mut Option<BTreeMap<String, Value>>),
@@ -240,6 +244,36 @@ pub(in crate::execution) fn edit_carried_schemas(
                     .unwrap_or_else(|error| panic!("the `$defs` do not write back: {error}"))
             });
             edit(&mut schemas, &mut schema_defs);
+            // The edits are written once for every protocol version, and say `"type":
+            // "integer"` as the ones below 16 read it. A definition names the type each
+            // integer property is stored as: the type the bounds give under the contract's
+            // config, as a client names those of a contract written before
+            let sized_integer_types = v3.config.sized_integer_types();
+            let schemas: BTreeMap<String, Value> = schemas
+                .into_iter()
+                .map(|(name, schema)| {
+                    let named = DocumentType::schema_naming_integer_types(
+                        &schema,
+                        schema_defs.as_ref(),
+                        sized_integer_types,
+                        platform_version,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("the schema of `{name}` names no integer types: {error}")
+                    })
+                    .unwrap_or(schema);
+                    (name, named)
+                })
+                .collect();
+            let schema_defs = schema_defs.map(|schema_defs| {
+                DocumentType::schema_defs_naming_integer_types(
+                    &schema_defs,
+                    sized_integer_types,
+                    platform_version,
+                )
+                .unwrap_or_else(|error| panic!("the `$defs` name no integer types: {error}"))
+                .unwrap_or(schema_defs)
+            });
             v3.document_definitions = schemas
                 .iter()
                 .map(|(name, schema)| {

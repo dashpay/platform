@@ -203,11 +203,12 @@ pub(crate) struct PerAccountInSyncPlatformAddressState {
 pub(crate) type PerWalletInSyncPlatformAddressState =
     BTreeMap<u32, PerAccountInSyncPlatformAddressState>;
 
-/// Address provider covering every platform payment account across
-/// every registered wallet.
+/// Address provider covering every platform payment account of the
+/// wallets it is built for. A registered wallet builds one for itself
+/// alone.
 ///
 /// Implements the SDK's [`AddressProvider`] trait by presenting a flat
-/// view of pending addresses spanning all wallets.
+/// view of pending addresses spanning those accounts.
 pub(crate) struct PlatformPaymentAddressProvider {
     /// Shared wallet manager for gap-limit extension.
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -228,9 +229,10 @@ pub(crate) struct PlatformPaymentAddressProvider {
     /// `AddressIndex` callback back to the full
     /// `(wallet, account, index)` triple in one lookup.
     pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress>,
-    /// Incremental watermark — one global value shared across every
-    /// wallet and account, since the SDK scan is one pass across the
-    /// combined pending set.
+    /// The sync cursor of this provider: one for every account it covers,
+    /// since a pass is one pass across the combined pending set. Each
+    /// wallet has a provider of its own (`PlatformAddressWallet::initialize`
+    /// builds it for that wallet alone), so this is the wallet's cursor.
     sync_height: u64,
     sync_timestamp: u64,
     last_known_recent_block: u64,
@@ -685,6 +687,16 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             return;
         }
         let key_source = KeySource::Public(committed.extended_public_key);
+        // A scan answers as of a checkpoint, which can lie before a proof
+        // the wallet already holds for the address. The account then keeps
+        // the balance of that proof, as the seed does when the pass ends
+        // (`sync_finished`): the checkpoint's would stay in the account
+        // when the pass fails, or its catch-up query does, before it
+        // reaches the later block.
+        let balance = match committed.found.get(&p2pkh) {
+            Some(held) if held.as_of_height > funds.as_of_height => held.balance,
+            _ => funds.balance,
+        };
 
         // Stage the balance update in the in-sync scratch map —
         // `sync_finished` flushes it to the committed `per_wallet`.
@@ -726,7 +738,7 @@ impl AddressProvider for PlatformPaymentAddressProvider {
                 return;
             };
 
-            account.set_address_credit_balance(p2pkh, funds.balance, Some(&key_source));
+            account.set_address_credit_balance(p2pkh, balance, Some(&key_source));
 
             account
                 .addresses

@@ -221,7 +221,7 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// MarketplaceTradeMode(TokenTradeMode): the token's configuration for
     /// trading through Platform. Changing it places no order. Platform
     /// decides whether the token may become tradeable (it must be
-    /// transferable, and the network at protocol version 16 or later) and
+    /// transferable, and the network at protocol version 17 or later) and
     /// refuses the update otherwise; setting `notTradeable` has neither
     /// condition.
     case marketplaceTradeMode(TokenTradeMode)
@@ -993,7 +993,7 @@ extension ManagedPlatformWallet {
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
     ///   (for making a token tradeable: 10603 on a network below protocol
-    ///   version 16, 10281 for a token that is not transferable); an update
+    ///   version 17, 10281 for a token that is not transferable); an update
     ///   that was broadcast and whose outcome is unknown as
     ///   `PlatformWalletError.transactionBroadcastUnconfirmed`.
     public func tokenUpdateConfig(
@@ -1005,13 +1005,77 @@ extension ManagedPlatformWallet {
         groupAction: GroupActionMode = .none,
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
+        try await tokenUpdateConfig(
+            identityId: identityId,
+            contractId: contractId,
+            tokenPosition: tokenPosition,
+            changeItemTag: change.ffiTag,
+            changeItemPayloadJSON: change.payloadJSON(),
+            publicNote: publicNote,
+            groupAction: groupAction,
+            signer: signer
+        )
+    }
+
+    /// Co-sign a configuration change another group member proposed:
+    /// `tokenUpdateConfig` with the change sent back as Rust returned it in
+    /// `TokenGroupActionParams.configUpdate`. Platform refuses a
+    /// co-signature whose change differs from the proposed one.
+    ///
+    /// This form only signs the existing proposal `actionId` of the group
+    /// at `groupPosition`, as a member who did not propose it; it cannot
+    /// open a new proposal. The proposer signed when proposing, and Platform
+    /// reads a signature flagged as the proposer's as a new proposal. The
+    /// outcome is `.pending` while the proposal still waits for signatures,
+    /// and applied once this signature closes it.
+    public func tokenUpdateConfig(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        proposedChange: TokenProposedConfigChange,
+        publicNote: String?,
+        groupPosition: UInt16,
+        actionId: Data,
+        signer: KeychainSigner
+    ) async throws -> TokenConfigUpdateOutcome {
+        guard actionId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
+        // The payload crosses to Rust as a C string, which ends at the
+        // first NUL: refuse one so Rust reads the whole text or none.
+        try KeyDerivation.requireNoNUL(proposedChange.payloadJSON, "proposedChange.payloadJSON")
+        return try await tokenUpdateConfig(
+            identityId: identityId,
+            contractId: contractId,
+            tokenPosition: tokenPosition,
+            changeItemTag: proposedChange.ffiTag,
+            changeItemPayloadJSON: proposedChange.payloadJSON,
+            publicNote: publicNote,
+            groupAction: .signExisting(
+                position: groupPosition,
+                actionId: actionId,
+                actionIsProposer: false
+            ),
+            signer: signer
+        )
+    }
+
+    /// The call both `tokenUpdateConfig` forms make.
+    private func tokenUpdateConfig(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        changeItemTag tag: UInt8,
+        changeItemPayloadJSON payload: String,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signer: KeychainSigner
+    ) async throws -> TokenConfigUpdateOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
         let identityBytes = identityId.toFFIByteArray()
         let contractBytes = contractId.toFFIByteArray()
         let groupTuple = groupAction.toFFITuple()
-        let tag = change.ffiTag
-        let payload = change.payloadJSON()
 
         return try await Task.detached(priority: .userInitiated) { [self] in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil

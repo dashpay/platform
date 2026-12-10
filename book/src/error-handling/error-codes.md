@@ -123,6 +123,7 @@ The fee category currently has a single code. The 30000 range is reserved for fu
 | 41200-41299 | Contract Moderation Teams | `ContractModeratedDocumentTypeNotYetUsableError` (41200), `ContractModerationAbilityNotGrantedError` (41201), `ModerationCharterAddedModeratorLimitReachedError` (41202), `ModerationReasonNotListedError` (41203), `DocumentTypeNotDeletableOnceSettledError` (41204), `ContractModerationTeamNotSeatedError` (41205), `DocumentNotSettledError` (41206), `ContractTeamActionDoesNotExistError` (41207), `ContractTeamActionAlreadySignedError` (41208), `SettledDeletionNotRestorableError` (41209), `ContractTeamActionAlreadyCompletedError` (41210), `ContractTeamActionDocumentChangedError` (41211), `ContractTeamMemberAddedAfterDocumentError` (41212) |
 | 41300-41349 | Decision Proposals | `DecisionProposalEndDateOutOfRangeError` (41300) |
 | 41400-41449 | Emergency Switches | `StateTransitionRefusedByEmergencySwitchError` (41400), `EmergencySwitchDoesNotExistError` (41401), `EmergencySwitchVoterNotEvonodeError` (41402), `EmergencySwitchFlipUnchangedError` (41403), `EmergencySwitchFlipChangeLimitReachedError` (41404), `EmergencySwitchFlipWithdrawalWhilePausedError` (41405), `EmergencySwitchAlreadyOffError` (41406) |
+| 41500-41549 | Withdrawals | `LargeWithdrawalTotalCreditsTooLowError` (41500) |
 
 Notice how the `DataTriggerError` sub-enum has its own `ErrorWithCode` implementation that the `StateError` delegates to:
 

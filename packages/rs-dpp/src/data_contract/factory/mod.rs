@@ -111,6 +111,30 @@ impl DataContractFactory {
         }
     }
 
+    /// [`Self::create_with_id`] for a contract whose source is this crate's own, a system
+    /// contract: without full validation where this build refuses it as not supported
+    /// (`DataContractFactoryV0::create_own_with_id`).
+    pub(crate) fn create_own_with_id(
+        &self,
+        data_contract_id: Identifier,
+        owner_id: Identifier,
+        identity_nonce: IdentityNonce,
+        documents: Value,
+        config: Option<DataContractConfig>,
+        definitions: Option<Value>,
+    ) -> Result<CreatedDataContract, ProtocolError> {
+        match self {
+            DataContractFactory::V0(v0) => v0.create_own_with_id(
+                data_contract_id,
+                owner_id,
+                identity_nonce,
+                documents,
+                config,
+                definitions,
+            ),
+        }
+    }
+
     #[cfg(feature = "value-conversion")]
     /// Create a DataContract from a plain object
     pub fn create_from_object(

@@ -1,5 +1,5 @@
 //! The worked examples of document permissions, as contracts in their JSON form: a forum, public
-//! grants, team tasks, a club, a DPNS-like registry and a forge. Each declares its shared roles in a config
+//! grants, a collectible marketplace, team tasks, a club, a DPNS-like registry and a forge. Each declares its shared roles in a config
 //! V3, so it registers only where the document permission tables are selected. The contract's id
 //! and owner are placeholders a transition constructor replaces.
 
@@ -144,8 +144,8 @@ pub fn forum() -> Value {
                 "indices": [{ "name": "byStatus", "properties": [{ "status": "asc" }, { "$createdAt": "asc" }] }],
                 "properties": {
                     "postId": { "type": "identifier", "refersTo": { "type": "deletableDocument", "documentType": "posts" }, "position": 0 },
-                    "reason": { "type": "integer", "minimum": 0, "maximum": 8, "position": 1 },
-                    "status": { "type": "integer", "minimum": 1, "maximum": 3, "position": 2 },
+                    "reason": { "type": "u8", "minimum": 0, "maximum": 8, "position": 1 },
+                    "status": { "type": "u8", "minimum": 1, "maximum": 3, "position": 2 },
                     "resolution": { "type": "string", "maxLength": 200, "position": 3 }
                 },
                 "required": ["$createdAt", "postId", "reason"],
@@ -181,7 +181,7 @@ pub fn grants() -> Value {
                 ],
                 "properties": {
                     "projectTitle": { "type": "string", "maxLength": 160, "position": 0 },
-                    "amountCredits": { "type": "integer", "minimum": 1, "maximum": 1000000000, "position": 1 },
+                    "amountCredits": { "type": "u32", "minimum": 1, "maximum": 1000000000, "position": 1 },
                     "decision": { "type": "string", "enum": ["awarded", "withdrawn"], "position": 2 },
                     "publicReason": { "type": "string", "maxLength": 2000, "position": 3 }
                 },
@@ -197,6 +197,61 @@ pub fn grants() -> Value {
                     "boardCorrects": { "roles": "@board", "actions": ["replace"], "fields": ["amountCredits", "decision", "publicReason"] },
                     "boardRemoves":  { "roles": "@board", "actions": ["delete"] },
                     "contractOwnerErases": { "roles": "$contractOwner", "actions": ["erase"] }
+                }
+            }
+        }),
+    )
+}
+
+/// The collectible marketplace: curators appointed by the contract owner clear items, anyone
+/// lists and buys them, their owner transfers and reprices them, and a `propertyConstraints`
+/// rule lets an item change hands only once cleared, guarded by `$old.$revision` so it holds no
+/// create to it.
+pub fn marketplace() -> Value {
+    contract_json(
+        json!({ "curator": versioned_role(find_by_identity("curators")) }),
+        Value::Null,
+        json!({
+            "curators": membership_type(json!({}), json!({
+                "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+                "ownerRemoves":  { "roles": "$contractOwner", "actions": ["delete"] }
+            })),
+            "item": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": false,
+                "transferable": 1,
+                "tradeMode": 1,
+                "properties": {
+                    "title": { "type": "string", "maxLength": 120, "position": 0 },
+                    "curation": { "type": "string", "enum": ["unreviewed", "cleared", "rejected"], "position": 1 }
+                },
+                "required": ["title", "curation"],
+                "additionalProperties": false,
+                "propertyConstraints": {
+                    "changesHandsOnlyWhenCleared": {
+                        "ifThen": [
+                            { "allOf": [ { "greaterThan": ["$old.$revision", 0] }, { "notEqual": ["$ownerId", "$old.$ownerId"] } ] },
+                            { "equal": ["curation", { "const": "cleared" }] }
+                        ]
+                    }
+                },
+                "permissions": {
+                    "anyoneLists": {
+                        "roles": "$authenticated",
+                        "actions": ["create"],
+                        "fields": ["*"],
+                        "when": { "equal": ["curation", { "const": "unreviewed" }] }
+                    },
+                    "ownerEditsTitle": { "roles": "$owner", "actions": ["replace"], "fields": ["title"] },
+                    "curatorsReview":  { "roles": "@curator", "actions": ["replace"], "fields": ["curation"] },
+                    "ownerTransfers":  { "roles": "$owner", "actions": ["transfer"] },
+                    "ownerReprices": {
+                        "roles": "$owner",
+                        "actions": ["update_price"],
+                        "when": { "equal": ["$old.curation", { "const": "cleared" }] }
+                    },
+                    "anyoneBuys": { "roles": "$authenticated", "actions": ["purchase"] }
                 }
             }
         }),
@@ -302,7 +357,7 @@ pub fn club() -> Value {
                 "canBeDeleted": true,
                 "properties": {
                     "title": { "type": "string", "maxLength": 120, "position": 0 },
-                    "startsAt": { "type": "integer", "minimum": 0, "position": 1 }
+                    "startsAt": { "type": "u64", "minimum": 0, "position": 1 }
                 },
                 "required": ["title", "startsAt"],
                 "additionalProperties": false,

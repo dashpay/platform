@@ -5,8 +5,9 @@
 //! mint, direct purchase and claim that pay into a pool. They share everything but the
 //! transition itself, so the steps live once in
 //! [`submit_identity_signed_token_pool_deposit`] and each kind supplies its build.
-//! [`token_shield_from_identity`] is the shield and
-//! [`token_direct_purchase_to_pool_from_identity`] the direct purchase.
+//! [`token_shield_from_identity`] is the shield,
+//! [`token_direct_purchase_to_pool_from_identity`] the direct purchase and
+//! [`token_mint_to_pool_from_identity`] the mint.
 //!
 //! # A deposit whose outcome is unknown
 //!
@@ -43,13 +44,19 @@ use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dpp::balances::credits::TokenAmount;
-use dpp::data_contract::TokenContractPosition;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::DataContractV1Getters;
+use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
+use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
+use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::fee::Credits;
+use dpp::group::action_taker::{ActionGoal, ActionTaker};
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::shielded::builder::{
-    build_token_direct_purchase_to_pool_transition, build_token_shield_transition, OrchardProver,
+    build_token_direct_purchase_to_pool_transition, build_token_mint_to_pool_transition,
+    build_token_shield_transition, OrchardProver,
 };
 use dpp::shielded::compute_shielded_verification_fee;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -66,8 +73,9 @@ use tracing::{info, warn};
 
 use super::keys::AccountViewingKeys;
 use super::operations::{
-    broadcast_shielded_spend_classified, default_orchard_address, ensure_token_has_shielded_pool,
-    identity_nonce_proves_unused, map_shield_from_identity_build_error, SpendResultWait,
+    broadcast_shielded_spend_classified, default_orchard_address,
+    fetch_shielded_pool_token_contract, identity_nonce_proves_unused,
+    map_shield_from_identity_build_error, SpendResultWait,
 };
 use super::token_pool::{
     from_sql_u64, insert_watch, storage, to_sql_u64, ShieldedTokenPoolWatch, TokenPoolConnection,
@@ -82,13 +90,16 @@ const TOKEN_SHIELD_OPERATION: &str = "token shield from identity";
 /// outcome.
 const TOKEN_PURCHASE_TO_POOL_OPERATION: &str = "token purchase to pool from identity";
 
+/// The name a mint into a token's pool goes by in logs and in an unconfirmed outcome.
+const TOKEN_MINT_TO_POOL_OPERATION: &str = "token mint to pool from identity";
+
 /// The Orchard actions of a bundle with one output and no spend: Orchard pads it to two.
 const DEPOSIT_NUM_ACTIONS: usize = 2;
 
 /// What a batch carrying a token transition against a shielded pool needs: nodes refuse it
 /// before protocol version 14. The SDK's broadcast gate does not know these batches, so the
 /// wallet states the requirement itself before it proves anything.
-fn token_pool_batch_requirement() -> ProtocolRequirement {
+pub(super) fn token_pool_batch_requirement() -> ProtocolRequirement {
     ProtocolRequirement {
         protocol_version: TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
         method: "broadcast_state_transition",
@@ -119,16 +130,18 @@ impl TokenPoolDepositor {
     }
 }
 
-/// The credits consensus asks an identity to hold before it runs a batch of one token pool
-/// deposit (`BatchTransition::validate_estimated_fee_with_shielded_compute`): the flat
-/// minimum of one sub-transition plus the compute fee of its bundle. The executed fee is
-/// metered and comes out higher, so this refuses only what Platform would refuse.
-fn deposit_credit_floor(
+/// The credits consensus asks an identity to hold before it runs a batch of one token
+/// transition carrying a bundle of `num_actions` actions
+/// (`BatchTransition::validate_estimated_fee_with_shielded_compute`): the flat minimum of one
+/// sub-transition plus the compute fee of the bundle. The executed fee is metered and comes
+/// out higher, so this refuses only what Platform would refuse.
+pub(super) fn token_pool_batch_credit_floor(
+    num_actions: usize,
     platform_version: &PlatformVersion,
 ) -> Result<Credits, PlatformWalletError> {
-    let compute_fee = compute_shielded_verification_fee(DEPOSIT_NUM_ACTIONS, platform_version)
-        .map_err(|e| {
-            PlatformWalletError::ShieldedBuildError(format!("compute token deposit fee: {e}"))
+    let compute_fee =
+        compute_shielded_verification_fee(num_actions, platform_version).map_err(|e| {
+            PlatformWalletError::ShieldedBuildError(format!("compute token pool batch fee: {e}"))
         })?;
     Ok(platform_version
         .fee_version
@@ -259,6 +272,17 @@ fn pending_deposits(
             pending.landed.insert(nonce);
         }
     }
+    pending.covered_through = scan_covered_through(conn, token_id)?;
+    Ok(pending)
+}
+
+/// The height up to which the scan of `token_id`'s pool holds every note of the pool, each
+/// with the nullifier its action revealed; `None` while it has not reached the highest note
+/// count a page proved.
+pub(super) fn scan_covered_through(
+    conn: &Connection,
+    token_id: Identifier,
+) -> Result<Option<u64>, PlatformWalletError> {
     let scan = conn
         .query_row(
             "SELECT s.scanned_height, s.pool_note_count, \
@@ -274,15 +298,15 @@ fn pending_deposits(
             },
         )
         .optional()
-        .map_err(storage("read deposit scan"))?;
+        .map_err(storage("read pool scan"))?;
     // Both figures only rise, and a page proves its count at its height: with every leaf up
     // to the highest count kept, the leaves hold the pool as it stood at the highest height.
-    if let Some((Some(height), Some(count), leaves)) = scan {
-        if leaves >= count {
-            pending.covered_through = Some(from_sql_u64(height, "scan height")?);
+    match scan {
+        Some((Some(height), Some(count), leaves)) if leaves >= count => {
+            Ok(Some(from_sql_u64(height, "scan height")?))
         }
+        _ => Ok(None),
     }
-    Ok(pending)
 }
 
 /// Write a built deposit down before it is broadcast.
@@ -439,28 +463,43 @@ fn deposit_commitment(state_transition: &StateTransition) -> Option<[u8; 32]> {
         })
 }
 
+/// The admission of a kind of deposit that asks nothing of the token's contract beyond its
+/// pool: the shield and the direct purchase.
+fn any_pool_token(_contract: &DataContract) -> Result<(), PlatformWalletError> {
+    Ok(())
+}
+
 /// Everything a deposit reads before it is built: that the network serves it, that the token
 /// has a pool (which the wallet then watches, so its scan finds the note and settles the
 /// deposit), that no earlier deposit may have landed unseen, and that the identity holds the
 /// credits consensus asks for. Returns the nonce to build on.
 ///
+/// `admit` is what the kind of deposit asks of the token's verified contract besides a pool;
+/// a token it refuses is not watched.
+///
 /// `principal` is what the deposit pays in credits besides its fee: the price a purchase
 /// agreed to, nothing for the kinds that only pay a fee. The identity has to hold it on top
 /// of the fee floor.
-async fn prepare_deposit<S: TokenPoolConnection>(
+async fn prepare_deposit<S, A>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
     principal: Credits,
-) -> Result<IdentityNonce, PlatformWalletError> {
+    admit: A,
+) -> Result<IdentityNonce, PlatformWalletError>
+where
+    S: TokenPoolConnection,
+    A: FnOnce(&DataContract) -> Result<(), PlatformWalletError>,
+{
     sdk.ensure_protocol_requirement(token_pool_batch_requirement())
         .await?;
-    ensure_token_has_shielded_pool(
+    let contract = fetch_shielded_pool_token_contract(
         sdk,
         depositor.data_contract_id,
         depositor.token_contract_position,
     )
     .await?;
+    admit(&contract)?;
     let watch = ShieldedTokenPoolWatch {
         token_id: depositor.token_id(),
         data_contract_id: depositor.data_contract_id,
@@ -472,7 +511,8 @@ async fn prepare_deposit<S: TokenPoolConnection>(
         .with_token_pool_conn(|conn| insert_watch(conn, depositor.wallet_id, &watch))?;
     let nonce = settle_pending_deposits(sdk, store, depositor).await?;
 
-    let required = deposit_credit_floor(sdk.version())?.saturating_add(principal);
+    let required = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, sdk.version())?
+        .saturating_add(principal);
     // A failed read keeps its typed SDK cause; no balance at all is its own refusal.
     let available = IdentityBalance::fetch(sdk, depositor.identity_id)
         .await?
@@ -568,9 +608,10 @@ async fn dispatch_recorded_deposit<S: TokenPoolConnection>(
 /// for: every step the kinds of deposit share, `build` supplying the transition on the nonce
 /// it is given.
 ///
-/// In order: the protocol version, the token's pool and the wallet's watch of it, the
-/// earlier deposits and the identity's credits ([`prepare_deposit`], `principal` being the
-/// credits the deposit pays besides its fee); the build; the record, the broadcast and the
+/// In order: the protocol version, the token's pool, what the kind asks of the token's
+/// contract (`admit`) and the wallet's watch of the pool, the earlier deposits and the
+/// identity's credits ([`prepare_deposit`], `principal` being the credits the deposit pays
+/// besides its fee); the build; the record, the broadcast and the
 /// wait ([`dispatch_recorded_deposit`]). Everything before the broadcast is refused as not
 /// sent. The proof returned shows the state the transition affects at the proof's block, not
 /// that it executed: the caller reads its own variant out of it, and the deposit is settled
@@ -578,20 +619,22 @@ async fn dispatch_recorded_deposit<S: TokenPoolConnection>(
 ///
 /// The caller holds the wallet's single-flight guard, so no second deposit of the wallet
 /// reads the same nonce meanwhile.
-pub(crate) async fn submit_identity_signed_token_pool_deposit<S, B, Fut>(
+pub(crate) async fn submit_identity_signed_token_pool_deposit<S, A, B, Fut>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
     principal: Credits,
     operation: &'static str,
+    admit: A,
     build: B,
 ) -> Result<(StateTransitionProofResult, ResponseMetadata), PlatformWalletError>
 where
     S: TokenPoolConnection,
+    A: FnOnce(&DataContract) -> Result<(), PlatformWalletError>,
     B: FnOnce(IdentityNonce) -> Fut,
     Fut: Future<Output = Result<StateTransition, PlatformWalletError>>,
 {
-    let nonce = prepare_deposit(sdk, store, depositor, principal)
+    let nonce = prepare_deposit(sdk, store, depositor, principal, admit)
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
     info!(
@@ -639,6 +682,7 @@ where
         depositor,
         0, // a shield pays its fee only
         TOKEN_SHIELD_OPERATION,
+        any_pool_token,
         |nonce| async move {
             build_token_shield_transition(
                 depositor.token_id(),
@@ -744,6 +788,7 @@ where
         depositor,
         total_agreed_price,
         TOKEN_PURCHASE_TO_POOL_OPERATION,
+        any_pool_token,
         |nonce| async move {
             build_token_direct_purchase_to_pool_transition(
                 depositor.token_id(),
@@ -774,6 +819,130 @@ where
     )
 }
 
+/// Refuse a mint into the pool that `depositor`'s identity may not make by itself, from the
+/// token's configuration in its verified contract. Platform charges the identity for a mint
+/// it refuses in a block, so the two things it would refuse on that the configuration alone
+/// settles are answered here, before anything is proved, by the protocol's own readings:
+///
+/// - the token mints to a fixed destination only (a mint into the pool chooses its
+///   recipient, so Platform allows it only where a transparent mint may choose one);
+/// - the token's manual minting rule does not let this identity complete a mint alone
+///   (`ChangeControlRules::can_make_change`, with the arguments Platform passes for a mint
+///   that names no group). A rule that needs a group is refused with the rest: this wallet
+///   proposes no group mint into a pool.
+///
+/// The maximum supply and a paused token are left to Platform: both are state the
+/// configuration does not hold.
+fn ensure_identity_may_mint_to_pool(
+    contract: &DataContract,
+    depositor: &TokenPoolDepositor,
+) -> Result<(), PlatformWalletError> {
+    let token_id = depositor.token_id();
+    let refused = |reason: &'static str| PlatformWalletError::TokenMintToPoolNotPermitted {
+        token_id,
+        identity_id: depositor.identity_id,
+        reason,
+    };
+    let configuration = contract
+        .tokens()
+        .get(&depositor.token_contract_position)
+        .ok_or_else(|| PlatformWalletError::TokenConfigurationUnavailable {
+            token_id,
+            reason: format!(
+                "contract {} has no token at position {}",
+                depositor.data_contract_id, depositor.token_contract_position
+            ),
+        })?;
+    if !configuration
+        .distribution_rules()
+        .minting_allow_choosing_destination()
+    {
+        return Err(refused(
+            "the token mints to a fixed destination, so it cannot be minted into its pool",
+        ));
+    }
+    if !configuration.manual_minting_rules().can_make_change(
+        &contract.owner_id(),
+        configuration.main_control_group(),
+        contract.groups(),
+        &ActionTaker::SingleIdentity(depositor.identity_id),
+        ActionGoal::ActionCompletion,
+    ) {
+        return Err(refused(
+            "its manual minting rule does not authorize this identity alone",
+        ));
+    }
+    Ok(())
+}
+
+/// Mint `amount` of `depositor`'s token straight into the token's shielded pool
+/// (`TokenTransition::MintToPool`), as one note to the default Orchard address of `keys`. The
+/// tokens are new supply: no balance of the identity changes. The identity signs with
+/// `signing_key` through `signer` and pays the fee in credits.
+///
+/// The identity mints by itself, with no group action: a token whose configuration does not
+/// let it is refused before anything is proved ([`ensure_identity_may_mint_to_pool`]).
+/// `public_note` is sent as given. Whether the mint fits the token's maximum supply, and
+/// whether the token is paused, is Platform's call; like every refusal that follows the
+/// broadcast, those read as unconfirmed here.
+///
+/// Returns once the result proof shows the token's pool ([`expect_pool_balance_proof`]). The
+/// note appears when a shielded sync finds it. A mint left unconfirmed
+/// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]) is settled by the next deposit of the
+/// same identity into the same pool ([`submit_identity_signed_token_pool_deposit`]) and, once
+/// a scan has found the note, a further call is a new mint (see the module docs).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wallet) async fn token_mint_to_pool_from_identity<S, Sig, P>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<S>,
+    depositor: &TokenPoolDepositor,
+    keys: &AccountViewingKeys,
+    signing_key: &IdentityPublicKey,
+    amount: TokenAmount,
+    public_note: Option<String>,
+    signer: &Sig,
+    prover: &P,
+) -> Result<(), PlatformWalletError>
+where
+    S: TokenPoolConnection,
+    Sig: Signer<IdentityPublicKey>,
+    P: OrchardProver,
+{
+    let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
+    let (proved, _) = submit_identity_signed_token_pool_deposit(
+        sdk,
+        store,
+        depositor,
+        0, // a mint pays its fee only
+        TOKEN_MINT_TO_POOL_OPERATION,
+        |contract| ensure_identity_may_mint_to_pool(contract, depositor),
+        |nonce| async move {
+            build_token_mint_to_pool_transition(
+                depositor.token_id(),
+                depositor.identity_id,
+                depositor.data_contract_id,
+                depositor.token_contract_position,
+                &recipient,
+                amount,
+                [0u8; 36],
+                Some(keys.outgoing_viewing_key.clone()),
+                public_note,
+                None, // no group action: the identity mints by itself
+                signing_key,
+                nonce,
+                0, // user_fee_increase
+                signer,
+                prover,
+                sdk.version(),
+            )
+            .await
+            .map_err(map_shield_from_identity_build_error)
+        },
+    )
+    .await?;
+    expect_pool_balance_proof(&proved, depositor.token_id(), TOKEN_MINT_TO_POOL_OPERATION)
+}
+
 #[cfg(test)]
 #[path = "token_pool_identity_tests.rs"]
-mod tests;
+pub(super) mod tests;

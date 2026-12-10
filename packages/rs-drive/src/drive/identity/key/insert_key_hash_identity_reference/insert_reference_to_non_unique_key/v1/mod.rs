@@ -1,10 +1,7 @@
 use crate::drive::Drive;
-use crate::error::drive::DriveError;
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation::FunctionOperation;
-use crate::fees::op::{FunctionOp, HashFunction, LowLevelDriveOperation};
+use crate::fees::op::LowLevelDriveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::IdentityPublicKey;
 use dpp::version::drive_versions::DriveVersion;
 use grovedb::TransactionArg;
@@ -17,9 +14,10 @@ impl Drive {
     /// fee never counted the hash. That cost nobody anything while every key a state
     /// transition registered through here carried its 20 byte hash as its data
     /// (ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160): nothing was hashed. From
-    /// protocol version 16 an ML_KEM_768 key (1,184 bytes), an ML_KEM_1024 key (1,568) and an
-    /// ML_DSA_65_HASH256 key (32) are found by a hash the node computes from their data, and a
-    /// key of those types pays for it here, by the bytes hashed. A key whose data is the hash
+    /// protocol version 16 an ML_KEM_768 key (1,184 bytes), an ML_KEM_1024 key (1,568), an
+    /// ML_KEM_768_ECDH_P384 key (1,233) and an ML_DSA_65_HASH256 key (32) are found by a hash
+    /// the node computes from their data, and a key of those types pays for it here, by the
+    /// bytes hashed. A key whose data is the hash
     /// pays nothing for a hash, as before.
     ///
     /// The operation is returned when the costs are estimated and when the insert is applied,
@@ -44,19 +42,7 @@ impl Drive {
             drive_version,
         )?;
 
-        if identity_key.key_type().public_key_hash_is_computed() {
-            // v0 took the key's hash above, which refuses data that is not the size of its
-            // key type, so the length is that of a key and fits.
-            let hashed_bytes = u16::try_from(identity_key.data().len()).map_err(|_| {
-                Error::Drive(DriveError::CorruptedCodeExecution(
-                    "key data hashed for its reference is longer than a key",
-                ))
-            })?;
-            drive_operations.push(FunctionOperation(FunctionOp::new_with_byte_count(
-                HashFunction::Sha256RipeMD160,
-                hashed_bytes,
-            )));
-        }
+        drive_operations.extend(Self::key_hash_fee_operation(identity_key)?);
 
         Ok(drive_operations)
     }
@@ -65,6 +51,8 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fees::op::LowLevelDriveOperation::FunctionOperation;
+    use crate::fees::op::{FunctionOp, HashFunction};
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
     use dpp::fee::fee_result::FeeResult;
@@ -75,11 +63,12 @@ mod tests {
 
     /// The key types that are not unique whose hash is computed from the key's data, with the
     /// credits hashing one costs: 6,000 for the hash and 5,000 for each 64 byte block of the
-    /// data, of which there are 19, 25 and 1.
-    const COMPUTED_HASH_KEY_TYPES: [(KeyType, u64); 3] = [
+    /// data, of which there are 19, 25, 1 and 20.
+    const COMPUTED_HASH_KEY_TYPES: [(KeyType, u64); 4] = [
         (KeyType::ML_KEM_768, 101_000),
         (KeyType::ML_KEM_1024, 131_000),
         (KeyType::ML_DSA_65_HASH256, 11_000),
+        (KeyType::ML_KEM_768_ECDH_P384, 106_000),
     ];
 
     /// The key types that are not unique whose data is the hash the key is found by.

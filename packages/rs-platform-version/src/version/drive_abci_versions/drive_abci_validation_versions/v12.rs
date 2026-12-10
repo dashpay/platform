@@ -10,15 +10,21 @@ use super::{
 /// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
 ///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
 ///   in a block.
+/// - `validate_large_withdrawal_total_credits`, `Some(0)` rather than `None`: an identity, an
+///   address or a shielded withdrawal that reserves more than the floor of the Core-anchored
+///   limit (`core_credit_pool_unlock_limit_floor`) is refused without a fee, in check tx and in
+///   a block, while Platform holds fewer total credits than
+///   `large_withdrawal_min_total_credits`.
 /// - the masternode vote `transform_into_action`, 2 rather than 1: an evonode's flip of an
 ///   emergency switch is transformed, and held to the rules of a flip (the voter is an evonode
 ///   that is not banned, the switch exists and is not off, the flip changes, the change limit
 ///   is not passed, and a flip is not withdrawn during a pause). A vote of either other kind
 ///   transforms through version 1, unchanged.
 /// - the identity update `state`, 2 rather than 1: an added key of a type that is not unique
-///   (a hash key, an ML_KEM_768 or an ML_KEM_1024 key) whose data the identity already holds
-///   under another key id is refused with a fee (`DuplicatedIdentityPublicKeyStateError`,
-///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
+///   (a hash key, an ML_KEM_768, an ML_KEM_1024 or an ML_KEM_768_ECDH_P384 key) whose data
+///   the identity already holds under another key id is refused with a fee
+///   (`DuplicatedIdentityPublicKeyStateError`, 40206). Drive lists an identity once under such
+///   a key's hash and cannot write it twice.
 /// - `validate_address_witnesses`, 1 rather than 0: a witness of a `P2pqkh` address that leaves
 ///   the public key out is verified with the key stored for the address, which is read before
 ///   the witnesses are verified. One for an address with no stored key, or naming another key
@@ -52,6 +58,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),
+        validate_large_withdrawal_total_credits: Some(0),
         validate_address_witnesses: 1,
         event_constants: DriveAbciValidationConstants {
             shielded_unshield_address_storage_bytes: 246,

@@ -31,8 +31,9 @@ import SwiftData
 /// Rust also decides which key types a stored private key signs
 /// (`dash_sdk_identity_private_key_signs_key_type`): the two ECDSA
 /// secp256k1 types and the post-quantum signature types. A key of any other
-/// type (BLS, EdDSA, BIP13 script hash, ML-KEM, ECDSA P-384, ML-DSA-65
-/// ECDSA P-384) is refused before its private key is read.
+/// type (BLS, EdDSA, BIP13 script hash, ML-KEM, ML-KEM-768 ECDH P-384,
+/// ECDSA P-384, ML-DSA-65 ECDSA P-384) is refused before its private key is
+/// read.
 ///
 /// # Why Swift holds the key for one sign call
 ///
@@ -204,7 +205,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// The key's type is one Rust does not sign with a stored private key
         /// (`dash_sdk_identity_private_key_signs_key_type`): a BLS key, an
         /// EdDSA or BIP13 script hash key (Platform checks no signature by
-        /// either), an ML-KEM key, an encryption key that signs nothing, or
+        /// either), an ML-KEM or ML-KEM-768 ECDH P-384 key, an encryption
+        /// key that signs nothing, or
         /// an ECDSA P-384 or ML-DSA-65 ECDSA P-384 key, which Rust does not
         /// sign from its stored private key yet. Refused before any private
         /// key is read.
@@ -500,12 +502,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     // The Rust signer FFI sends one of two payload shapes through the
     // trampoline, distinguished by the `key_type` discriminant byte:
     //
-    //   key_type 0…12  → `Signer<IdentityPublicKey>` flow. Rust decides
+    //   key_type 0…13  → `Signer<IdentityPublicKey>` flow. Rust decides
     //                    which types a stored private key signs
     //                    (`dash_sdk_identity_private_key_signs_key_type`);
-    //                    any other type, 10 (ECDSA P-384) and 11
-    //                    (ML-DSA-65 ECDSA P-384) among them, is refused
-    //                    up front.
+    //                    any other type, 10 (ECDSA P-384), 11
+    //                    (ML-DSA-65 ECDSA P-384) and 13 (ML-KEM-768 ECDH
+    //                    P-384) among them, is refused up front.
     //                    `pubkey_bytes` are the raw IdentityPublicKey
     //                    `data()` bytes (33-byte compressed secp256k1
     //                    for ECDSA, 20-byte hash for ECDSA_HASH160,
@@ -657,8 +659,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
 
             let row = try? context.fetch(descriptor).first
             // A row whose stored type Rust does not sign with a stored
-            // private key (BLS, EdDSA, BIP13 script hash, ML-KEM, ECDSA
-            // P-384, ML-DSA-65 ECDSA P-384) is refused whatever key type
+            // private key (BLS, EdDSA, BIP13 script hash, ML-KEM, ML-KEM-768
+            // ECDH P-384, ECDSA P-384, ML-DSA-65 ECDSA P-384) is refused
+            // whatever key type
             // byte the caller passed.
             // Return before the Keychain fallback below, which would find
             // the same bytes.
@@ -698,7 +701,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// Whether the mnemonic resolver derive-signs an identity `keyType`: the
     /// two ECDSA forms and the post-quantum signature types (ML-DSA-44
     /// among them). Not the keys the wallet derives but does not sign with
-    /// (EdDSA, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384).
+    /// (EdDSA, ML-KEM, ML-KEM-768 ECDH P-384, ECDSA P-384, ML-DSA-65 ECDSA
+    /// P-384).
     ///
     /// Asked of a row's stored type (`resolverBreadcrumb`), so a row the
     /// resolver does not sign for has no breadcrumb and goes straight to its
@@ -1093,8 +1097,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// (`resolverContext(rows:requestedKeyType:)` over every row holding
     /// those bytes). `nil` when no such row carries a breadcrumb the resolver
     /// signs at (an un-backfilled key, or a row of a type Rust does not sign
-    /// for with a derived key: BLS, EdDSA, a script hash, ML-KEM, ECDSA P-384,
-    /// ML-DSA-65 ECDSA P-384); the caller
+    /// for with a derived key: BLS, EdDSA, a script hash, ML-KEM, ML-KEM-768
+    /// ECDH P-384, ECDSA P-384, ML-DSA-65 ECDSA P-384); the caller
     /// then goes straight to the stored private key path, which refuses or
     /// signs as Rust decides for a stored key. Pinned to the serial queue + a
     /// per-call `ModelContext`, like the platform-address resolver.
@@ -1111,8 +1115,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 }
             )
             // A row of a type Rust does not sign for with a derived key
-            // (BLS, EdDSA, a script hash, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA
-            // P-384) gives no breadcrumb (`resolverBreadcrumb`): the caller
+            // (BLS, EdDSA, a script hash, ML-KEM, ML-KEM-768 ECDH P-384, ECDSA
+            // P-384, ML-DSA-65 ECDSA P-384) gives no breadcrumb (`resolverBreadcrumb`): the caller
             // goes straight to the stored private key, which Rust refuses or
             // signs as it decides for a stored key.
             let rows = (try? context.fetch(descriptor)) ?? []
@@ -1330,8 +1334,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// item that names another wallet is not the key's either.
     ///
     /// Answers for every type a private key can belong to: a key type the
-    /// signer does not sign with (EdDSA, BLS, ML-KEM, ECDSA P-384, ML-DSA-65
-    /// ECDSA P-384) is checked, not refused, whatever the size of its private
+    /// signer does not sign with (EdDSA, BLS, ML-KEM, ML-KEM-768 ECDH P-384,
+    /// ECDSA P-384, ML-DSA-65 ECDSA P-384) is checked, not refused, whatever the size of its private
     /// key.
     /// Reads neither the recovery phrase nor the derivation breadcrumb, so it
     /// answers for a key the recovery phrase cannot recreate, such as one

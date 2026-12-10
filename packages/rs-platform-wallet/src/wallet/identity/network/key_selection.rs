@@ -3,6 +3,7 @@
 //! version 16).
 
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::consensus::signature::InvalidSignaturePublicKeySecurityLevelError;
 use dpp::consensus::signature::{
     ContractBoundedKeyNonBatchError, ContractBoundedKeyOutOfBoundsError,
@@ -230,19 +231,25 @@ fn document_types_bounds_check<'n>(
 /// left of a budget is not known offline; a spent key is refused by Platform.
 ///
 /// The wallet's signing-key order:
-/// 1. every key without limits before any key with limits, whatever their security levels: a
+/// 1. every key of a type no emergency switch stops before any key of a type in `stopped`
+///    (`Sdk::stopped_key_types`): Platform refuses a transition signed with a key of a stopped
+///    type, so one is taken only when the signer can reach no other key, and the refusal is
+///    then Platform's to give;
+/// 2. every key without limits before any key with limits, whatever their security levels: a
 ///    key with a budget or an expiry is an application key, taken only when no unlimited key
 ///    qualifies;
-/// 2. by type in the order of `key_types`: smallest signature first in
+/// 3. by type in the order of `key_types`: smallest signature first in
 ///    [`WALLET_SIGNING_KEY_TYPES`]; a credit transfer or withdrawal passes
 ///    [`PLATFORM_SIGNING_KEY_TYPES`];
-/// 3. the weakest qualifying security level: DIP-11 has clients ask for stronger authentication
+/// 4. the weakest qualifying security level: DIP-11 has clients ask for stronger authentication
 ///    the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one,
 ///    and a stronger key signs only when the signer cannot reach a weaker one;
-/// 4. the lowest key id.
+/// 5. the lowest key id.
 ///
 /// A token key (`token_key_authorized_outright`, `token_key_bound_to_a_covering_group`,
-/// `token_transfer_key`) is taken in this order without step 3: the token key order.
+/// `token_transfer_key`) is taken by steps 2, 3 and 5: the token key order. The wallet applies
+/// step 1 to a token key across those three functions, by the `key_types` it passes them
+/// (`token_resolve_signing_key`).
 ///
 /// `Ok(None)` means no key is eligible at all; `Err` means at least one eligible key exists
 /// but the signer cannot reach any of them.
@@ -253,6 +260,7 @@ pub fn usable_signing_key<'a>(
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
     scope: SigningScope<'_>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     usable_signing_key_at(
         identity,
@@ -261,12 +269,14 @@ pub fn usable_signing_key<'a>(
         security_levels,
         key_types,
         scope,
+        stopped,
         wall_clock_ms(),
     )
 }
 
 /// [`usable_signing_key`] at wall-clock time `now`, in milliseconds since the Unix epoch;
 /// `None` when the clock cannot be read.
+#[allow(clippy::too_many_arguments)]
 fn usable_signing_key_at<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -274,6 +284,7 @@ fn usable_signing_key_at<'a>(
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
     scope: SigningScope<'_>,
+    stopped: &StoppedKeyTypes,
     now: Option<u64>,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     let qualifies = |key: &IdentityPublicKey| {
@@ -290,6 +301,7 @@ fn usable_signing_key_at<'a>(
     // `SecurityLevel` discriminant (MASTER is 0, MEDIUM 3).
     candidates.sort_by_key(|key| {
         (
+            stopped.contains(key.key_type()),
             key.has_limits(),
             key_types
                 .iter()
@@ -633,6 +645,7 @@ pub(crate) fn usable_authentication_key<'a>(
     document_type_name: &str,
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     usable_signing_key(
         identity,
@@ -644,6 +657,7 @@ pub(crate) fn usable_authentication_key<'a>(
             contract_id,
             document_type_name,
         },
+        stopped,
     )
 }
 
@@ -754,6 +768,7 @@ pub(super) mod tests {
             DOCUMENT_TYPE,
             &LEVELS,
             &TYPES,
+            &StoppedKeyTypes::none(),
         )
         .unwrap()
     }
@@ -795,9 +810,16 @@ pub(super) mod tests {
                         candidate.set_purpose(purpose);
                         let identity = identity(vec![candidate]);
                         let signer = KeyFilter(|_| true);
-                        if let Some(selected) =
-                            usable_signing_key(&identity, &signer, purpose, &levels, &TYPES, scope)
-                                .unwrap()
+                        if let Some(selected) = usable_signing_key(
+                            &identity,
+                            &signer,
+                            purpose,
+                            &levels,
+                            &TYPES,
+                            scope,
+                            &StoppedKeyTypes::none(),
+                        )
+                        .unwrap()
                         {
                             check_signing_key(
                                 selected,
@@ -833,6 +855,7 @@ pub(super) mod tests {
                     contract_id: Identifier::from(CONTRACT),
                     position: 0,
                 },
+                &StoppedKeyTypes::none(),
             )
             .unwrap();
             assert_eq!(selected.map(|key| key.id()), expected);
@@ -959,6 +982,7 @@ pub(super) mod tests {
             DOCUMENT_TYPE,
             &LEVELS,
             &TYPES,
+            &StoppedKeyTypes::none(),
         )
         .map(|key| key.map(|k| k.id()))
     }
@@ -1034,6 +1058,7 @@ pub(super) mod tests {
             &SecurityLevel::full_range(),
             &TYPES,
             scope,
+            &StoppedKeyTypes::none(),
         )
         .unwrap()
         .map(|key| key.id())
@@ -1520,6 +1545,7 @@ pub(super) mod tests {
                 &LEVELS,
                 &TYPES,
                 document_scope(),
+                &StoppedKeyTypes::none(),
                 None,
             )
             .unwrap()
@@ -1629,7 +1655,8 @@ pub(super) mod tests {
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => false,
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => false,
         }
     }
 
@@ -1689,6 +1716,7 @@ pub(super) mod tests {
             &LEVELS,
             &KeyType::all_key_types(),
             document_scope(),
+            &StoppedKeyTypes::none(),
         )
         .unwrap()
         .map(|key| key.id());
@@ -1763,6 +1791,7 @@ pub(super) mod tests {
             &LEVELS,
             &TYPES,
             scope,
+            &StoppedKeyTypes::none(),
         )
         .unwrap()
         .map(|key| key.id());
@@ -1864,6 +1893,7 @@ pub(super) mod tests {
             DOCUMENT_TYPE,
             &LEVELS,
             &WALLET_SIGNING_KEY_TYPES,
+            &StoppedKeyTypes::none(),
         )
         .unwrap()
         .map(|key| key.id())
@@ -1886,6 +1916,95 @@ pub(super) mod tests {
                 "{key_type}"
             );
         }
+    }
+
+    fn pick_while_stopped(
+        identity: &Identity,
+        signer: &impl Signer<IdentityPublicKey>,
+        stopped: &[KeyType],
+    ) -> Option<KeyID> {
+        usable_authentication_key(
+            identity,
+            signer,
+            Identifier::from(CONTRACT),
+            DOCUMENT_TYPE,
+            &LEVELS,
+            &WALLET_SIGNING_KEY_TYPES,
+            &StoppedKeyTypes::new(stopped.iter().copied()),
+        )
+        .unwrap()
+        .map(|key| key.id())
+    }
+
+    /// While an emergency switch stops a key type, a key of another type signs, whichever
+    /// comes first by signature size: an ML_DSA_65 key while ECDSA is stopped, and an
+    /// ML_DSA_65 key while ML_DSA_44 is.
+    #[test]
+    fn should_sign_with_a_key_of_a_type_no_emergency_switch_stops() {
+        let identity = identity(vec![
+            key_of_type(1, KeyType::ECDSA_SECP256K1),
+            key_of_type(2, KeyType::ML_DSA_44),
+            key_of_type(3, KeyType::ML_DSA_65),
+        ]);
+        let any = KeyFilter(|_| true);
+        assert_eq!(pick_while_stopped(&identity, &any, &[]), Some(1));
+        assert_eq!(
+            pick_while_stopped(&identity, &any, &[KeyType::ECDSA_SECP256K1]),
+            Some(2)
+        );
+        assert_eq!(
+            pick_while_stopped(
+                &identity,
+                &any,
+                &[KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_44]
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            pick_while_stopped(&identity, &any, &[KeyType::ML_DSA_65]),
+            Some(1)
+        );
+    }
+
+    /// A key of a stopped type is still taken when no other can sign, so the refusal is
+    /// Platform's: when every eligible key is of a stopped type, and when the signer cannot
+    /// reach the key of another type.
+    #[test]
+    fn should_take_a_key_of_a_stopped_type_only_when_no_other_can_sign() {
+        let identity = identity(vec![
+            key_of_type(1, KeyType::ECDSA_SECP256K1),
+            key_of_type(2, KeyType::ML_DSA_65),
+        ]);
+        assert_eq!(
+            pick_while_stopped(
+                &identity,
+                &KeyFilter(|_| true),
+                &[KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65]
+            ),
+            Some(1)
+        );
+        let ecdsa_only =
+            KeyFilter(|key: &IdentityPublicKey| key.key_type() == KeyType::ECDSA_SECP256K1);
+        assert_eq!(
+            pick_while_stopped(&identity, &ecdsa_only, &[KeyType::ECDSA_SECP256K1]),
+            Some(1)
+        );
+    }
+
+    /// The stopped type comes before every other rule of the order: a key with limits of a
+    /// working type signs before a key without limits of a stopped type.
+    #[test]
+    fn should_take_a_limited_key_of_a_working_type_before_a_key_of_a_stopped_type() {
+        let identity = identity(vec![
+            key_of_type(1, KeyType::ECDSA_SECP256K1),
+            key_of_type(2, KeyType::ML_DSA_65).with_limits(Some(1_000), None),
+        ]);
+        let any = KeyFilter(|_| true);
+        assert_eq!(pick_while_stopped(&identity, &any, &[]), Some(1));
+        assert_eq!(
+            pick_while_stopped(&identity, &any, &[KeyType::ECDSA_SECP256K1]),
+            Some(2)
+        );
     }
 
     /// A key the signer cannot sign with is passed over for one it can, whatever its type, and
@@ -1917,6 +2036,7 @@ pub(super) mod tests {
                 DOCUMENT_TYPE,
                 &LEVELS,
                 &WALLET_SIGNING_KEY_TYPES,
+                &StoppedKeyTypes::none(),
             )
             .unwrap()
             .map(|key| key.key_type())
@@ -1981,6 +2101,7 @@ pub(super) mod tests {
             &LEVELS,
             &WALLET_SIGNING_KEY_TYPES,
             SigningScope::NonBatch,
+            &StoppedKeyTypes::none(),
         )
         .unwrap()
         .map(|key| key.id());
@@ -2007,6 +2128,7 @@ pub(super) mod tests {
                 &LEVELS,
                 &WALLET_SIGNING_KEY_TYPES,
                 SigningScope::NonBatch,
+                &StoppedKeyTypes::none(),
             )
             .unwrap()
             .map(|key| key.id())
@@ -2202,6 +2324,7 @@ pub(super) mod tests {
                 contract_id: Identifier::from(CONTRACT),
                 document_type_names: &["preorder", "domain"],
             },
+            &StoppedKeyTypes::none(),
         )
         .unwrap()
         .map(|key| key.id());

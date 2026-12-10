@@ -1536,23 +1536,6 @@ impl Merge for ContactChangeSet {
 // Platform Addresses
 // ---------------------------------------------------------------------------
 
-/// Changes to the Platform address store.
-///
-/// A map from [`PlatformAddress`] (P2PKH or P2SH) to the full
-/// [`AddressFunds`] snapshot (balance in credits + anti-replay nonce).
-/// Last-write-wins on merge.
-///
-/// Addresses are never removed — they are deterministically derived
-/// from the HD seed. A drained address simply has balance 0 (nonce
-/// preserved so subsequent top-ups don't replay).
-///
-/// Also carries the incremental-sync watermark (`sync_height` /
-/// `sync_timestamp`). Without it the provider would start fresh after
-/// every restart and force a full rescan instead of a delta catch-up.
-/// The live watermark is shared across the merged provider for a
-/// network and may therefore be repeated across wallet-scoped
-/// persistence callbacks; persisters should treat it as one checkpoint
-/// per network, not one checkpoint per wallet.
 /// One updated platform payment address inside a
 /// [`PlatformAddressChangeSet`]. Carries full routing context —
 /// wallet id + DIP-17 account index + derivation index + P2PKH — so
@@ -1572,6 +1555,38 @@ pub struct PlatformAddressBalanceEntry {
     pub funds: AddressFunds,
 }
 
+/// Changes to a wallet's platform address state: balance rows of its
+/// `P2pkh` addresses, rows of its `P2pqkh` addresses, and its sync cursor.
+///
+/// Addresses are never removed: they are derived from the HD seed. A
+/// drained address has balance 0.
+///
+/// The sync cursor (`sync_height`, `sync_timestamp`,
+/// `last_known_recent_block`) is what lets a restarted wallet catch up
+/// from where it was, without a full scan. It is the wallet's own: every
+/// wallet has its own provider, and its passes move only its cursor. A
+/// persister keeps one cursor per wallet id, with that wallet's balance
+/// rows; one cursor shared by the wallets of a network would let one
+/// wallet's pass move another's past changes it has not fetched.
+///
+/// # What a store does with the cursor
+///
+/// Each part is an update of its own: a part that is `Some` replaces the
+/// stored one, also when it is lower or zero, and a part that is `None`
+/// leaves it. Only a changeset with all three `None` carries no cursor.
+/// A store does not keep the larger of what it holds and what arrives.
+///
+/// Changesets reach a store in the order they were written, each on top
+/// of the rows and the cursor the ones before it left. The wallet writes
+/// them in that order. A host that hands a store an older changeset again
+/// puts an older cursor over a newer one: its lower height only has the
+/// next pass fetch more, but its timestamp replaces a newer zero, and the
+/// scan that zero asked for is not made.
+///
+/// The wallet's own writes carry the whole cursor, with a height above
+/// zero, or none of it. That is also all the FFI persister can hand a
+/// host: its callback takes three numbers, a missing part as zero, and is
+/// not called when all three are zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {
@@ -1587,14 +1602,24 @@ pub struct PlatformAddressChangeSet {
     /// an index of the account's BIP32 pool.
     #[cfg_attr(feature = "serde", serde(default))]
     pub p2pqkh_addresses: Vec<P2pqkhAddressEntry>,
-    /// Highest block height covered by the last sync, across all
-    /// accounts. `None` means "no change".
+    /// The height the next sync pass catches up from. `None` means "no
+    /// change" of this part.
+    ///
+    /// This and the two fields below are the sync cursor, one fact in
+    /// three parts. A sync pass writes all three or none, each as the SDK
+    /// returned it, zeros included, and a store keeps what it is given
+    /// (see the type's docs). The cursor of a later pass can be lower:
+    /// that only has the next pass fetch more than it needs. A cursor a
+    /// store kept ahead of the balance rows written with it skips the
+    /// changes in between.
     pub sync_height: Option<u64>,
-    /// Latest timestamp covered by the last sync, across all accounts.
-    /// `None` means "no change".
+    /// The block time of the pass's last tree scan or catch-up, in Unix
+    /// seconds, and `Some(0)` when the next pass has to scan the tree
+    /// again: the scan left an address unresolved. `None` means "no
+    /// change".
     pub sync_timestamp: Option<u64>,
-    /// Last block height with recent address changes (compaction marker).
-    /// `None` means "no change".
+    /// Last block height with recent address changes (compaction marker),
+    /// and `Some(0)` when the pass saw none. `None` means "no change".
     pub last_known_recent_block: Option<u64>,
 }
 
@@ -1608,20 +1633,18 @@ impl Merge for PlatformAddressChangeSet {
         // Append-only too: a later entry of an address is its later state,
         // and an entry without funds changes none.
         self.p2pqkh_addresses.extend(other.p2pqkh_addresses);
-        // Monotonic-max merge — a later sync can only advance the
-        // watermark, never roll it back. `None` means "no update in
-        // this changeset".
-        if let Some(h) = other.sync_height {
-            self.sync_height = Some(self.sync_height.map_or(h, |existing| existing.max(h)));
+        // The later cursor stands, part by part: `other` is the later
+        // changeset, and a part it carries replaces this one's, also when
+        // it is lower or zero. `None` means "no update in this
+        // changeset". See `sync_height` for why the larger is not kept.
+        if other.sync_height.is_some() {
+            self.sync_height = other.sync_height;
         }
-        if let Some(t) = other.sync_timestamp {
-            self.sync_timestamp = Some(self.sync_timestamp.map_or(t, |existing| existing.max(t)));
+        if other.sync_timestamp.is_some() {
+            self.sync_timestamp = other.sync_timestamp;
         }
-        if let Some(r) = other.last_known_recent_block {
-            self.last_known_recent_block = Some(
-                self.last_known_recent_block
-                    .map_or(r, |existing| existing.max(r)),
-            );
+        if other.last_known_recent_block.is_some() {
+            self.last_known_recent_block = other.last_known_recent_block;
         }
     }
 
@@ -2484,6 +2507,30 @@ pub struct PlatformWalletChangeSet {
     /// gap-limit population) and on any pool extension / "used" flip.
     /// See [`AccountAddressPoolEntry`] for the merge policy.
     pub account_address_pools: Vec<AccountAddressPoolEntry>,
+    /// Accounts whose stored address-pool rows a backend drops before it
+    /// applies this round's [`Self::account_address_pools`]: an account that
+    /// is registered again under another xpub derives other addresses at the
+    /// same pool indices, and rows of the old xpub must not survive beside
+    /// them. Emitted for an outbound `DashpayExternalAccount` in the round
+    /// that registers it; on a first registration there is nothing stored
+    /// and the reset drops nothing. Each account appears once.
+    ///
+    /// On merge, a later reset also drops what the earlier round would have
+    /// written to that account's pool (its [`Self::account_address_pools`]
+    /// snapshots and its [`CoreChangeSet::addresses_derived`] /
+    /// [`CoreChangeSet::addresses_marked_used`] rows), so the merged round
+    /// applies the same rows the two rounds would in sequence.
+    ///
+    /// A backend that does not act on it keeps the old rows, as before the
+    /// field existed.
+    ///
+    /// The reset orders only the rounds it shares a merge or the
+    /// contact-payment gate with. A round stored after it can still carry
+    /// rows read from the account it replaced (the Core event adapter reads
+    /// pool rows from the live wallet and stores them later, outside that
+    /// gate); the next launch then rebuilds the account once more.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub account_pool_resets: Vec<AccountType>,
     /// Deferred contact-crypto ops enqueued by the seedless background sweep
     /// (key material unavailable). Append-only delta; apply inserts into the
     /// persisted queue, deduped by [`PendingContactCryptoKey`]. Secret-free.
@@ -2578,6 +2625,21 @@ impl From<DpnsNameStateChangeSet> for PlatformWalletChangeSet {
 
 impl Merge for PlatformWalletChangeSet {
     fn merge(&mut self, other: Self) {
+        // A reset in the later round comes after everything this round
+        // writes, so this round's rows for that account's pool are dropped
+        // here, before the later round's own rows are merged in beside them.
+        if !other.account_pool_resets.is_empty() {
+            let is_reset =
+                |account_type: &AccountType| other.account_pool_resets.contains(account_type);
+            self.account_address_pools
+                .retain(|entry| !is_reset(&entry.account_type));
+            if let Some(core) = self.core.as_mut() {
+                core.addresses_derived
+                    .retain(|derived| !is_reset(&derived.account_type));
+                core.addresses_marked_used
+                    .retain(|used| !is_reset(&used.account_type));
+            }
+        }
         // `CoreChangeSet` implements `Merge`; delegate via the
         // `Option<T>: Merge` blanket impl from this crate's merge module.
         self.core.merge(other.core);
@@ -2635,6 +2697,11 @@ impl Merge for PlatformWalletChangeSet {
             .extend(other.provider_key_account_registrations);
         self.account_address_pools
             .extend(other.account_address_pools);
+        for reset in other.account_pool_resets {
+            if !self.account_pool_resets.contains(&reset) {
+                self.account_pool_resets.push(reset);
+            }
+        }
         // Deferred contact-crypto queue: append-only add/clear deltas; the
         // apply side dedups adds and removes cleared keys.
         self.pending_contact_crypto_added
@@ -2665,6 +2732,7 @@ impl Merge for PlatformWalletChangeSet {
             && self.account_registrations.is_empty()
             && self.provider_key_account_registrations.is_empty()
             && self.account_address_pools.is_empty()
+            && self.account_pool_resets.is_empty()
             && self.pending_contact_crypto_added.is_empty()
             && self.pending_contact_crypto_cleared.is_empty();
         core_empty && self.shielded.as_ref().is_none_or(|s| s.is_empty())
@@ -2739,6 +2807,118 @@ mod serde_compat_tests {
 mod tests {
     use super::*;
     use key_wallet::bip32::ChildIndex;
+
+    fn contact_account(friend: u8) -> AccountType {
+        AccountType::DashpayExternalAccount {
+            index: ChildIndex::ZERO,
+            user_identity_id: [1; 32],
+            friend_identity_id: [friend; 32],
+        }
+    }
+
+    fn pool_of(account_type: AccountType) -> AccountAddressPoolEntry {
+        AccountAddressPoolEntry {
+            account_type,
+            pool_type: AddressPoolType::Absent,
+            addresses: Vec::new(),
+        }
+    }
+
+    /// A merged round applies what the two rounds would in sequence: a later
+    /// reset drops the earlier round's snapshots of that account, not
+    /// another account's and not its own round's, and is listed once.
+    #[test]
+    fn should_drop_earlier_pool_snapshots_of_an_account_a_later_round_resets() {
+        let (replaced, other) = (contact_account(2), contact_account(3));
+        let mut merged = PlatformWalletChangeSet {
+            account_address_pools: vec![pool_of(replaced), pool_of(other)],
+            account_pool_resets: vec![replaced],
+            ..Default::default()
+        };
+        merged.merge(PlatformWalletChangeSet {
+            account_address_pools: vec![pool_of(replaced)],
+            account_pool_resets: vec![replaced],
+            ..Default::default()
+        });
+
+        assert_eq!(merged.account_pool_resets, vec![replaced]);
+        assert_eq!(
+            merged
+                .account_address_pools
+                .iter()
+                .map(|entry| entry.account_type)
+                .collect::<Vec<_>>(),
+            vec![other, replaced],
+            "the earlier snapshot of the reset account is gone, the later one stays"
+        );
+    }
+
+    /// The core changeset writes pool rows too: the addresses a gap-limit
+    /// extension derived and the ones a transaction marked used. A backend
+    /// applies them after the reset, so an earlier round's rows for the
+    /// reset account are dropped with its snapshots. Without that they would
+    /// be written back under the rebuilt account, and the derived-address
+    /// dedup (first seen wins per index) would even shadow the later round's
+    /// row at the same index.
+    #[test]
+    fn should_drop_earlier_derived_and_used_rows_of_an_account_a_later_round_resets() {
+        let (replaced, other) = (contact_account(2), contact_account(3));
+        let derived = |account_type, index| {
+            let used = stub_marked_used(account_type, AddressPoolType::Absent, index);
+            key_wallet_manager::DerivedAddress {
+                account_type,
+                pool_type: used.pool_type,
+                derivation_index: index,
+                public_key: dashcore::PublicKey::from_slice(&TEST_PUBKEY_G)
+                    .expect("generator point is valid"),
+                address: used.info.address,
+            }
+        };
+        let core_rows = |index| CoreChangeSet {
+            addresses_derived: vec![derived(replaced, index), derived(other, index)],
+            addresses_marked_used: vec![
+                stub_marked_used(replaced, AddressPoolType::Absent, index),
+                stub_marked_used(other, AddressPoolType::Absent, index),
+            ],
+            ..CoreChangeSet::default()
+        };
+        let mut merged = PlatformWalletChangeSet {
+            core: Some(core_rows(0)),
+            ..Default::default()
+        };
+        merged.merge(PlatformWalletChangeSet {
+            core: Some(core_rows(1)),
+            account_pool_resets: vec![replaced],
+            ..Default::default()
+        });
+
+        let core = merged.core.expect("the core rows of both rounds");
+        assert_eq!(
+            core.addresses_derived
+                .iter()
+                .map(|derived| (derived.account_type, derived.derivation_index))
+                .collect::<Vec<_>>(),
+            vec![(other, 0), (replaced, 1), (other, 1)],
+            "only the reset account's earlier derived row is gone"
+        );
+        assert_eq!(
+            core.addresses_marked_used
+                .iter()
+                .map(|used| (used.account_type, used.info.index))
+                .collect::<Vec<_>>(),
+            vec![(other, 0), (replaced, 1), (other, 1)],
+            "only the reset account's earlier used row is gone"
+        );
+    }
+
+    #[test]
+    fn should_not_count_a_round_that_only_resets_a_pool_as_empty() {
+        let round = PlatformWalletChangeSet {
+            account_pool_resets: vec![contact_account(2)],
+            ..Default::default()
+        };
+        assert!(!round.is_empty());
+    }
 
     fn identity_entry_with_contested(id: Identifier, labels: &[&str]) -> IdentityEntry {
         IdentityEntry {
@@ -3430,6 +3610,37 @@ mod tests {
         assert_eq!(a.addresses[0], entry(0, addr1, funds(100, 1)));
         assert_eq!(a.addresses[1], entry(0, addr1, funds(200, 2)));
         assert_eq!(a.addresses[2], entry(1, addr2, funds(50, 3)));
+    }
+
+    /// The sync cursor of the later changeset stands, part by part, also when a part is
+    /// lower than the earlier one or zero: a zero timestamp says a scan is owed, and a
+    /// store that merged it away would never write it. A part the later changeset does not
+    /// carry keeps the earlier one.
+    #[test]
+    fn should_let_the_later_sync_cursor_stand_part_by_part() {
+        let cursor = |height, timestamp, recent_block| PlatformAddressChangeSet {
+            sync_height: height,
+            sync_timestamp: timestamp,
+            last_known_recent_block: recent_block,
+            ..Default::default()
+        };
+        let parts = |changeset: &PlatformAddressChangeSet| {
+            (
+                changeset.sync_height,
+                changeset.sync_timestamp,
+                changeset.last_known_recent_block,
+            )
+        };
+
+        let mut merged = cursor(Some(1101), Some(1_700_000_100), Some(1100));
+        merged.merge(cursor(Some(1001), Some(0), Some(0)));
+        assert_eq!(parts(&merged), (Some(1001), Some(0), Some(0)));
+
+        merged.merge(cursor(None, Some(1_700_000_200), None));
+        assert_eq!(parts(&merged), (Some(1001), Some(1_700_000_200), Some(0)));
+
+        merged.merge(PlatformAddressChangeSet::default());
+        assert_eq!(parts(&merged), (Some(1001), Some(1_700_000_200), Some(0)));
     }
 
     #[test]

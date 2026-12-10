@@ -428,6 +428,40 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
+    /// The amount, in duffs, the tracked lock at `out_point` was built to lock, when resuming it
+    /// would relay its Core transaction with no finality proof: its row still needs a send
+    /// ([`Self::status_needing_a_send`], `Built` or `Broadcast`, the rows
+    /// [`Self::resume_asset_lock`] sends from), and its record does not already prove the
+    /// transaction final (the local probe the resume starts with, which never waits). Whether an
+    /// earlier attempt sent it does not matter: a `Broadcast` row records an attempt, not a
+    /// delivery, and the resume relays it again. `None` when the record proves the lock final,
+    /// so the resume completes from that proof without a send, and for a lock that holds its
+    /// proof, is consumed or is not tracked.
+    ///
+    /// For a funded flow that must hold a lock to an amount before this resume relays it:
+    /// identity registration refuses such a lock below what its keys need.
+    pub(crate) async fn amount_of_a_lock_a_resume_would_send(
+        &self,
+        out_point: &OutPoint,
+    ) -> Option<u64> {
+        self.status_needing_a_send(out_point).await?;
+        let amount = {
+            let wm = self.wallet_manager.read().await;
+            wm.get_wallet_info(&self.wallet_id)
+                .and_then(|info| info.tracked_asset_locks.get(out_point))
+                .map(|lock| lock.amount)
+        }?;
+        // One local record check, never a wait: the probe the resume itself starts with.
+        if self
+            .wait_for_proof(out_point, Some(Duration::ZERO))
+            .await
+            .is_ok()
+        {
+            return None;
+        }
+        Some(amount)
+    }
+
     /// Refuses a catch-up's resume of the tracked lock at `out_point` that would broadcast its
     /// Core transaction for a payment Platform may refuse at the protocol version the network
     /// runs. A catch-up runs unasked, with no request naming the addresses the payment credits,
@@ -731,6 +765,9 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletNotFound(..)
         | E::AccountNotFound(..)
         | E::WalletRemovedBeforeSend(..)
+        | E::WalletRemovedBeforeKeysStored(..)
+        | E::IdentityKeysNeedNewerSdkVersion { .. }
+        | E::IdentityFundingBelowMinimum { .. }
         | E::PreparedPaymentAddressTaken(..)
         | E::WalletAlreadyExists(..)
         | E::IdentityAlreadyExists(..)
@@ -849,6 +886,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedProtocolVersionMismatch { .. }
         | E::TokenShieldedPoolDisabled { .. }
         | E::TokenConfigurationUnavailable { .. }
+        | E::TokenMintToPoolNotPermitted { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress
@@ -1984,11 +2022,12 @@ mod tests {
     // -----------------------------------------------------------------
 
     use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+        ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
+        PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::test_support::{
         cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at,
-        AlwaysRejectedBroadcaster, NoopTestPersister,
+        AlwaysRejectedBroadcaster, DurabilityTestPersister, FlushAnswer, NoopTestPersister,
     };
     use crate::wallet::asset_lock::manager::AssetLockManager;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -1997,6 +2036,7 @@ mod tests {
     use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
@@ -2071,6 +2111,84 @@ mod tests {
                 .and_then(|info| info.tracked_asset_locks.get(&self.out_point))
                 .map(|lock| lock.status.clone())
                 .expect("the lock stays tracked")
+        }
+    }
+
+    /// A resume relays a lock's Core transaction with no finality proof from a `Built` or a
+    /// `Broadcast` row whose record does not already prove the transaction final, whether or not
+    /// an earlier attempt sent it, so then its recorded amount is given; a lock holding a proof,
+    /// consumed or recovered gives none, and neither does a `Built` or `Broadcast` row whose
+    /// record holds the InstantSend lock.
+    #[tokio::test]
+    async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unproven() {
+        use key_wallet::account::AccountType;
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::managed_account::transaction_record::TransactionDirection;
+        use key_wallet::transaction_checking::{TransactionContext, TransactionType};
+
+        for (status, expected) in [
+            (AssetLockStatus::Built, Some(1_000_000)),
+            (AssetLockStatus::Broadcast, Some(1_000_000)),
+            (AssetLockStatus::InstantSendLocked, None),
+            (AssetLockStatus::ChainLocked, None),
+            (AssetLockStatus::RecoveredFromChain, None),
+            (AssetLockStatus::Consumed, None),
+        ] {
+            let ctx = TrackedLockContext::new(
+                dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"),
+                status.clone(),
+            )
+            .await;
+            assert_eq!(
+                ctx.manager
+                    .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
+                    .await,
+                expected,
+                "{status:?}"
+            );
+        }
+
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let ctx = instant_reconciliation_context().await;
+            {
+                let record = TransactionRecord::new(
+                    ctx.transaction.clone(),
+                    AccountType::Standard {
+                        index: ChildIndex::ZERO,
+                        standard_account_type: StandardAccountType::BIP44Account,
+                    },
+                    TransactionContext::InstantSend(dashcore::InstantLock::default()),
+                    TransactionType::Standard,
+                    TransactionDirection::Outgoing,
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                );
+                let mut wm = ctx.wallet_manager.write().await;
+                let info = wm
+                    .get_wallet_info_mut(&ctx.wallet_id)
+                    .expect("wallet must remain registered");
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&ChildIndex::ZERO)
+                    .expect("funded fixture has BIP44 account 0")
+                    .transactions_mut()
+                    .insert(ctx.out_point.txid, record);
+                let lock = info
+                    .tracked_asset_locks
+                    .get_mut(&ctx.out_point)
+                    .expect("the lock is tracked");
+                lock.status = status.clone();
+                lock.proof = None;
+            }
+            assert_eq!(
+                ctx.manager
+                    .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
+                    .await,
+                None,
+                "{status:?}: the record proves the lock final, so the resume sends nothing"
+            );
         }
     }
 
@@ -2318,6 +2436,143 @@ mod tests {
         }
     }
 
+    /// The fixture's lock on `persister`, with a ChainLock proof of it.
+    async fn recoverable_lock_on(
+        persister: &Arc<DurabilityTestPersister>,
+    ) -> (InstantReconciliationContext, AssetLockProof) {
+        let ctx = instant_reconciliation_context_with(
+            Arc::clone(persister) as Arc<dyn PlatformWalletPersistence>
+        )
+        .await;
+        let chain_proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 42,
+            out_point: ctx.out_point,
+        });
+        (ctx, chain_proof)
+    }
+
+    async fn tracked_lock(ctx: &InstantReconciliationContext) -> TrackedAssetLock {
+        ctx.wallet_manager
+            .read()
+            .await
+            .get_wallet_info(&ctx.wallet_id)
+            .expect("wallet")
+            .tracked_asset_locks
+            .get(&ctx.out_point)
+            .expect("tracked lock")
+            .clone()
+    }
+
+    /// A flush that succeeds over a buffer another drain emptied wrote no
+    /// recovery marker, and none is left to write: memory goes back to the
+    /// row the disk still has.
+    #[tokio::test]
+    async fn should_roll_back_a_recovered_lock_another_flush_dropped() {
+        let persister = Arc::new(DurabilityTestPersister::buffered(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.answer_flushes_with(FlushAnswer::FindsTheBufferDropped);
+
+        let dropped = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(dropped, Err(PlatformWalletError::Persistence(_))));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
+    }
+
+    #[tokio::test]
+    async fn should_roll_back_a_recovered_lock_whose_flush_failed_for_good() {
+        let persister = Arc::new(DurabilityTestPersister::buffered(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
+
+        let failed = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(failed, Err(PlatformWalletError::Persistence(_))));
+        assert_eq!(
+            tracked_lock(&ctx).await.status,
+            AssetLockStatus::InstantSendLocked
+        );
+    }
+
+    /// A transient failure keeps the marker buffered for a later flush, so
+    /// memory keeps it too.
+    #[tokio::test]
+    async fn should_keep_a_recovered_lock_after_a_transient_flush_failure() {
+        let persister = Arc::new(DurabilityTestPersister::buffered(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Transient));
+
+        let failed = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof.clone())
+            .await;
+
+        assert!(matches!(failed, Err(PlatformWalletError::Persistence(_))));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+        assert_eq!(lock.proof, Some(chain_proof));
+    }
+
+    /// A one-step store refused before staging left nothing for a later
+    /// commit to write, even when the refusal is transient: memory goes back
+    /// to the row the disk still has.
+    #[tokio::test]
+    async fn should_roll_back_a_recovered_lock_refused_before_staging() {
+        let persister = Arc::new(DurabilityTestPersister::one_step(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.refuse_before_staging_with(PersistenceErrorKind::Transient);
+
+        let refused = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(refused, Err(PlatformWalletError::Persistence(_))));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
+    }
+
+    /// Where the store is the commit the flush only notifies the host: it
+    /// is still made, and its failure is reported without taking the marker
+    /// back.
+    #[tokio::test]
+    async fn should_notify_the_host_and_keep_the_lock_when_the_store_commits_inline() {
+        let persister = Arc::new(DurabilityTestPersister::inline(
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
+        ));
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        let flushes_before = persister.flush_count();
+        persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
+
+        let notified = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
+
+        assert!(matches!(notified, Err(PlatformWalletError::Persistence(_))));
+        assert_eq!(persister.flush_count(), flushes_before + 1);
+        assert_eq!(
+            tracked_lock(&ctx).await.status,
+            AssetLockStatus::RecoveredFromChain
+        );
+    }
+
     /// The unauthenticated code-24 consensus response that puts
     /// `reconcile_asset_lock_submit_result` on the reconciliation path.
     fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
@@ -2339,8 +2594,6 @@ mod tests {
     /// through the funded-lock seam.
     #[tokio::test]
     async fn should_name_no_lock_after_platform_evidence_of_a_spend() {
-        use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-
         let ctx = instant_reconciliation_context_with(Arc::new(FailingLookupPersister)).await;
         let chain_proof = AssetLockProof::Chain(ChainAssetLockProof {
             core_chain_locked_height: 42,

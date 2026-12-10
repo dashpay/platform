@@ -676,6 +676,52 @@ mod tests {
             .contains(&EmergencySwitch::KeyTypeMlDsa65));
     }
 
+    /// An ML_KEM_768_ECDH_P384 key has a switch of its own, which gates a transition adding a
+    /// key of the type and nothing else: the key signs nothing. The switches of ML_KEM_768 and
+    /// ECDSA_P384, the types of its two halves, do not reach it, and it does not reach them.
+    #[test]
+    fn should_gate_adding_an_ml_kem_768_ecdh_p384_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeMlKem768EcdhP384.id(), 17);
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_KEM_768_ECDH_P384),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlKem768EcdhP384
+            ]
+        );
+        for other in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            assert!(!switches(&update_adding(other), Some(KeyType::ML_DSA_65))
+                .contains(&EmergencySwitch::KeyTypeMlKem768EcdhP384));
+        }
+        let gating = switches(
+            &update_adding(KeyType::ML_KEM_768_ECDH_P384),
+            Some(KeyType::ML_DSA_65),
+        );
+        assert!(!gating.contains(&EmergencySwitch::KeyTypeMlKem768));
+        assert!(!gating.contains(&EmergencySwitch::KeyTypeEcdsaP384));
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(

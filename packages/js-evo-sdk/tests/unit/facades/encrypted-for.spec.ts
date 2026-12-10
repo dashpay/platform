@@ -77,7 +77,9 @@ describe('EncryptedForFacade', () => {
       identityNonce: BigInt(2),
       schemas,
       definitions: null,
-      fullValidation: true,
+      // Built to be used, not judged: the SDK's bundle makes no full validation of a contract at
+      // protocol versions 1 to 14, and refuses a request for one there
+      fullValidation: false,
       platformVersion: new PlatformVersion(14),
     });
     senderPrivateKey = PrivateKey.fromHex('21'.repeat(32), 'testnet');

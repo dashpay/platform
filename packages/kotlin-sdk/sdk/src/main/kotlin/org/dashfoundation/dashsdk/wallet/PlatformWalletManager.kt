@@ -840,7 +840,8 @@ class PlatformWalletManager(
      *
      * @return `privateKey to publicKeyData`: the private key in the form dpp
      *   takes it for the key's type (32 bytes, 48 for `ECDSA_P384`, 64 for the
-     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`), and the
+     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`, 112 for
+     *   `ML_KEM_768_ECDH_P384`), and the
      *   key's data as an identity holds it (the HASH160 for `ECDSA_HASH160`,
      *   the SHA-256 for `ML_DSA_65_HASH256`).
      */
@@ -2794,7 +2795,8 @@ class PlatformWalletManager(
      * at validation) from the wallet's bound Orchard pool
      * ([account]) to fund
      * a new identity at [identityIndex]. [keys] are the rich registration rows
-     * (built via `RegistrationKeys.buildRegistrationRows`), encoded to the same
+     * (the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
+     * then any rows `RegistrationKeys.buildRegistrationRows` adds), encoded to the same
      * blob every registration path uses; each row's private half must already
      * be persisted. [fallbackAddress] is the REQUIRED PlatformAddress, as its
      * storage bytes (21 for a P2PKH or P2SH address, 33 for a P2PQKH or
