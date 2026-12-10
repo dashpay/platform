@@ -6,7 +6,8 @@
 //! batches, then a tail future that cancels the token and pends forever
 //! — exactly the moment a stop would land between two chunk fetches.
 //! A cut-short pass keeps the tree progress it made and publishes
-//! nothing else; the next pass re-walks from the completed watermark.
+//! nothing else, unless its prefix proves the tree inconsistent; the next
+//! pass re-walks from the completed watermark.
 
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
+use crate::error::PlatformWalletError;
 use crate::wallet::shielded::balance::ShieldedBalanceSource;
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
 use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
@@ -430,6 +432,130 @@ async fn should_report_the_height_a_completed_scan_covers() {
         assert_eq!(result.covered_height, covered, "{case}");
         let _ = std::fs::remove_file(&path);
     }
+}
+
+#[tokio::test]
+async fn should_report_an_inconsistent_tree_proved_by_a_cancelled_prefix() {
+    let path = temp_tree_path("inconsistent");
+    let mut seeded = FileBackedShieldedStore::open_path(&path, 100).expect("open store");
+    // Five local leaves recorded at the height the first batch is proved at.
+    seeded.set_tree_sync_height(1_000).unwrap();
+    for note in batch(0, 5, 5).notes {
+        let cmx: [u8; 32] = note.cmx.as_slice().try_into().unwrap();
+        seeded.append_commitment(&cmx, true).unwrap();
+    }
+    seeded.checkpoint_tree(5).unwrap();
+    let store = Arc::new(RwLock::new(seeded));
+    let subwallets = one_subwallet();
+    let cancel = CancellationToken::new();
+
+    let stream = batches_then_cancel(vec![batch(0, 4, 4)], cancel.clone());
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        sync_notes_from_stream(
+            &store,
+            &StoreEpoch::default().watch(),
+            &subwallets,
+            None,
+            &cancel,
+            move |_, _| stream,
+        ),
+    )
+    .await
+    .expect("a cancelled pass must return promptly");
+
+    assert!(cancel.is_cancelled());
+    assert!(
+        matches!(
+            result,
+            Err(PlatformWalletError::ShieldedTreeInconsistent {
+                local_leaf_count: 5,
+                chain_leaf_count: 4,
+            })
+        ),
+        "the consumed prefix proves excess leaves, got {result:?}"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Runs a pass over `batches` and then, before the stop lands, renames the
+/// tree's shard table away, so every later tree-size read fails.
+async fn cancel_after_breaking_the_tree(
+    store: &Arc<RwLock<FileBackedShieldedStore>>,
+    path: &std::path::Path,
+    batches: Vec<ShieldedChunkBatch>,
+) -> Result<NoteSyncOutcome, PlatformWalletError> {
+    let cancel = CancellationToken::new();
+    let stream = futures::stream::iter(batches.into_iter().map(Ok)).chain(futures::stream::once({
+        let cancel = cancel.clone();
+        let path = path.to_path_buf();
+        async move {
+            rusqlite::Connection::open(&path)
+                .expect("second connection")
+                .execute_batch("ALTER TABLE commitment_tree_shards RENAME TO shards_gone;")
+                .expect("break the tree's shard table");
+            cancel.cancel();
+            futures::future::pending::<BatchItem>().await
+        }
+    }));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        sync_notes_from_stream(
+            store,
+            &StoreEpoch::default().watch(),
+            &one_subwallet(),
+            None,
+            &cancel,
+            move |_, _| stream,
+        ),
+    )
+    .await
+    .expect("a cancelled pass must return promptly")
+}
+
+/// A stop must not turn into a failed sync: a store read error while the
+/// cancelled prefix is checked is treated like a busy store, and the pass
+/// ends as `Cancelled` for the next pass to recheck.
+#[tokio::test]
+async fn should_end_a_cancelled_pass_as_cancelled_when_the_tree_read_fails() {
+    let path = temp_tree_path("tree_read_fails");
+    let mut seeded = FileBackedShieldedStore::open_path(&path, 100).expect("open store");
+    seeded.set_tree_sync_height(1_000).unwrap();
+    for note in batch(0, 4, 4).notes {
+        let cmx: [u8; 32] = note.cmx.as_slice().try_into().unwrap();
+        seeded.append_commitment(&cmx, true).unwrap();
+    }
+    seeded.checkpoint_tree(4).unwrap();
+    let store = Arc::new(RwLock::new(seeded));
+
+    let result = cancel_after_breaking_the_tree(&store, &path, vec![batch(0, 4, 4)]).await;
+
+    assert!(
+        matches!(result, Ok(NoteSyncOutcome::Cancelled)),
+        "a read error during a requested stop must end the pass as cancelled, got {result:?}"
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The same stop after the pass appended leaves: the best-effort checkpoint
+/// of those leaves cannot read the tree either, and leaves them for the next
+/// pass instead of failing the stop.
+#[tokio::test]
+async fn should_end_a_cancelled_pass_that_appended_leaves_as_cancelled_when_the_tree_read_fails() {
+    let path = temp_tree_path("appended_tree_read_fails");
+    let store = Arc::new(RwLock::new(
+        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
+    ));
+
+    let result = cancel_after_breaking_the_tree(&store, &path, vec![batch(0, 4, 4)]).await;
+
+    assert!(
+        matches!(result, Ok(NoteSyncOutcome::Cancelled)),
+        "a read error while checkpointing a stopped pass's leaves must end it as cancelled, got {result:?}"
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
 }
 
 /// A pass that sees a saved spend's fee note spent keeps, durably and

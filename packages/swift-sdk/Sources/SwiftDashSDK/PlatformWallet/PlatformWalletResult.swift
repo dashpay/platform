@@ -293,6 +293,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// retry later; `.maybeSent` means the claim may have been sent, so
     /// check the invitation's identity before claiming again.
     case errorAssetLockNotChainLocked = 66
+    /// The local shielded commitment tree is inconsistent with the chain.
+    /// Not repaired by resyncing: call `rebuildShieldedTree()`.
+    case errorShieldedTreeInconsistent = 67
     /// The contact requests with that identity came or went privately, so a
     /// public request to it, in reply or as a rotation, would publish the
     /// relationship. Nothing was sent; accept or send it privately.
@@ -378,12 +381,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// history was returned; the read can be made again later. SDK errors
     /// (stale-node rejection, transport or proof failures) are not this code.
     case errorBalanceHistoryInconsistentHeights = 83
-    /// A shielded Clear was refused because a shielded operation (a bind, an
-    /// account being added, a token pool transfer or unshield, a DashPay
-    /// profile write, a tip address preparation or a shielded tip being
-    /// sent, or another Clear) is in flight. Clear does not wait for it:
-    /// nothing was changed and sync keeps
-    /// running, so the host keeps its rows. Retry once it has finished.
+    /// Shielded Clear or tree rebuild could not acquire exclusive access
+    /// while an operation is in progress. Retry the same call once the
+    /// active operation finishes.
     case errorShieldedOperationInProgress = 84
     /// A shielded tip was refused before anything was selected, built or
     /// sent: another tip from this wallet is being sent, or an earlier
@@ -588,6 +588,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorInvitationNotReady
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_NOT_CHAIN_LOCKED:
             self = .errorAssetLockNotChainLocked
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TREE_INCONSISTENT:
+            self = .errorShieldedTreeInconsistent
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_REQUEST_NEEDS_PRIVATE_REPLY:
             self = .errorPrivateContactRequestNeedsPrivateReply
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BUILD_REQUIRED:
@@ -1120,13 +1122,13 @@ public enum PlatformWalletError: LocalizedError {
     /// failures) keep their existing mapping. Nothing changed; load the
     /// history again later.
     case balanceHistoryInconsistentHeights(String, payment: PlatformPaymentClass? = nil)
-    /// `PlatformWalletManager.clearShielded()` was refused at once because a
-    /// shielded operation (a bind, an account being added, a token pool
+    /// `PlatformWalletManager.clearShielded()` or `rebuildShieldedTree()` was
+    /// refused at once because a shielded operation (a bind, an account being added, a token pool
     /// transfer or unshield, a DashPay profile write or a tip address
     /// preparation, or another Clear) is in flight. Clear does not wait for
     /// it. Nothing was changed: sync keeps running and no shielded state was
-    /// reset, so the host must not wipe its own rows. Clear again once the
-    /// operation has finished.
+    /// reset, so the host must not wipe its own rows. Make the same call again
+    /// once the operation has finished.
     case shieldedOperationInProgress(String, payment: PlatformPaymentClass? = nil)
     /// `sendShieldedTip` refused the tip with nothing sent: another tip from
     /// this wallet is being sent, or an earlier shielded payment to the
@@ -1376,6 +1378,11 @@ public enum PlatformWalletError: LocalizedError {
     case shieldedRecoveryCorrupted(String, payment: PlatformPaymentClass? = nil)
     /// Recovery needs its account and compatible keys; damaged ciphertext can look the same.
     case shieldedRecoveryKeysRequired(String, payment: PlatformPaymentClass? = nil)
+    /// The local shielded commitment tree holds more leaves than a fresh sync
+    /// proves. Not retryable: call `rebuildShieldedTree()`, which keeps notes
+    /// and spent status. Kotlin parity:
+    /// `DashSdkError.PlatformWallet.ShieldedTreeInconsistent`.
+    case shieldedTreeInconsistent(String, payment: PlatformPaymentClass? = nil)
     /// The named thing does not exist. For the deferred payment calls this is
     /// the wallet-was-REMOVED case: the token's wallet (or the wallet a payment
     /// was just signed against) is no longer registered in the manager, so there
@@ -1515,6 +1522,7 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedIdentityDebitPending(_, let payment),
              .shieldedRecoveryCorrupted(_, let payment),
              .shieldedRecoveryKeysRequired(_, let payment),
+             .shieldedTreeInconsistent(_, let payment),
              .notFound(_, let payment),
              .consensusRejection(_, _, let payment),
              .unknown(_, let payment):
@@ -1575,6 +1583,7 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedInsufficientBalance(let m, _),
              .shieldedIdentityDebitPending(let m, _),
              .shieldedRecoveryCorrupted(let m, _), .shieldedRecoveryKeysRequired(let m, _),
+             .shieldedTreeInconsistent(let m, _),
              .transactionBroadcastUnconfirmed(let m, _),
              .masternodeWithdrawalUnconfirmed(let m, _),
              .masternodeListUnavailable(let m, _),
@@ -1897,6 +1906,8 @@ public enum PlatformWalletError: LocalizedError {
             self = .shieldedRecoveryCorrupted(detail, payment: payment)
         case .errorShieldedRecoveryKeysRequired:
             self = .shieldedRecoveryKeysRequired(detail, payment: payment)
+        case .errorShieldedTreeInconsistent:
+            self = .shieldedTreeInconsistent(detail, payment: payment)
         case .notFound:               self = .notFound(detail, payment: payment)
         // The catch-all, which is where a consensus rejection with no
         // dedicated code lands. When Rust stamped its verdict on the result,

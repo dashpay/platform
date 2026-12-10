@@ -11,6 +11,7 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use platform_wallet::wallet::shielded::{
@@ -226,7 +227,9 @@ pub unsafe extern "C" fn platform_wallet_manager_local_shielded_balance_snapshot
 // Shielded sync coordinator FFI
 // ---------------------------------------------------------------------------
 
-/// Start the shielded sync manager in the background.
+/// Start the shielded sync manager in the background. After a stop whose
+/// drain timed out, passes bail while the timed-out pass still runs; the latch
+/// clears on its own once that pass releases the sync slot.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_start(
     handle: Handle,
@@ -287,7 +290,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_stop(
     PlatformWalletFFIResult::ok()
 }
 
-/// Whether the shielded sync background loop is running.
+/// Whether the shielded sync background loop is running. A running loop can
+/// still be doing no work: see `platform_wallet_manager_shielded_sync_start`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_is_running(
     handle: Handle,
@@ -738,7 +742,9 @@ pub unsafe extern "C" fn platform_wallet_manager_configure_shielded(
 /// persistence: a silent failure would leave the shared tree
 /// populated while the host drops its rows, and the next cold
 /// resync would gate-skip every re-downloaded position against the
-/// stale tree size.
+/// stale tree size. An error does not prove the tree is unchanged: a reset
+/// whose post-commit durability checkpoint failed or was busy has taken effect
+/// and the tree is empty. Keep the rows and retry; a retry just resets again.
 ///
 /// Errors with `ErrorWalletOperation` when no shielded coordinator is
 /// installed on this manager (the sync-loop stop still runs unconditionally
@@ -863,6 +869,55 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_ordinary_accounts(
     std::ptr::copy_nonoverlapping(accounts.as_ptr(), out_accounts, accounts.len());
     *out_count = accounts.len();
     PlatformWalletFFIResult::ok()
+}
+
+// ---------------------------------------------------------------------------
+// Rebuild the shielded commitment tree
+// ---------------------------------------------------------------------------
+
+/// Repair an inconsistent shielded commitment tree
+/// (`ErrorShieldedTreeInconsistent`): empty the tree and rewind scan
+/// cursors so the next sync rescans the whole pool. Notes, spent status
+/// and wallet registrations are kept, so the host keeps its own rows.
+///
+/// Background shielded sync is paused for the reset and restarted if it
+/// was running; on success the host needs no follow-up call. The rescan
+/// downloads and trial-decrypts the entire pool. Concurrent rebuilds run one
+/// at a time, so a second caller also waits for the first to finish.
+///
+/// Returns `ErrorShutdownIncomplete` if an in-flight pass did not drain
+/// (nothing was reset; retry once sync is idle). If an earlier stop's drain
+/// had also timed out, the rebuild does not restart the loop: start it after
+/// the retry succeeds.
+///
+/// Returns `ErrorShieldedOperationInProgress` if an admitted shielded
+/// operation prevents the reset. Retry when that operation finishes.
+///
+/// Returns `ErrorWalletOperation` if no shielded coordinator is configured,
+/// or the reset fails, or the restart task dies after a successful reset. A
+/// reset whose post-commit durability checkpoint failed or was busy has taken
+/// effect; a retry just resets again.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_rebuild_tree(
+    handle: Handle,
+) -> PlatformWalletFFIResult {
+    let lookup = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |entry| {
+        // Destroy cannot take the write lease until it removes this entry.
+        (
+            Arc::clone(&entry.manager),
+            Arc::clone(&entry.rebuilds).try_read_owned(),
+        )
+    });
+    let (manager, lease) = unwrap_option_or_return!(lookup);
+    let Ok(_lease) = lease else {
+        return PlatformWalletError::ShieldedOperationInProgress.into();
+    };
+    match runtime().block_on(manager.rebuild_shielded_tree()) {
+        Ok(()) => PlatformWalletFFIResult::ok(),
+        Err(e @ PlatformWalletError::ShutdownIncomplete(_))
+        | Err(e @ PlatformWalletError::ShieldedOperationInProgress) => e.into(),
+        Err(e) => map_shielded_error(e, "rebuild_shielded_tree"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1127,14 +1182,16 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_wallet(
 }
 
 /// Recovery errors must remain typed when opening, binding or syncing durable state,
-/// just as they do when submitting or explicitly abandoning a payment.
+/// just as they do when submitting or explicitly abandoning a payment. So must an
+/// inconsistent tree, which only a rebuild repairs.
 pub(crate) fn map_shielded_error(
     error: PlatformWalletError,
     operation: &str,
 ) -> PlatformWalletFFIResult {
     match error {
         error @ PlatformWalletError::ShieldedRecoveryCorrupted { .. }
-        | error @ PlatformWalletError::ShieldedRecoveryKeysRequired { .. } => error.into(),
+        | error @ PlatformWalletError::ShieldedRecoveryKeysRequired { .. }
+        | error @ PlatformWalletError::ShieldedTreeInconsistent { .. } => error.into(),
         other => PlatformWalletFFIResult::err_from_wallet_error(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
             format!("{operation} failed: {other}"),
@@ -1224,6 +1281,13 @@ mod recovery_error_tests {
                 },
                 PlatformWalletFFIResultCode::ErrorShieldedRecoveryKeysRequired,
             ),
+            (
+                PlatformWalletError::ShieldedTreeInconsistent {
+                    local_leaf_count: 3,
+                    chain_leaf_count: 2,
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent,
+            ),
         ] {
             let message = error.to_string();
             let result = map_shielded_error(error, "configure or bind");
@@ -1275,7 +1339,7 @@ mod local_balance_tests {
     use std::task::Poll;
     use std::time::Instant;
 
-    fn bound_manager() -> (
+    pub(super) fn bound_manager() -> (
         Handle,
         [u8; 32],
         Arc<platform_wallet::wallet::shielded::NetworkShieldedCoordinator>,
@@ -1622,6 +1686,130 @@ mod local_balance_tests {
         assert!(ffi.accounts.is_null());
         assert_eq!(ffi.accounts_count, 0);
         unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
+    }
+}
+
+#[cfg(test)]
+mod rebuild_tree_tests {
+    use super::local_balance_tests::bound_manager;
+    use super::*;
+    use platform_wallet::wallet::shielded::ShieldedStore;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    #[test]
+    fn should_reject_rebuild_on_an_invalid_handle() {
+        let mut result = unsafe { platform_wallet_manager_shielded_rebuild_tree(NULL_HANDLE) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    #[test]
+    fn should_allow_a_queued_registry_writer_and_stop_during_rebuild() {
+        fn wait_for(condition: impl Fn() -> bool) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if condition() {
+                    return true;
+                }
+                std::thread::yield_now();
+            }
+            false
+        }
+
+        fn call(
+            handle: Handle,
+            f: unsafe extern "C" fn(Handle) -> PlatformWalletFFIResult,
+        ) -> PlatformWalletFFIResultCode {
+            let mut result = unsafe { f(handle) };
+            let code = result.code;
+            unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
+            code
+        }
+
+        let (handle, _, coordinator, path) = bound_manager();
+        let unrelated =
+            PLATFORM_WALLET_MANAGER_STORAGE.insert(crate::test_fixtures::mock_manager());
+        let store = runtime().block_on(coordinator.store().read());
+        let rebuild =
+            std::thread::spawn(move || call(handle, platform_wallet_manager_shielded_rebuild_tree));
+        let parked = wait_for(|| coordinator.store().try_read().is_err());
+        let registry_reader = PLATFORM_WALLET_MANAGER_STORAGE.get(handle).unwrap();
+        let writer = std::thread::spawn(move || {
+            call(unrelated, crate::manager::platform_wallet_manager_destroy)
+        });
+        let writer_queued = wait_for(|| PLATFORM_WALLET_MANAGER_STORAGE.try_read_refused());
+        let (send, receive) = mpsc::channel();
+        let stop = std::thread::spawn(move || {
+            send.send(call(handle, platform_wallet_manager_shielded_sync_stop))
+                .unwrap();
+        });
+        drop(registry_reader);
+        let stopped = receive.recv_timeout(Duration::from_secs(3));
+        drop(store);
+        assert_eq!(writer.join().unwrap(), PlatformWalletFFIResultCode::Success);
+        stop.join().unwrap();
+        let rebuilt = rebuild.join().unwrap();
+        call(handle, crate::manager::platform_wallet_manager_destroy);
+        drop(coordinator);
+        std::fs::remove_file(path).unwrap();
+
+        assert!(parked && writer_queued);
+        assert_eq!(stopped, Ok(PlatformWalletFFIResultCode::Success));
+        assert_eq!(rebuilt, PlatformWalletFFIResultCode::Success);
+    }
+
+    /// The export reaches the manager's rebuild: the tree empties, the
+    /// registration survives, and background sync is running again.
+    #[test]
+    fn should_rebuild_tree_keep_registration_and_restore_background_sync() {
+        let (handle, wallet_id, coordinator, path) = bound_manager();
+        runtime().block_on(async {
+            coordinator
+                .store()
+                .write()
+                .await
+                .append_commitment(&[7; 32], true)
+                .expect("append leaf");
+        });
+        let mut start = unsafe { platform_wallet_manager_shielded_sync_start(handle) };
+        assert_eq!(start.code, PlatformWalletFFIResultCode::Success);
+
+        let mut result = unsafe { platform_wallet_manager_shielded_rebuild_tree(handle) };
+        let code = result.code;
+
+        let mut running = false;
+        let mut is_running =
+            unsafe { platform_wallet_manager_shielded_sync_is_running(handle, &mut running) };
+        let (tree_size, registered) = runtime().block_on(async {
+            (
+                coordinator
+                    .store()
+                    .read()
+                    .await
+                    .tree_size()
+                    .expect("tree size"),
+                coordinator
+                    .registered_subwallets()
+                    .await
+                    .iter()
+                    .any(|id| id.wallet_id == wallet_id),
+            )
+        });
+        unsafe {
+            crate::platform_wallet_ffi_result_free(&mut start);
+            crate::platform_wallet_ffi_result_free(&mut result);
+            crate::platform_wallet_ffi_result_free(&mut is_running);
+            let mut destroy = crate::manager::platform_wallet_manager_destroy(handle);
+            crate::platform_wallet_ffi_result_free(&mut destroy);
+        }
+        drop(coordinator);
+        std::fs::remove_file(path).expect("remove test store");
+
+        assert_eq!(code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(tree_size, 0, "rebuild must empty the commitment tree");
+        assert!(registered, "rebuild must keep wallet registrations");
+        assert!(running, "rebuild must restore the running background sync");
     }
 }
 

@@ -1606,8 +1606,26 @@ pub enum PlatformWalletError {
     #[error("Background sync did not quiesce: {0}")]
     ShutdownIncomplete(String),
 
+    /// The shielded tree reset took effect, but the task restarting background
+    /// shielded sync panicked or was cancelled. The loop may be stopped; check
+    /// `is_running()` and start it if needed. Do not rebuild again for this.
+    #[error("Background shielded sync did not restart after the tree reset: {0}")]
+    ShieldedSyncRestartFailed(String),
+
     #[error("Shielded commitment tree update failed: {0}")]
     ShieldedTreeUpdateFailed(String),
+
+    /// The local tree exceeds the maximum proven count from a sync containing
+    /// a response at least as fresh as the tree's recorded height bound.
+    /// Stale responses and unknown tree provenance cannot trigger this error.
+    /// No automatic repair is performed.
+    #[error("Shielded commitment tree has {local_leaf_count} leaves, but a sufficiently fresh sync reports only {chain_leaf_count}; explicitly rebuild the shielded tree and resync")]
+    ShieldedTreeInconsistent {
+        /// Number of leaves in the local tree after consuming the stream.
+        local_leaf_count: u64,
+        /// Largest commitment count reported by the stream's proofs.
+        chain_leaf_count: u64,
+    },
 
     #[error("Shielded store error: {0}")]
     ShieldedStoreError(String),
@@ -1737,18 +1755,11 @@ pub enum PlatformWalletError {
     )]
     TokenShieldedPoolSpendPending { token_id: Identifier },
 
-    /// A shielded Clear was refused because a shielded operation is admitted
-    /// on the coordinator: a bind, an account being added, a payment from a
-    /// shielded pool (a credit pool spend, a token pool transfer, unshield or
-    /// purchase, the payment for a private contact request or a private
-    /// document), a DashPay profile write or a tip address preparation, from
-    /// its first step to its result, or another Clear.
-    /// Clear does not wait for it. It returned at once and changed nothing:
-    /// the sync loop keeps running, and no registration, note, watermark or
-    /// tree leaf was touched, so the host must not wipe its own rows.
-    /// Retryable: Clear goes through once the operation has finished.
+    /// Shielded Clear or tree rebuild could not acquire exclusive access
+    /// because a shielded operation is in progress. Retry the same call
+    /// once the active operation finishes. Keep any host rows.
     /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress`.
-    #[error("A shielded operation is in progress; clear the shielded state once it has finished")]
+    #[error("A shielded operation is in progress; try again once it has finished")]
     ShieldedOperationInProgress,
 
     /// A masternode vote was refused because none of this wallet's
@@ -2063,7 +2074,10 @@ impl PlatformWalletError {
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound => NotSent,
             // Sync, which moves no money.
-            Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
+            Self::ShieldedSyncFailed(_)
+            | Self::ShieldedSyncRestartFailed(_)
+            | Self::ShieldedTreeInconsistent { .. }
+            | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             // The contact-request gates refuse before anything is sealed,
             // paid or broadcast.
             Self::PrivateContactRequestNeedsPrivateReply(_)
@@ -2462,6 +2476,8 @@ impl PlatformWalletError {
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
                 | Self::ShieldedSyncFailed(_)
+                | Self::ShieldedSyncRestartFailed(_)
+                | Self::ShieldedTreeInconsistent { .. }
                 | Self::ShieldedTreeUpdateFailed(_)
                 | Self::PrivateContactRequestNeedsPrivateReply(_)
                 | Self::PrivateContactPaymentsNotRestored
@@ -3578,7 +3594,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 140;
+    const VARIANT_COUNT: usize = 142;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3727,6 +3743,8 @@ mod payment_delivery_tests {
             E::IdentityKeysNeedNewerSdkVersion { .. } => 137,
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
+            E::ShieldedSyncRestartFailed(_) => 140,
+            E::ShieldedTreeInconsistent { .. } => 141,
         }
     }
 
@@ -4232,6 +4250,14 @@ mod payment_delivery_tests {
                 MaybeSent,
             ),
             (E::ShieldedSyncFailed(s()), NotSent),
+            (E::ShieldedSyncRestartFailed(s()), NotSent),
+            (
+                E::ShieldedTreeInconsistent {
+                    local_leaf_count: 3,
+                    chain_leaf_count: 2,
+                },
+                NotSent,
+            ),
             (E::ShutdownIncomplete(s()), NotSent),
             (E::ShieldedTreeUpdateFailed(s()), NotSent),
             (E::ShieldedStoreError(s()), MaybeSent),

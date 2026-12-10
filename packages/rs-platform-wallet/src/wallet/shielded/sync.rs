@@ -438,7 +438,8 @@ const APPEND_SLICE: usize = 256;
 /// `cancel` is observed before the scan starts, while waiting for the
 /// pre-scan read and for each append slice's write lock, and between
 /// batches; a stop returns [`NoteSyncOutcome::Cancelled`]. It is a clean
-/// early stop, not an error. Once the stream has ended, `cancel` no longer
+/// early stop unless the prefix proves the local tree inconsistent. Once
+/// the stream has ended, `cancel` no longer
 /// interrupts the commit's wait for the write lock, and the snapshot check
 /// after that wait still runs: a complete scan is not cancelled, but it can
 /// still return [`NoteSyncOutcome::Superseded`].
@@ -574,24 +575,30 @@ where
     // The wait for the guard observes the token: a pass queued behind a
     // writer (a spend flow holding the store) has made no mutation yet, so
     // a stop that lands here returns at once.
-    let (watermarks, already_have, tree_size) = {
+    let (watermarks, already_have, tree_size, mut tree_height) = {
         let Some(store) = cancel.run_until_cancelled(store.read()).await else {
             debug!("Shielded note sync cancelled while waiting for the store lock");
             return Ok(NoteSyncOutcome::Cancelled);
         };
+        let tree_size = store
+            .tree_size()
+            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        let tree_height = store
+            .tree_sync_height()
+            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
         let mut watermarks: BTreeMap<SubwalletId, u64> = BTreeMap::new();
         let mut min_idx: Option<u64> = None;
         for (id, _) in subwallets {
             let idx = store
                 .last_synced_note_index(*id)
                 .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            // Host persistence may restore a pre-rebuild watermark after a
+            // restart. Never skip commitments absent from the rebuilt tree.
+            let idx = idx.min(tree_size);
             watermarks.insert(*id, idx);
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }
-        let tree_size = store
-            .tree_size()
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
-        (watermarks, min_idx.unwrap_or(0), tree_size)
+        (watermarks, min_idx.unwrap_or(0), tree_size, tree_height)
     };
     let aligned_start = (already_have / CHUNK_SIZE) * CHUNK_SIZE;
 
@@ -620,6 +627,10 @@ where
     // `tree_size == 0`, so this preserves the host's indeterminate handling
     // (total 0) until the first batch lands.
     let mut total_target: u64 = tree_size;
+    // Keep evidence separate from the progress denominator, which is floored
+    // at the local size and would hide excess local leaves.
+    let mut chain_leaf_count: Option<u64> = None;
+    let mut response_height = 0;
 
     let driver_id = &subwallets[0].0;
 
@@ -782,6 +793,8 @@ where
             }
             total_notes_scanned += batch.notes.len() as u64;
             highest_batch_height = highest_batch_height.max(Some(batch.block_height));
+            chain_leaf_count = Some(chain_leaf_count.unwrap_or(0).max(batch.total_count));
+            response_height = response_height.max(batch.block_height);
             if batch.start_index <= scanned_to {
                 let end = batch.start_index.saturating_add(batch.notes.len() as u64);
                 scanned_to = scanned_to.max(end);
@@ -833,12 +846,37 @@ where
 
             // 2. Append them under short write-lock holds, re-validating
             //    the pass's snapshot each time the lock is (re)taken.
-            for slice in new_commitments.chunks(APPEND_SLICE) {
+            // A legacy tree's last existing position must actually be in
+            // this batch before its proof can supply the tree's provenance.
+            let covers_existing_tail = batch.start_index < tree_size
+                && batch.start_index.saturating_add(batch.notes.len() as u64) >= tree_size;
+            let next_tree_height = if new_commitments.is_empty() {
+                tree_height.or(covers_existing_tail.then_some(batch.block_height))
+            } else if tree_size == 0 || covers_existing_tail || tree_height.is_some() {
+                Some(tree_height.unwrap_or(0).max(batch.block_height))
+            } else {
+                None
+            };
+            let mut slices = new_commitments.chunks(APPEND_SLICE);
+            // An empty first slice lets a legacy tree record provenance
+            // even when the proof covers its tail without adding leaves.
+            let first = slices
+                .next()
+                .or_else(|| (next_tree_height != tree_height).then_some(&[][..]));
+            for slice in first.into_iter().chain(slices) {
                 let Some(mut guard) = cancel.run_until_cancelled(store.write()).await else {
                     break 'scan true;
                 };
                 if !snapshot_still_current(&*guard, epoch, subwallets, leaves_committed)? {
                     return Ok(superseded(leaves_committed));
+                }
+                if let Some(height) = next_tree_height.filter(|h| Some(*h) != tree_height) {
+                    // Establish the bound before appending: a failed metadata
+                    // write must not leave new leaves with stale provenance.
+                    guard
+                        .set_tree_sync_height(height)
+                        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                    tree_height = Some(height);
                 }
                 for cmx_bytes in slice {
                     guard.append_commitment(cmx_bytes, true).map_err(|e| {
@@ -954,6 +992,24 @@ where
     // caller. See the cancellation and gap notes on `sync_notes_across` for
     // why a consumed prefix must not reach the ledger.
     if cancelled || stopped_at_gap {
+        if cancelled {
+            // Validate against the same snapshot without making stop wait
+            // behind a writer. A later pass rechecks if the store is busy
+            // or cannot be read.
+            if let Ok(guard) = store.try_read() {
+                if matches!(
+                    snapshot_still_current(&*guard, epoch, subwallets, leaves_committed),
+                    Ok(true)
+                ) {
+                    check_tree_size(
+                        leaves_committed,
+                        tree_height,
+                        chain_leaf_count,
+                        response_height,
+                    )?;
+                }
+            }
+        }
         let outcome = if cancelled {
             NoteSyncOutcome::Cancelled
         } else {
@@ -980,6 +1036,13 @@ where
     if !snapshot_still_current(&*store, epoch, subwallets, leaves_committed)? {
         return Ok(superseded(leaves_committed));
     }
+
+    check_tree_size(
+        leaves_committed,
+        tree_height,
+        chain_leaf_count,
+        response_height,
+    )?;
 
     // Checkpoint whenever the tree is non-empty, not only when this pass
     // appended: the notes saved below may sit in leaves an earlier,
@@ -1030,6 +1093,9 @@ where
                 continue;
             }
             let nullifier = d.note.nullifier(&views.full_viewing_key).to_bytes();
+            let known = store
+                .get_note(*id, &nullifier)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             let value = d.note.value().inner();
             debug!(
                 wallet_id = %hex::encode(id.wallet_id),
@@ -1039,34 +1105,35 @@ where
                 "Note DECRYPTED"
             );
             let note_data = serialize_note(&d.note);
-            // A re-scanned receipt can already be on file, and a send may
-            // have confirmed it spent (`mark_notes_spent`) while this pass
-            // was downloading without the lock. `save_note` replaces the
-            // stored note wholesale, so carry that spent flag over; scan
-            // data that predates the spend can't restore it.
-            let is_spent = store
-                .is_note_spent(*id, &nullifier)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             // Stamp the note with ITS chunk's proven height — the same
             // per-batch height OVK-recovered outgoing notes get below —
             // never a pass-wide max. The activity deriver clusters
             // incoming and outgoing events by this height, so a bundle's
             // change note and its OVK-recovered send must carry the same
-            // value or the bundle splits across two clusters.
-            let shielded_note = super::store::ShieldedNote {
+            // value or the bundle splits across two clusters. A rescan
+            // keeps a known receipt's first height: re-stamping would move
+            // it into a later cluster, whose new receipts the deriver then
+            // skips as already recorded.
+            let mut shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
                 cmx: d.cmx,
                 nullifier,
-                block_height: d.block_height,
-                is_spent,
+                block_height: known.as_ref().map_or(d.block_height, |n| n.block_height),
+                // A spend may have confirmed while the pass downloaded.
+                is_spent: known.as_ref().is_some_and(|n| n.is_spent),
                 value,
             };
             store
                 .save_note(*id, &shielded_note)
                 .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            shielded_note.is_spent = store
+                .is_note_spent(*id, &nullifier)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             changeset.record_note(*id, shielded_note);
-            *per_subwallet_new_notes.entry(*id).or_default() += 1;
+            if known.is_none() {
+                *per_subwallet_new_notes.entry(*id).or_default() += 1;
+            }
         }
     }
 
@@ -1149,11 +1216,18 @@ where
     // and the `ScannedThisSession` balance source, which is exactly what
     // reaching the tip means.
     let new_index = scanned_to;
-    for (id, _) in subwallets {
-        let advanced = watermarks.get(id).copied().unwrap_or(0).max(new_index);
+    for (id, views) in subwallets {
+        let previous = watermarks.get(id).copied().unwrap_or(0);
+        let advanced = previous.max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
             .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        if advanced > previous || previous == 0 {
+            // Without durable coverage, restore will replay the scan.
+            if let Err(error) = store.record_rebuild_scan(*id, advanced, &views.to_fvk_bytes()) {
+                tracing::warn!(%error, "Could not record rebuilt shielded scan coverage");
+            }
+        }
         changeset.record_synced_index(*id, advanced);
     }
     // Drop the write lock before returning so the caller's
@@ -1182,6 +1256,32 @@ where
         changeset,
         covered_height,
     }))
+}
+
+/// Compare the local count with the stream's highest proved count only
+/// when the evidence reaches the height known for the local tree.
+fn check_tree_size(
+    local_leaf_count: u64,
+    tree_height: Option<u64>,
+    chain_leaf_count: Option<u64>,
+    response_height: u64,
+) -> Result<(), PlatformWalletError> {
+    if let Some(chain_leaf_count) = chain_leaf_count.filter(|&count| local_leaf_count > count) {
+        if tree_height.is_some_and(|height| response_height >= height) {
+            return Err(PlatformWalletError::ShieldedTreeInconsistent {
+                local_leaf_count,
+                chain_leaf_count,
+            });
+        }
+        debug!(
+            local_leaf_count,
+            chain_leaf_count,
+            ?tree_height,
+            response_height,
+            "Skipping shielded tree count check: source is stale or tree provenance is unknown"
+        );
+    }
+    Ok(())
 }
 
 /// Whether the store still matches what this pass snapshotted and has
@@ -1223,9 +1323,9 @@ fn superseded(leaves_committed: u64) -> NoteSyncOutcome {
 /// return `outcome` (see [`NoteSyncOutcome::Cancelled`]).
 ///
 /// Never waits for the store lock: a stop must not queue behind a writer.
-/// Leaves left uncheckpointed — the store was busy, or a concurrent change
-/// made the snapshot stale — are checkpointed by the next completed pass,
-/// exactly as after a superseded one.
+/// Leaves left uncheckpointed — the store was busy, a concurrent change
+/// made the snapshot stale, or a stopped pass could not read the tree — are
+/// checkpointed by the next completed pass, exactly as after a superseded one.
 fn finish_unpublished<S: ShieldedStore>(
     store: &RwLock<S>,
     epoch: &EpochWatch<'_>,
@@ -1238,7 +1338,15 @@ fn finish_unpublished<S: ShieldedStore>(
     let mut checkpointed = false;
     if leaves_committed > tree_size {
         if let Ok(mut guard) = store.try_write() {
-            if snapshot_still_current(&*guard, epoch, subwallets, leaves_committed)? {
+            let current = snapshot_still_current(&*guard, epoch, subwallets, leaves_committed);
+            // A stop does not fail on an unreadable store: like a busy one, it
+            // leaves the leaves for the next pass to checkpoint.
+            let current = if matches!(outcome, NoteSyncOutcome::Cancelled) {
+                matches!(current, Ok(true))
+            } else {
+                current?
+            };
+            if current {
                 checkpoint_tree_at(&mut *guard, leaves_committed)?;
                 checkpointed = true;
             }
@@ -1928,3 +2036,5 @@ mod lock_contention_tests;
 /// action the scan reads for it, and one that landed is not.
 #[cfg(test)]
 mod spent_elsewhere_tests;
+#[cfg(test)]
+mod tree_consistency_tests;

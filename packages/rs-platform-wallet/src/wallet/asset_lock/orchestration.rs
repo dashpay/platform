@@ -875,6 +875,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedSpendNotExecuted { .. }
         | E::MasternodeWithdrawalUnconfirmed { .. }
         | E::ShieldedSyncFailed(..)
+        | E::ShieldedSyncRestartFailed(..)
+        | E::ShieldedTreeInconsistent { .. }
         | E::ShutdownIncomplete(..)
         | E::ShieldedTreeUpdateFailed(..)
         | E::ShieldedStoreError(..)

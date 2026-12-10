@@ -399,7 +399,7 @@ final class ErrorHandlingTests: XCTestCase {
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
-        known.formUnion(63...66)
+        known.formUnion(63...67)
         known.formUnion(68...81)
         known.formUnion(83...88)
         for raw in 1...127 {
@@ -781,6 +781,41 @@ final class ErrorHandlingTests: XCTestCase {
         ) else { return XCTFail("lost typed keys-required error") }
         XCTAssertEqual(corruptedMessage, detail)
         XCTAssertEqual(keyMessage, detail)
+    }
+
+    func testShouldPreserveShieldedTreeInconsistentFromFFI() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TREE_INCONSISTENT
+        )
+        XCTAssertEqual(code, .errorShieldedTreeInconsistent)
+        XCTAssertEqual(code.rawValue, 67)
+        let detail = "Shielded commitment tree has 3 leaves, but a sufficiently fresh sync reports only 2"
+        guard case .shieldedTreeInconsistent(let message, _) = PlatformWalletError(
+            code: code, message: detail
+        ) else { return XCTFail("lost typed tree-inconsistent error") }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// The background sync callback carries the same code, so a host can
+    /// offer the rebuild without parsing the message.
+    func testShouldTypeShieldedSyncCallbackResultFromItsErrorCode() {
+        let detail = "Shielded commitment tree has 3 leaves, but a sufficiently fresh sync reports only 2"
+        detail.withCString { cString in
+            var ffi = ShieldedSyncWalletOutcomeFFI()
+            ffi.result.error_message = cString
+            ffi.error_code = PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TREE_INCONSISTENT
+            let result = ShieldedWalletSyncResult(ffi: ffi)
+            XCTAssertEqual(result.errorCode, .errorShieldedTreeInconsistent)
+            guard case .shieldedTreeInconsistent(let message, _)? = result.error else {
+                return XCTFail("callback result lost the typed tree-inconsistent error")
+            }
+            XCTAssertEqual(message, detail)
+
+            var ok = ShieldedSyncWalletOutcomeFFI()
+            ok.result.success = true
+            ok.error_code = PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS
+            XCTAssertNil(ShieldedWalletSyncResult(ffi: ok).error)
+        }
     }
 
     /// The invitation claim's outcomes keep pinned raw values and typed

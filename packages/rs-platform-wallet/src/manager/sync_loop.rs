@@ -23,6 +23,8 @@ use crate::manager::{
     coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
     LATCHED_RETRY_INTERVAL,
 };
+#[cfg(feature = "shielded")]
+use crate::manager::{drain_pass_with, DrainTimeout};
 
 /// The shortest sleep between passes of a loop that a working state transition stream covers:
 /// the stream's matches wake it when something it syncs changes, so its timer is only a
@@ -282,6 +284,30 @@ impl SyncLoop {
         budget: Duration,
     ) -> Option<QuiesceGuard<'_>> {
         drain_pass(&self.gate, &self.is_syncing, stop, budget).await
+    }
+
+    /// Drain for a mutation that leaves the store intact on timeout.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn drain_releasing(
+        &self,
+        stop: impl FnOnce(),
+        budget: Duration,
+    ) -> Option<QuiesceGuard<'_>> {
+        drain_pass_with(
+            &self.gate,
+            &self.is_syncing,
+            stop,
+            budget,
+            DrainTimeout::Release,
+        )
+        .await
+    }
+
+    /// Refresh a drained latch, then check for a live latch or terminal seal.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn admission_stuck_closed(&self) -> bool {
+        self.gate.reopen_if_drained(&self.is_syncing);
+        self.gate.is_stuck_closed()
     }
 
     /// [`drain`](Self::drain) that **seals** the gate: admission never
