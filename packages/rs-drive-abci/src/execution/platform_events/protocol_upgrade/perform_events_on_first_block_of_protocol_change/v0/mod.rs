@@ -1015,8 +1015,9 @@ where
     }
 
     /// When transitioning to version 16 we replace the DashPay contract with its v4 (v16 note
-    /// 21) and add the emergency switches branch of the votes tree (v16 note 2) and the tree
-    /// of the public keys stored for platform addresses (v16 note 12). The token marketplace
+    /// 22), insert the key exchange contract (v16 note 24) and add the emergency switches
+    /// branch of the votes tree (v16 note 2) and the tree of the public keys stored for
+    /// platform addresses (v16 note 12). The token marketplace
     /// is not part of version 16 (v16 note 1): its escrow trees and the token market contract
     /// come with the upgrade to its version.
     fn transition_to_version_16(
@@ -1037,6 +1038,22 @@ where
 
         self.drive.apply_contract(
             &dashpay_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // Key exchange contract (v16 note 24): two identities establish one secret in it. Fresh
+        // chains register it at genesis (`create_genesis_state` v1, behind a `>= 16` branch).
+        // Stored without storage flags, as genesis stores system contracts, and as its
+        // definitions, the form the rewrite below leaves a contract in.
+        let key_exchange_contract =
+            load_system_data_contract(SystemDataContract::KeyExchange, platform_version)?;
+
+        self.drive.apply_contract(
+            &key_exchange_contract,
             *block_info,
             true,
             None,

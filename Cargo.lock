@@ -2090,6 +2090,7 @@ dependencies = [
  "decision-proposals-contract",
  "document-history-contract",
  "dpns-contract",
+ "key-exchange-contract",
  "keyword-search-contract",
  "masternode-reward-shares-contract",
  "moderation-charters-contract",
@@ -4523,6 +4524,17 @@ checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
 dependencies = [
  "crypto-common 0.2.2",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "key-exchange-contract"
+version = "5.1.1"
+dependencies = [
+ "base58",
+ "platform-value",
+ "platform-version",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -114,6 +114,12 @@ impl ConfigurationForSystemContract for SystemDataContract {
                 config.set_sized_integer_types_enabled(false);
                 Ok(config)
             }
+            // `recipientKeyIndex` is stored as the four bytes of a key id.
+            SystemDataContract::KeyExchange => {
+                let mut config = DataContractConfig::default_for_version(platform_version)?;
+                config.set_sized_integer_types_enabled(true);
+                Ok(config)
+            }
         }
     }
 }
@@ -271,6 +277,7 @@ mod tests {
                         contract_versions.decision_proposals == 0
                     }
                     SystemDataContract::TokenMarket => contract_versions.token_market == 0,
+                    SystemDataContract::KeyExchange => contract_versions.key_exchange == 0,
                     SystemDataContract::Withdrawals
                     | SystemDataContract::MasternodeRewards
                     | SystemDataContract::DPNS

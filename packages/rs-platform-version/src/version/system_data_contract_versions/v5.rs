@@ -13,8 +13,14 @@ use crate::version::system_data_contract_versions::SystemDataContractVersions;
 // contract, so stored requests stay readable, and takes no new document
 // (`creationRestrictionMode` 2). `SYSTEM_DATA_CONTRACT_VERSIONS_V4` (dashpay: 3) remains for
 // PROTOCOL_VERSION_15 chain replay. Every other contract is as it has it.
+//
+// The key exchange contract (key_exchange: 1) is registered at genesis from protocol version
+// 16 and written to state by the upgrade to it: its one document type, `keyExchange`, holds a
+// key encapsulation one identity writes to a decryption key of another, the one secret the
+// two then share.
 pub const SYSTEM_DATA_CONTRACT_VERSIONS_V5: SystemDataContractVersions =
     SystemDataContractVersions {
         dashpay: 4,
+        key_exchange: 1,
         ..SYSTEM_DATA_CONTRACT_VERSIONS_V4
     };
