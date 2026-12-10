@@ -4158,19 +4158,42 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     //
                     // The recipient term is known here; the sender term needs
                     // the identity fetched below and is OR-ed in there.
-                    let recipient_widened = our_identity
-                        .get_public_key_by_id(*our_decryption_key_index)
-                        .map(|k| {
-                            !dash_sdk::platform::dashpay::recipient_key_purpose_is_valid(
-                                k.purpose(),
-                            )
-                        })
-                        .unwrap_or(false);
-                    let recipient_validation =
-                        crate::wallet::identity::crypto::validation::validate_recipient_key(
-                            &our_identity,
+                    //
+                    // A hybrid request (a `contactRequestV2` document) names keys
+                    // of one type and no legacy cohort wrote one, so nothing of
+                    // it is widened.
+                    let hybrid = self
+                        .incoming_hybrid_ciphertext(
+                            &entry.owner_identity_id,
+                            &entry.contact_id,
                             *our_decryption_key_index,
-                        );
+                            encrypted_public_key,
+                        )
+                        .await;
+                    let recipient_widened = hybrid.is_none()
+                        && our_identity
+                            .get_public_key_by_id(*our_decryption_key_index)
+                            .map(|k| {
+                                !dash_sdk::platform::dashpay::recipient_key_purpose_is_valid(
+                                    k.purpose(),
+                                )
+                            })
+                            .unwrap_or(false);
+                    let recipient_validation = match &hybrid {
+                        Some(_) => {
+                            crate::wallet::identity::crypto::validation::validate_hybrid_key(
+                                &our_identity,
+                                *our_decryption_key_index,
+                                "recipient",
+                            )
+                        }
+                        None => {
+                            crate::wallet::identity::crypto::validation::validate_recipient_key(
+                                &our_identity,
+                                *our_decryption_key_index,
+                            )
+                        }
+                    };
                     if !recipient_validation.is_valid {
                         if self
                             .apply_drain_validation_failure(
@@ -4218,127 +4241,196 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         }
                     };
 
-                    // The sender side of the legacy classification — the
-                    // widening moved the sender rule from ENCRYPTION-only to
-                    // ENCRYPTION-or-AUTHENTICATION too, so an AUTHENTICATION
-                    // sender against a mint-valid recipient is just as much an
-                    // unverified legacy payload.
-                    let accepted_by_legacy_widening = recipient_widened
-                        || contact_identity
-                            .get_public_key_by_id(*contact_encryption_key_index)
-                            .map(|k| k.purpose() != Purpose::ENCRYPTION)
-                            .unwrap_or(false);
-
-                    // The sender half — the checks that need the identity we
-                    // just fetched.
-                    let validation =
-                        crate::wallet::identity::crypto::validation::validate_sender_key(
-                            &contact_identity,
-                            *contact_encryption_key_index,
-                        );
-                    if !validation.is_valid {
-                        if self
-                            .apply_drain_validation_failure(entry, validation, &mut policy_blocked)
-                            .await
-                        {
-                            cleared.push(entry.key());
-                        }
-                        continue;
-                    }
-
-                    // The contact's encryption pubkey (peer). A malformed/missing
-                    // key is a permanent fault — re-deriving won't help.
-                    let peer = match contact_identity
-                        .public_keys()
-                        .get(contact_encryption_key_index)
+                    // A hybrid request's key comes from its ciphertext, opened with
+                    // our own key: the sender's key takes no part in it, so nothing
+                    // of the contact's identity is validated, and a request whose
+                    // fields do not decrypt under the key is the document's fault.
+                    let (shared, accepted_by_legacy_widening) = if let Some(kem_ciphertext) =
+                        &hybrid
                     {
-                        Some(k) => match secp256k1::PublicKey::from_slice(k.data().as_slice()) {
-                            Ok(pk) => pk,
-                            Err(e) => {
-                                tracing::warn!(
-                                    owner = %entry.owner_identity_id, contact = %entry.contact_id,
-                                    error = %e,
-                                    "drain: contact encryption key invalid; marking channel broken"
-                                );
-                                self.mark_contact_channel_broken(
-                                    &entry.owner_identity_id,
-                                    &entry.contact_id,
-                                )
-                                .await;
-                                cleared.push(entry.key());
-                                continue;
-                            }
-                        },
-                        None => {
-                            // Left queued, not broken: the contact's identity
-                            // can gain this key later, exactly as ours can, and
-                            // the document that names it cleared consensus and
-                            // cannot be re-minted. Breaking here would end the
-                            // relationship over a gap that may close by itself.
+                        let Some(kem_ciphertext) = kem_ciphertext else {
+                            // The tracked request is no longer the one this entry was
+                            // queued for, or it was loaded from a store that does not
+                            // keep the ciphertext. Never the document's fault: left
+                            // queued for the sweep that reads the request again.
                             tracing::warn!(
                                 owner = %entry.owner_identity_id, contact = %entry.contact_id,
-                                key_index = *contact_encryption_key_index,
-                                "drain: contact has no key at the referenced index yet; \
-                                 leaving queued (not marking broken)"
+                                "drain: the hybrid request's kemCiphertext is not held; \
+                                 leaving queued"
                             );
                             continue;
-                        }
-                    };
-
-                    // Everything the external build is about to depend on, in
-                    // one line, BEFORE it can fail. Recorded at INFO because
-                    // the legacy cohort's viability is an open question that
-                    // only real mainnet wallets can answer, and an exported log
-                    // is the only channel we get: without this, a failure below
-                    // says what broke but not what it was working from.
-                    //
-                    // Public metadata only — key ids, purposes, types and
-                    // lengths. Never the shared secret, and never the
-                    // decrypted xpub.
-                    {
-                        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-                        let our_key = our_identity.get_public_key_by_id(*our_decryption_key_index);
-                        let their_key =
-                            contact_identity.get_public_key_by_id(*contact_encryption_key_index);
+                        };
                         tracing::info!(
                             owner = %entry.owner_identity_id,
                             contact = %entry.contact_id,
                             identity_index,
                             our_key_id = *our_decryption_key_index,
-                            our_key_purpose = ?our_key.map(|k| k.purpose()),
-                            our_key_type = ?our_key.map(|k| k.key_type()),
-                            their_key_id = *contact_encryption_key_index,
-                            their_key_purpose = ?their_key.map(|k| k.purpose()),
-                            their_key_type = ?their_key.map(|k| k.key_type()),
                             ciphertext_len = encrypted_public_key.len(),
-                            legacy_widened = accepted_by_legacy_widening,
-                            ecdh_path = %path,
-                            "drain: building external account"
+                            "drain: building external account from a hybrid request"
                         );
-                    }
-
-                    // ECDH via the Keychain-backed provider (scalar stays in the
-                    // signer; we only get the shared secret).
-                    // Bounded: the last step before the external-account
-                    // registration commits.
-                    let Some(shared) =
-                        bounded(deadline, provider.ecdh_shared_secret(&path, &peer)).await
-                    else {
-                        tracing::info!(
-                            owner = %entry.owner_identity_id, contact = %entry.contact_id,
-                            "drain: budget spent on ECDH; leaving queued"
-                        );
-                        continue;
-                    };
-                    let shared = match shared {
-                        Ok(s) => s,
-                        Err(e) => {
-                            tracing::warn!(
+                        // Bounded: the last step before the external-account
+                        // registration commits.
+                        let Some(key) = bounded(
+                            deadline,
+                            Self::incoming_hybrid_request_key(
+                                provider,
+                                identity_index,
+                                *our_decryption_key_index,
+                                kem_ciphertext,
+                                &entry.contact_id,
+                                &entry.owner_identity_id,
+                            ),
+                        )
+                        .await
+                        else {
+                            tracing::info!(
                                 owner = %entry.owner_identity_id, contact = %entry.contact_id,
-                                error = %e, "drain: ECDH provider failed; leaving queued"
+                                "drain: budget spent opening the hybrid request; leaving queued"
                             );
                             continue;
+                        };
+                        match key {
+                            Ok(key) => (key, false),
+                            Err(e) => {
+                                tracing::warn!(
+                                    owner = %entry.owner_identity_id, contact = %entry.contact_id,
+                                    error = %e,
+                                    "drain: opening the hybrid request failed; leaving queued"
+                                );
+                                continue;
+                            }
                         }
+                    } else {
+                        // The sender side of the legacy classification — the
+                        // widening moved the sender rule from ENCRYPTION-only to
+                        // ENCRYPTION-or-AUTHENTICATION too, so an AUTHENTICATION
+                        // sender against a mint-valid recipient is just as much an
+                        // unverified legacy payload.
+                        let accepted_by_legacy_widening = recipient_widened
+                            || contact_identity
+                                .get_public_key_by_id(*contact_encryption_key_index)
+                                .map(|k| k.purpose() != Purpose::ENCRYPTION)
+                                .unwrap_or(false);
+
+                        // The sender half — the checks that need the identity we
+                        // just fetched.
+                        let validation =
+                            crate::wallet::identity::crypto::validation::validate_sender_key(
+                                &contact_identity,
+                                *contact_encryption_key_index,
+                            );
+                        if !validation.is_valid {
+                            if self
+                                .apply_drain_validation_failure(
+                                    entry,
+                                    validation,
+                                    &mut policy_blocked,
+                                )
+                                .await
+                            {
+                                cleared.push(entry.key());
+                            }
+                            continue;
+                        }
+
+                        // The contact's encryption pubkey (peer). A malformed/missing
+                        // key is a permanent fault — re-deriving won't help.
+                        let peer = match contact_identity
+                            .public_keys()
+                            .get(contact_encryption_key_index)
+                        {
+                            Some(k) => {
+                                match secp256k1::PublicKey::from_slice(k.data().as_slice()) {
+                                    Ok(pk) => pk,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            owner = %entry.owner_identity_id, contact = %entry.contact_id,
+                                            error = %e,
+                                            "drain: contact encryption key invalid; marking channel broken"
+                                        );
+                                        self.mark_contact_channel_broken(
+                                            &entry.owner_identity_id,
+                                            &entry.contact_id,
+                                        )
+                                        .await;
+                                        cleared.push(entry.key());
+                                        continue;
+                                    }
+                                }
+                            }
+                            None => {
+                                // Left queued, not broken: the contact's identity
+                                // can gain this key later, exactly as ours can, and
+                                // the document that names it cleared consensus and
+                                // cannot be re-minted. Breaking here would end the
+                                // relationship over a gap that may close by itself.
+                                tracing::warn!(
+                                    owner = %entry.owner_identity_id, contact = %entry.contact_id,
+                                    key_index = *contact_encryption_key_index,
+                                    "drain: contact has no key at the referenced index yet; \
+                                     leaving queued (not marking broken)"
+                                );
+                                continue;
+                            }
+                        };
+
+                        // Everything the external build is about to depend on, in
+                        // one line, BEFORE it can fail. Recorded at INFO because
+                        // the legacy cohort's viability is an open question that
+                        // only real mainnet wallets can answer, and an exported log
+                        // is the only channel we get: without this, a failure below
+                        // says what broke but not what it was working from.
+                        //
+                        // Public metadata only — key ids, purposes, types and
+                        // lengths. Never the shared secret, and never the
+                        // decrypted xpub.
+                        {
+                            use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+                            let our_key =
+                                our_identity.get_public_key_by_id(*our_decryption_key_index);
+                            let their_key = contact_identity
+                                .get_public_key_by_id(*contact_encryption_key_index);
+                            tracing::info!(
+                                owner = %entry.owner_identity_id,
+                                contact = %entry.contact_id,
+                                identity_index,
+                                our_key_id = *our_decryption_key_index,
+                                our_key_purpose = ?our_key.map(|k| k.purpose()),
+                                our_key_type = ?our_key.map(|k| k.key_type()),
+                                their_key_id = *contact_encryption_key_index,
+                                their_key_purpose = ?their_key.map(|k| k.purpose()),
+                                their_key_type = ?their_key.map(|k| k.key_type()),
+                                ciphertext_len = encrypted_public_key.len(),
+                                legacy_widened = accepted_by_legacy_widening,
+                                ecdh_path = %path,
+                                "drain: building external account"
+                            );
+                        }
+
+                        // ECDH via the Keychain-backed provider (scalar stays in the
+                        // signer; we only get the shared secret).
+                        // Bounded: the last step before the external-account
+                        // registration commits.
+                        let Some(shared) =
+                            bounded(deadline, provider.ecdh_shared_secret(&path, &peer)).await
+                        else {
+                            tracing::info!(
+                                owner = %entry.owner_identity_id, contact = %entry.contact_id,
+                                "drain: budget spent on ECDH; leaving queued"
+                            );
+                            continue;
+                        };
+                        let shared = match shared {
+                            Ok(s) => s,
+                            Err(e) => {
+                                tracing::warn!(
+                                    owner = %entry.owner_identity_id, contact = %entry.contact_id,
+                                    error = %e, "drain: ECDH provider failed; leaving queued"
+                                );
+                                continue;
+                            }
+                        };
+                        (shared, accepted_by_legacy_widening)
                     };
 
                     match self
@@ -5716,6 +5808,88 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .ok_or(PlatformWalletError::ContactRequestNotFound(sender_id))
     }
 
+    /// Whether the request `contact_id` wrote to `owner`, naming the owner's key
+    /// `our_key_index`, is a hybrid one (a `contactRequestV2` document), and its
+    /// `kemCiphertext` as the wallet tracks it.
+    ///
+    /// The request is hybrid when the key it names is an `ML_KEM_768_ECDH_P384` key: no
+    /// classical request can be read with such a key, and a hybrid request names no other.
+    /// Its ciphertext is taken from the tracked request whose `encryptedPublicKey` is
+    /// `encrypted_public_key`, the established contact's incoming request or the pending
+    /// one. It is `None` when the tracked request is no longer that one, or when the store
+    /// the wallet was loaded from does not keep the ciphertext: such a request cannot be
+    /// read until a sweep brings it in again, and is left for then.
+    async fn incoming_hybrid_ciphertext(
+        &self,
+        owner: &Identifier,
+        contact_id: &Identifier,
+        our_key_index: u32,
+        encrypted_public_key: &[u8],
+    ) -> Option<Option<Vec<u8>>> {
+        let wm = self.wallet_manager.read().await;
+        let managed = wm
+            .get_wallet_info(&self.wallet_id)?
+            .identity_manager
+            .managed_identity(owner)?;
+        let is_hybrid = managed
+            .identity
+            .get_public_key_by_id(our_key_index)
+            .is_some_and(|key| key.key_type() == KeyType::ML_KEM_768_ECDH_P384);
+        let tracked = managed
+            .dashpay()
+            .established_contacts()
+            .get(contact_id)
+            .map(|contact| &contact.incoming_request)
+            .into_iter()
+            .chain(
+                managed
+                    .dashpay()
+                    .incoming_contact_requests()
+                    .get(contact_id),
+            )
+            .find(|request| request.encrypted_public_key == encrypted_public_key)
+            .and_then(|request| request.kem_ciphertext.clone());
+        (is_hybrid || tracked.is_some()).then_some(tracked)
+    }
+
+    /// The key of the hybrid request `sender` wrote to `recipient`, an identity of this
+    /// wallet at `identity_index`: `kem_ciphertext` opened in the signer with the
+    /// recipient's key `our_key_index`, then bound to the ciphertext and the two identities
+    /// ([`platform_encryption::hybrid_contact_request_key`]). The key that decrypts the
+    /// request's `encryptedPublicKey`, `encryptedAccountLabel` and
+    /// `encryptedShieldedAddress`, as the DIP-15 shared key does for a classical request.
+    ///
+    /// A ciphertext made for another key opens too, to a key that decrypts nothing: the
+    /// caller learns it from `encryptedPublicKey` not decrypting to a key.
+    async fn incoming_hybrid_request_key<C: ContactCryptoProvider + Sync>(
+        crypto: &C,
+        identity_index: u32,
+        our_key_index: u32,
+        kem_ciphertext: &[u8],
+        sender: &Identifier,
+        recipient: &Identifier,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+        let kem_ciphertext: &[u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN] =
+            kem_ciphertext.try_into().map_err(|_| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "the hybrid contact request's kemCiphertext is {} bytes, not {}",
+                    kem_ciphertext.len(),
+                    platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN
+                ))
+            })?;
+        let shared_secret = crypto
+            .contact_request_shared_secret(identity_index, our_key_index, kem_ciphertext)
+            .await?;
+        Ok(zeroize::Zeroizing::new(
+            platform_encryption::hybrid_contact_request_key(
+                &shared_secret,
+                kem_ciphertext,
+                sender.as_bytes(),
+                recipient.as_bytes(),
+            ),
+        ))
+    }
+
     /// Validate the contact request's key indices (purpose
     /// ENCRYPTION/DECRYPTION + ECDSA type) BEFORE any ECDH, then register
     /// the external sending account. Shared by the accept and accept-adopt
@@ -5759,12 +5933,30 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             (managed.identity.clone(), index)
         };
 
-        let validation = crate::wallet::identity::crypto::validation::validate_contact_request(
-            &contact_identity,
-            contact_encryption_key_index,
-            &our_identity,
-            our_decryption_key_index,
-        );
+        // A hybrid request (protocol version 16) is opened with our own key alone: the key it
+        // names for us is validated, its ciphertext is opened in the signer, and the
+        // sender's key takes no part.
+        let hybrid = self
+            .incoming_hybrid_ciphertext(
+                our_identity_id,
+                contact_id,
+                our_decryption_key_index,
+                contact_encrypted_xpub,
+            )
+            .await;
+        let validation = match &hybrid {
+            Some(_) => crate::wallet::identity::crypto::validation::validate_hybrid_key(
+                &our_identity,
+                our_decryption_key_index,
+                "recipient",
+            ),
+            None => crate::wallet::identity::crypto::validation::validate_contact_request(
+                &contact_identity,
+                contact_encryption_key_index,
+                &our_identity,
+                our_decryption_key_index,
+            ),
+        };
         if !validation.is_valid {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "Contact request failed key-index validation: {:?}",
@@ -5772,6 +5964,71 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )));
         }
 
+        let shared = match hybrid {
+            Some(kem_ciphertext) => {
+                let kem_ciphertext = kem_ciphertext.ok_or_else(|| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "the kemCiphertext of the hybrid contact request from {contact_id} is \
+                         not held; a sync reads it again"
+                    ))
+                })?;
+                Self::incoming_hybrid_request_key(
+                    crypto,
+                    identity_index,
+                    our_decryption_key_index,
+                    &kem_ciphertext,
+                    contact_id,
+                    our_identity_id,
+                )
+                .await?
+            }
+            None => {
+                self.classical_incoming_request_key(
+                    &contact_identity,
+                    contact_encryption_key_index,
+                    identity_index,
+                    our_decryption_key_index,
+                    crypto,
+                )
+                .await?
+            }
+        };
+
+        // Reuse the identity we just fetched for validation (no second
+        // network round). The accept path surfaces any failure to the
+        // caller as a plain error — the transient/permanent split only
+        // matters to the unattended sync sweep's broken-channel policy.
+        let registration = self
+            .register_external_contact_account(
+                our_identity_id,
+                &contact_identity,
+                contact_encrypted_xpub,
+                shared.clone(),
+            )
+            .await
+            .map_err(RegisterExternalError::into_inner)?;
+        self.note_accepted_external_account(
+            our_identity_id,
+            contact_id,
+            contact_encrypted_xpub,
+            registration,
+            &shared,
+        )
+        .await;
+        Ok(())
+    }
+
+    /// The DIP-15 shared key of a classical request to this wallet's identity at
+    /// `identity_index`: our key `our_decryption_key_index` against the contact's key
+    /// `contact_encryption_key_index`, computed in the signer.
+    async fn classical_incoming_request_key<C: ContactCryptoProvider + Sync>(
+        &self,
+        contact_identity: &Identity,
+        contact_encryption_key_index: u32,
+        identity_index: u32,
+        our_decryption_key_index: u32,
+        crypto: &C,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
         // Seedless ECDH: our decryption-key scalar (at the Rust-built path)
         // against the contact's encryption pubkey, computed in the signer. The
         // resolved shared secret is handed to the register call so its resident
@@ -5798,24 +6055,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 ))
             })?
         };
-        let shared = crypto
+        crypto
             .ecdh_shared_secret(&our_dec_path, &contact_pubkey)
-            .await?;
-
-        // Reuse the identity we just fetched for validation (no second
-        // network round). The accept path surfaces any failure to the
-        // caller as a plain error — the transient/permanent split only
-        // matters to the unattended sync sweep's broken-channel policy.
-        let registration = self
-            .register_external_contact_account(
-                our_identity_id,
-                &contact_identity,
-                contact_encrypted_xpub,
-                shared.clone(),
-            )
             .await
-            .map_err(RegisterExternalError::into_inner)?;
+    }
 
+    /// What an accept does once the contact's external account is registered from the
+    /// request whose `encryptedPublicKey` is `contact_encrypted_xpub`, with the request's
+    /// key `shared`.
+    async fn note_accepted_external_account(
+        &self,
+        our_identity_id: &Identifier,
+        contact_id: &Identifier,
+        contact_encrypted_xpub: &[u8],
+        registration: ExternalAccountRegistration,
+        shared: &zeroize::Zeroizing<[u8; 32]>,
+    ) {
         // Stamp the rotation self-heal marker and clear any stale
         // broken-channel flag (a user re-accept of a healed channel must stop
         // reporting broken — the sweep never re-registers broken contacts).
@@ -5841,16 +6096,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 our_identity_id,
                 contact_id,
                 contact_encrypted_xpub,
-                &shared,
+                shared,
             )
             .await;
         }
 
-        // Surface the contact's account label from the same ECDH shared key
+        // Surface the contact's account label from the same shared key
         // (best-effort, cosmetic — a label failure never fails the accept).
-        self.store_contact_account_label(our_identity_id, contact_id, &shared)
+        self.store_contact_account_label(our_identity_id, contact_id, shared)
             .await;
-        Ok(())
     }
 
     /// Derive our DashPay receiving (friendship) xpub for `(our_identity,
