@@ -432,7 +432,10 @@ struct DashpayPaymentAddressesStorageDetailView: View {
             }
             Section("Payment Addresses (Hex)") {
                 FieldRow(label: "Core (21 B)", value: record.corePaymentAddress.map(hexString) ?? "—")
-                FieldRow(label: "Platform (21 B)", value: record.platformPaymentAddress.map(hexString) ?? "—")
+                FieldRow(
+                    label: record.platformPaymentAddress.map { "Platform (\($0.count) B)" } ?? "Platform",
+                    value: record.platformPaymentAddress.map(hexString) ?? "—"
+                )
                 FieldRow(label: "Shielded (43 B)", value: record.shieldedAddress.map(hexString) ?? "—")
             }
         }

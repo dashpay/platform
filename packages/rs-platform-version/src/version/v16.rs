@@ -709,6 +709,56 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       them. The contract has no data trigger, as from protocol version 15.
 ///     - No fee number changes. The rule reads the stored profile a replace has fetched
 ///       already, so it adds no state read.
+///
+/// 23. **ML_KEM_768_ECDH_P384 identity keys**: the composite of an ML-KEM-768 key and a P-384
+///     key exchange, the key encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of the
+///     IETF Composite ML-KEM specification (draft-ietf-lamps-pq-composite-kem), exists from
+///     this version (`ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION`). The secret it shares
+///     stays hidden while either scheme holds. Like note 4 it names no table of its own: the
+///     key type is refused while a transition is decoded before this version. It is held to
+///     the rules of an ML-KEM key (note 5).
+///     - `KeyType::ML_KEM_768_ECDH_P384` is 13, which is also the branch of the hardened tree
+///       a wallet derives the key under. Its data is 1,233 bytes: the 1,184 byte ML-KEM-768
+///       encapsulation key, then the 49 byte compressed P-384 point. The specification writes
+///       the point uncompressed; the encoding differs only there, as that of an
+///       ML_DSA_65_ECDSA_P384 key does (note 16), and the shared secret is the specified one.
+///       It is one key type and not an ML_KEM_768 key beside an ECDSA_P384 key: the
+///       specification forbids using either half by itself or in another key.
+///     - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///       this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///     - Key structure validation 1 refuses a key of the type registered for a purpose other
+///       than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540), and key data that is not an encapsulation key: another size, a first half
+///       that fails the encapsulation key check of FIPS 203 section 7.2, or a second half that
+///       is no compressed point of the curve, checked in that order
+///       (`InvalidIdentityPublicKeyDataError`, 10511). Key structure validation 2 (note 15)
+///       allows it: it is a post-quantum key.
+///     - The key signs nothing. It carries no proof of possession: a signature beside one is
+///       refused (`SignatureShouldNotBePresentError`, 20008). A transition that names one as
+///       its signing key is refused unpaid (`InvalidIdentityPublicKeyTypeError`, 20001).
+///     - Without a proof of possession the type is not unique, as an ML-KEM key type is not:
+///       any number of identities may register the same key, which is found by its hash among
+///       the non-unique key hashes. An update adding a key the identity already holds is
+///       refused with a fee by identity update state validation 2
+///       (`DuplicatedIdentityPublicKeyStateError`, 40206).
+///     - `KeyType::signature_verify_cost` is 0: there is no signature to check. Adding a key
+///       is charged for the bytes it stores and for the hash it is found by, which the node
+///       computes from the key's 1,233 bytes (`insert_reference_to_non_unique_key` 1):
+///       106,000 credits at the hashing rates of the fee schedule, 6,000 and 5,000 for each
+///       of 20 blocks of 64 bytes. No fee number is added or changed. Checking the key data
+///       takes about 18 microseconds, 16 of them for the point, where an ECDSA_P384 signature
+///       check priced at 400,000 credits takes about 350 on the same machine; it is not
+///       charged by itself, as the check of an ML-KEM key and the point check of an
+///       ECDSA_P384 key are not.
+///     - No limit changes. A key fits the 4,096 bytes one stored key may take, and a
+///       transition adding the six keys `max_public_keys_in_creation` allows carries 7,398
+///       bytes of key data.
+///     - The key type has its own emergency switch, `KeyTypeMlKem768EcdhP384`, id 17 (note
+///       2), which refuses adding a key of the type; the switches of ML_KEM_768 and
+///       ECDSA_P384 do not reach it. Keys already registered stay readable, and encrypting to
+///       one happens in clients, outside consensus.
+///     - It is not a key type of platform addresses (note 12): it signs nothing.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)

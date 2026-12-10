@@ -32,8 +32,8 @@ import kotlin.coroutines.cancellation.CancellationException
  * otherwise it answers [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND].
  * Kotlin compares no key bytes. The private key's length depends on the key
  * type (32 bytes, 48 for `ECDSA_P384`, 64 for the ML-KEM types, 80 for
- * `ML_DSA_65_ECDSA_P384`); it is stored, read back and checked as Rust gives
- * it, and nothing here assumes a size.
+ * `ML_DSA_65_ECDSA_P384`, 112 for `ML_KEM_768_ECDH_P384`); it is stored, read
+ * back and checked as Rust gives it, and nothing here assumes a size.
  *
  * ## An entry already stored
  *

@@ -2545,6 +2545,30 @@ pub struct PlatformWalletChangeSet {
     /// gap-limit population) and on any pool extension / "used" flip.
     /// See [`AccountAddressPoolEntry`] for the merge policy.
     pub account_address_pools: Vec<AccountAddressPoolEntry>,
+    /// Accounts whose stored address-pool rows a backend drops before it
+    /// applies this round's [`Self::account_address_pools`]: an account that
+    /// is registered again under another xpub derives other addresses at the
+    /// same pool indices, and rows of the old xpub must not survive beside
+    /// them. Emitted for an outbound `DashpayExternalAccount` in the round
+    /// that registers it; on a first registration there is nothing stored
+    /// and the reset drops nothing. Each account appears once.
+    ///
+    /// On merge, a later reset also drops what the earlier round would have
+    /// written to that account's pool (its [`Self::account_address_pools`]
+    /// snapshots and its [`CoreChangeSet::addresses_derived`] /
+    /// [`CoreChangeSet::addresses_marked_used`] rows), so the merged round
+    /// applies the same rows the two rounds would in sequence.
+    ///
+    /// A backend that does not act on it keeps the old rows, as before the
+    /// field existed.
+    ///
+    /// The reset orders only the rounds it shares a merge or the
+    /// contact-payment gate with. A round stored after it can still carry
+    /// rows read from the account it replaced (the Core event adapter reads
+    /// pool rows from the live wallet and stores them later, outside that
+    /// gate); the next launch then rebuilds the account once more.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub account_pool_resets: Vec<AccountType>,
     /// Deferred contact-crypto ops enqueued by the seedless background sweep
     /// (key material unavailable). Append-only delta; apply inserts into the
     /// persisted queue, deduped by [`PendingContactCryptoKey`]. Secret-free.
@@ -2639,6 +2663,21 @@ impl From<DpnsNameStateChangeSet> for PlatformWalletChangeSet {
 
 impl Merge for PlatformWalletChangeSet {
     fn merge(&mut self, other: Self) {
+        // A reset in the later round comes after everything this round
+        // writes, so this round's rows for that account's pool are dropped
+        // here, before the later round's own rows are merged in beside them.
+        if !other.account_pool_resets.is_empty() {
+            let is_reset =
+                |account_type: &AccountType| other.account_pool_resets.contains(account_type);
+            self.account_address_pools
+                .retain(|entry| !is_reset(&entry.account_type));
+            if let Some(core) = self.core.as_mut() {
+                core.addresses_derived
+                    .retain(|derived| !is_reset(&derived.account_type));
+                core.addresses_marked_used
+                    .retain(|used| !is_reset(&used.account_type));
+            }
+        }
         // `CoreChangeSet` implements `Merge`; delegate via the
         // `Option<T>: Merge` blanket impl from this crate's merge module.
         self.core.merge(other.core);
@@ -2696,6 +2735,11 @@ impl Merge for PlatformWalletChangeSet {
             .extend(other.provider_key_account_registrations);
         self.account_address_pools
             .extend(other.account_address_pools);
+        for reset in other.account_pool_resets {
+            if !self.account_pool_resets.contains(&reset) {
+                self.account_pool_resets.push(reset);
+            }
+        }
         // Deferred contact-crypto queue: append-only add/clear deltas; the
         // apply side dedups adds and removes cleared keys.
         self.pending_contact_crypto_added
@@ -2726,6 +2770,7 @@ impl Merge for PlatformWalletChangeSet {
             && self.account_registrations.is_empty()
             && self.provider_key_account_registrations.is_empty()
             && self.account_address_pools.is_empty()
+            && self.account_pool_resets.is_empty()
             && self.pending_contact_crypto_added.is_empty()
             && self.pending_contact_crypto_cleared.is_empty();
         core_empty && self.shielded.as_ref().is_none_or(|s| s.is_empty())
@@ -2800,6 +2845,118 @@ mod serde_compat_tests {
 mod tests {
     use super::*;
     use key_wallet::bip32::ChildIndex;
+
+    fn contact_account(friend: u8) -> AccountType {
+        AccountType::DashpayExternalAccount {
+            index: ChildIndex::ZERO,
+            user_identity_id: [1; 32],
+            friend_identity_id: [friend; 32],
+        }
+    }
+
+    fn pool_of(account_type: AccountType) -> AccountAddressPoolEntry {
+        AccountAddressPoolEntry {
+            account_type,
+            pool_type: AddressPoolType::Absent,
+            addresses: Vec::new(),
+        }
+    }
+
+    /// A merged round applies what the two rounds would in sequence: a later
+    /// reset drops the earlier round's snapshots of that account, not
+    /// another account's and not its own round's, and is listed once.
+    #[test]
+    fn should_drop_earlier_pool_snapshots_of_an_account_a_later_round_resets() {
+        let (replaced, other) = (contact_account(2), contact_account(3));
+        let mut merged = PlatformWalletChangeSet {
+            account_address_pools: vec![pool_of(replaced), pool_of(other)],
+            account_pool_resets: vec![replaced],
+            ..Default::default()
+        };
+        merged.merge(PlatformWalletChangeSet {
+            account_address_pools: vec![pool_of(replaced)],
+            account_pool_resets: vec![replaced],
+            ..Default::default()
+        });
+
+        assert_eq!(merged.account_pool_resets, vec![replaced]);
+        assert_eq!(
+            merged
+                .account_address_pools
+                .iter()
+                .map(|entry| entry.account_type)
+                .collect::<Vec<_>>(),
+            vec![other, replaced],
+            "the earlier snapshot of the reset account is gone, the later one stays"
+        );
+    }
+
+    /// The core changeset writes pool rows too: the addresses a gap-limit
+    /// extension derived and the ones a transaction marked used. A backend
+    /// applies them after the reset, so an earlier round's rows for the
+    /// reset account are dropped with its snapshots. Without that they would
+    /// be written back under the rebuilt account, and the derived-address
+    /// dedup (first seen wins per index) would even shadow the later round's
+    /// row at the same index.
+    #[test]
+    fn should_drop_earlier_derived_and_used_rows_of_an_account_a_later_round_resets() {
+        let (replaced, other) = (contact_account(2), contact_account(3));
+        let derived = |account_type, index| {
+            let used = stub_marked_used(account_type, AddressPoolType::Absent, index);
+            key_wallet_manager::DerivedAddress {
+                account_type,
+                pool_type: used.pool_type,
+                derivation_index: index,
+                public_key: dashcore::PublicKey::from_slice(&TEST_PUBKEY_G)
+                    .expect("generator point is valid"),
+                address: used.info.address,
+            }
+        };
+        let core_rows = |index| CoreChangeSet {
+            addresses_derived: vec![derived(replaced, index), derived(other, index)],
+            addresses_marked_used: vec![
+                stub_marked_used(replaced, AddressPoolType::Absent, index),
+                stub_marked_used(other, AddressPoolType::Absent, index),
+            ],
+            ..CoreChangeSet::default()
+        };
+        let mut merged = PlatformWalletChangeSet {
+            core: Some(core_rows(0)),
+            ..Default::default()
+        };
+        merged.merge(PlatformWalletChangeSet {
+            core: Some(core_rows(1)),
+            account_pool_resets: vec![replaced],
+            ..Default::default()
+        });
+
+        let core = merged.core.expect("the core rows of both rounds");
+        assert_eq!(
+            core.addresses_derived
+                .iter()
+                .map(|derived| (derived.account_type, derived.derivation_index))
+                .collect::<Vec<_>>(),
+            vec![(other, 0), (replaced, 1), (other, 1)],
+            "only the reset account's earlier derived row is gone"
+        );
+        assert_eq!(
+            core.addresses_marked_used
+                .iter()
+                .map(|used| (used.account_type, used.info.index))
+                .collect::<Vec<_>>(),
+            vec![(other, 0), (replaced, 1), (other, 1)],
+            "only the reset account's earlier used row is gone"
+        );
+    }
+
+    #[test]
+    fn should_not_count_a_round_that_only_resets_a_pool_as_empty() {
+        let round = PlatformWalletChangeSet {
+            account_pool_resets: vec![contact_account(2)],
+            ..Default::default()
+        };
+        assert!(!round.is_empty());
+    }
 
     fn identity_entry_with_contested(id: Identifier, labels: &[&str]) -> IdentityEntry {
         IdentityEntry {

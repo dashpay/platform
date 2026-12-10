@@ -319,10 +319,12 @@ struct SendDashPayPaymentSheet: View {
         }
     }
 
-    /// Fetch the sender wallet's current Core balance so the
-    /// amount row can show "spendable: X DASH" and block submits
-    /// that exceed it. Uses the lock-free balance accessor —
-    /// atomic reads, no async work.
+    /// Fetch what a contact payment can spend now, so the amount row
+    /// can show "spendable: X DASH" and block submits that exceed it.
+    /// This is the pooled balance of the accounts the payment funds
+    /// from, counting only confirmed or InstantSend-locked coins. The
+    /// wallet's confirmed balance also counts change still waiting in
+    /// the mempool, which a payment does not spend.
     private func loadSenderBalance() async {
         guard let walletId = senderIdentity.wallet?.walletId,
               let wallet = walletManager.wallet(for: walletId) else {
@@ -330,8 +332,7 @@ struct SendDashPayPaymentSheet: View {
             return
         }
         do {
-            let balance = try wallet.balance()
-            senderBalanceDuffs = balance.spendable
+            senderBalanceDuffs = try wallet.coreWallet().pooledSpendableBalance()
         } catch {
             senderBalanceDuffs = nil
         }

@@ -232,6 +232,13 @@ pub enum PlatformWalletFFIResultCode {
     /// landed, so the re-fetched nonce may sign a second payment.
     ErrorAddressNonceMismatch = 21,
     /// Atomic Core selection found no or insufficient unreserved UTXOs.
+    ///
+    /// Also returned when only coins that are not final yet, neither
+    /// confirmed nor InstantSend-locked, would fund the build
+    /// (`PlatformWalletError::CoreFundsAwaitingFinality`). The message then
+    /// reads "Core funds awaiting finality" and names the waiting duffs: the
+    /// same payment can succeed once those coins are final, so the user waits
+    /// and does not need to add funds.
     ErrorCoreInsufficientFunds = 22,
     /// Existing-lock recovery referenced an outpoint not owned/tracked by the wallet.
     ErrorAssetLockNotTracked = 23,
@@ -1849,8 +1856,12 @@ impl PlatformWalletFFIResult {
             // classify and retry them identically, so the pooled variant rides
             // the same code rather than forcing every host to learn a second
             // insufficient-funds value.
+            // Funds awaiting finality share the code until hosts get a
+            // dedicated one, as the asset-lock variant shares 29. The message
+            // tells the two apart: it names the waiting duffs.
             PlatformWalletError::CoreInsufficientFunds { .. }
-            | PlatformWalletError::CorePooledInsufficientFunds { .. } => {
+            | PlatformWalletError::CorePooledInsufficientFunds { .. }
+            | PlatformWalletError::CoreFundsAwaitingFinality { .. } => {
                 PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
             }
             PlatformWalletError::AssetLockNotTracked(..) => {
@@ -2861,6 +2872,29 @@ mod tests {
             result.code,
             PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
         );
+    }
+
+    /// Core funds awaiting finality have no code of their own yet and cross as
+    /// the insufficient-funds one. The message is what tells a host to wait,
+    /// so it must cross verbatim with the waiting duffs in it.
+    #[test]
+    fn funds_awaiting_finality_share_the_core_insufficient_funds_code() {
+        let error = PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 };
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("awaiting finality") && rendered.contains("900000"),
+            "the message must say the funds are waiting and how much: {rendered}"
+        );
+
+        let result: PlatformWalletFFIResult = error.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(message, rendered);
     }
 
     /// A caller-argument rejection raised BELOW the FFI boundary must reach the
@@ -5042,6 +5076,7 @@ mod payment_delivery_tests {
                 required: 2,
             },
             PlatformWalletError::AssetLockFundsAwaitingFinality { waiting: 1 },
+            PlatformWalletError::CoreFundsAwaitingFinality { waiting: 1 },
             PlatformWalletError::AssetLockNotTracked(out_point()),
             PlatformWalletError::AssetLockAlreadyConsumed(out_point()),
             PlatformWalletError::FinalityTimeout(out_point()),

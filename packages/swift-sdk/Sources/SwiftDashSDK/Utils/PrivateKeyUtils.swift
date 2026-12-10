@@ -209,7 +209,9 @@ public enum KeyValidator {
     ///   - privateKeyInput: The private key as text: WIF, or hex of any even
     ///     length (64 characters for a 32-byte key, 96 for a 48-byte ECDSA
     ///     P-384 scalar, 128 for a 64-byte ML-KEM seed, 160 for the 80-byte
-    ///     ML-DSA-65 seed and P-384 scalar of an ML-DSA-65 ECDSA P-384 key).
+    ///     ML-DSA-65 seed and P-384 scalar of an ML-DSA-65 ECDSA P-384 key,
+    ///     224 for the 112-byte ML-KEM seed and P-384 scalar of an
+    ///     ML-KEM-768 ECDH P-384 key).
     ///     The text is only decoded here; Rust decides the size for each
     ///     public key's type, as in `validatePrivateKey`.
     ///   - publicKeys: List of public keys to match against.

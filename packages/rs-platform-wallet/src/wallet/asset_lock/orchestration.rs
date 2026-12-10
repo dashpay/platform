@@ -809,6 +809,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::MessageSigningFailed { .. }
         | E::CoreInsufficientFunds { .. }
         | E::CorePooledInsufficientFunds { .. }
+        | E::CoreFundsAwaitingFinality { .. }
         | E::NoSpendableInputs { .. }
         | E::AssetLockProofWait(..)
         | E::AssetLockInputContested { .. }

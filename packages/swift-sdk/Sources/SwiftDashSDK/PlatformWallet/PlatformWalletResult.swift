@@ -918,6 +918,11 @@ public enum PlatformWalletError: LocalizedError {
     case memoryAllocation(String, payment: PlatformPaymentClass? = nil)
     case arithmeticOverflow(String, payment: PlatformPaymentClass? = nil)
     case noSelectableInputs(String, payment: PlatformPaymentClass? = nil)
+    /// A Core build the wallet's coins cannot fund. Two outcomes share this
+    /// case: a real shortfall, and funds that exist and are waiting to be
+    /// confirmed or InstantSend-locked. The message of the second starts with
+    /// "Core funds awaiting finality" and names the waiting duffs; the same
+    /// payment can succeed once those coins are final.
     case coreInsufficientFunds(String, payment: PlatformPaymentClass? = nil)
     case assetLockNotTracked(String, payment: PlatformPaymentClass? = nil)
     /// The one-shot output cannot be reused. This may come from a retained
