@@ -150,6 +150,8 @@ mod tests {
         /// For each contract, the hash of the contract itself (key 0) and of its documents
         /// (key 1).
         contracts: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, [u8; 32]>>,
+        /// For each document type of DashPay, by name, the hash of everything stored under it.
+        dashpay_document_types: BTreeMap<Vec<u8>, [u8; 32]>,
     }
 
     fn state_by_hash(drive: &Drive, platform_version: &PlatformVersion) -> StateBefore {
@@ -175,6 +177,15 @@ mod tests {
             votes: under(RootTree::Votes),
             address_balances: under(RootTree::AddressBalances),
             contracts,
+            dashpay_document_types: hashes_under(
+                drive,
+                vec![
+                    vec![RootTree::DataContractDocuments as u8],
+                    SystemDataContract::Dashpay.id().to_vec(),
+                    vec![1],
+                ],
+                platform_version,
+            ),
         }
     }
 
@@ -951,8 +962,10 @@ mod tests {
             // Every contract is rewritten to its definitions, the contract it was, and the
             // documents under it are untouched. No contract is added: the token market
             // contract comes with protocol version 17. One contract is replaced: DashPay is
-            // its v4 from this version (v16 note 22), so the version it is stored with (key 2)
-            // changes with it, and its documents do not
+            // its v4 from this version (v16 notes 22 and 24), so the version it is stored
+            // with (key 2) changes with it. Its v4 has one more document type, the hybrid
+            // contact request, whose empty storage the upgrade adds beside the other types:
+            // what every type v3 has holds is untouched
             let dashpay_id = SystemDataContract::Dashpay.id().to_vec();
             let dashpay_v4 = load_system_data_contract(SystemDataContract::Dashpay, version_16)
                 .expect("expected to load DashPay v4");
@@ -984,6 +997,17 @@ mod tests {
                             parts_after.get(key),
                             Some(hash),
                             "the version DashPay is stored with must change"
+                        );
+                    } else if replaced && key.as_slice() == [1] {
+                        assert_eq!(
+                            keys_added(
+                                "DashPay document types",
+                                &before.dashpay_document_types,
+                                &after.dashpay_document_types
+                            ),
+                            BTreeSet::from([b"contactRequestV2".to_vec()]),
+                            "the upgrade adds the storage of the hybrid contact request and \
+                             touches no other document type of DashPay"
                         );
                     } else if key.as_slice() != [0] {
                         assert_eq!(

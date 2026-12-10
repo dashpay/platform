@@ -29,7 +29,7 @@ pub(super) mod dashpay_v3_tests {
     use crate::test::helpers::setup::TempPlatform;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::state::data_trigger::DataTriggerError;
-    use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
+    use dpp::data_contract::document_type::{DocumentPropertyReferenceTarget, DocumentTypeRef};
     use dpp::document::Document;
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::prelude::{DataContract, IdentityNonce};
@@ -129,6 +129,11 @@ pub(super) mod dashpay_v3_tests {
             self.recipient.id()
         }
 
+        /// The identity that writes the contact requests.
+        pub(in super::super) fn sender_id(&self) -> Identifier {
+            self.sender.id()
+        }
+
         /// A contact request from the sender to `to_user_id` whose account label
         /// is `label_length` bytes.
         pub(in super::super) fn contact_request(
@@ -136,7 +141,22 @@ pub(super) mod dashpay_v3_tests {
             to_user_id: Identifier,
             label_length: usize,
         ) -> (Document, Bytes32) {
-            let (mut document, entropy) = self.random_document("contactRequest", 437, 2);
+            self.contact_request_of("contactRequest", to_user_id, label_length, 2)
+        }
+
+        /// A request of the document type `document_type_name`, `contactRequest` or the
+        /// hybrid `contactRequestV2`, from the sender to `to_user_id`, to be created under
+        /// `nonce`. Its account label is `label_length` bytes. The random fill gives every
+        /// property the type declares, so a hybrid request has its two required properties
+        /// at their sizes.
+        pub(in super::super) fn contact_request_of(
+            &self,
+            document_type_name: &str,
+            to_user_id: Identifier,
+            label_length: usize,
+            nonce: IdentityNonce,
+        ) -> (Document, Bytes32) {
+            let (mut document, entropy) = self.random_document(document_type_name, 437, nonce);
             document.set("toUserId", Value::Identifier(to_user_id.to_buffer()));
             document.set("senderKeyIndex", Value::U32(1));
             document.set("recipientKeyIndex", Value::U32(1));
@@ -149,10 +169,6 @@ pub(super) mod dashpay_v3_tests {
             // DashPay v3's optional shielded address, which the random fill gives any
             // length from 64 to 80: left out unless a test sets it.
             document.remove("encryptedShieldedAddress");
-            // DashPay v4's two hybrid properties, which the random fill gives too: left
-            // out, so the request is a classical one, unless a test sets them.
-            document.remove("kemCiphertext");
-            document.remove("senderRecovery");
             (document, entropy)
         }
 
@@ -177,11 +193,29 @@ pub(super) mod dashpay_v3_tests {
             entropy: Bytes32,
             nonce: IdentityNonce,
         ) -> StateTransitionExecutionResult {
-            let transition = BatchTransition::new_document_creation_transition_from_document(
-                document,
+            self.create_of_type(
                 self.dashpay
                     .document_type_for_name(document_type_name)
                     .expect("expected the document type"),
+                document,
+                entropy,
+                nonce,
+            )
+            .await
+        }
+
+        /// Creates `document` as a document of `document_type`, which need not be a type of
+        /// the DashPay this fixture's protocol version has.
+        pub(in super::super) async fn create_of_type(
+            &self,
+            document_type: DocumentTypeRef<'_>,
+            document: Document,
+            entropy: Bytes32,
+            nonce: IdentityNonce,
+        ) -> StateTransitionExecutionResult {
+            let transition = BatchTransition::new_document_creation_transition_from_document(
+                document,
+                document_type,
                 entropy.0,
                 &self.key,
                 nonce,

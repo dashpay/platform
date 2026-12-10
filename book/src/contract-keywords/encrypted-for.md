@@ -60,7 +60,7 @@ A message is written by its owner to the identity in `recipientId`. The owner us
 
 A ciphertext is therefore `16 + 16 * ceil((plaintext length + 1) / 16)` bytes: at least 32, and always a multiple of 16. There is no authentication tag, so a reader with the wrong key usually fails the padding check, but about once in 256 attempts gets garbage instead. Readers should treat a value that does not decrypt as a bad message, not as a protocol error.
 
-One declaration describes less than its property holds. From protocol version 16 a DashPay contact request may be a [hybrid request](../evo-sdk/dashpay-contact-requests.md#hybrid-contact-requests): its three encrypted properties keep this declaration and this shape, an IV and AES-256-CBC blocks, but their key comes from an ML-KEM-768 and ECDH P-384 key encapsulation carried in the request's `kemCiphertext`, and the two key ids name keys of that type. The declaration there gives the shape consensus checks and not the key.
+A document type need not declare the keyword for ciphertext it holds. DashPay's [hybrid contact request](../evo-sdk/dashpay-contact-requests.md#hybrid-contact-requests), the document type `contactRequestV2` (from protocol version 16), has three AES-256-CBC properties whose key comes from an ML-KEM-768 and ECDH P-384 key encapsulation. The keyword's one scheme is the secp256k1 exchange, so the type declares none, and consensus checks those properties' sizes and not their shape.
 
 The SDKs do this from the declaration. The Rust SDK's `dash_sdk::platform::encrypted_for` module has `encrypt_property` (which also fills in both key id properties) and `decrypt_property`; the JavaScript SDK has `sdk.encryptedFor.encrypt`, `decrypt` and `envelope`.
 

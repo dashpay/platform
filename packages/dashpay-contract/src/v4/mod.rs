@@ -3,9 +3,9 @@ use serde_json::Value;
 
 // Document-type name and property constants live in `crate::v1::document_types`;
 // v4 is v3 with two changes. In `profile`, the Platform address a profile publishes
-// is a post-quantum one. In `contactRequest`, a request may be a hybrid one, whose
-// encrypted properties are under a key from an ML-KEM-768 and ECDH P-384 key
-// encapsulation in place of the secp256k1 key exchange.
+// is a post-quantum one. `contactRequestV2` is a new document type, the hybrid
+// contact request, whose encrypted properties are under a key from an ML-KEM-768
+// and ECDH P-384 key encapsulation in place of the secp256k1 key exchange.
 //
 // `profile`:
 //
@@ -29,28 +29,33 @@ use serde_json::Value;
 //
 // `corePaymentAddress` and `shieldedAddress` are as v3 has them.
 //
-// `contactRequest`:
+// `contactRequestV2`:
 //
-// - `kemCiphertext` and `senderRecovery` are two new optional properties, the last
-//   two in position, of exactly 1,137 and 60 bytes. `dependentRequired` holds them
-//   together: a request carries both, a hybrid request, or neither, a classical one.
-//   `kemCiphertext` is the ciphertext of the key encapsulation to the recipient's
+// - It has every property of `contactRequest`, with the same name, position, size
+//   and whether it is required, the same four indices and the same key bounds, and
+//   two more required properties, the last two in position: `kemCiphertext`, of
+//   exactly 1,137 bytes, and `senderRecovery`, of exactly 60.
+// - `kemCiphertext` is the ciphertext of the key encapsulation to the recipient's
 //   `ML_KEM_768_ECDH_P384` key (the ML-KEM-768 ciphertext, then the compressed
 //   ephemeral P-384 point). `senderRecovery` is the encapsulated secret encrypted to
 //   the sender (a 12-byte nonce, the 32-byte secret, a 16-byte tag), so a wallet
 //   restored from its seed reads the requests it sent.
-// - Every property v3 has keeps its name, its position, its size and whether it is
-//   required, so a request stored under v1, v2 or v3 reads back as it was written,
-//   and a classical request is written as before.
-// - The three encrypted properties keep their `encryptedFor` declaration. In a
-//   hybrid request they hold AES-256-CBC ciphertext of the same shape, a 16-byte IV
-//   and whole blocks, which is all the declaration has consensus check; their key is
-//   the request key, not the secp256k1 exchange the declaration's scheme names, and
-//   `senderKeyIndex` and `recipientKeyIndex` name `ML_KEM_768_ECDH_P384` keys.
-//   `kemCiphertext` is what tells a reader which kind it holds.
-// - Consensus checks the two sizes and that the two come together, and nothing
-//   else: like every ciphertext, whether the bytes are a ciphertext for the key
-//   `recipientKeyIndex` names is not verifiable on chain.
+// - The three encrypted properties hold AES-256-CBC ciphertext as in
+//   `contactRequest`, a 16-byte IV and whole blocks, under the request key. They
+//   declare no `encryptedFor`: the keyword's one scheme is the secp256k1 exchange,
+//   which is not how these bytes were made. Consensus therefore checks their sizes
+//   and not that a size is an IV and whole blocks.
+// - `senderKeyIndex` and `recipientKeyIndex` name `ML_KEM_768_ECDH_P384` keys. An
+//   identity binds such a key to this document type, as it binds a secp256k1 key to
+//   `contactRequest`.
+// - Consensus checks the sizes and that both new properties are present, and
+//   nothing else: like every ciphertext, whether the bytes are a ciphertext for the
+//   key `recipientKeyIndex` names is not verifiable on chain.
+// - The unique index is this type's own, so a request of this type to a contact
+//   does not collide with a `contactRequest` to the same contact.
+//
+// `contactRequest` is as v3 has it. A request stored under any version reads back
+// as it was written, and one can still be created.
 //
 // Every other document type is as v3 has it.
 

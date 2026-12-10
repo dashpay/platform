@@ -27,7 +27,10 @@ mod deletion_tests {
             // From protocol version 16 the profile holds the post-quantum Platform address
             // of DashPay v4, 33 bytes where v3's address is 21, after the presence byte of
             // the 21-byte property it leaves out: 13 bytes more to remove (+5_980).
-            1779000,
+            // DashPay v4's contactRequestV2 type is one more node in the tree of the
+            // contract's document types, which the removal of a profile is billed through
+            // (+320).
+            1779320,
         )
         .await;
     }
