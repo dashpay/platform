@@ -558,18 +558,20 @@ pub unsafe extern "C" fn platform_wallet_new_identity_funding_minimum(
     }
 }
 
-/// The key the identity at `identity_index` of the wallet behind `wallet_handle` holds for hybrid
-/// DashPay contact requests (`contactRequestV2` documents, protocol version 16), derived for
-/// key id `key_id` (`IdentityWallet::dashpay_hybrid_key_now`): an `ML_KEM_768_ECDH_P384`
-/// DECRYPTION key of MEDIUM security level. The host registers it bound to the DashPay
-/// contract's document type [`platform_wallet_dashpay_hybrid_key_document_type`] names, after
-/// the identity's other keys at registration, or with an identity update for an identity that
-/// predates it ([`platform_wallet_identity_needs_dashpay_hybrid_key`]).
+/// The key the identity at `identity_index` of the wallet behind `wallet_handle` holds for key
+/// exchanges (`keyExchange` documents of the key exchange system contract, protocol version
+/// 16), derived for key id `key_id` (`IdentityWallet::key_exchange_key_now`): an
+/// `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM security level. Another identity writes a
+/// key exchange to it, which a DashPay contact request then names. The host registers it bound
+/// to the contract [`platform_wallet_key_exchange_key_contract_id`] gives and the document type
+/// [`platform_wallet_key_exchange_key_document_type`] names, after the identity's other keys at
+/// registration, or with an identity update for an identity that predates it
+/// ([`platform_wallet_identity_needs_key_exchange_key`]).
 ///
 /// On success `out_keys` holds one row, or none where the network's DashPay still takes a
 /// classical contact request and no identity needs the key. The row carries no private key:
-/// the wallet's signer derives it from the mnemonic when it opens a request, at the slot of
-/// the key id, so the key must be registered under `key_id` and nothing is stored for it.
+/// the wallet's signer derives it from the mnemonic when it opens a key exchange, at the slot
+/// of the key id, so the key must be registered under `key_id` and nothing is stored for it.
 /// `funding_minimum_credits` is `0`; [`platform_wallet_new_identity_funding_minimum`] counts
 /// this key with the DashPay keys. Release the rows with
 /// [`platform_wallet_new_identity_keys_free`]. On failure `out_keys` is left empty.
@@ -583,7 +585,7 @@ pub unsafe extern "C" fn platform_wallet_new_identity_funding_minimum(
 ///   valid for the call; the caller keeps ownership.
 /// - `out_keys` must be valid for writes.
 #[no_mangle]
-pub unsafe extern "C" fn platform_wallet_dashpay_hybrid_key(
+pub unsafe extern "C" fn platform_wallet_key_exchange_key(
     wallet_handle: Handle,
     identity_index: u32,
     key_id: u32,
@@ -593,7 +595,7 @@ pub unsafe extern "C" fn platform_wallet_dashpay_hybrid_key(
     check_ptr!(out_keys);
     *out_keys = NewIdentityKeysFFI::empty();
     check_ptr!(mnemonic_resolver_handle);
-    if let Err(result) = ensure_not_on_runtime("DashPay hybrid key derivation") {
+    if let Err(result) = ensure_not_on_runtime("key exchange key derivation") {
         return result;
     }
     let (wallet_id, identity_wallet) = match identity_wallet_of(wallet_handle) {
@@ -606,7 +608,7 @@ pub unsafe extern "C" fn platform_wallet_dashpay_hybrid_key(
     };
     let key = match block_on_worker(async move {
         identity_wallet
-            .dashpay_hybrid_key_now(&seed, identity_index, key_id)
+            .key_exchange_key_now(&seed, identity_index, key_id)
             .await
     }) {
         Ok(key) => key,
@@ -624,27 +626,48 @@ pub unsafe extern "C" fn platform_wallet_dashpay_hybrid_key(
     PlatformWalletFFIResult::ok()
 }
 
-/// The DashPay document type an identity binds [`platform_wallet_dashpay_hybrid_key`] to: a
-/// NUL-terminated static string the host must not free. With the DashPay contract's id it is
-/// the key's contract bounds (`ContractBounds::SingleContractDocumentType`).
+/// The document type an identity binds [`platform_wallet_key_exchange_key`] to, `keyExchange`:
+/// a NUL-terminated static string the host must not free. With the id
+/// [`platform_wallet_key_exchange_key_contract_id`] gives it is the key's contract bounds
+/// (`ContractBounds::SingleContractDocumentType`).
 #[no_mangle]
-pub extern "C" fn platform_wallet_dashpay_hybrid_key_document_type() -> *const c_char {
-    const NAME: &[u8] = b"contactRequestV2\0";
+pub extern "C" fn platform_wallet_key_exchange_key_document_type() -> *const c_char {
+    const NAME: &[u8] = b"keyExchange\0";
     const _: () = assert!(matches!(
         NAME.split_last(),
         Some((0, name)) if name.len()
-            == dash_sdk::platform::dashpay::HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME.len()
+            == dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME.len()
     ));
     NAME.as_ptr() as *const c_char
 }
 
+/// The id of the key exchange system contract, the contract an identity binds
+/// [`platform_wallet_key_exchange_key`] to: 32 bytes written to `out_contract_id`.
+///
+/// Errors: `ErrorNullPointer`.
+///
+/// # Safety
+/// - `out_contract_id` must be valid for writes of 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_key_exchange_key_contract_id(
+    out_contract_id: *mut u8,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_contract_id);
+    let id = dpp::data_contracts::SystemDataContract::KeyExchange
+        .id()
+        .to_buffer();
+    std::ptr::copy_nonoverlapping(id.as_ptr(), out_contract_id, id.len());
+    PlatformWalletFFIResult::ok()
+}
+
 /// Whether the identity `identity_id` (32 bytes) of the wallet behind `wallet_handle` has yet
-/// to add the key hybrid contact requests name (`IdentityWallet::identity_needs_dashpay_hybrid_key`):
-/// the network's DashPay takes hybrid requests and the identity, as the wallet holds it, has
-/// no enabled `ML_KEM_768_ECDH_P384` DECRYPTION key. Until it adds
-/// [`platform_wallet_dashpay_hybrid_key`] with an identity update it can neither send a contact
-/// request nor be sent one there. Written to `out_needs` on success; `false` where the network
-/// still takes a classical contact request.
+/// to add the key a key exchange is written to
+/// (`IdentityWallet::identity_needs_key_exchange_key`): the network's contact requests name a
+/// key exchange and the identity, as the wallet holds it, has no enabled
+/// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the `keyExchange` document type. Until it
+/// adds [`platform_wallet_key_exchange_key`] with an identity update, no identity can send it
+/// a first contact request there; it can still send one itself. Written to `out_needs` on
+/// success; `false` where the network still takes a classical contact request.
 ///
 /// Errors: `ErrorNullPointer`, `NotFound` for an unknown handle or an identity the wallet does
 /// not hold, `ErrorWalletOperation` inside a Tokio runtime, and a network whose DashPay cannot
@@ -654,7 +677,7 @@ pub extern "C" fn platform_wallet_dashpay_hybrid_key_document_type() -> *const c
 /// - `identity_id` must point to 32 readable bytes.
 /// - `out_needs` must be valid for writes.
 #[no_mangle]
-pub unsafe extern "C" fn platform_wallet_identity_needs_dashpay_hybrid_key(
+pub unsafe extern "C" fn platform_wallet_identity_needs_key_exchange_key(
     wallet_handle: Handle,
     identity_id: *const u8,
     out_needs: *mut bool,
@@ -662,7 +685,7 @@ pub unsafe extern "C" fn platform_wallet_identity_needs_dashpay_hybrid_key(
     check_ptr!(out_needs);
     *out_needs = false;
     check_ptr!(identity_id);
-    if let Err(result) = ensure_not_on_runtime("the DashPay hybrid key check") {
+    if let Err(result) = ensure_not_on_runtime("the key exchange key check") {
         return result;
     }
     let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
@@ -672,7 +695,7 @@ pub unsafe extern "C" fn platform_wallet_identity_needs_dashpay_hybrid_key(
     let identity_id = dpp::prelude::Identifier::from(*(identity_id as *const [u8; 32]));
     match block_on_worker(async move {
         identity_wallet
-            .identity_needs_dashpay_hybrid_key(&identity_id)
+            .identity_needs_key_exchange_key(&identity_id)
             .await
     }) {
         Ok(needs) => {
@@ -776,8 +799,8 @@ mod tests {
         if let Some(version) = network_version {
             sdk.mock_verified_protocol_version(version)
                 .expect("a mock SDK");
-            // The network's DashPay, which says whether a contact request there is a
-            // hybrid one.
+            // The network's DashPay, which says whether a contact request there names a
+            // key exchange.
             let dashpay = dpp::system_data_contracts::load_system_data_contract(
                 dpp::data_contracts::SystemDataContract::Dashpay,
                 PlatformVersion::get(version).expect("a known version"),
@@ -1359,35 +1382,42 @@ mod tests {
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
     }
-    /// The hybrid DashPay key reaches the host as one row without a private key, the key the
-    /// wallet derives for the key id asked, where the network's DashPay takes hybrid contact
-    /// requests; no row where it still takes a classical one. The document type the host
-    /// binds it to is the SDK's name of the hybrid contact request.
+    /// The key for key exchanges reaches the host as one row without a private key, the key
+    /// the wallet derives for the key id asked, where the network's contact requests name a
+    /// key exchange; no row where the network still takes a classical one. The contract and
+    /// the document type the host binds it to are the key exchange contract's and its
+    /// `keyExchange`.
     #[test]
-    fn should_give_the_dashpay_hybrid_key_where_the_network_takes_hybrid_requests() {
-        use platform_wallet::dashpay_hybrid_key;
+    fn should_give_the_key_exchange_key_where_contact_requests_name_a_key_exchange() {
+        use platform_wallet::key_exchange_key;
 
         const KEY_ID: u32 = 6;
-        let name = unsafe { CStr::from_ptr(platform_wallet_dashpay_hybrid_key_document_type()) };
+        let name = unsafe { CStr::from_ptr(platform_wallet_key_exchange_key_document_type()) };
         assert_eq!(
             name.to_str().expect("UTF-8"),
-            dash_sdk::platform::dashpay::HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+            dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME
         );
+        let mut contract_id = [0u8; 32];
+        let result =
+            unsafe { platform_wallet_key_exchange_key_contract_id(contract_id.as_mut_ptr()) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(
+            contract_id,
+            dpp::data_contracts::SystemDataContract::KeyExchange
+                .id()
+                .to_buffer()
+        );
+        let result = unsafe { platform_wallet_key_exchange_key_contract_id(std::ptr::null_mut()) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
 
         let latest = PlatformVersion::latest().protocol_version;
-        for (version, takes_hybrid) in [(latest, true), (15, false)] {
+        for (version, names_key_exchange) in [(latest, true), (15, false)] {
             let (_manager, handle) = wallet_at(Some(version));
             let resolver = test_mnemonic_resolver();
             let mut out = NewIdentityKeysFFI::empty();
 
             let result = unsafe {
-                platform_wallet_dashpay_hybrid_key(
-                    handle,
-                    IDENTITY_INDEX,
-                    KEY_ID,
-                    resolver,
-                    &mut out,
-                )
+                platform_wallet_key_exchange_key(handle, IDENTITY_INDEX, KEY_ID, resolver, &mut out)
             };
             assert_eq!(
                 result.code,
@@ -1403,12 +1433,16 @@ mod tests {
             );
             assert_eq!(out.funding_minimum_credits, 0);
             let returned = unsafe { rows(&out) };
-            assert_eq!(returned.len(), usize::from(takes_hybrid), "at {version}");
-            if takes_hybrid {
+            assert_eq!(
+                returned.len(),
+                usize::from(names_key_exchange),
+                "at {version}"
+            );
+            if names_key_exchange {
                 let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
                 let expected =
-                    dashpay_hybrid_key(&seed, dashcore::Network::Testnet, IDENTITY_INDEX, KEY_ID)
-                        .expect("the hybrid key");
+                    key_exchange_key(&seed, dashcore::Network::Testnet, IDENTITY_INDEX, KEY_ID)
+                        .expect("the key for key exchanges");
                 let (row, path, public_key, private_key) = &returned[0];
                 assert_eq!(row.key_id, KEY_ID);
                 assert_eq!(row.key_type, KeyType::ML_KEM_768_ECDH_P384 as u8);
@@ -1430,7 +1464,7 @@ mod tests {
         let mut out = NewIdentityKeysFFI::empty();
         let resolver = test_mnemonic_resolver();
         let result = unsafe {
-            platform_wallet_dashpay_hybrid_key(
+            platform_wallet_key_exchange_key(
                 Handle::MAX,
                 IDENTITY_INDEX,
                 KEY_ID,
@@ -1440,7 +1474,7 @@ mod tests {
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
         let result = unsafe {
-            platform_wallet_dashpay_hybrid_key(
+            platform_wallet_key_exchange_key(
                 Handle::MAX,
                 IDENTITY_INDEX,
                 KEY_ID,
@@ -1453,7 +1487,7 @@ mod tests {
 
         let mut needs = true;
         let result = unsafe {
-            platform_wallet_identity_needs_dashpay_hybrid_key(
+            platform_wallet_identity_needs_key_exchange_key(
                 Handle::MAX,
                 [7u8; 32].as_ptr(),
                 &mut needs,

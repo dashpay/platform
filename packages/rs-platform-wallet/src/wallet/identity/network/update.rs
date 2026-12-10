@@ -895,9 +895,9 @@ mod update_identity_tests {
     #[tokio::test]
     async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
         let identity_id = Identifier::default();
-        // `ML_KEM_768_ECDH_P384` is the key hybrid DashPay contact requests name, which an
-        // identity that predates them adds this way. The wallet opens a request at the slot
-        // of the key id the request names, so it needs no breadcrumb for it either.
+        // `ML_KEM_768_ECDH_P384` is the key a key exchange is written to, which an identity
+        // that predates key exchanges adds this way. The wallet opens an exchange at the slot
+        // of the key id the exchange names, so it needs no breadcrumb for it either.
         for key_type in [
             KeyType::ML_KEM_768,
             KeyType::ML_KEM_1024,

@@ -69,7 +69,7 @@ mod new_identity_keys;
 #[cfg(feature = "shielded")]
 pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{
-    classical_new_identity_keys, dashpay_hybrid_key, new_identity_funding_minimum,
+    classical_new_identity_keys, key_exchange_key, new_identity_funding_minimum,
     new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
     IdentityKeySeedResolver, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
     CLASSICAL_NEW_IDENTITY_KEY_COUNT,

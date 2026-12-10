@@ -16121,14 +16121,14 @@ mod tests {
             .expect("the request is held")
     }
 
-    /// The wallet tells a host whether an identity has yet to add the key hybrid contact
-    /// requests name, and derives that key for the slot of the key id the host gives it. On a
+    /// The wallet tells a host whether an identity has yet to add the key a key exchange is
+    /// written to, and derives that key for the slot of the key id the host gives it. On a
     /// network that still takes a classical request neither applies: no identity needs the
     /// key and none is derived. Another wallet's seed is refused before anything is derived.
     #[tokio::test]
-    async fn should_tell_whether_an_identity_needs_the_hybrid_key_and_derive_it() {
+    async fn should_tell_whether_an_identity_needs_the_key_exchange_key_and_derive_it() {
         let with_key = identity(ALICE_PHRASE, ALICE);
-        let without = without_key(&with_key, HYBRID_DECRYPTION_KEY_ID);
+        let without = without_key(&with_key, KEY_EXCHANGE_KEY_ID);
         let bob = identity(BOB_PHRASE, BOB);
 
         for (alice, needs_it) in [(&with_key, false), (&without, true)] {
@@ -16137,7 +16137,7 @@ mod tests {
             assert_eq!(
                 alice_wallet
                     .identity()
-                    .identity_needs_dashpay_hybrid_key(&alice.id())
+                    .identity_needs_key_exchange_key(&alice.id())
                     .await
                     .expect("the answer"),
                 needs_it
@@ -16145,20 +16145,20 @@ mod tests {
 
             let derived = alice_wallet
                 .identity()
-                .dashpay_hybrid_key_now(&seed(ALICE_PHRASE), 0, HYBRID_DECRYPTION_KEY_ID)
+                .key_exchange_key_now(&seed(ALICE_PHRASE), 0, KEY_EXCHANGE_KEY_ID)
                 .await
                 .expect("the wallet's own seed derives it")
-                .expect("the network takes hybrid requests");
+                .expect("the network has key exchanges");
             assert_eq!(
                 derived.key.data().as_slice(),
-                hybrid_public_key(ALICE_PHRASE, HYBRID_DECRYPTION_KEY_ID).as_slice(),
+                ml_kem_public_key(ALICE_PHRASE, KEY_EXCHANGE_KEY_ID).as_slice(),
                 "the key the identity registers at that id"
             );
             assert_eq!(derived.key.purpose(), Purpose::DECRYPTION);
 
             let refused = alice_wallet
                 .identity()
-                .dashpay_hybrid_key_now(&seed(BOB_PHRASE), 0, HYBRID_DECRYPTION_KEY_ID)
+                .key_exchange_key_now(&seed(BOB_PHRASE), 0, KEY_EXCHANGE_KEY_ID)
                 .await;
             assert!(
                 matches!(
@@ -16174,12 +16174,12 @@ mod tests {
             classical_wallet(ALICE_PHRASE, &without, &[&without, &bob], vec![]).await;
         assert!(!alice_wallet
             .identity()
-            .identity_needs_dashpay_hybrid_key(&without.id())
+            .identity_needs_key_exchange_key(&without.id())
             .await
             .expect("the answer"));
         assert!(alice_wallet
             .identity()
-            .dashpay_hybrid_key_now(&seed(ALICE_PHRASE), 0, HYBRID_DECRYPTION_KEY_ID)
+            .key_exchange_key_now(&seed(ALICE_PHRASE), 0, KEY_EXCHANGE_KEY_ID)
             .await
             .expect("no refusal")
             .is_none());

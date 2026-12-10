@@ -82,10 +82,11 @@ const CONTACT_REQUEST_RECIPIENT: &str = "toUserId";
 const MAX_IN_VALUES: usize = 100;
 
 /// The DashPay document types a contact request is written as: the classical one, and the
-/// hybrid one of protocol version 16 (`dash_sdk::platform::dashpay::ContactRequestKind`).
+/// one of protocol version 16 that names a key exchange
+/// (`dash_sdk::platform::dashpay::ContactRequestKind`).
 const CONTACT_REQUEST_DOCUMENT_TYPES: [&str; 2] = [
     "contactRequest",
-    dash_sdk::platform::dashpay::HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+    dash_sdk::platform::dashpay::CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
 ];
 
 /// Largest encoded subscription request the watch sends, below the 128 KiB a node decodes.
@@ -133,7 +134,7 @@ impl Watched {
     }
 
     /// Contact requests created for any watched identity, 100 identities per `In` clause:
-    /// the documents of both contact request types, `contactRequest` and the hybrid
+    /// the documents of both contact request types, `contactRequest` and the
     /// `contactRequestV2` a network takes from protocol version 16. A document filter names
     /// one type, so each type has filters of its own, the classical type's first, and the
     /// watch covers half as many identities as one type would let it.
@@ -866,21 +867,21 @@ mod tests {
             woken(&resolved, &wakes, &to_watched, platform_version),
             BTreeSet::from([Covered::DashPay])
         );
-        // A hybrid contact request, the document type a network takes from protocol version
+        // A `contactRequestV2`, the document type a network takes from protocol version
         // 16, wakes it as a classical one does; a document of another DashPay type does not.
-        let hybrid_to_watched =
+        let v2_to_watched =
             contact_request_of_type_to("contactRequestV2", Identifier::from([1u8; 32]));
         assert_eq!(
-            woken(&resolved, &wakes, &hybrid_to_watched, platform_version),
+            woken(&resolved, &wakes, &v2_to_watched, platform_version),
             BTreeSet::from([Covered::DashPay])
         );
         let other_type = contact_request_of_type_to("contactInfo", Identifier::from([1u8; 32]));
         assert!(woken(&resolved, &wakes, &other_type, platform_version).is_empty());
         let to_another = contact_request_to(Identifier::from([7u8; 32]));
         assert!(woken(&resolved, &wakes, &to_another, platform_version).is_empty());
-        let hybrid_to_another =
+        let v2_to_another =
             contact_request_of_type_to("contactRequestV2", Identifier::from([7u8; 32]));
-        assert!(woken(&resolved, &wakes, &hybrid_to_another, platform_version).is_empty());
+        assert!(woken(&resolved, &wakes, &v2_to_another, platform_version).is_empty());
         let unrelated = StateTransition::IdentityCreditTransfer(
             IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
                 identity_id: Identifier::from([1u8; 32]),

@@ -11,24 +11,22 @@
 
 use std::collections::BTreeSet;
 
-use dash_sdk::platform::dashpay::{
-    dashpay_contact_requests_can_be_hybrid, ContactRequestKind,
-    HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
-};
+use dash_sdk::platform::dashpay::ContactRequestKind;
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys, derive_new_identity_keys, IdentityCreateKeysError,
+};
+use dash_sdk::platform::key_exchange::{
+    key_exchange_recipient_keys, KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
 };
 use dash_sdk::Sdk;
 use dpp::data_contracts::SystemDataContract;
 use dpp::fee::Credits;
-use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
-use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::{ChildIndex, DerivationPath, ExtendedPrivKey};
 use key_wallet::Network;
@@ -56,21 +54,22 @@ pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
 const DASHPAY_KEYS_DOCUMENT_TYPE: &str = "contactRequest";
 
 /// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` holds for
-/// hybrid DashPay contact requests (`contactRequestV2` documents, protocol version 16), at key
-/// id `key_id`, with its private key and path: an `ML_KEM_768_ECDH_P384` DECRYPTION key of
-/// MEDIUM security level, bound to the DashPay contract's `contactRequestV2` documents, derived
-/// in the hardened tree at the slot of its key id ([`identity_key_derivation_path`]).
+/// key exchanges (`keyExchange` documents of the key exchange system contract, protocol
+/// version 16), at key id `key_id`, with its private key and path: an `ML_KEM_768_ECDH_P384`
+/// DECRYPTION key of MEDIUM security level, bound to that contract's `keyExchange` documents,
+/// derived in the hardened tree at the slot of its key id ([`identity_key_derivation_path`]).
 ///
-/// It is the key a contact encapsulates a request to, and the key the identity's own requests
-/// name for the answer, so an identity without it can neither be sent a contact request nor
-/// send one on a network that takes hybrid requests. A new identity registers it after its
-/// other keys; an identity that predates it adds it with an identity update. The host chooses
-/// `key_id`, the next free one, as it does for the secp256k1 DashPay pair.
+/// It is the key another identity writes a key exchange to, which a DashPay contact request
+/// then names. Only an identity that wants to be reached first needs it: an identity without
+/// it still writes exchanges to others and answers over an exchange it wrote, and nobody can
+/// write one to it. A new identity registers it after its other keys; an identity that
+/// predates it adds it with an identity update. The host chooses `key_id`, the next free one,
+/// as it does for the secp256k1 DashPay pair.
 ///
-/// The wallet opens a request with the key at the slot of the id the request names
-/// (`ContactCryptoProvider::contact_request_shared_secret`), so the key must be registered
+/// The wallet opens an exchange with the key at the slot of the id the exchange names
+/// (`ContactCryptoProvider::key_exchange_shared_secret`), so the key must be registered
 /// under the `key_id` it was derived for.
-pub fn dashpay_hybrid_key(
+pub fn key_exchange_key(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
@@ -84,8 +83,8 @@ pub fn dashpay_hybrid_key(
             purpose: Purpose::DECRYPTION,
             security_level: SecurityLevel::MEDIUM,
             contract_bounds: Some(ContractBounds::SingleContractDocumentType {
-                id: SystemDataContract::Dashpay.id(),
-                document_type_name: HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME.to_string(),
+                id: SystemDataContract::KeyExchange.id(),
+                document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
             }),
             key_type,
             read_only: false,
@@ -98,10 +97,10 @@ pub fn dashpay_hybrid_key(
     })
 }
 
-/// Whether the DashPay a network at protocol version `network_version` runs has hybrid contact
-/// requests, read from the system contract of that version: where it does, an identity that
-/// uses DashPay registers [`dashpay_hybrid_key`] too.
-fn dashpay_takes_hybrid_requests_at(network_version: u32) -> Result<bool, PlatformWalletError> {
+/// Whether a network at protocol version `network_version` has the key exchange contract, read
+/// from that version's system contracts: where it does, an identity that uses DashPay
+/// registers [`key_exchange_key`] too.
+fn network_has_key_exchanges_at(network_version: u32) -> Result<bool, PlatformWalletError> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
             network: network_version,
@@ -109,14 +108,7 @@ fn dashpay_takes_hybrid_requests_at(network_version: u32) -> Result<bool, Platfo
         }
         .before_dispatch()
     })?;
-    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to load the DashPay contract of protocol version {network_version}: {e}"
-            ))
-            .before_dispatch()
-        })?;
-    Ok(dashpay_contact_requests_can_be_hybrid(&dashpay))
+    Ok(platform_version.system_data_contracts.key_exchange != 0)
 }
 
 /// The seed the funding minimum of a new identity's keys is worked out with
@@ -416,10 +408,10 @@ pub async fn new_identity_keys_now(
 /// same types, roles and sizes whatever seed derives them, and the estimate reads nothing else of
 /// them). With `include_dashpay_keys`, the estimate also counts the DashPay keys the hosts
 /// register after those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security
-/// level, bound to the DashPay contract's `contactRequest` documents, and, where the DashPay
-/// of that version has hybrid contact requests (protocol version 16), the
-/// `ML_KEM_768_ECDH_P384` key they name ([`dashpay_hybrid_key`]), whose 1,233 bytes cost more
-/// to store than the pair. Errors as [`new_identity_keys`] does.
+/// level, bound to the DashPay contract's `contactRequest` documents, and, where the network
+/// of that version has the key exchange contract (protocol version 16), the
+/// `ML_KEM_768_ECDH_P384` key a key exchange is written to ([`key_exchange_key`]), whose
+/// 1,233 bytes cost more to store than the pair. Errors as [`new_identity_keys`] does.
 pub fn new_identity_funding_minimum(
     network: Network,
     include_dashpay_keys: bool,
@@ -444,8 +436,8 @@ pub async fn new_identity_funding_minimum_now(
 /// `keys`' funding minimum, or with `include_dashpay_keys` the minimum of `keys` and the DashPay
 /// keys the hosts register after them, at the key ids that follow, in the shape they register
 /// them (only their types, roles, bounds and sizes count, so they are derived from
-/// [`FUNDING_MINIMUM_SEED`]): the secp256k1 pair, then the hybrid key where the network's
-/// DashPay has hybrid contact requests.
+/// [`FUNDING_MINIMUM_SEED`]): the secp256k1 pair, then the key for key exchanges where the
+/// network has the key exchange contract.
 fn funding_minimum_with_dashpay_keys(
     keys: NewIdentityKeys,
     network: Network,
@@ -484,10 +476,10 @@ fn funding_minimum_with_dashpay_keys(
         .map_err(|e| e.before_dispatch())?;
         public_keys.push(key.key);
     }
-    if dashpay_takes_hybrid_requests_at(keys.network_version)? {
-        let hybrid = dashpay_hybrid_key(&FUNDING_MINIMUM_SEED, network, 0, first_key_id + 2)
+    if network_has_key_exchanges_at(keys.network_version)? {
+        let key = key_exchange_key(&FUNDING_MINIMUM_SEED, network, 0, first_key_id + 2)
             .map_err(|e| e.before_dispatch())?;
-        public_keys.push(hybrid.key);
+        public_keys.push(key.key);
     }
     identity_funding_minimum(&public_keys, keys.network_version, 0)
 }
@@ -521,15 +513,15 @@ impl IdentityWallet {
         new_identity_keys_now(&self.sdk, seed, self.sdk.network, identity_index).await
     }
 
-    /// [`dashpay_hybrid_key`] on this wallet's SDK and network: the key the identity at
-    /// `identity_index` holds for hybrid contact requests, at key id `key_id`, derived from the
-    /// wallet's BIP39 `seed`. `None` where the network's DashPay still takes a classical
-    /// contact request (`Sdk::new_contact_request_kind`): such an identity needs no such key,
-    /// and the network may not know the key type.
+    /// [`key_exchange_key`] on this wallet's SDK and network: the key the identity at
+    /// `identity_index` holds for key exchanges, at key id `key_id`, derived from the wallet's
+    /// BIP39 `seed`. `None` where the network's DashPay still takes a classical contact
+    /// request (`Sdk::new_contact_request_kind`): such a network has no key exchanges, and may
+    /// not know the key type.
     ///
     /// `seed` must be this wallet's, as for [`Self::new_identity_keys_now`]. Every error is
     /// marked as made before anything was dispatched.
-    pub async fn dashpay_hybrid_key_now(
+    pub async fn key_exchange_key_now(
         &self,
         seed: &[u8; 64],
         identity_index: u32,
@@ -538,24 +530,26 @@ impl IdentityWallet {
         self.refuse_a_seed_of_another_wallet(seed)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        if !self.network_takes_hybrid_contact_requests().await? {
+        if !self.network_takes_key_exchange_requests().await? {
             return Ok(None);
         }
-        dashpay_hybrid_key(seed, self.sdk.network, identity_index, key_id)
+        key_exchange_key(seed, self.sdk.network, identity_index, key_id)
             .map(Some)
             .map_err(PlatformWalletError::before_dispatch)
     }
 
-    /// Whether the identity `identity_id` of this wallet has yet to add the key hybrid contact
-    /// requests name ([`dashpay_hybrid_key`]): the network takes hybrid requests and the
-    /// identity, as the wallet holds it, has no enabled `ML_KEM_768_ECDH_P384` DECRYPTION key.
-    /// Until it adds one with an identity update, it can neither send a contact request nor be
-    /// sent one on that network. `false` where the network still takes a classical request.
-    pub async fn identity_needs_dashpay_hybrid_key(
+    /// Whether the identity `identity_id` of this wallet has yet to add the key a key exchange
+    /// is written to ([`key_exchange_key`]): the network's contact requests name a key
+    /// exchange and the identity, as the wallet holds it, has no enabled
+    /// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the `keyExchange` document type (the
+    /// SDK's `key_exchange_recipient_keys`). Until it adds one with an identity update, no
+    /// identity can send it a first contact request there. It can still send one, and answer
+    /// over a key exchange it wrote. `false` where the network still takes a classical request.
+    pub async fn identity_needs_key_exchange_key(
         &self,
         identity_id: &Identifier,
     ) -> Result<bool, PlatformWalletError> {
-        if !self.network_takes_hybrid_contact_requests().await? {
+        if !self.network_takes_key_exchange_requests().await? {
             return Ok(false);
         }
         let wm = self.wallet_manager.read().await;
@@ -565,20 +559,19 @@ impl IdentityWallet {
             .identity_manager
             .managed_identity(identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        Ok(!managed.identity.public_keys().values().any(|key| {
-            key.key_type() == KeyType::ML_KEM_768_ECDH_P384
-                && key.purpose() == Purpose::DECRYPTION
-                && key.disabled_at().is_none()
-        }))
+        let reachable = key_exchange_recipient_keys(&managed.identity)
+            .next()
+            .is_some();
+        Ok(!reachable)
     }
 
-    /// Whether a contact request on this wallet's network is a hybrid one, read from the
-    /// network's DashPay contract (`Sdk::new_contact_request_kind`).
-    async fn network_takes_hybrid_contact_requests(&self) -> Result<bool, PlatformWalletError> {
+    /// Whether a contact request on this wallet's network names a key exchange, read from
+    /// the network's DashPay contract (`Sdk::new_contact_request_kind`).
+    async fn network_takes_key_exchange_requests(&self) -> Result<bool, PlatformWalletError> {
         self.sdk
             .new_contact_request_kind()
             .await
-            .map(|kind| kind == ContactRequestKind::Hybrid)
+            .map(|kind| kind == ContactRequestKind::KeyExchange)
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())
     }
 
@@ -1208,8 +1201,8 @@ mod tests {
     /// The funding minimum a screen asks for before any key is derived is that of the keys a
     /// wallet would get, whatever its seed; with the DashPay keys it also counts the two
     /// MEDIUM secp256k1 keys bound to DashPay's `contactRequest` documents the hosts add and,
-    /// where DashPay has hybrid contact requests, the `ML_KEM_768_ECDH_P384` key bound to
-    /// `contactRequestV2`.
+    /// where the network has the key exchange contract, the `ML_KEM_768_ECDH_P384` key bound
+    /// to its `keyExchange` documents.
     #[test]
     fn should_give_the_funding_minimum_without_a_seed_with_and_without_the_dashpay_pair() {
         for version in [latest(), before_post_quantum_keys()] {
@@ -1250,12 +1243,12 @@ mod tests {
                 platform_version,
             )
             .expect("an estimate");
-            // Where DashPay has the hybrid contact request, the key it names follows the pair.
-            let takes_hybrid = version == latest();
-            if takes_hybrid {
+            // Where the network has key exchanges, the key one is written to follows the pair.
+            let has_key_exchanges = version == latest();
+            if has_key_exchanges {
                 with_pair.push(
-                    dashpay_hybrid_key(&SEED, NETWORK, IDENTITY_INDEX, first_dashpay_key_id + 2)
-                        .expect("the hybrid key")
+                    key_exchange_key(&SEED, NETWORK, IDENTITY_INDEX, first_dashpay_key_id + 2)
+                        .expect("the key for key exchanges")
                         .key,
                 );
             }
@@ -1273,40 +1266,54 @@ mod tests {
             assert!(with_dashpay > keys.funding_minimum_credits);
             assert_eq!(
                 with_dashpay > pair_alone,
-                takes_hybrid,
-                "the hybrid key is priced only where DashPay has hybrid requests ({version})"
+                has_key_exchanges,
+                "the key is priced only where the network has key exchanges ({version})"
             );
         }
     }
 
-    /// The key an identity holds for hybrid contact requests is an `ML_KEM_768_ECDH_P384`
-    /// DECRYPTION key of MEDIUM security level bound to DashPay's `contactRequestV2`
-    /// documents, derived in the hardened tree at the slot of its key id: the key a sender
-    /// encapsulates to and the private key the wallet opens the ciphertext with.
+    /// The key an identity holds for key exchanges is an `ML_KEM_768_ECDH_P384` DECRYPTION
+    /// key of MEDIUM security level bound to the key exchange contract's `keyExchange`
+    /// documents, which is what the SDK writes an exchange to, derived in the hardened tree
+    /// at the slot of its key id: the key a writer encapsulates to and the private key the
+    /// wallet opens the ciphertext with.
     #[test]
-    fn should_derive_the_dashpay_hybrid_key_at_the_slot_of_its_key_id() {
+    fn should_derive_the_key_exchange_key_at_the_slot_of_its_key_id() {
         use dpp::util::ml_kem_768_ecdh_p384;
 
         let key_id: KeyID = 6;
-        let hybrid =
-            dashpay_hybrid_key(&SEED, NETWORK, IDENTITY_INDEX, key_id).expect("the hybrid key");
-        assert_eq!(hybrid.key.id(), key_id);
-        assert_eq!(hybrid.key.key_type(), KeyType::ML_KEM_768_ECDH_P384);
-        assert_eq!(hybrid.key.purpose(), Purpose::DECRYPTION);
-        assert_eq!(hybrid.key.security_level(), SecurityLevel::MEDIUM);
+        let key = key_exchange_key(&SEED, NETWORK, IDENTITY_INDEX, key_id)
+            .expect("the key for key exchanges");
+        assert_eq!(key.key.id(), key_id);
+        assert_eq!(key.key.key_type(), KeyType::ML_KEM_768_ECDH_P384);
+        assert_eq!(key.key.purpose(), Purpose::DECRYPTION);
+        assert_eq!(key.key.security_level(), SecurityLevel::MEDIUM);
         assert_eq!(
-            hybrid.key.contract_bounds(),
+            key.key.contract_bounds(),
             Some(&ContractBounds::SingleContractDocumentType {
-                id: SystemDataContract::Dashpay.id(),
-                document_type_name: "contactRequestV2".to_string(),
+                id: SystemDataContract::KeyExchange.id(),
+                document_type_name: "keyExchange".to_string(),
             })
         );
+        // The SDK counts it among the keys an exchange can be written to.
+        let holder = dpp::identity::Identity::V0(dpp::identity::IdentityV0 {
+            id: Identifier::default(),
+            public_keys: [(key_id, key.key.clone())].into_iter().collect(),
+            balance: 0,
+            revision: 0,
+        });
         assert_eq!(
-            hybrid.key.data().len(),
+            dash_sdk::platform::key_exchange::key_exchange_recipient_keys(&holder)
+                .map(|key| key.id())
+                .collect::<Vec<_>>(),
+            vec![key_id]
+        );
+        assert_eq!(
+            key.key.data().len(),
             ml_kem_768_ecdh_p384::ENCAPSULATION_KEY_SIZE
         );
         assert_eq!(
-            hybrid.derivation_path,
+            key.derivation_path,
             identity_key_derivation_path(
                 NETWORK,
                 KeyType::ML_KEM_768_ECDH_P384,
@@ -1318,11 +1325,11 @@ mod tests {
 
         // A secret encapsulated to the public key is the one the private key opens.
         let (ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
-            hybrid.key.data().as_slice(),
+            key.key.data().as_slice(),
             &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
         )
         .expect("a sender encapsulates");
-        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = hybrid
+        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = key
             .private_key
             .as_slice()
             .try_into()
@@ -1338,11 +1345,11 @@ mod tests {
             [(IDENTITY_INDEX, key_id + 1), (IDENTITY_INDEX + 1, key_id)]
         {
             assert_ne!(
-                dashpay_hybrid_key(&SEED, NETWORK, identity_index, other_key_id)
+                key_exchange_key(&SEED, NETWORK, identity_index, other_key_id)
                     .expect("another key")
                     .key
                     .data(),
-                hybrid.key.data()
+                key.key.data()
             );
         }
     }
