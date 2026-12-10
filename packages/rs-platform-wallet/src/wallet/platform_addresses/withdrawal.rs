@@ -192,9 +192,13 @@ impl PlatformAddressWallet {
                 // returns (rather than re-deriving inputs/fee here) guarantees
                 // the preflight gate and this spend path can never disagree
                 // about whether — or for how much — the account can withdraw.
+                //
+                // Planning signs and sends nothing, so a failure there,
+                // including its balance read, is refused before dispatch.
                 let plan = self
                     .plan_withdrawal(account_index, amount, core_fee_per_byte, version)
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 self.sdk
                     .withdraw_address_funds(
                         plan.inputs,
@@ -1944,6 +1948,109 @@ mod plan_withdrawal_seam_tests {
             funded_balance - plan.estimated_fee,
             "the sole input is the fee source, planned at balance − estimated fee"
         );
+    }
+
+    #[derive(Debug)]
+    struct UnusedAddressSigner;
+
+    #[async_trait::async_trait]
+    impl dpp::identity::signer::Signer<PlatformAddress> for UnusedAddressSigner {
+        async fn sign(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+            unreachable!("a withdrawal whose planning read failed must not sign")
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+            unreachable!("a withdrawal whose planning read failed must not sign")
+        }
+
+        fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+            false
+        }
+    }
+
+    /// The balance read a withdrawal of a wallet-chosen input set plans from
+    /// fails before anything is signed or broadcast, so the withdrawal ends
+    /// `NotSent`; an unwrapped SDK error would read as possibly sent.
+    #[tokio::test]
+    async fn withdraw_with_a_failed_planning_read_is_not_sent() {
+        use super::{AddressFundsFeeStrategy, CoreScript, InputSelection, PlatformWalletError};
+        use crate::error::PaymentDelivery;
+
+        const ACCOUNT: u32 = 0;
+        let funded_byte = 0x44u8;
+
+        // No `fetch_many` expectation: the planner's balance read fails.
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+
+        let mut wm = WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(
+            Network::Testnet,
+        );
+        let wallet_id = wm
+            .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
+            .expect("create wallet");
+        {
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+            let base_path = DerivationPath::from(vec![
+                ChildNumber::Hardened(ChildIndex::new_const(9)),
+                ChildNumber::Hardened(ChildIndex::new_const(1)),
+                ChildNumber::Hardened(ChildIndex::new_const(17)),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+            ]);
+            let mut pool = AddressPool::new_without_generation(
+                base_path,
+                AddressPoolType::Absent,
+                20,
+                Network::Testnet,
+            );
+            pool.insert(pool_entry(funded_byte, 0))
+                .expect("store funded row");
+            let mut platform_account = ManagedPlatformAccount::new(
+                ChildIndex::new_const(ACCOUNT),
+                ChildIndex::ZERO,
+                pool,
+                false,
+            );
+            platform_account.set_address_credit_balance(
+                PlatformP2PKHAddress::new([funded_byte; 20]),
+                dpp::dash_to_credits!(0.05),
+                None,
+            );
+            info.core_wallet
+                .accounts
+                .insert_platform_account(platform_account);
+        }
+        let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
+
+        let error = wallet
+            .withdraw(
+                ACCOUNT,
+                InputSelection::AutoForAmount(dpp::dash_to_credits!(0.01)),
+                CoreScript::new_p2pkh([0x55; 20]),
+                1,
+                AddressFundsFeeStrategy::default(),
+                Some(PlatformVersion::latest()),
+                &UnusedAddressSigner,
+            )
+            .await
+            .expect_err("the planning read has no answer");
+
+        match &error {
+            PlatformWalletError::RefusedBeforeDispatch { source } => assert!(
+                matches!(**source, PlatformWalletError::Sdk(_)),
+                "the refusal keeps the SDK's read error, got {source:?}"
+            ),
+            other => panic!("expected a refusal before dispatch, got {other:?}"),
+        }
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
 
