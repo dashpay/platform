@@ -84,7 +84,6 @@ fn decode_platform_payment_row(
 
 /// Every `platform_payment` registration for one wallet, decoded into
 /// `(account_index, xpub)`.
-#[cfg(any(test, feature = "__test-helpers"))]
 pub(crate) fn list_platform_payment_registrations(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -109,8 +108,8 @@ pub(crate) fn list_platform_payment_registrations(
 
 /// Bulk variant of [`list_platform_payment_registrations`]: every
 /// wallet's `platform_payment` registrations in one scan, grouped by
-/// `wallet_id`. Used by `load()` to avoid a per-wallet registrations
-/// query.
+/// `wallet_id`.
+#[cfg(any(test, feature = "__test-helpers"))]
 pub(crate) fn all_platform_payment_registrations(
     conn: &Connection,
 ) -> Result<
@@ -935,8 +934,8 @@ mod tests {
     }
 
     /// The `platform_payment` readers (`all_platform_payment_registrations`,
-    /// the production `load()` oracle via `platform_addrs::load_all`, and its
-    /// per-wallet sibling `list_platform_payment_registrations`) must reject a
+    /// the bulk oracle via `platform_addrs::load_all`, and the per-wallet
+    /// `list_platform_payment_registrations` that `load()` uses) must reject a
     /// row whose typed `key_class` column disagrees with the blob's
     /// `PlatformPayment.key_class` — the exact discriminator the widened PK
     /// exists to protect — mirroring `load_state`'s full cross-check.
