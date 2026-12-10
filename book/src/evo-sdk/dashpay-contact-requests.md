@@ -226,11 +226,14 @@ recipient key, is refused before anything is built: a hybrid request without its
 two properties would be refused by consensus after the fee is charged.
 
 A classical request is built with `prepare_contact_request` and
-`EcdhProvider::ClientSide` or `SdkSide`, for a network below protocol version
-16. From 16 the network's DashPay takes no new `contactRequest`, and consensus
-refuses such a request after the fee is charged. The SDK does not stop one yet:
-a caller checks the network's protocol version, or the `creationRestrictionMode`
-of the contract's `contactRequest` type, and prepares a hybrid request there.
+`EcdhProvider::ClientSide` or `SdkSide`, on a network below protocol version 16.
+From 16 the network's DashPay takes no new `contactRequest`, and
+`prepare_contact_request` (with `create_contact_request` and
+`send_contact_request`, which prepare one) returns `Error::InvalidRequest`
+before the host is asked for a key, in place of a create that consensus would
+refuse after the fee is charged. The SDK reads this from the contract's
+`creationRestrictionMode`. An SDK that was running through the upgrade and still
+holds the DashPay from before it reads the network's again first.
 
 The prepared request names its document type
 (`PreparedContactRequest::contact_request_document_type`), which the key that

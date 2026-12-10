@@ -3143,6 +3143,34 @@ mod tests {
         wallet_on(Arc::new(NoPersistence), phrase, own, known, entries).await
     }
 
+    /// The last protocol version whose DashPay takes a new `contactRequest` document. From
+    /// 16 the type is closed to new documents and the SDK refuses to build one, so what is
+    /// tested of sending a public contact request is tested here.
+    fn classical() -> &'static PlatformVersion {
+        PlatformVersion::get(15).expect("protocol version 15")
+    }
+
+    /// [`wallet`] on a network at [`classical`].
+    async fn classical_wallet(
+        phrase: &str,
+        own: &Identity,
+        known: &[&Identity],
+        entries: Vec<Vec<u8>>,
+    ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+        classical_wallet_on(Arc::new(NoPersistence), phrase, own, known, entries).await
+    }
+
+    /// [`wallet_on`] on a network at [`classical`].
+    async fn classical_wallet_on<P: PlatformWalletPersistence + 'static>(
+        persistence: Arc<P>,
+        phrase: &str,
+        own: &Identity,
+        known: &[&Identity],
+        entries: Vec<Vec<u8>>,
+    ) -> (PlatformWalletManager<P>, Arc<PlatformWallet>) {
+        wallet_at(persistence, phrase, own, known, entries, classical(), None).await
+    }
+
     /// [`wallet`] on the backend `persistence`.
     async fn wallet_on<P: PlatformWalletPersistence + 'static>(
         persistence: Arc<P>,
@@ -6408,7 +6436,7 @@ mod tests {
 
         for recorded in [true, false] {
             let (_manager, alice_wallet) =
-                wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+                classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
             track_incoming(&alice_wallet, &request).await;
             expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
             let view = alice_wallet.identity().dashpay();
@@ -6532,7 +6560,8 @@ mod tests {
             inner: signer(ALICE_PHRASE, &alice),
             signed: Arc::clone(&signed),
         };
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
         let view = alice_wallet.identity().dashpay();
         let sent = view
@@ -6623,7 +6652,7 @@ mod tests {
         u32,
     ) {
         let (manager, alice_wallet) =
-            wallet_on(persistence, ALICE_PHRASE, alice, &[alice, bob], vec![]).await;
+            classical_wallet_on(persistence, ALICE_PHRASE, alice, &[alice, bob], vec![]).await;
         expect_dashpay_nonce(&alice_wallet, alice, 3).await;
         let sent = alice_wallet
             .identity()
@@ -7805,7 +7834,7 @@ mod tests {
         let bob = identity(BOB_PHRASE, BOB);
         let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
         let alice_signer = signer(ALICE_PHRASE, &alice);
-        let manager = manager_on(Arc::new(NoPersistence)).await;
+        let manager = manager_at(Arc::new(NoPersistence), classical()).await;
         #[cfg(feature = "shielded")]
         let _store = {
             let dir = tempfile::tempdir().expect("temporary shielded store");
@@ -7902,7 +7931,8 @@ mod tests {
         };
         // The earlier process: its request is unconfirmed when it ends.
         let reference = {
-            let (_manager, earlier) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+            let (_manager, earlier) =
+                classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
             expect_dashpay_nonce(&earlier, &alice, 3).await;
             let _ = earlier
                 .identity()
@@ -7920,7 +7950,8 @@ mod tests {
         };
 
         // The new process, the request on Platform.
-        let (_manager, restarted) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, restarted) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         expect_dashpay_nonce(&restarted, &alice, 4).await;
         expect_sent_request(
             &restarted,
@@ -8430,7 +8461,8 @@ mod tests {
 
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
-        let (manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         let wallet_id = alice_wallet.wallet_id();
         let mut sdk = (*alice_wallet.identity().sdk).clone();
         sdk.mock()
@@ -12484,7 +12516,7 @@ mod tests {
         let bob = identity(BOB_PHRASE, BOB);
         for public in [true, false] {
             let (_manager, alice_wallet) =
-                wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+                classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
             let wallet_id = alice_wallet.wallet_id();
             let mut sdk = (*alice_wallet.identity().sdk).clone();
             sdk.mock()
@@ -13331,9 +13363,17 @@ mod tests {
     async fn manager_on<P: PlatformWalletPersistence + 'static>(
         persistence: Arc<P>,
     ) -> PlatformWalletManager<P> {
+        manager_at(persistence, PlatformVersion::latest()).await
+    }
+
+    /// [`manager_on`] on a network at `platform_version`.
+    async fn manager_at<P: PlatformWalletPersistence + 'static>(
+        persistence: Arc<P>,
+        platform_version: &'static PlatformVersion,
+    ) -> PlatformWalletManager<P> {
         let (alice, bob) = (identity(ALICE_PHRASE, ALICE), identity(BOB_PHRASE, BOB));
         PlatformWalletManager::new(
-            Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+            Arc::new(dashpay_sdk(&[&alice, &bob], vec![], platform_version, None).await),
             persistence,
             Arc::new(NoopEventHandler),
         )
@@ -15737,7 +15777,8 @@ mod tests {
         let bob = identity(BOB_PHRASE, BOB);
         let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
         let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
 
         let sent = alice_wallet
@@ -15922,7 +15963,8 @@ mod tests {
             format!("{result:?}").contains(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
         };
 
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
         let signer = FirstSigningKeyUnavailable::disabling(
             ALICE_PHRASE,
@@ -15946,7 +15988,8 @@ mod tests {
         assert_eq!(signer.asked(), vec![SIGNING_KEY_ID]);
         assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
 
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         let signer = FirstSigningKeyUnavailable::disabling(
             ALICE_PHRASE,
             &alice,
@@ -15985,7 +16028,8 @@ mod tests {
         let bob = identity(BOB_PHRASE, BOB);
         let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
 
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
         let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
         let public = alice_wallet
@@ -16004,7 +16048,8 @@ mod tests {
         assert_eq!(signer.asked(), vec![SIGNING_KEY_ID], "{public:?}");
         assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
 
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) =
+            classical_wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
         let kept = Arc::new(Mutex::new(Vec::new()));
         let private = alice_wallet
