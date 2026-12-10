@@ -12,19 +12,29 @@ final class AssetLockCatchUpFailureTests: XCTestCase {
 
     private let txid = Data(repeating: 0xE1, count: 32)
 
+    /// The result of a catch-up that ended with `code`. A message is
+    /// allocated by Rust (`platform_wallet_ffi_handback_failure` copies it),
+    /// because `PlatformWalletResult` frees it with Rust's own destructor;
+    /// only the code is then replaced with the one under test.
     private func failure(
         code: PlatformWalletFFIResultCode,
         message: String? = "detail"
     ) -> PlatformWalletError? {
-        let ffi = PlatformWalletFFIResult(
-            code: code,
-            message: message.flatMap { strdup($0) },
-            consensus_code: 0,
-            consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
-            payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
-            held_asset_lock: OutPointFFI(),
-            retryable: false
-        )
+        var ffi: PlatformWalletFFIResult
+        if let message {
+            ffi = message.withCString { platform_wallet_ffi_handback_failure($0) }
+        } else {
+            ffi = PlatformWalletFFIResult(
+                code: code,
+                message: nil,
+                consensus_code: 0,
+                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
+                payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NONE,
+                held_asset_lock: OutPointFFI(),
+                retryable: false
+            )
+        }
+        ffi.code = code
         return PlatformWalletManager.catchUpFailure(
             of: PlatformWalletResult(ffi), txid: txid, vout: 0)
     }
