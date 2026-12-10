@@ -30,7 +30,35 @@ pub fn wallet_id_for_mnemonic(
     network: Network,
 ) -> Result<WalletId, PlatformWalletError> {
     let seed = seed_for_mnemonic(mnemonic, passphrase)?;
-    let root = RootExtendedPrivKey::new_master(&*seed).map_err(key_derivation)?;
+    wallet_id_for_seed(&seed, network)
+}
+
+/// Returns the seed of `mnemonic` and `passphrase` only when it is the seed of
+/// the wallet `wallet_id` on `network`.
+///
+/// For a seed a host resolver handed over for a wallet id the caller named,
+/// where no wallet is at hand to compare an account key with: a resolver
+/// mapped to the wrong wallet, or one that returns a stale passphrase, gives
+/// another wallet's seed, whose keys would be stored as this wallet's.
+/// Refused as [`PlatformWalletError::SeedMismatch`].
+pub fn seed_of_wallet_for_mnemonic(
+    mnemonic: &str,
+    passphrase: &str,
+    network: Network,
+    wallet_id: &WalletId,
+) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+    let seed = seed_for_mnemonic(mnemonic, passphrase)?;
+    if wallet_id_for_seed(&seed, network)? != *wallet_id {
+        return Err(PlatformWalletError::SeedMismatch {
+            wallet_id: hex::encode(wallet_id),
+        });
+    }
+    Ok(seed)
+}
+
+/// The id the manager gives the wallet of `seed` on `network`.
+fn wallet_id_for_seed(seed: &[u8; 64], network: Network) -> Result<WalletId, PlatformWalletError> {
+    let root = RootExtendedPrivKey::new_master(seed).map_err(key_derivation)?;
     Ok(Wallet::compute_wallet_id_from_root_extended_pub_key(
         &root.to_root_extended_pub_key(),
         Some(network),
@@ -182,6 +210,27 @@ mod tests {
                     "{network:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn should_give_the_seed_only_to_the_wallet_it_belongs_to() {
+        let id = wallet_id_for_mnemonic(ENGLISH, "TREZOR", Network::Testnet).unwrap();
+        assert_eq!(
+            seed_of_wallet_for_mnemonic(ENGLISH, "TREZOR", Network::Testnet, &id).unwrap()[..],
+            seed_for_mnemonic(ENGLISH, "TREZOR").unwrap()[..]
+        );
+        // Another passphrase, another phrase and another network are each
+        // another wallet.
+        for (phrase, passphrase, network) in [
+            (ENGLISH, "", Network::Testnet),
+            (FRENCH, "TREZOR", Network::Testnet),
+            (ENGLISH, "TREZOR", Network::Mainnet),
+        ] {
+            assert!(matches!(
+                seed_of_wallet_for_mnemonic(phrase, passphrase, network, &id),
+                Err(PlatformWalletError::SeedMismatch { .. })
+            ));
         }
     }
 

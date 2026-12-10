@@ -69,7 +69,7 @@ use crate::error::*;
 use crate::identity_key_preview::IdentityKeyPreviewFFI;
 use crate::identity_registration_with_signer::IdentityRegistrationKeyDerivationsFFI;
 use crate::{check_ptr, unwrap_result_or_return};
-use platform_wallet::{classical_new_identity_keys, seed_for_mnemonic, NewIdentityKey};
+use platform_wallet::{classical_new_identity_keys, seed_of_wallet_for_mnemonic, NewIdentityKey};
 use rs_sdk_ffi::{resolve_mnemonic_and_passphrase, MnemonicResolverHandle};
 
 /// Derive `key_count` identity-registration keypairs at DIP-9
@@ -149,13 +149,19 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
 
     // ---- Resolve mnemonic + passphrase, derive seed --------------------------
     // The seed is of the wallet's mnemonic and its BIP-39 passphrase; neither
-    // leaves the resolver's zeroizing buffers.
+    // leaves the resolver's zeroizing buffers. A resolver that answers with
+    // another wallet's secrets is refused before anything is persisted.
     let wallet_id = &*(wallet_id_bytes as *const [u8; 32]);
-    let seed: Zeroizing<[u8; 64]> = unwrap_result_or_return!(unwrap_result_or_return!(
-        resolve_mnemonic_and_passphrase(mnemonic_resolver_handle, wallet_id, seed_for_mnemonic,)
-    ));
-
     let kw_network: Network = network.into();
+    let seed: Zeroizing<[u8; 64]> =
+        unwrap_result_or_return!(unwrap_result_or_return!(resolve_mnemonic_and_passphrase(
+            mnemonic_resolver_handle,
+            wallet_id,
+            |mnemonic, passphrase| {
+                seed_of_wallet_for_mnemonic(mnemonic, passphrase, kw_network, wallet_id)
+            },
+        )));
+
     // The wallet's classical set: its roles, paths and keys. Each private
     // key is wiped as soon as its persister callback returns, and the keys
     // not reached are wiped when the loop ends.
@@ -289,6 +295,7 @@ mod tests {
     };
     use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
     use platform_wallet::wallet::identity::network::identity_auth_derivation_path_for_type;
+    use platform_wallet::{seed_for_mnemonic, wallet_id_for_mnemonic};
     use rs_sdk_ffi::{
         dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy,
         mnemonic_resolver_result,
@@ -358,6 +365,11 @@ mod tests {
     }
 
     unsafe extern "C" fn noop_destroy(_ctx: *mut c_void) {}
+
+    /// The id of the wallet [`capturing_resolve`] answers for, on testnet.
+    fn test_wallet_id() -> [u8; 32] {
+        wallet_id_for_mnemonic(ENGLISH_PHRASE, "", Network::Testnet).expect("the test phrase")
+    }
 
     /// Persister that writes to the per-test [`CaptureCtx`]. The
     /// `ctx` pointer is the `Box::into_raw` of a `CaptureCtx`
@@ -447,7 +459,7 @@ mod tests {
     #[test]
     fn happy_path_persists_three_keys_and_returns_pubkeys() {
         let (resolver, persister, capture) = make_capturing_handles();
-        let wallet_id = [42u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,
@@ -511,7 +523,7 @@ mod tests {
     #[test]
     fn key_count_four_includes_transfer_critical_key() {
         let (resolver, persister, capture) = make_capturing_handles();
-        let wallet_id = [42u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,
@@ -571,9 +583,45 @@ mod tests {
     }
 
     #[test]
+    fn should_persist_nothing_for_a_wallet_the_resolved_seed_is_not_of() {
+        for (network, wallet_id) in [
+            // Not the id of the resolver's phrase.
+            (FFINetwork::Testnet, [42u8; 32]),
+            // Its id on another network.
+            (FFINetwork::Mainnet, test_wallet_id()),
+        ] {
+            let (resolver, persister, capture) = make_capturing_handles();
+            let mut out = IdentityRegistrationKeyDerivationsFFI {
+                items: std::ptr::null_mut(),
+                count: 0,
+            };
+            let rc = unsafe {
+                dash_sdk_derive_and_persist_identity_keys(
+                    network,
+                    wallet_id.as_ptr(),
+                    7,
+                    3,
+                    resolver,
+                    persister,
+                    &mut out,
+                )
+            };
+            assert_ne!(rc.code, PlatformWalletFFIResultCode::Success);
+            assert!(out.items.is_null());
+            assert_eq!(out.count, 0);
+            let capture = unsafe { Box::from_raw(capture) };
+            assert!(capture.rows.lock().unwrap().is_empty());
+            unsafe {
+                dash_sdk_mnemonic_resolver_destroy(resolver);
+                dash_sdk_identity_key_persister_destroy(persister);
+            }
+        }
+    }
+
+    #[test]
     fn returning_false_from_persister_aborts_with_wallet_op_error() {
         let (resolver, persister) = make_failing_handles();
-        let wallet_id = [1u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,
@@ -647,7 +695,7 @@ mod tests {
     #[test]
     fn should_derive_the_classical_set_byte_for_byte_as_before() {
         let (resolver, persister, capture) = make_capturing_handles();
-        let wallet_id = [42u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,

@@ -107,15 +107,22 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // Built from the seed, not with `Wallet::from_mnemonic`: key-wallet's
         // mnemonic wallet always derives without a passphrase. Both read the
         // same root key off the same seed, so `""` keeps its id and accounts.
-        let seed = parse_mnemonic_any_language(mnemonic_phrase)
-            .map_err(|e| PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e)))?
-            .to_seed(passphrase);
-        let wallet = Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
-            PlatformWalletError::WalletCreation(format!(
-                "Failed to create wallet from mnemonic: {}",
-                e
-            ))
-        })?;
+        //
+        // The seed is wiped here, before registration: nothing after this
+        // block needs it, and registration awaits.
+        let wallet = {
+            let seed = parse_mnemonic_any_language(mnemonic_phrase)
+                .map_err(|e| {
+                    PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e))
+                })?
+                .to_seed(passphrase);
+            Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+                PlatformWalletError::WalletCreation(format!(
+                    "Failed to create wallet from mnemonic: {}",
+                    e
+                ))
+            })?
+        };
         self.register_wallet(wallet, birth_height_override).await
     }
 
