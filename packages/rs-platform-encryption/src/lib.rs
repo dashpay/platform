@@ -10,7 +10,7 @@
 //! - [`account_label`] — `encryptedAccountLabel`.
 //! - [`contact_info`] — `contactInfo` (`encToUserId` + `privateData`).
 //! - [`account_reference`] — the masked `accountReference`.
-//! - [`hybrid_contact_request`]: the key of a hybrid contact request and its `senderRecovery`.
+//! - [`key_exchange`]: the key of each use of a key exchange document and its `senderRecovery`.
 //! - [`private_document_envelope`] — the standard private document envelope (version 1).
 //! - [`shielded_address`]: `encryptedShieldedAddress` and the per-contact index rule.
 //! - [`error`] — the shared [`CryptoError`].
@@ -25,7 +25,6 @@ mod compact_xpub;
 mod contact_info;
 mod ecdh;
 mod error;
-mod hybrid_contact_request;
 mod key_exchange;
 mod private_document_envelope;
 mod shielded_address;
@@ -45,12 +44,6 @@ pub use contact_info::{
 };
 pub use ecdh::derive_shared_key_ecdh;
 pub use error::CryptoError;
-pub use hybrid_contact_request::{
-    contact_request_sender_recovery_key, hybrid_contact_request_key,
-    open_contact_request_sender_recovery, seal_contact_request_sender_recovery,
-    CONTACT_REQUEST_KEM_CIPHERTEXT_LEN, CONTACT_REQUEST_KEM_SHARED_SECRET_LEN,
-    CONTACT_REQUEST_SENDER_RECOVERY_LEN, CONTACT_REQUEST_SENDER_RECOVERY_NONCE_LEN,
-};
 pub use key_exchange::{
     key_exchange_sender_recovery_key, key_exchange_use_key, open_key_exchange_sender_recovery,
     seal_key_exchange_sender_recovery, KEY_EXCHANGE_KEM_CIPHERTEXT_LEN,

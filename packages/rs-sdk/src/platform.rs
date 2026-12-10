@@ -33,6 +33,8 @@ pub mod identities_contract_keys_query;
 pub mod identity_keys;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_withdrawals;
+#[cfg(feature = "key-exchange-contract")]
+pub mod key_exchange;
 pub mod moderation_charters;
 pub mod private_document_entries;
 #[cfg(test)]

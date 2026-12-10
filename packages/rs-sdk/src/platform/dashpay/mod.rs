@@ -7,7 +7,7 @@
 
 mod contact_request;
 mod contact_request_queries;
-mod hybrid_contact_request;
+mod contact_request_v2;
 mod invitation;
 mod private_contact_request;
 mod profile;
@@ -16,15 +16,15 @@ pub use contact_request::{
     dashpay_contact_requests_carry_shielded_address,
     recipient_key_purpose_is_acceptable_on_receive, recipient_key_purpose_is_valid,
     sender_key_purpose_is_acceptable_on_receive, ContactRequestInput, ContactRequestResult,
-    EcdhProvider, NoEcdhPrivateKey, NoEcdhSharedSecret, PreparedContactRequest, RecipientIdentity,
-    SendContactRequestInput, SendContactRequestResult, SignedContactRequest,
+    EcdhProvider, KeyExchangeProvider, NoEcdhPrivateKey, NoEcdhSharedSecret,
+    PreparedContactRequest, RecipientIdentity, SendContactRequestInput, SendContactRequestResult,
+    SignedContactRequest,
 };
 pub use contact_request_queries::{ContactRequestDocuments, ResumableContactRequests};
-pub use hybrid_contact_request::{
-    dashpay_contact_requests_can_be_hybrid, hybrid_contact_request_key_for_recipient,
-    hybrid_contact_request_key_for_sender, hybrid_contact_request_key_from_shared_secret,
-    ContactRequestKind, HybridContactRequestError, SenderRecovery,
-    HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+pub use contact_request_v2::{
+    contact_request_key_exchange_id, contact_request_v2_key,
+    dashpay_contact_requests_name_a_key_exchange, ContactRequestKeyExchangeError,
+    ContactRequestKind, CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
 };
 pub use invitation::{
     encode_invitation_uri, parse_invitation_uri, voucher_credit_output, voucher_output_index,
@@ -49,30 +49,27 @@ use crate::{Error, Sdk};
 use dpp::prelude::Identifier;
 use std::sync::Arc;
 
+/// The id of the DashPay contract.
+pub(crate) fn dashpay_contract_id() -> Identifier {
+    // The system contract's id where dpp has the contract, and the same id otherwise: the
+    // deployed DashPay contract, `Bwr4WHCPz5rFVAD87RqTs3izo4zpzwsEdKPWUT1NS1C7`.
+    #[cfg(feature = "dashpay-contract")]
+    {
+        dpp::system_data_contracts::SystemDataContract::Dashpay.id()
+    }
+    #[cfg(not(feature = "dashpay-contract"))]
+    {
+        Identifier::new([
+            162, 161, 180, 172, 111, 239, 34, 234, 42, 26, 104, 232, 18, 54, 68, 179, 87, 135, 95,
+            107, 65, 44, 24, 16, 146, 129, 193, 70, 231, 178, 113, 188,
+        ])
+    }
+}
+
 impl Sdk {
     /// Helper method to get the DashPay contract ID
     fn get_dashpay_contract_id(&self) -> Result<Identifier, Error> {
-        // Get DashPay contract ID from system contract if available
-        #[cfg(feature = "dashpay-contract")]
-        let dashpay_contract_id = {
-            use dpp::system_data_contracts::SystemDataContract;
-            SystemDataContract::Dashpay.id()
-        };
-
-        #[cfg(not(feature = "dashpay-contract"))]
-        let dashpay_contract_id = {
-            // The deployed DashPay v1 contract id. This fallback
-            // previously held the DPNS id — a latent foot-gun for
-            // builds without the `dashpay-contract` feature.
-            const DASHPAY_CONTRACT_ID: &str = "Bwr4WHCPz5rFVAD87RqTs3izo4zpzwsEdKPWUT1NS1C7";
-            Identifier::from_string(
-                DASHPAY_CONTRACT_ID,
-                dpp::platform_value::string_encoding::Encoding::Base58,
-            )
-            .map_err(|e| Error::Generic(format!("Invalid DashPay contract ID: {}", e)))?
-        };
-
-        Ok(dashpay_contract_id)
+        Ok(dashpay_contract_id())
     }
 
     /// Helper method to fetch the DashPay contract, checking context provider first

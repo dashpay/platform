@@ -163,6 +163,216 @@ each type's own. A `contactRequestV2` to a contact does not collide with a
 `contactRequest` stored to the same contact, which is how an existing contact is
 requested again under the new encryption.
 
+### The key of a request
+
+`H` is SHA-256 and `||` is concatenation. The writer of a key exchange runs the
+key encapsulation `id-MLKEM768-ECDH-P384-SHA3-256` of the IETF Composite ML-KEM
+specification on the other identity's key, which gives `kemCiphertext` and a
+32-byte secret `ss`. The other identity decapsulates `kemCiphertext` with its
+private key and gets the same `ss`.
+
+Every use of the secret has a key of its own. A use is a document type of some
+contract, written by one of the two identities:
+
+```text
+key = H("Dash/KeyExchange/v1/use" || ss || exchange document id || contract id
+        || u32le(len(document type)) || document type || writer id)
+```
+
+For a contact request the contract is DashPay, the document type is
+`contactRequestV2` and the writer is the request's `$ownerId`. `key` is used
+wherever DIP-15 uses the shared key of its key exchange: it encrypts
+`encryptedPublicKey`, `encryptedAccountLabel` and `encryptedShieldedAddress`
+exactly as before. The request Alice writes to Bob and the one Bob writes back
+name the same exchange and have two keys, and a document of another contract
+between the same two has a third.
+
+The secret of an encapsulation is bound to the other identity's key and the
+ciphertext and to nothing else, and the same key can be registered by more than
+one identity. The exchange's id in the hash is what ties the key to this pair:
+an exchange has one writer and one other identity, and consensus stores a
+request only when it names an exchange between its own two.
+
+A key encapsulation leaves its writer nothing to compute `ss` from again, so the
+exchange carries it for the writer:
+
+```text
+rk             = H("Dash/KeyExchange/v1/recovery" || recovery secret || $ownerId || toUserId)
+senderRecovery = nonce (12 bytes) || ChaCha20-Poly1305(rk, nonce, aad kemCiphertext, ss)
+```
+
+`$ownerId` and `toUserId` are the exchange's. The recovery secret is 32 bytes a
+wallet derives from its seed by hardened derivation, never from a key whose
+public half is published. It opens every exchange the wallet wrote, so it is as
+sensitive as the seed. The nonce is 12 fresh random bytes for every exchange
+built, a retry included: `rk` is one key for every exchange of a pair, and a
+nonce used twice under it exposes both secrets.
+
+The key encapsulation is a standard one. The use key and the `senderRecovery`
+field around it are new compositions of standard parts, and they have not been
+reviewed by a cryptographer.
+
+### In the Rust SDK
+
+`dash_sdk::platform::key_exchange` (feature `key-exchange-contract`) writes,
+finds and opens key exchanges, and `dash_sdk::platform::dashpay` builds and reads
+both kinds of contact request.
+
+To send a request, find an exchange between the two identities, or write one:
+
+```rust
+use dash_sdk::platform::dashpay::EcdhProvider;
+use dash_sdk::platform::key_exchange::{
+    key_exchange_recipient_keys, KeyExchangeInput, SenderRecovery,
+};
+
+let recovery = SenderRecovery::Secret(recovery_secret);
+
+// Newest first, written by either of the two
+let stored = sdk.fetch_key_exchanges_between(me, them).await?;
+let (key_exchange_id, shared_secret) = match stored.first() {
+    // I wrote it: the secret is in its senderRecovery
+    Some(exchange) if exchange.owner_id == me => {
+        (exchange.id, exchange.shared_secret_for_writer(&recovery)?)
+    }
+    // They wrote it to my key `exchange.recipient_key_index`
+    Some(exchange) => (
+        exchange.id,
+        exchange.shared_secret_for_recipient(&my_private_key)?,
+    ),
+    // None yet: write one to a key of theirs, and wait until it is stored
+    None => {
+        let key = key_exchange_recipient_keys(&their_identity)
+            .next()
+            .ok_or("they hold no key a key exchange is written to")?;
+        let sent = sdk
+            .send_key_exchange(KeyExchangeInput {
+                owner_id: me,
+                recipient_key_id: key.id(),
+                recipient: their_identity.clone(),
+                sender_recovery: recovery,
+                identity_public_key: my_signing_key.clone(),
+                signer: &signer,
+            })
+            .await?;
+        (sent.key_exchange.id, sent.shared_secret)
+    }
+};
+
+let prepared = sdk.prepare_contact_request_v2(None).await?;
+let signed = sdk
+    .sign_prepared_contact_request(
+        prepared,
+        input, // its sender_key_index and recipient_key_index are not read
+        EcdhProvider::key_exchange(key_exchange_id, shared_secret),
+        get_extended_public_key,
+    )
+    .await?;
+```
+
+The exchange and the request are two state transitions, and the request is
+refused until the exchange is stored. `sign_key_exchange` signs an exchange
+without sending it, for a caller that keeps the signed transition and sends the
+same bytes again on a retry; it returns the id the exchange will have. Every
+call encapsulates anew, so two calls are two exchanges.
+
+Only an identity that is written to needs a key. A key exchange is written to an
+enabled `ML_KEM_768_ECDH_P384` DECRYPTION key whose contract bounds are the
+`keyExchange` document type of the key exchange contract.
+`key_exchange_recipient_keys` lists an identity's, and the SDK refuses to write
+to any other key: consensus checks the purpose and the bounds and not the type,
+and an exchange written to a key of another type can never be opened.
+
+`SenderRecovery::Key` takes the recovery key `rk` of the pair in place of the
+secret, for a wallet that keeps the secret away from the SDK. A party whose
+private key stays in a signer has the signer decapsulate
+`KeyExchange::kem_ciphertext` itself.
+
+`EcdhProvider::key_exchange` does not read the exchange. Consensus refuses a
+request that names an exchange between other identities, or none, after the fee
+is charged, so name one that `fetch_key_exchanges_between` returned for the two
+or that was just stored. A provider that does not match the kind the request was
+prepared as is refused before anything is built.
+
+A classical request is built with `prepare_contact_request` and
+`EcdhProvider::ClientSide` or `SdkSide`, on a network below protocol version 16.
+From 16 the network's DashPay takes no new `contactRequest`, and
+`prepare_contact_request` (with `create_contact_request` and
+`send_contact_request`, which prepare one) returns `Error::InvalidRequest`
+before the host is asked for a key, in place of a create that consensus would
+refuse after the fee is charged. The SDK reads this from the contract's
+`creationRestrictionMode`. An SDK that was running through the upgrade and still
+holds the DashPay from before it reads the network's again first.
+
+The prepared request names its document type
+(`PreparedContactRequest::contact_request_document_type`), which the key that
+signs the document must be allowed to sign: an authentication key bound to
+`contactRequest` does not sign a `contactRequestV2`.
+
+A query names one document type, so the `contactRequestV2` documents of an
+identity are read by helpers of their own, each with its own `$createdAt`
+cursor:
+
+```rust
+use dash_sdk::platform::dashpay::ContactRequestKind;
+
+// The requests stored before protocol version 16, which stay readable.
+let classical = sdk.fetch_received_contact_requests_resumable(me, classical_cursor).await?;
+let v2 = sdk.fetch_received_contact_requests_v2_resumable(me, v2_cursor).await?;
+// and fetch_sent_contact_requests_resumable, fetch_sent_contact_requests_v2_resumable
+
+assert_eq!(ContactRequestKind::KeyExchange.document_type_name(), "contactRequestV2");
+```
+
+On a network before protocol version 16 the `contactRequestV2` helpers read
+nothing and return an empty, complete result.
+
+To read a request, take its kind, derive its key, and decrypt the fields with
+`platform_encryption` as for a classical request. `ContactRequestKind::of` tells
+the kind of a request in hand from its properties, for code that no longer
+knows which query returned it:
+
+```rust
+use dash_sdk::platform::dashpay::{
+    contact_request_key_exchange_id, contact_request_v2_key, ContactRequestKind,
+};
+
+let key = match ContactRequestKind::of(&document) {
+    // The DIP-15 shared key, as before
+    ContactRequestKind::Classical => derive_shared_key_ecdh(&my_private_key, &their_public_key),
+    ContactRequestKind::KeyExchange => {
+        let exchange = sdk
+            .fetch_key_exchange(contact_request_key_exchange_id(&document)?)
+            .await?
+            .ok_or("the exchange a stored request names is stored")?;
+        // Whoever wrote the exchange, which need not be who wrote this request
+        let shared_secret = if exchange.owner_id == me {
+            exchange.shared_secret_for_writer(&recovery)?
+        } else {
+            exchange.shared_secret_for_recipient(&my_private_key)?
+        };
+        *contact_request_v2_key(&document, &shared_secret)?
+    }
+};
+let xpub = decrypt_extended_public_key(&key, &encrypted_public_key)?;
+```
+
+A private key that is not the one the exchange was written to gives a secret and
+no error, because a ciphertext made for another key still decapsulates, to a
+secret that is nobody's. It shows when `encryptedPublicKey` does not decrypt to
+a 69-byte key, which a reader checks for both kinds. `senderRecovery` is
+authenticated: a wrong recovery secret is refused and never gives a wrong
+secret.
+
+The generic `encryptedFor` helpers (`dash_sdk::platform::encrypted_for`, and
+`sdk.encryptedFor` in the JavaScript SDK, which calls them) go by a property's
+declaration. `contactRequestV2` declares none, so they report that the property
+declares no `encryptedFor` (`EncryptedForError::NotDeclared`) before they use a
+key, and never run the secp256k1 key exchange on such a request.
+
+The JavaScript SDK does not write key exchanges or build and read
+`contactRequestV2` yet, and neither do the wallet library and the mobile SDKs.
+
 ## Derive the contact payment xpub
 
 ```typescript

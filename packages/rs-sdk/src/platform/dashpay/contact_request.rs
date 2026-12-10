@@ -1,13 +1,13 @@
 //! Contact request creation and state transition helpers
 //!
 //! Implements DIP-15 DashPay contact request functionality, and from protocol version 16 the
-//! hybrid contact request, whose key comes from an ML-KEM-768 and ECDH P-384 key encapsulation
-//! in place of the secp256k1 key exchange (see [`super::ContactRequestKind`]).
+//! contact request that names a key exchange, whose key comes from the secret of a
+//! `keyExchange` document in place of the secp256k1 key exchange (see
+//! [`super::ContactRequestKind`]).
 
-use super::hybrid_contact_request::{
-    carries_hybrid_properties, dashpay_contact_requests_can_be_hybrid, hybrid_request_keying,
-    is_hybrid_key, ContactRequestKind, SenderRecovery, CONTACT_REQUEST,
-    HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME, KEM_CIPHERTEXT, SENDER_RECOVERY,
+use super::contact_request_v2::{
+    dashpay_contact_requests_name_a_key_exchange, names_a_key_exchange, request_key,
+    ContactRequestKind, CONTACT_REQUEST, CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME, KEY_EXCHANGE_ID,
 };
 use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use crate::platform::transition::put_document::prepare_document_state_transition;
@@ -27,7 +27,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::Purpose;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, SecurityLevel};
 use dpp::platform_value::{Bytes32, Value};
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
@@ -49,10 +49,10 @@ use zeroize::Zeroizing;
 const ENCRYPTED_SHIELDED_ADDRESS: &str = "encryptedShieldedAddress";
 
 /// A contact request prepared by [`Sdk::prepare_contact_request`] or
-/// [`Sdk::prepare_hybrid_contact_request`]: the document type of the DashPay contract the SDK
-/// resolves for its protocol version, `contactRequest` or for a hybrid request
-/// `contactRequestV2`, which the request document is built as and whose rules the key that
-/// signs it must meet. A caller
+/// [`Sdk::prepare_contact_request_v2`]: the document type of the DashPay contract the SDK
+/// resolves for its protocol version, `contactRequest` or for a request that names a key
+/// exchange `contactRequestV2`, which the request document is built as and whose rules the
+/// key that signs it must meet. A caller
 /// choosing the key reads them here, then sends through [`Sdk::submit_contact_request`], so the
 /// key is judged by the contract the document is built against and never by another snapshot
 /// of it. It also holds the shielded address the request carries, if any.
@@ -113,8 +113,9 @@ impl PreparedContactRequest {
     }
 
     /// The document type the request is built as, which the signing key's contract bounds
-    /// must cover: `contactRequest`, or `contactRequestV2` for a request prepared as a hybrid
-    /// one. A key bound to one of the two types does not sign a document of the other.
+    /// must cover: `contactRequest`, or `contactRequestV2` for a request prepared to name a
+    /// key exchange. A key bound to one of the two types does not sign a document of the
+    /// other.
     pub fn contact_request_document_type(&self) -> DocumentTypeRef<'_> {
         self.contact_request_document_type.as_ref()
     }
@@ -133,28 +134,28 @@ impl PreparedContactRequest {
 
     /// The kind of request this was prepared as, which is the document type it is built as.
     pub fn kind(&self) -> ContactRequestKind {
-        if carries_hybrid_properties(self.contact_request_document_type.as_ref()) {
-            ContactRequestKind::Hybrid
+        if names_a_key_exchange(self.contact_request_document_type.as_ref()) {
+            ContactRequestKind::KeyExchange
         } else {
             ContactRequestKind::Classical
         }
     }
 }
 
-/// What keys a contact request: the ECDH provider of a classical request, or the sender
-/// recovery of a hybrid one.
+/// What keys a contact request: the ECDH provider of a classical request, or the key
+/// exchange a `contactRequestV2` names.
 ///
 /// A classical request (DIP-15) is keyed by a secp256k1 key exchange, in one of two modes:
 /// 1. Client-side ECDH (preferred for hardware wallets)
 /// 2. SDK-side ECDH (for software wallets providing private keys)
 ///
-/// A hybrid request (protocol version 16) has no key exchange with a key of the sender: the
-/// SDK encapsulates to the recipient's `ML_KEM_768_ECDH_P384` key. Build one with
-/// [`EcdhProvider::key_encapsulation`].
+/// A `contactRequestV2` (protocol version 16) runs no key exchange of its own: it names a
+/// stored `keyExchange` document between its sender and its recipient and is keyed with that
+/// exchange's secret. Build one with [`EcdhProvider::key_exchange`].
 ///
-/// The provider and the recipient key the request names must agree: a classical provider with
-/// an `ML_KEM_768_ECDH_P384` recipient key is refused, and so is
-/// [`EcdhProvider::KeyEncapsulation`] with a recipient key of another type.
+/// The provider and the document type the request was prepared as must agree: a classical
+/// provider with a request prepared as a `contactRequestV2` is refused, and so is
+/// [`EcdhProvider::KeyExchange`] with one prepared as a `contactRequest`.
 pub enum EcdhProvider<F, Fut, G, Gut>
 where
     F: FnOnce(&IdentityPublicKey, u32) -> Fut,
@@ -178,18 +179,25 @@ where
         /// Returns: Private key for ECDH
         get_private_key: F,
     },
-    /// No key exchange: the request is a hybrid one. The SDK encapsulates to the recipient's
-    /// `ML_KEM_768_ECDH_P384` decryption key, the key `recipient_key_index` names, and derives
-    /// the request key from the secret, the ciphertext and the two identity ids.
-    /// `sender_key_index` then names the sender's own `ML_KEM_768_ECDH_P384` decryption key,
-    /// the key the recipient encrypts its answer to; it takes no part in the request key.
+    /// No key exchange of the request's own: the request is a `contactRequestV2` that names
+    /// the stored key exchange `key_exchange_id`. The SDK derives the request key from the
+    /// exchange's secret, its id, the DashPay contract, the document type and the sender, and
+    /// writes `keyExchangeId`. The request has no `senderKeyIndex` and no
+    /// `recipientKeyIndex`, and those of the input are not read.
     ///
-    /// [`EcdhProvider::key_encapsulation`] builds this variant without naming the two callback
+    /// The exchange must be stored and be between the request's sender and its recipient,
+    /// written by either: consensus refuses the request otherwise, after the fee is charged.
+    /// The SDK does not read the exchange here; the caller found it by its two identities
+    /// (`Sdk::fetch_key_exchanges_between`) or has just written it (`Sdk::send_key_exchange`).
+    ///
+    /// [`EcdhProvider::key_exchange`] builds this variant without naming the two callback
     /// types it does not use.
-    KeyEncapsulation {
-        /// What seals the request's `senderRecovery`, so the sender reads the request again
-        /// from its seed.
-        sender_recovery: SenderRecovery,
+    KeyExchange {
+        /// The id of the `keyExchange` document.
+        key_exchange_id: Identifier,
+        /// The secret of that exchange: what its writer opens from its `senderRecovery` and
+        /// the other party decapsulates.
+        shared_secret: Zeroizing<[u8; 32]>,
     },
 }
 
@@ -199,18 +207,23 @@ pub type NoEcdhPrivateKey = fn(&IdentityPublicKey, u32) -> Ready<Result<SecretKe
 /// The client-side ECDH callback of a provider that never performs ECDH.
 pub type NoEcdhSharedSecret = fn(&PublicKey) -> Ready<Result<[u8; 32], Error>>;
 
-impl
-    EcdhProvider<
-        NoEcdhPrivateKey,
-        Ready<Result<SecretKey, Error>>,
-        NoEcdhSharedSecret,
-        Ready<Result<[u8; 32], Error>>,
-    >
-{
-    /// The provider of a hybrid contact request: [`EcdhProvider::KeyEncapsulation`] with
-    /// `sender_recovery`.
-    pub fn key_encapsulation(sender_recovery: SenderRecovery) -> Self {
-        EcdhProvider::KeyEncapsulation { sender_recovery }
+/// The type of the provider [`EcdhProvider::key_exchange`] builds: one whose two ECDH
+/// callbacks are never called.
+pub type KeyExchangeProvider = EcdhProvider<
+    NoEcdhPrivateKey,
+    Ready<Result<SecretKey, Error>>,
+    NoEcdhSharedSecret,
+    Ready<Result<[u8; 32], Error>>,
+>;
+
+impl KeyExchangeProvider {
+    /// The provider of a contact request that names a key exchange:
+    /// [`EcdhProvider::KeyExchange`] with the exchange's id and its secret.
+    pub fn key_exchange(key_exchange_id: Identifier, shared_secret: Zeroizing<[u8; 32]>) -> Self {
+        EcdhProvider::KeyExchange {
+            key_exchange_id,
+            shared_secret,
+        }
     }
 }
 
@@ -221,9 +234,9 @@ where
     G: FnOnce(&PublicKey) -> Gut,
     Gut: std::future::Future<Output = Result<[u8; 32], Error>>,
 {
-    /// Whether the request this provider keys is a hybrid one.
-    fn is_key_encapsulation(&self) -> bool {
-        matches!(self, EcdhProvider::KeyEncapsulation { .. })
+    /// Whether the request this provider keys names a key exchange.
+    fn is_key_exchange(&self) -> bool {
+        matches!(self, EcdhProvider::KeyExchange { .. })
     }
 }
 
@@ -264,12 +277,11 @@ pub struct ContactRequestInput {
     pub sender_identity: Identity,
     /// The recipient - can be either an Identifier (will be fetched) or a complete Identity
     pub recipient: RecipientIdentity,
-    /// The sender's encryption key index for ECDH. In a hybrid request, the id of the
-    /// sender's own `ML_KEM_768_ECDH_P384` decryption key, the key the recipient encrypts its
-    /// answer to.
+    /// The sender's encryption key index for ECDH. Not read for a request that names a key
+    /// exchange, which has no such property.
     pub sender_key_index: u32,
-    /// The recipient's encryption key index for ECDH. In a hybrid request, the id of the
-    /// recipient's `ML_KEM_768_ECDH_P384` decryption key, the key the SDK encapsulates to.
+    /// The recipient's encryption key index for ECDH. Not read for a request that names a
+    /// key exchange, which has no such property.
     pub recipient_key_index: u32,
     /// Reference to the DashPay receiving account
     pub account_reference: u32,
@@ -328,17 +340,17 @@ fn dip15_keys<'a>(
     recipient_identity: &Identity,
     recipient_key_index: u32,
 ) -> Result<(&'a IdentityPublicKey, PublicKey), Error> {
-    // A key encapsulation key is no secp256k1 point: a request to it is a hybrid one. Said
-    // first, before a sender key that is the sender's own decryption key is refused for its
-    // purpose.
+    // A key encapsulation key is no secp256k1 point: it is the key of a key exchange, which
+    // a contactRequestV2 names. Said first, before the sender's key is judged.
     if recipient_identity
         .public_keys()
         .get(&recipient_key_index)
-        .is_some_and(is_hybrid_key)
+        .is_some_and(|key| key.key_type() == KeyType::ML_KEM_768_ECDH_P384)
     {
         return Err(Error::Generic(format!(
-            "Recipient key at index {} is an ML_KEM_768_ECDH_P384 key: a contact request to it \
-             is a hybrid one, built with EcdhProvider::key_encapsulation",
+            "Recipient key at index {} is an ML_KEM_768_ECDH_P384 key: a key exchange is \
+             written to it, and a contact request then names that exchange, built with \
+             EcdhProvider::key_exchange",
             recipient_key_index
         )));
     }
@@ -591,7 +603,7 @@ impl Sdk {
         let prepared = self
             .prepare_contact_request_of_kind(
                 input.shielded_address,
-                ecdh_provider.is_key_encapsulation(),
+                ecdh_provider.is_key_exchange(),
             )
             .await?;
         self.build_contact_request(&prepared, input, ecdh_provider, get_extended_public_key)
@@ -609,8 +621,8 @@ impl Sdk {
     /// version that has the property for it, and the request is sent with it.
     /// Preparation fails if the resolved document type cannot carry the address.
     ///
-    /// A request that will be a hybrid one is prepared with
-    /// [`Sdk::prepare_hybrid_contact_request`]. From protocol version 16 it has to be: the
+    /// A request that will name a key exchange is prepared with
+    /// [`Sdk::prepare_contact_request_v2`]. From protocol version 16 it has to be: the
     /// network's DashPay keeps the `contactRequest` type for the requests already stored and
     /// takes no new one (`creationRestrictionMode` 2), and this method then returns
     /// [`Error::InvalidRequest`] in place of a request consensus would refuse after the fee
@@ -625,12 +637,12 @@ impl Sdk {
     }
 
     /// Prepare a contact request like [`Sdk::prepare_contact_request`], for a request that
-    /// will be a hybrid one ([`EcdhProvider::key_encapsulation`]): the contract is resolved at
-    /// a protocol version that has the hybrid document type, `contactRequestV2`, which comes
-    /// with DashPay v4 at protocol version 16, and the request is built as a document of that
+    /// will name a key exchange ([`EcdhProvider::key_exchange`]): the contract is resolved at
+    /// a protocol version that has the document type `contactRequestV2`, which comes with
+    /// DashPay v4 at protocol version 16, and the request is built as a document of that
     /// type. Preparation fails if the network is below that version or the resolved contract
     /// lacks the type.
-    pub async fn prepare_hybrid_contact_request(
+    pub async fn prepare_contact_request_v2(
         &self,
         shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
     ) -> Result<PreparedContactRequest, Error> {
@@ -639,26 +651,26 @@ impl Sdk {
     }
 
     /// [`Sdk::prepare_contact_request`] for a classical request, and
-    /// [`Sdk::prepare_hybrid_contact_request`] for a `hybrid` one.
+    /// [`Sdk::prepare_contact_request_v2`] for one that names a key exchange (`v2`).
     async fn prepare_contact_request_of_kind(
         &self,
         shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
-        hybrid: bool,
+        v2: bool,
     ) -> Result<PreparedContactRequest, Error> {
         let with_shielded_address = shielded_address.is_some();
         let dashpay_contract = self
-            .dashpay_contract_for_contact_request(with_shielded_address, hybrid)
+            .dashpay_contract_for_contact_request(with_shielded_address, v2)
             .await?;
-        let contact_request_document_type = if hybrid {
+        let contact_request_document_type = if v2 {
             dashpay_contract
-                .document_type_cloned_for_name(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+                .document_type_cloned_for_name(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
                 .ok()
-                .filter(|document_type| carries_hybrid_properties(document_type.as_ref()))
+                .filter(|document_type| names_a_key_exchange(document_type.as_ref()))
                 .ok_or_else(|| {
                     Error::Generic(format!(
                         "the DashPay contract of this network has no \
-                         {HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME} document type, the hybrid \
-                         contact request; it is added at protocol version 16"
+                         {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME} document type, the contact \
+                         request that names a key exchange; it is added at protocol version 16"
                     ))
                 })?
         } else {
@@ -676,9 +688,8 @@ impl Sdk {
                 return Err(Error::InvalidRequest(format!(
                     "the DashPay contract of this network takes no new {CONTACT_REQUEST} \
                      document (creationRestrictionMode 2, from protocol version 16): a contact \
-                     request there is a {HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}, prepared \
-                     with prepare_hybrid_contact_request and keyed by \
-                     EcdhProvider::key_encapsulation"
+                     request there is a {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME}, prepared \
+                     with prepare_contact_request_v2 and keyed by EcdhProvider::key_exchange"
                 )));
             }
             document_type
@@ -712,46 +723,49 @@ impl Sdk {
         let shielded_address = prepared.shielded_address(input.shielded_address)?;
 
         check_auto_accept_proof(input.auto_accept_proof.as_deref())?;
-        // The provider keys the kind of request that was prepared. A hybrid request keyed by
-        // the secp256k1 exchange would lack the two properties its type requires, and
-        // consensus would refuse it after the fee is charged. The other mismatch is refused
-        // where the request is keyed.
-        if prepared.kind() == ContactRequestKind::Hybrid && !ecdh_provider.is_key_encapsulation() {
-            return Err(Error::InvalidRequest(format!(
-                "this contact request was prepared as a hybrid one, a \
-                 {HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}, which the key encapsulation \
-                 provider keys (EcdhProvider::key_encapsulation); prepare it with \
-                 prepare_contact_request to send a classical request, which a network takes \
-                 below protocol version 16"
-            )));
+        // The provider keys the kind of request that was prepared. A contactRequestV2 keyed
+        // by the secp256k1 exchange would lack the keyExchangeId its type requires, and a
+        // contactRequest takes none: consensus would refuse either after the fee is charged.
+        match (prepared.kind(), ecdh_provider.is_key_exchange()) {
+            (ContactRequestKind::KeyExchange, false) => {
+                return Err(Error::InvalidRequest(format!(
+                    "this contact request was prepared as a \
+                     {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME}, which names a key exchange and is \
+                     keyed by EcdhProvider::key_exchange; prepare it with \
+                     prepare_contact_request to send a classical request, which a network \
+                     takes below protocol version 16"
+                )));
+            }
+            (ContactRequestKind::Classical, true) => {
+                return Err(Error::InvalidRequest(format!(
+                    "this contact request was prepared as a {CONTACT_REQUEST}, which has no \
+                     {KEY_EXCHANGE_ID}; a request that names a key exchange is a \
+                     {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME}, prepared with \
+                     prepare_contact_request_v2"
+                )));
+            }
+            _ => {}
         }
         // Another SDK may have prepared the request: this one must run a version with the
         // address too.
         if shielded_address.is_some() {
             self.require_shielded_address_protocol_version().await?;
         }
-        // And one with hybrid requests, for a hybrid one.
-        if ecdh_provider.is_key_encapsulation() {
-            self.require_hybrid_protocol_version().await?;
+        // And one with contactRequestV2, for a request that names a key exchange.
+        if ecdh_provider.is_key_exchange() {
+            self.require_contact_request_v2_protocol_version().await?;
         }
 
-        // Fetch recipient identity if only ID was provided
-        let recipient_identity = match input.recipient {
-            RecipientIdentity::Identity(identity) => identity,
-            RecipientIdentity::Identifier(id) => {
-                use crate::platform::Fetch;
-                Identity::fetch(self, id)
-                    .await?
-                    .ok_or_else(|| Error::Generic(format!("Recipient identity {} not found", id)))?
-            }
-        };
-
         let contact_request_document_type = prepared.contact_request_document_type();
+        let sender_id = input.sender_identity.id().to_owned();
+        let recipient_id = input.recipient.id();
 
-        // The key the request's private fields are encrypted under, and for a hybrid request
-        // the two properties it carries beside them.
-        let (shared_key, hybrid_properties) = match ecdh_provider {
+        // The key the request's private fields are encrypted under, and for a
+        // contactRequestV2 the exchange it names. Only a classical request reads the
+        // recipient's keys, so only it fetches a recipient given by id.
+        let (shared_key, key_exchange_id) = match ecdh_provider {
             EcdhProvider::ClientSide { get_shared_secret } => {
+                let recipient_identity = self.recipient_identity(input.recipient).await?;
                 let (_, recipient_public_key) = dip15_keys(
                     &input.sender_identity,
                     input.sender_key_index,
@@ -763,6 +777,7 @@ impl Sdk {
                 (Zeroizing::new(shared_key), None)
             }
             EcdhProvider::SdkSide { get_private_key } => {
+                let recipient_identity = self.recipient_identity(input.recipient).await?;
                 let (sender_key, recipient_public_key) = dip15_keys(
                     &input.sender_identity,
                     input.sender_key_index,
@@ -775,22 +790,19 @@ impl Sdk {
                 let shared_key = derive_shared_key_ecdh(&sender_private_key, &recipient_public_key);
                 (Zeroizing::new(shared_key), None)
             }
-            EcdhProvider::KeyEncapsulation { sender_recovery } => {
-                // SDK encapsulates to the recipient's key; no key of the sender takes part
-                let keying = hybrid_request_keying(
-                    contact_request_document_type,
-                    &input.sender_identity,
-                    input.sender_key_index,
-                    &recipient_identity,
-                    input.recipient_key_index,
-                    &sender_recovery,
-                    &mut StdRng::from_os_rng(),
-                )?;
-                (
-                    keying.key,
-                    Some((keying.kem_ciphertext, keying.sender_recovery)),
-                )
-            }
+            EcdhProvider::KeyExchange {
+                key_exchange_id,
+                shared_secret,
+            } => (
+                // The key of this use of the exchange: this contract, this type, this sender
+                request_key(
+                    &shared_secret,
+                    &key_exchange_id,
+                    &prepared.dashpay_contract_id(),
+                    &sender_id,
+                ),
+                Some(key_exchange_id),
+            ),
         };
 
         // Get the extended public key to encrypt. Per DIP-15 the callback must
@@ -860,7 +872,6 @@ impl Sdk {
             .transpose()?;
 
         // Generate document ID
-        let sender_id = input.sender_identity.id().to_owned();
         let document_id = Document::generate_document_id_v0(
             &prepared.dashpay_contract_id(),
             &sender_id,
@@ -870,7 +881,6 @@ impl Sdk {
 
         // Build document properties
         let mut properties = BTreeMap::new();
-        let recipient_id = recipient_identity.id().to_owned();
         properties.insert(
             "toUserId".to_string(),
             Value::Identifier(recipient_id.to_buffer()),
@@ -879,14 +889,26 @@ impl Sdk {
             "encryptedPublicKey".to_string(),
             Value::Bytes(encrypted_public_key),
         );
-        properties.insert(
-            "senderKeyIndex".to_string(),
-            Value::U32(input.sender_key_index),
-        );
-        properties.insert(
-            "recipientKeyIndex".to_string(),
-            Value::U32(input.recipient_key_index),
-        );
+        // A classical request names the two keys of its exchange; a contactRequestV2 names
+        // the stored exchange and has neither property.
+        match key_exchange_id {
+            Some(key_exchange_id) => {
+                properties.insert(
+                    KEY_EXCHANGE_ID.to_string(),
+                    Value::Identifier(key_exchange_id.to_buffer()),
+                );
+            }
+            None => {
+                properties.insert(
+                    "senderKeyIndex".to_string(),
+                    Value::U32(input.sender_key_index),
+                );
+                properties.insert(
+                    "recipientKeyIndex".to_string(),
+                    Value::U32(input.recipient_key_index),
+                );
+            }
+        }
         properties.insert(
             "accountReference".to_string(),
             Value::U32(input.account_reference),
@@ -905,13 +927,6 @@ impl Sdk {
                 Value::Bytes(address),
             );
         }
-        if let Some((kem_ciphertext, sender_recovery)) = hybrid_properties {
-            properties.insert(KEM_CIPHERTEXT.to_string(), Value::Bytes(kem_ciphertext));
-            properties.insert(
-                SENDER_RECOVERY.to_string(),
-                Value::Bytes(sender_recovery.to_vec()),
-            );
-        }
 
         // Return the essential fields for the contact request, including the
         // entropy that derived `document_id` so the broadcast path can reuse it.
@@ -921,6 +936,19 @@ impl Sdk {
             properties,
             entropy,
         })
+    }
+
+    /// The recipient's identity: the one given, or the one fetched for the id given.
+    async fn recipient_identity(&self, recipient: RecipientIdentity) -> Result<Identity, Error> {
+        match recipient {
+            RecipientIdentity::Identity(identity) => Ok(identity),
+            RecipientIdentity::Identifier(id) => {
+                use crate::platform::Fetch;
+                Identity::fetch(self, id)
+                    .await?
+                    .ok_or_else(|| Error::Generic(format!("Recipient identity {} not found", id)))
+            }
+        }
     }
 
     /// Learn the network's protocol version if this SDK runs one where contact requests carry
@@ -934,11 +962,11 @@ impl Sdk {
     }
 
     /// Learn the network's protocol version if this SDK runs one where a contact request
-    /// cannot be a hybrid one, and refuse if the network's cannot either.
-    async fn require_hybrid_protocol_version(&self) -> Result<(), Error> {
+    /// cannot name a key exchange, and refuse if the network's cannot either.
+    async fn require_contact_request_v2_protocol_version(&self) -> Result<(), Error> {
         self.require_protocol_version(
             DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION,
-            "a hybrid contact request",
+            "a contact request that names a key exchange",
         )
         .await
     }
@@ -948,31 +976,32 @@ impl Sdk {
     /// For a request that carries a shielded address the SDK first learns the network's
     /// protocol version. An unpinned SDK starts below 15 and takes the context provider's
     /// DashPay at its own version, which has no property for the address, so the request
-    /// would be refused on a network that accepts it. The same holds for a `hybrid` request
-    /// and its document type, which comes at protocol version 16. A classical request without
-    /// an address resolves the contract as before, with no extra read.
+    /// would be refused on a network that accepts it. The same holds for a request that names
+    /// a key exchange (`v2`) and its document type, which comes at protocol version 16. A
+    /// classical request without an address resolves the contract as before, with no extra
+    /// read.
     ///
     /// Where the SDK knows the network runs protocol version 16 or later, which it always
-    /// does for a `hybrid` request, the contract the context provider holds is also checked
-    /// for the hybrid type, and read from the network again when it lacks it: an SDK that was
-    /// running when the network upgraded may hold the DashPay of the version before, which
-    /// has no hybrid type and still takes a classical request the network now refuses.
+    /// does for a `v2` request, the contract the context provider holds is also checked for
+    /// the `contactRequestV2` type, and read from the network again when it lacks it: an SDK
+    /// that was running when the network upgraded may hold the DashPay of the version before,
+    /// which has no such type and still takes a classical request the network now refuses.
     async fn dashpay_contract_for_contact_request(
         &self,
         with_shielded_address: bool,
-        hybrid: bool,
+        v2: bool,
     ) -> Result<Arc<DataContract>, Error> {
         if with_shielded_address {
             self.require_shielded_address_protocol_version().await?;
         }
-        if hybrid {
-            self.require_hybrid_protocol_version().await?;
+        if v2 {
+            self.require_contact_request_v2_protocol_version().await?;
         }
         let contract = self.fetch_dashpay_contract().await?;
         if self.protocol_version_number() >= DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION
-            && !dashpay_contact_requests_can_be_hybrid(&contract)
+            && !dashpay_contact_requests_name_a_key_exchange(&contract)
         {
-            // The network runs a version whose DashPay has the hybrid type, so this is
+            // The network runs a version whose DashPay has contactRequestV2, so this is
             // the DashPay of an earlier version: a context provider that keeps a contract it
             // was given keeps serving it after the upgrade that replaced it. Read the
             // network's, which also takes the older one's place in the provider.
@@ -1026,7 +1055,7 @@ impl Sdk {
         let prepared = self
             .prepare_contact_request_of_kind(
                 input.contact_request.shielded_address,
-                ecdh_provider.is_key_encapsulation(),
+                ecdh_provider.is_key_exchange(),
             )
             .await?;
         self.submit_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
@@ -1062,8 +1091,8 @@ impl Sdk {
         if prepared.with_shielded_address() {
             self.require_shielded_address_protocol_version().await?;
         }
-        if ecdh_provider.is_key_encapsulation() {
-            self.require_hybrid_protocol_version().await?;
+        if ecdh_provider.is_key_exchange() {
+            self.require_contact_request_v2_protocol_version().await?;
         }
         let contract_id = prepared.dashpay_contract_id();
         self.context_provider_arc()
@@ -1126,7 +1155,7 @@ impl Sdk {
         let prepared = self
             .prepare_contact_request_of_kind(
                 input.contact_request.shielded_address,
-                ecdh_provider.is_key_encapsulation(),
+                ecdh_provider.is_key_exchange(),
             )
             .await?;
         self.sign_prepared_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
@@ -2437,56 +2466,34 @@ mod tests {
         assert!(!created.properties.contains_key(ENCRYPTED_SHIELDED_ADDRESS));
     }
 
-    /// The sender recovery secret the tests' hybrid requests are sealed with.
+    /// The secret of the key exchange the tests' `contactRequestV2` requests name.
     #[cfg(feature = "mocks")]
-    const RECOVERY_SECRET: [u8; 32] = [0x44; 32];
+    const KEY_EXCHANGE_SECRET: [u8; 32] = [0x44; 32];
 
-    /// The private key of the recipient's `ML_KEM_768_ECDH_P384` key in the tests' hybrid
-    /// requests.
+    /// The id of that key exchange.
     #[cfg(feature = "mocks")]
-    const HYBRID_RECIPIENT_PRIVATE_KEY: [u8; 112] = [7; 112];
+    const KEY_EXCHANGE: [u8; 32] = [0x45; 32];
 
-    /// A request from an identity with `ML_KEM_768_ECDH_P384` decryption key 7 to one with
-    /// `ML_KEM_768_ECDH_P384` decryption key 8, with an account label, carrying
-    /// `shielded_address`.
+    /// A request from the identity `01…01` to the identity `02…02`, with an account label,
+    /// carrying `shielded_address`. The sender has no key and the recipient is given by id
+    /// alone: a request that names a key exchange reads no key of either, and the mock has no
+    /// identity to answer a fetch with.
     #[cfg(feature = "mocks")]
-    fn hybrid_contact_request_input(
+    fn contact_request_v2_input(
         shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
     ) -> ContactRequestInput {
-        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::v0::IdentityV0;
-        use dpp::identity::{KeyType, SecurityLevel};
-        use dpp::platform_value::BinaryData;
-        use dpp::util::ml_kem_768_ecdh_p384;
 
-        let identity = |id: u8, key_id: u32, private_key_byte: u8| {
-            let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
-                id: key_id,
-                purpose: Purpose::DECRYPTION,
-                security_level: SecurityLevel::MEDIUM,
-                contract_bounds: None,
-                key_type: KeyType::ML_KEM_768_ECDH_P384,
-                read_only: false,
-                data: BinaryData::new(
-                    ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
-                        &[private_key_byte; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
-                    )
-                    .expect("an encapsulation key"),
-                ),
-                disabled_at: None,
-            });
-            Identity::V0(IdentityV0 {
-                id: Identifier::from([id; 32]),
-                public_keys: BTreeMap::from([(key_id, key)]),
+        ContactRequestInput {
+            sender_identity: Identity::V0(IdentityV0 {
+                id: Identifier::from([1; 32]),
+                public_keys: BTreeMap::new(),
                 balance: 0,
                 revision: 0,
-            })
-        };
-        ContactRequestInput {
-            sender_identity: identity(1, 7, 5),
-            recipient: RecipientIdentity::Identity(identity(2, 8, 7)),
-            sender_key_index: 7,
-            recipient_key_index: 8,
+            }),
+            recipient: RecipientIdentity::Identifier(Identifier::from([2; 32])),
+            sender_key_index: 0,
+            recipient_key_index: 0,
             account_reference: 5,
             account_label: Some("savings".to_string()),
             auto_accept_proof: None,
@@ -2494,10 +2501,19 @@ mod tests {
         }
     }
 
-    /// `create_contact_request` for `input` as a hybrid request, and whether it asked the host
-    /// for the extended public key.
+    /// The provider of the tests' `contactRequestV2` requests.
     #[cfg(feature = "mocks")]
-    async fn created_hybrid_contact_request(
+    fn key_exchange_provider() -> KeyExchangeProvider {
+        EcdhProvider::key_exchange(
+            Identifier::from(KEY_EXCHANGE),
+            Zeroizing::new(KEY_EXCHANGE_SECRET),
+        )
+    }
+
+    /// `create_contact_request` for `input` as a request that names the tests' key exchange,
+    /// and whether it asked the host for the extended public key.
+    #[cfg(feature = "mocks")]
+    async fn created_contact_request_v2(
         sdk: &Sdk,
         input: ContactRequestInput,
     ) -> (Result<ContactRequestResult, Error>, bool) {
@@ -2505,16 +2521,10 @@ mod tests {
 
         let asked_xpub = AtomicBool::new(false);
         let created = sdk
-            .create_contact_request(
-                input,
-                EcdhProvider::key_encapsulation(SenderRecovery::Secret(Zeroizing::new(
-                    RECOVERY_SECRET,
-                ))),
-                |_| {
-                    asked_xpub.store(true, Ordering::SeqCst);
-                    std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN]))
-                },
-            )
+            .create_contact_request(input, key_exchange_provider(), |_| {
+                asked_xpub.store(true, Ordering::SeqCst);
+                std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN]))
+            })
             .await;
         (created, asked_xpub.load(Ordering::SeqCst))
     }
@@ -2530,19 +2540,16 @@ mod tests {
         })
     }
 
-    /// The public creation path builds a hybrid request when it is given the key encapsulation
-    /// provider and the recipient key is an `ML_KEM_768_ECDH_P384` key. The request is a
-    /// document of the hybrid type, `contactRequestV2`: it carries the two hybrid properties
-    /// at the sizes the contract takes, names the two keys, passes that type's checks and not
-    /// those of `contactRequest`, and its id is one of that type. Its three encrypted
-    /// properties read under the key the recipient derives from its private key and the
-    /// sender from its recovery secret.
+    /// The public creation path builds a `contactRequestV2` when it is given the key exchange
+    /// provider. The request names the exchange and no key index, passes that type's checks
+    /// and not those of `contactRequest`, and its id is one of that type. Its three encrypted
+    /// properties read under the key either identity derives from the exchange's secret, and
+    /// not under the key of a request the recipient writes back over the same exchange.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_create_a_hybrid_contact_request_its_recipient_and_its_sender_read() {
+    async fn should_create_a_contact_request_v2_that_names_its_key_exchange() {
         use crate::platform::dashpay::{
-            hybrid_contact_request_key_for_recipient, hybrid_contact_request_key_for_sender,
-            ContactRequestKind,
+            contact_request_key_exchange_id, contact_request_v2_key, ContactRequestKind,
         };
         use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
         use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
@@ -2554,8 +2561,8 @@ mod tests {
         let address = [3u8; SHIELDED_ADDRESS_LEN];
 
         let (created, asked_xpub) =
-            created_hybrid_contact_request(&sdk, hybrid_contact_request_input(Some(address))).await;
-        let created = created.expect("the hybrid request is created");
+            created_contact_request_v2(&sdk, contact_request_v2_input(Some(address))).await;
+        let created = created.expect("the request is created");
         assert!(asked_xpub, "the host answered for the request");
 
         let bytes = |name: &str| {
@@ -2566,10 +2573,17 @@ mod tests {
                 .to_binary_bytes()
                 .expect("bytes")
         };
-        assert_eq!(bytes(KEM_CIPHERTEXT).len(), 1137);
-        assert_eq!(bytes(SENDER_RECOVERY).len(), 60);
-        assert_eq!(created.properties["senderKeyIndex"], Value::U32(7));
-        assert_eq!(created.properties["recipientKeyIndex"], Value::U32(8));
+        assert_eq!(
+            created.properties[KEY_EXCHANGE_ID],
+            Value::Identifier(KEY_EXCHANGE)
+        );
+        assert_eq!(
+            created.properties["toUserId"],
+            Value::Identifier([2; 32]),
+            "the recipient given by id alone"
+        );
+        assert!(!created.properties.contains_key("senderKeyIndex"));
+        assert!(!created.properties.contains_key("recipientKeyIndex"));
         assert_eq!(bytes("encryptedPublicKey").len(), 96);
 
         let judged_as = |document_type_name: &str| {
@@ -2582,107 +2596,139 @@ mod tests {
                 )
                 .expect("the contract judges the request")
         };
-        let validation = judged_as(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME);
+        let validation = judged_as(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME);
         assert!(validation.is_valid(), "{:?}", validation.errors);
         assert!(
             !judged_as(CONTACT_REQUEST).is_valid(),
-            "contactRequest takes neither hybrid property"
+            "contactRequest takes no keyExchangeId and requires the key indexes"
         );
         assert_eq!(
             created.id,
             Document::generate_document_id_v0(
                 &contract.id(),
                 &created.owner_id,
-                HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
                 created.entropy.as_slice(),
             )
         );
 
         let request = stored(&created);
-        assert_eq!(ContactRequestKind::of(&request), ContactRequestKind::Hybrid);
-        let for_recipient =
-            hybrid_contact_request_key_for_recipient(&request, &HYBRID_RECIPIENT_PRIVATE_KEY)
-                .expect("the recipient derives the key");
-        let for_sender = hybrid_contact_request_key_for_sender(
-            &request,
-            &SenderRecovery::Secret(Zeroizing::new(RECOVERY_SECRET)),
-        )
-        .expect("the sender recovers the key");
-        assert_eq!(for_recipient, for_sender);
+        assert_eq!(
+            ContactRequestKind::of(&request),
+            ContactRequestKind::KeyExchange
+        );
+        assert_eq!(
+            contact_request_key_exchange_id(&request),
+            Ok(Identifier::from(KEY_EXCHANGE))
+        );
+        let key = contact_request_v2_key(&request, &KEY_EXCHANGE_SECRET)
+            .expect("the request names an exchange");
 
         assert_eq!(
-            decrypt_extended_public_key(&for_recipient, &bytes("encryptedPublicKey"))
+            decrypt_extended_public_key(&key, &bytes("encryptedPublicKey"))
                 .expect("the key decrypts"),
             vec![4u8; COMPACT_XPUB_LEN]
         );
         assert_eq!(
-            decrypt_account_label(&for_recipient, &bytes("encryptedAccountLabel"))
+            decrypt_account_label(&key, &bytes("encryptedAccountLabel"))
                 .expect("the label decrypts"),
             "savings"
         );
         assert_eq!(
-            decrypt_shielded_address(&for_recipient, &bytes(ENCRYPTED_SHIELDED_ADDRESS))
+            decrypt_shielded_address(&key, &bytes(ENCRYPTED_SHIELDED_ADDRESS))
                 .expect("the address decrypts"),
             address
         );
+
+        // The request the recipient writes back over the same exchange has another key
+        let mut answer = stored(&created);
+        let Document::V0(v0) = &mut answer;
+        v0.owner_id = Identifier::from([2; 32]);
+        let answer_key = contact_request_v2_key(&answer, &KEY_EXCHANGE_SECRET)
+            .expect("the answer names the exchange");
+        assert_ne!(*answer_key, *key);
+        assert_ne!(
+            decrypt_extended_public_key(&answer_key, &bytes("encryptedPublicKey")).ok(),
+            Some(vec![4u8; COMPACT_XPUB_LEN])
+        );
     }
 
-    /// A request built again, as a retry is, encapsulates anew and draws a new nonce: the two
-    /// share no ciphertext and no recovery field.
+    /// Two requests built on one exchange by one sender share their key, and each encrypts
+    /// under IVs of its own: the same extended public key never encrypts the same way twice.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_encapsulate_anew_for_every_hybrid_request_built() {
+    async fn should_encrypt_anew_for_every_request_built_on_one_key_exchange() {
         let latest = PlatformVersion::latest();
         let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
 
         let mut requests = vec![];
         for _ in 0..2 {
             let (created, _) =
-                created_hybrid_contact_request(&sdk, hybrid_contact_request_input(None)).await;
-            requests.push(created.expect("the hybrid request is created").properties);
+                created_contact_request_v2(&sdk, contact_request_v2_input(None)).await;
+            requests.push(created.expect("the request is created"));
         }
-        assert_ne!(requests[0][KEM_CIPHERTEXT], requests[1][KEM_CIPHERTEXT]);
-        let field = |request: &BTreeMap<String, Value>| {
-            request[SENDER_RECOVERY].to_binary_bytes().expect("bytes")
-        };
-        assert_ne!(field(&requests[0])[..12], field(&requests[1])[..12]);
-        assert_ne!(field(&requests[0])[12..], field(&requests[1])[12..]);
+        assert_eq!(
+            requests[0].properties[KEY_EXCHANGE_ID],
+            requests[1].properties[KEY_EXCHANGE_ID]
+        );
+        assert_ne!(
+            requests[0].properties["encryptedPublicKey"],
+            requests[1].properties["encryptedPublicKey"]
+        );
+        assert_ne!(requests[0].entropy, requests[1].entropy);
     }
 
-    /// The provider and the recipient key must agree. An `ML_KEM_768_ECDH_P384` recipient key
-    /// with an ECDH provider is refused before the host is asked for the shared secret or the
-    /// extended public key, and a secp256k1 recipient key with the key encapsulation provider
-    /// before it is asked for the extended public key: neither builds a request of a kind its
-    /// keys cannot read.
+    /// A classical request to an `ML_KEM_768_ECDH_P384` key is refused before the host is
+    /// asked for the shared secret or the extended public key: the key is no secp256k1 point,
+    /// and what is written to it is a key exchange.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_refuse_a_provider_that_does_not_match_the_recipient_key() {
-        let latest = PlatformVersion::latest();
-        let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
+    async fn should_refuse_a_classical_request_to_a_key_encapsulation_key() {
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::v0::IdentityV0;
+        use dpp::platform_value::BinaryData;
+        use dpp::util::ml_kem_768_ecdh_p384;
 
-        let (created, asked_secret, asked_xpub) =
-            created_contact_request(&sdk, hybrid_contact_request_input(None)).await;
+        let version = classical();
+        let (sdk, _directory) = sdk_on_the_classical_network(version).await;
+
+        let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 2,
+            purpose: Purpose::DECRYPTION,
+            security_level: SecurityLevel::MEDIUM,
+            contract_bounds: None,
+            key_type: KeyType::ML_KEM_768_ECDH_P384,
+            read_only: false,
+            data: BinaryData::new(
+                ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+                    &[7; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+                )
+                .expect("an encapsulation key"),
+            ),
+            disabled_at: None,
+        });
+        let mut input = contact_request_input(None);
+        input.recipient = RecipientIdentity::Identity(Identity::V0(IdentityV0 {
+            id: Identifier::from([2; 32]),
+            public_keys: BTreeMap::from([(2, key)]),
+            balance: 0,
+            revision: 0,
+        }));
+
+        let (created, asked_secret, asked_xpub) = created_contact_request(&sdk, input).await;
         let refusal = created
-            .expect_err("an ECDH provider cannot key a request to a hybrid key")
+            .expect_err("an ECDH provider cannot key a request to a key encapsulation key")
             .to_string();
-        assert!(refusal.contains("key_encapsulation"), "{refusal}");
+        assert!(refusal.contains("EcdhProvider::key_exchange"), "{refusal}");
         assert!(!asked_secret, "the shared secret was not asked for");
         assert!(!asked_xpub, "the extended public key was not asked for");
-
-        let (created, asked_xpub) =
-            created_hybrid_contact_request(&sdk, contact_request_input(None)).await;
-        let refusal = created
-            .expect_err("a hybrid request cannot name secp256k1 keys")
-            .to_string();
-        assert!(refusal.contains("ECDSA_SECP256K1"), "{refusal}");
-        assert!(!asked_xpub, "the extended public key was not asked for");
     }
 
-    /// A classical request built with the same SDK is what it was: no hybrid property, and
-    /// its fields under the shared key the host gave.
+    /// A classical request built with the same SDK is what it was: it names no key exchange,
+    /// and its fields are under the shared key the host gave.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_create_a_classical_contact_request_without_the_hybrid_properties() {
+    async fn should_create_a_classical_contact_request_that_names_no_key_exchange() {
         use crate::platform::dashpay::ContactRequestKind;
         use platform_encryption::decrypt_extended_public_key;
 
@@ -2693,8 +2739,9 @@ mod tests {
             created_contact_request(&sdk, contact_request_input(None)).await;
         let created = created.expect("the classical request is created");
         assert!(asked_secret && asked_xpub);
-        assert!(!created.properties.contains_key(KEM_CIPHERTEXT));
-        assert!(!created.properties.contains_key(SENDER_RECOVERY));
+        assert!(!created.properties.contains_key(KEY_EXCHANGE_ID));
+        assert_eq!(created.properties["senderKeyIndex"], Value::U32(1));
+        assert_eq!(created.properties["recipientKeyIndex"], Value::U32(2));
         assert_eq!(
             ContactRequestKind::of(&stored(&created)),
             ContactRequestKind::Classical
@@ -2711,50 +2758,51 @@ mod tests {
         );
     }
 
-    /// A hybrid request on a network whose version the SDK cannot raise to 16 (no answer to
-    /// the version lookup is staged) is refused before the host is asked for anything.
+    /// A request that names a key exchange on a network whose version the SDK cannot raise to
+    /// 16 (no answer to the version lookup is staged) is refused before the host is asked for
+    /// anything.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_refuse_a_hybrid_request_below_protocol_version_16() {
+    async fn should_refuse_a_contact_request_v2_below_protocol_version_16() {
         let seeded = PlatformVersion::get(15).expect("protocol version 15");
         let (sdk, _directory) = sdk_resolving(seeded, &dashpay(seeded)).await;
 
         let (created, asked_xpub) =
-            created_hybrid_contact_request(&sdk, hybrid_contact_request_input(None)).await;
+            created_contact_request_v2(&sdk, contact_request_v2_input(None)).await;
         assert!(created.is_err(), "the request is refused");
         assert!(!asked_xpub, "the extended public key was not asked for");
-        assert!(sdk.prepare_hybrid_contact_request(None).await.is_err());
+        assert!(sdk.prepare_contact_request_v2(None).await.is_err());
     }
 
     /// An SDK seeded below protocol version 16 on a network that runs it learns the network's
-    /// version before it resolves DashPay, so a hybrid request is prepared against the
-    /// contract that has its properties.
+    /// version before it resolves DashPay, so a request that names a key exchange is prepared
+    /// against the contract that has its type.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_learn_the_network_version_before_preparing_a_hybrid_request() {
-        use crate::platform::dashpay::dashpay_contact_requests_can_be_hybrid;
+    async fn should_learn_the_network_version_before_preparing_a_contact_request_v2() {
+        use crate::platform::dashpay::dashpay_contact_requests_name_a_key_exchange;
 
         let latest = dashpay(PlatformVersion::latest());
-        assert!(dashpay_contact_requests_can_be_hybrid(&latest));
+        assert!(dashpay_contact_requests_name_a_key_exchange(&latest));
         let (mut sdk, _directory) = sdk_at_14_resolving(&latest).await;
         crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
 
         let prepared = sdk
-            .prepare_hybrid_contact_request(None)
+            .prepare_contact_request_v2(None)
             .await
-            .expect("the hybrid request is prepared");
+            .expect("the request is prepared");
         assert!(sdk.protocol_version_number() >= 16);
         assert!(prepared
             .contact_request_document_type()
             .properties()
-            .contains_key(KEM_CIPHERTEXT));
+            .contains_key(KEY_EXCHANGE_ID));
     }
 
     /// A request is keyed by the provider of the kind it was prepared as. One prepared as a
-    /// hybrid request is a `contactRequestV2`, which requires the two hybrid properties: keyed
-    /// by the secp256k1 exchange it would lack them and be refused by consensus after the fee
-    /// is charged, so it is refused here, before the host is asked for anything. One prepared
-    /// as a classical request has no property for the ciphertext.
+    /// `contactRequestV2` requires `keyExchangeId`: keyed by the secp256k1 exchange it would
+    /// lack it and be refused by consensus after the fee is charged, so it is refused here,
+    /// before the host is asked for anything. One prepared as a classical request has no
+    /// property to name an exchange with.
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_refuse_a_provider_of_another_kind_than_the_request_was_prepared_as() {
@@ -2766,18 +2814,18 @@ mod tests {
         let (classical_sdk, _classical_directory) =
             sdk_resolving(latest, &dashpay(classical())).await;
 
-        let hybrid = sdk
-            .prepare_hybrid_contact_request(None)
+        let v2 = sdk
+            .prepare_contact_request_v2(None)
             .await
-            .expect("a hybrid request is prepared");
-        assert_eq!(hybrid.kind(), ContactRequestKind::Hybrid);
+            .expect("a contactRequestV2 is prepared");
+        assert_eq!(v2.kind(), ContactRequestKind::KeyExchange);
         assert_eq!(
-            hybrid.contact_request_document_type().name(),
-            HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+            v2.contact_request_document_type().name(),
+            CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME
         );
         let refusal = sdk
             .build_contact_request(
-                &hybrid,
+                &v2,
                 contact_request_input(None),
                 EcdhProvider::<NoPrivateKey, _, _, _>::ClientSide {
                     get_shared_secret:
@@ -2790,9 +2838,9 @@ mod tests {
                 },
             )
             .await
-            .expect_err("a request prepared as a hybrid one is not keyed by the exchange");
+            .expect_err("a request prepared as a contactRequestV2 is not keyed by ECDH");
         assert!(
-            matches!(&refusal, Error::InvalidRequest(message) if message.contains("key_encapsulation")),
+            matches!(&refusal, Error::InvalidRequest(message) if message.contains("EcdhProvider::key_exchange")),
             "{refusal}"
         );
 
@@ -2808,39 +2856,37 @@ mod tests {
         let refusal = classical_sdk
             .build_contact_request(
                 &classical,
-                hybrid_contact_request_input(None),
-                EcdhProvider::key_encapsulation(SenderRecovery::Secret(Zeroizing::new(
-                    RECOVERY_SECRET,
-                ))),
+                contact_request_v2_input(None),
+                key_exchange_provider(),
                 |_| -> std::future::Ready<Result<Vec<u8>, Error>> {
                     panic!("the extended public key must not be asked for")
                 },
             )
             .await
-            .expect_err("a request prepared as a classical one takes no ciphertext")
-            .to_string();
+            .expect_err("a request prepared as a classical one names no key exchange");
         assert!(
-            refusal.contains("prepare_hybrid_contact_request"),
+            matches!(&refusal, Error::InvalidRequest(message)
+                if message.contains("prepare_contact_request_v2")),
             "{refusal}"
         );
     }
 
-    /// An SDK at a protocol version with hybrid requests, resolving a DashPay contract that
-    /// lacks the hybrid type: preparing a hybrid request is refused, and so is building one
-    /// against a request prepared as a classical one.
+    /// An SDK at a protocol version with `contactRequestV2`, resolving a DashPay contract that
+    /// lacks the type: preparing a request that names a key exchange is refused, and so is
+    /// building one against a request prepared as a classical one.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_refuse_a_hybrid_request_the_contract_lacks() {
+    async fn should_refuse_a_contact_request_v2_the_contract_lacks() {
         let without_properties = dashpay(PlatformVersion::get(15).expect("protocol version 15"));
         let (sdk, _directory) = sdk_resolving(PlatformVersion::latest(), &without_properties).await;
 
         let refusal = sdk
-            .prepare_hybrid_contact_request(None)
+            .prepare_contact_request_v2(None)
             .await
-            .expect_err("preparing a hybrid request the contract lacks is refused")
+            .expect_err("preparing a request of a type the contract lacks is refused")
             .to_string();
         assert!(
-            refusal.contains(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME),
+            refusal.contains(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME),
             "{refusal}"
         );
 
@@ -2851,26 +2897,24 @@ mod tests {
         let refusal = sdk
             .build_contact_request(
                 &prepared,
-                hybrid_contact_request_input(None),
-                EcdhProvider::key_encapsulation(SenderRecovery::Secret(Zeroizing::new(
-                    RECOVERY_SECRET,
-                ))),
+                contact_request_v2_input(None),
+                key_exchange_provider(),
                 |_| std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN])),
             )
             .await
-            .expect_err("building a hybrid request as a contactRequest is refused")
+            .expect_err("building a request that names an exchange as a contactRequest is refused")
             .to_string();
-        assert!(refusal.contains(KEM_CIPHERTEXT), "{refusal}");
+        assert!(refusal.contains(KEY_EXCHANGE_ID), "{refusal}");
     }
 
     /// An SDK that was running when the network upgraded to protocol version 16 may hold the
     /// DashPay of the version before: a context provider that keeps a contract it was given
-    /// keeps serving it. A hybrid request is then prepared against the network's DashPay,
-    /// read again, which takes the older one's place in the provider, so the proof confirming
-    /// the request is verified with it too.
+    /// keeps serving it. A request that names a key exchange is then prepared against the
+    /// network's DashPay, read again, which takes the older one's place in the provider, so
+    /// the proof confirming the request is verified with it too.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_prepare_a_hybrid_request_when_the_provider_holds_dashpay_from_before_the_upgrade(
+    async fn should_prepare_a_contact_request_v2_when_the_provider_holds_dashpay_from_before_the_upgrade(
     ) {
         use dash_context_provider::ContextProvider;
 
@@ -2892,10 +2936,10 @@ mod tests {
             .await
             .expect("the DashPay fetch is expected");
         let prepared = sdk
-            .prepare_hybrid_contact_request(None)
+            .prepare_contact_request_v2(None)
             .await
-            .expect("the hybrid request is prepared against the network's DashPay");
-        assert!(carries_hybrid_properties(
+            .expect("the request is prepared against the network's DashPay");
+        assert!(names_a_key_exchange(
             prepared.contact_request_document_type()
         ));
 
@@ -2905,7 +2949,7 @@ mod tests {
             .expect("the provider answers")
             .expect("the provider holds DashPay");
         assert!(
-            dashpay_contact_requests_can_be_hybrid(&held),
+            dashpay_contact_requests_name_a_key_exchange(&held),
             "the provider holds the network's DashPay for the confirmation proof"
         );
     }
@@ -2941,7 +2985,7 @@ mod tests {
             .expect_err("the network takes no new contactRequest");
         assert!(
             matches!(&refusal, Error::InvalidRequest(message)
-                if message.contains("prepare_hybrid_contact_request")),
+                if message.contains("prepare_contact_request_v2")),
             "{refusal}"
         );
 
@@ -2950,14 +2994,14 @@ mod tests {
             .get_data_contract(&after_upgrade.id(), latest)
             .expect("the provider answers")
             .expect("the provider holds DashPay");
-        assert!(dashpay_contact_requests_can_be_hybrid(&held));
+        assert!(dashpay_contact_requests_name_a_key_exchange(&held));
     }
 
     /// From protocol version 16 DashPay keeps `contactRequest` for the requests already
     /// stored and takes no new one (`creationRestrictionMode` 2). Consensus refuses a create
     /// after the fee is charged, so the SDK refuses to prepare one, and the public creation
     /// path refuses before the host is asked for the shared secret or the extended public
-    /// key. The hybrid request is prepared on the same SDK.
+    /// key. A request that names a key exchange is prepared on the same SDK.
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_refuse_a_classical_request_where_dashpay_takes_no_new_one() {
@@ -2978,8 +3022,8 @@ mod tests {
             .expect_err("DashPay takes no new contactRequest");
         assert!(
             matches!(&refusal, Error::InvalidRequest(message)
-                if message.contains(HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
-                    && message.contains("prepare_hybrid_contact_request")),
+                if message.contains(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
+                    && message.contains("prepare_contact_request_v2")),
             "{refusal}"
         );
 
@@ -2994,17 +3038,18 @@ mod tests {
             "the host was asked for keys of a request that is not sent"
         );
 
-        sdk.prepare_hybrid_contact_request(None)
+        sdk.prepare_contact_request_v2(None)
             .await
-            .expect("the hybrid request is prepared");
+            .expect("the contactRequestV2 is prepared");
     }
 
-    /// The same SDK reads hybrid requests: a query names their document type, which the held
-    /// DashPay from before the upgrade does not have, so the network's DashPay is read first
-    /// and the query is made with it. The mock answers that query alone.
+    /// The same SDK reads the requests that name a key exchange: a query names their document
+    /// type, which the held DashPay from before the upgrade does not have, so the network's
+    /// DashPay is read first and the query is made with it. The mock answers that query alone.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_read_hybrid_requests_when_the_provider_holds_dashpay_from_before_the_upgrade() {
+    async fn should_read_contact_requests_v2_when_the_provider_holds_dashpay_from_before_the_upgrade(
+    ) {
         use crate::platform::documents::document_query::DocumentQuery;
         use dash_context_provider::ContextProvider;
         use dpp::platform_value::platform_value;
@@ -3031,7 +3076,7 @@ mod tests {
         let query = DocumentQuery {
             select: drive::query::SelectProjection::documents(),
             data_contract: Arc::new(after_upgrade.clone()),
-            document_type_name: HYBRID_CONTACT_REQUEST_DOCUMENT_TYPE_NAME.to_string(),
+            document_type_name: CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME.to_string(),
             where_clauses: vec![WhereClause {
                 field: "toUserId".to_string(),
                 operator: WhereOperator::Equal,
@@ -3056,12 +3101,12 @@ mod tests {
                 Some(Documents::default()),
             )
             .await
-            .expect("the hybrid query is expected");
+            .expect("the contactRequestV2 query is expected");
 
         let read = sdk
-            .fetch_received_hybrid_contact_requests_resumable(recipient, None)
+            .fetch_received_contact_requests_v2_resumable(recipient, None)
             .await
-            .expect("the hybrid requests are read with the network's DashPay");
+            .expect("the requests are read with the network's DashPay");
         assert!(read.documents.is_empty());
         assert!(read.complete);
 
@@ -3070,6 +3115,6 @@ mod tests {
             .get_data_contract(&after_upgrade.id(), latest)
             .expect("the provider answers")
             .expect("the provider holds DashPay");
-        assert!(dashpay_contact_requests_can_be_hybrid(&held));
+        assert!(dashpay_contact_requests_name_a_key_exchange(&held));
     }
 }

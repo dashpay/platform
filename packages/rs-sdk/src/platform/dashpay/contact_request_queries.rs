@@ -11,13 +11,13 @@
 //! propagates as `Err`, leaving the caller's cursor untouched.
 //!
 //! From protocol version 16 DashPay has two document types of contact request,
-//! `contactRequest` and the hybrid `contactRequestV2` (see [`ContactRequestKind`]). A query
+//! `contactRequest` and `contactRequestV2` (see [`ContactRequestKind`]). A query
 //! names one type, so each kind has its own helpers and its own high-water cursor:
 //! [`Sdk::fetch_sent_contact_requests_resumable`] and
-//! [`Sdk::fetch_sent_hybrid_contact_requests_resumable`], and the same two for received
+//! [`Sdk::fetch_sent_contact_requests_v2_resumable`], and the same two for received
 //! requests. A wallet lists its contacts from both.
 
-use super::hybrid_contact_request::{dashpay_contact_requests_can_be_hybrid, ContactRequestKind};
+use super::contact_request_v2::{dashpay_contact_requests_name_a_key_exchange, ContactRequestKind};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
@@ -90,14 +90,14 @@ impl Sdk {
     /// The DashPay contract the contact requests of `kind` are read with, or `None` when it
     /// has no requests of that kind.
     ///
-    /// For hybrid requests that is a contract with the hybrid document type, which DashPay
-    /// has from protocol version 16. An SDK that runs an earlier version has none to read. An
-    /// SDK that runs 16 or later and holds a DashPay without the type holds the one from
-    /// before the upgrade, which a context provider keeps serving, so the network's is read
-    /// again, as it is to prepare a hybrid request.
+    /// For the requests that name a key exchange that is a contract with the document type
+    /// `contactRequestV2`, which DashPay has from protocol version 16. An SDK that runs an
+    /// earlier version has none to read. An SDK that runs 16 or later and holds a DashPay
+    /// without the type holds the one from before the upgrade, which a context provider keeps
+    /// serving, so the network's is read again, as it is to prepare such a request.
     ///
     /// The network's protocol version is not looked up here: an SDK learns it from any proved
-    /// response. One that has not yet reads no hybrid requests, and reads them on the next
+    /// response. One that has not yet reads no `contactRequestV2`, and reads them on the next
     /// sweep, which starts from the same cursor.
     async fn dashpay_contract_for_contact_requests_of(
         &self,
@@ -105,7 +105,7 @@ impl Sdk {
     ) -> Result<Option<Arc<DataContract>>, Error> {
         let contract = self.fetch_dashpay_contract().await?;
         if kind == ContactRequestKind::Classical
-            || dashpay_contact_requests_can_be_hybrid(&contract)
+            || dashpay_contact_requests_name_a_key_exchange(&contract)
         {
             return Ok(Some(contract));
         }
@@ -116,7 +116,7 @@ impl Sdk {
         Ok(self
             .refetch_system_data_contract(contract.id())
             .await?
-            .filter(|contract| dashpay_contact_requests_can_be_hybrid(contract)))
+            .filter(|contract| dashpay_contact_requests_name_a_key_exchange(contract)))
     }
 
     /// Drain the contact requests of `kind`, the documents of its type, matching `filter_field ==
@@ -292,19 +292,19 @@ impl Sdk {
         .await
     }
 
-    /// [`Self::fetch_sent_contact_requests_resumable`] for the hybrid contact requests
-    /// `identity_id` sent, the documents of the type `contactRequestV2`. Their `$createdAt`
-    /// cursor is their own, apart from the one of the classical requests.
+    /// [`Self::fetch_sent_contact_requests_resumable`] for the contact requests that name a
+    /// key exchange which `identity_id` sent, the documents of the type `contactRequestV2`.
+    /// Their `$createdAt` cursor is their own, apart from the one of the classical requests.
     ///
     /// On a network before protocol version 16, which has no such type, nothing is read and
     /// the result is empty and complete.
-    pub async fn fetch_sent_hybrid_contact_requests_resumable(
+    pub async fn fetch_sent_contact_requests_v2_resumable(
         &self,
         identity_id: Identifier,
         after_created_at: Option<u64>,
     ) -> Result<ResumableContactRequests, Error> {
         self.fetch_contact_requests_resumable(
-            ContactRequestKind::Hybrid,
+            ContactRequestKind::KeyExchange,
             "$ownerId",
             identity_id,
             after_created_at,
@@ -312,19 +312,20 @@ impl Sdk {
         .await
     }
 
-    /// [`Self::fetch_received_contact_requests_resumable`] for the hybrid contact requests
-    /// `identity_id` received, the documents of the type `contactRequestV2`. Their
-    /// `$createdAt` cursor is their own, apart from the one of the classical requests.
+    /// [`Self::fetch_received_contact_requests_resumable`] for the contact requests that name
+    /// a key exchange which `identity_id` received, the documents of the type
+    /// `contactRequestV2`. Their `$createdAt` cursor is their own, apart from the one of the
+    /// classical requests.
     ///
     /// On a network before protocol version 16, which has no such type, nothing is read and
     /// the result is empty and complete.
-    pub async fn fetch_received_hybrid_contact_requests_resumable(
+    pub async fn fetch_received_contact_requests_v2_resumable(
         &self,
         identity_id: Identifier,
         after_created_at: Option<u64>,
     ) -> Result<ResumableContactRequests, Error> {
         self.fetch_contact_requests_resumable(
-            ContactRequestKind::Hybrid,
+            ContactRequestKind::KeyExchange,
             "toUserId",
             identity_id,
             after_created_at,
@@ -667,19 +668,20 @@ mod tests {
             assert!(!resumable.complete);
         }
 
-        /// The hybrid contact requests are the documents of another type, `contactRequestV2`,
-        /// so they are read by a query of their own: the mock answers that query alone, and a
+        /// The contact requests that name a key exchange are the documents of another type,
+        /// `contactRequestV2`, so they are read by a query of their own: the mock answers that
+        /// query alone, and a
         /// query for `contactRequest` documents would fail the sweep. The classical helper
         /// keeps asking for `contactRequest`.
         #[tokio::test]
-        async fn should_read_hybrid_contact_requests_from_their_own_document_type() {
+        async fn should_read_contact_requests_v2_from_their_own_document_type() {
             let version = PlatformVersion::latest();
             let contract = Arc::new(
                 load_system_data_contract(SystemDataContract::Dashpay, version)
                     .expect("expected the dashpay contract"),
             );
             let recipient = Identifier::new([7; 32]);
-            let hybrid_query = DocumentQuery {
+            let v2_query = DocumentQuery {
                 document_type_name: "contactRequestV2".to_string(),
                 ..received_page_query(&contract, recipient, None)
             };
@@ -691,29 +693,29 @@ mod tests {
                 .expect("expected a mock sdk");
             sdk.mock()
                 .expect_fetch_many::<Identifier, Document, _, ContactRequestDocuments>(
-                    hybrid_query,
+                    v2_query,
                     Some(sweep(0..3)),
                 )
                 .await
-                .expect("expected to register the hybrid page");
+                .expect("expected to register the contactRequestV2 page");
 
-            let hybrid = sdk
-                .fetch_received_hybrid_contact_requests_resumable(recipient, None)
+            let v2 = sdk
+                .fetch_received_contact_requests_v2_resumable(recipient, None)
                 .await
-                .expect("expected the hybrid requests");
-            assert_eq!(hybrid.documents.len(), 3);
-            assert!(hybrid.complete);
+                .expect("expected the contactRequestV2 documents");
+            assert_eq!(v2.documents.len(), 3);
+            assert!(v2.complete);
 
             sdk.fetch_received_contact_requests_resumable(recipient, None)
                 .await
                 .expect_err("the classical requests are another query, which is not staged");
         }
 
-        /// Before protocol version 16 DashPay has no hybrid type. An SDK at such a version
-        /// reads nothing for the hybrid requests and makes no request: the mock has no answer
+        /// Before protocol version 16 DashPay has no `contactRequestV2`. An SDK at such a
+        /// version reads nothing for that type and makes no request: the mock has no answer
         /// staged, so any request would fail.
         #[tokio::test]
-        async fn should_read_no_hybrid_contact_requests_before_protocol_version_16() {
+        async fn should_read_no_contact_requests_v2_before_protocol_version_16() {
             let version = PlatformVersion::get(15).expect("expected protocol version 15");
             let contract = Arc::new(
                 load_system_data_contract(SystemDataContract::Dashpay, version)
@@ -727,9 +729,9 @@ mod tests {
             let identity_id = Identifier::new([7; 32]);
 
             for resumable in [
-                sdk.fetch_received_hybrid_contact_requests_resumable(identity_id, None)
+                sdk.fetch_received_contact_requests_v2_resumable(identity_id, None)
                     .await,
-                sdk.fetch_sent_hybrid_contact_requests_resumable(identity_id, Some(5))
+                sdk.fetch_sent_contact_requests_v2_resumable(identity_id, Some(5))
                     .await,
             ] {
                 let resumable = resumable.expect("expected an empty answer without a request");
