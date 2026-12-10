@@ -532,7 +532,10 @@ mod replacement_tests {
             // From protocol version 16 the profile holds the post-quantum Platform address
             // of DashPay v4, 33 bytes where v3's address is 21, after the presence byte of
             // the 21-byte property it leaves out: 13 bytes more to write (+5_980).
-            1507700,
+            // DashPay v4's contactRequestV2 type is one more node in the tree of the
+            // contract's document types, which the write of a profile is billed through
+            // (+320).
+            1508020,
         )
         .await;
     }
@@ -1437,12 +1440,8 @@ mod replacement_tests {
     async fn test_document_replace_on_document_type_that_is_not_mutable() {
         run_document_replace_on_document_type_that_is_not_mutable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            486040, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
-                    // and the 64-byte shielded address DashPay v3 adds; from v16 the random
-                    // request is a hybrid one, with the 1,137-byte `kemCiphertext` and the
-                    // 60-byte `senderRecovery` of DashPay v4 and a presence byte for each:
-                    // the refused replace loads 1,199 bytes more of the stored request, at
-                    // 20 credits a byte (+23_980)
+            462060, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
+                    // and the 64-byte shielded address DashPay v3 adds
         )
         .await;
     }

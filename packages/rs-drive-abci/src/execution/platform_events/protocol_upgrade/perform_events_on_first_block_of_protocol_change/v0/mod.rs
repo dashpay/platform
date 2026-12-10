@@ -3208,13 +3208,14 @@ mod tests {
         assert_eq!(only_profile(), after_move);
     }
 
-    /// The same boundary for `contactRequest`, to which DashPay v4 adds the two optional
-    /// properties of a hybrid request after every property v3 has. A request written under
+    /// The same boundary for contact requests. DashPay v4 adds a document type, the hybrid
+    /// `contactRequestV2`, and leaves `contactRequest` as v3 has it. A request written under
     /// v3 with every property is not rewritten and reads back under the stored v4 as it was
-    /// written, a classical request. From then on a hybrid request is written beside it, and
-    /// a classical one is written as before.
+    /// written. From then on the stored contract has the new type with its storage, so a
+    /// hybrid request is written, to the same contact under the same account reference as the
+    /// stored one, and a `contactRequest` is written as before.
     #[tokio::test]
-    async fn should_keep_a_v3_contact_request_readable_on_transition_to_version_16_and_take_a_hybrid_one(
+    async fn should_add_the_hybrid_contact_request_type_on_transition_to_version_16_and_keep_stored_requests(
     ) {
         use crate::execution::validation::state_transition::tests::setup_identity;
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
@@ -3291,24 +3292,26 @@ mod tests {
                 .expect("expected to commit");
             processing_result.into_execution_results().remove(0)
         };
-        let stored_contact_requests =
-            |contract: &DataContract, platform_version: &PlatformVersion| -> Vec<Document> {
-                let query = DriveDocumentQuery::from_sql_expr(
-                    "select * from contactRequest",
-                    contract,
-                    Some(&platform.config.drive),
-                    platform_version,
-                )
-                .expect("expected a document query");
-                platform
-                    .drive
-                    .query_documents(query, None, false, None, None)
-                    .expect("expected to query documents")
-                    .documents()
-                    .to_vec()
-            };
-        // A contact request of the sender to the recipient under `account_reference`, with
-        // every property DashPay v3 has and none of the two v4 adds, and the entropy of its id.
+        let stored_requests = |document_type_name: &str,
+                               contract: &DataContract,
+                               platform_version: &PlatformVersion|
+         -> Vec<Document> {
+            let query = DriveDocumentQuery::from_sql_expr(
+                &format!("select * from {document_type_name}"),
+                contract,
+                Some(&platform.config.drive),
+                platform_version,
+            )
+            .expect("expected a document query");
+            platform
+                .drive
+                .query_documents(query, None, false, None, None)
+                .expect("expected to query documents")
+                .documents()
+                .to_vec()
+        };
+        // A request of the type `contact_request_type` from the sender to the recipient under
+        // `account_reference`, with every property the type has, and the entropy of its id.
         let contact_request = |contact_request_type: DocumentTypeRef,
                                account_reference: u32,
                                nonce,
@@ -3336,9 +3339,6 @@ mod tests {
             document.set("encryptedAccountLabel", Value::Bytes(vec![8u8; 48]));
             document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 64]));
             assert!(document.get("autoAcceptProof").is_some());
-            for property in HYBRID_PROPERTIES {
-                document.remove(property);
-            }
             (document, entropy)
         };
         let create = |document: Document,
@@ -3382,7 +3382,7 @@ mod tests {
             ),
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
-        let stored_under_v3 = stored_contact_requests(&dashpay_v3, platform_version_15);
+        let stored_under_v3 = stored_requests("contactRequest", &dashpay_v3, platform_version_15);
         assert_eq!(stored_under_v3.len(), 1, "expected one stored request");
         let stored_under_v3 = stored_under_v3
             .into_iter()
@@ -3419,8 +3419,7 @@ mod tests {
             .data_contracts
             .merge_and_clear_block_cache();
 
-        // The stored contract is DashPay v4, whose contact request has the two properties
-        // DashPay v4 loads with
+        // The stored contract is DashPay v4, which has the hybrid type DashPay v4 loads with
         let (_fee, fetch_info) = platform
             .drive
             .get_contract_with_fetch_info_and_fee(
@@ -3444,37 +3443,43 @@ mod tests {
             .expect("expected the contactRequest document type");
         assert_eq!(
             contact_request_v4.properties(),
+            contact_request_v3.properties(),
+            "contactRequest is as DashPay v3 has it"
+        );
+        let hybrid_type = dashpay_v4
+            .document_type_for_name("contactRequestV2")
+            .expect("expected the contactRequestV2 document type");
+        assert_eq!(
+            hybrid_type.properties(),
             dashpay_v4_loaded
-                .document_type_for_name("contactRequest")
-                .expect("expected the loaded contactRequest document type")
+                .document_type_for_name("contactRequestV2")
+                .expect("expected the loaded contactRequestV2 document type")
                 .properties(),
-            "the stored contact request properties are the ones DashPay v4 loads with"
+            "the stored hybrid request properties are the ones DashPay v4 loads with"
         );
         assert_eq!(
-            contact_request_v4
-                .properties()
-                .keys()
-                .skip(8)
-                .collect::<Vec<_>>(),
+            hybrid_type.properties().keys().skip(8).collect::<Vec<_>>(),
             HYBRID_PROPERTIES
         );
+        assert!(dashpay_v3
+            .document_type_for_name("contactRequestV2")
+            .is_err());
 
-        // The request is the document it was, without either new property
+        // The request is the document it was, and the new type holds nothing yet
         assert_eq!(
-            stored_contact_requests(&dashpay_v4, platform_version_16),
+            stored_requests("contactRequest", &dashpay_v4, platform_version_16),
             vec![stored_under_v3.clone()],
             "v4 must read the v3 contact request back unchanged"
         );
-        for property in HYBRID_PROPERTIES {
-            assert_eq!(stored_under_v3.get(property), None);
-        }
+        assert!(stored_requests("contactRequestV2", &dashpay_v4, platform_version_16).is_empty());
 
         // From here the chain is at 16
         let mut platform_state_16 = PlatformState::clone(&platform_state);
         platform_state_16.set_current_protocol_version_in_consensus(16);
 
-        // A hybrid request is written beside it
-        let (mut hybrid, entropy) = contact_request(contact_request_v4, 1, 3, platform_version_16);
+        // A hybrid request is written, to the same contact under the same account reference:
+        // the unique index it is held to is the new type's own
+        let (mut hybrid, entropy) = contact_request(hybrid_type, 0, 3, platform_version_16);
         hybrid.set(
             "kemCiphertext",
             Value::Bytes(vec![0x4b; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]),
@@ -3482,21 +3487,15 @@ mod tests {
         hybrid.set("senderRecovery", Value::Bytes(vec![0x5c; 60]));
         assert_matches!(
             process(
-                create(
-                    hybrid.clone(),
-                    contact_request_v4,
-                    entropy,
-                    3,
-                    platform_version_16
-                )
-                .await
-                .expect("expect to create documents batch transition"),
+                create(hybrid.clone(), hybrid_type, entropy, 3, platform_version_16)
+                    .await
+                    .expect("expect to create documents batch transition"),
                 &platform_state_16,
                 platform_version_16,
             ),
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
-        // And so is a classical one, as before
+        // And so is a contact request, as before
         let (classical, entropy) = contact_request(contact_request_v4, 2, 4, platform_version_16);
         assert_matches!(
             process(
@@ -3515,8 +3514,6 @@ mod tests {
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
 
-        let stored = stored_contact_requests(&dashpay_v4, platform_version_16);
-        assert_eq!(stored.len(), 3);
         // DashPay stores every integer as an i64, whatever the transition wrote it as
         let as_stored = |document: &Document| {
             document
@@ -3528,6 +3525,19 @@ mod tests {
                 })
                 .collect::<BTreeMap<_, _>>()
         };
+
+        let stored_hybrid = stored_requests("contactRequestV2", &dashpay_v4, platform_version_16);
+        assert_eq!(stored_hybrid.len(), 1);
+        assert_eq!(stored_hybrid[0].id(), hybrid.id());
+        assert_eq!(
+            stored_hybrid[0].properties(),
+            &as_stored(&hybrid),
+            "the hybrid request is stored with both hybrid properties"
+        );
+        assert_eq!(stored_hybrid[0].properties().len(), 10);
+
+        let stored = stored_requests("contactRequest", &dashpay_v4, platform_version_16);
+        assert_eq!(stored.len(), 2);
         let stored_with_id = |document: &Document| {
             stored
                 .iter()
@@ -3536,15 +3546,9 @@ mod tests {
         };
         assert_eq!(stored_with_id(&stored_under_v3), &stored_under_v3);
         assert_eq!(
-            stored_with_id(&hybrid).properties(),
-            &as_stored(&hybrid),
-            "the hybrid request is stored with both properties"
-        );
-        assert_eq!(stored_with_id(&hybrid).properties().len(), 10);
-        assert_eq!(
             stored_with_id(&classical).properties(),
             &as_stored(&classical),
-            "a classical request written at 16 holds neither property"
+            "a contact request written at 16 is stored as one written at 15 is"
         );
         assert_eq!(stored_with_id(&classical).properties().len(), 8);
     }

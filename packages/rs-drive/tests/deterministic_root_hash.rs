@@ -323,8 +323,8 @@ mod tests {
             // type. Each integer property of a definition names the type it is stored as. The
             // contract is DashPay v4, whose profile holds a post-quantum Platform address in a
             // new property, with a rule for it and one for the address of the earlier types,
-            // and whose contact request has the two properties of a hybrid request.
-            _ => "b07b7931dd6e978495b8d23b46ac4f4037830bd238df756eb0ebd5c255be3b87",
+            // and which has the hybrid contact request, the document type `contactRequestV2`.
+            _ => "66fc46e02a6cf1ffa2036609f54b332aee301ca6372814f73e592bc8accd26ed",
         };
 
         assert_eq!(

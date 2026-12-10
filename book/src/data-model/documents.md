@@ -806,7 +806,7 @@ This is the scheme the dashpay contact request already uses for `encryptedPublic
 
 So a ciphertext is `16 + 16 * ceil((len(plaintext) + 1) / 16)` bytes: at least 32, always a multiple of 16. The reader splits the first 16 bytes off as the IV, derives the shared key from its own private key and the sender's public key, and decrypts the rest.
 
-From protocol version 16 a DashPay contact request that carries `kemCiphertext` is a [hybrid request](../evo-sdk/dashpay-contact-requests.md#hybrid-contact-requests). Its encrypted properties keep this declaration and steps 2 and 3, but step 1 does not apply: their key comes from an ML-KEM-768 and ECDH P-384 key encapsulation to the recipient's key, and no secp256k1 key takes part. The SDK helpers named below refuse such a request (`EncryptedForError::HybridContactRequest`); `dash_sdk::platform::dashpay` reads it.
+From protocol version 16 DashPay also has a [hybrid contact request](../evo-sdk/dashpay-contact-requests.md#hybrid-contact-requests), the document type `contactRequestV2`. Its encrypted properties declare no `encryptedFor` and none of these steps applies to them: their key comes from an ML-KEM-768 and ECDH P-384 key encapsulation to the recipient's key, and no secp256k1 key takes part. `dash_sdk::platform::dashpay` reads and writes it.
 
 ### What consensus checks, and what it cannot
 

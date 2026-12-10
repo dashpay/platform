@@ -696,7 +696,9 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            // registering the copy of DashPay v4 costs 0.32 Dash: its hybrid contact request
+            // type and that type's four indexes are 0.06 Dash of registration fees
+            balance: 37_000_000_000, // 0.37 Dash
             revision: 0,
         }
         .into();
@@ -790,9 +792,10 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the two properties its contact request gains for a hybrid request, held
-            // together by `dependentRequired`: 227 more bytes as definitions
-            26003325880
+            // and the hybrid contact request it gains, the document type `contactRequestV2`:
+            // 917 more bytes as definitions, and the registration fee of one more document
+            // type with a unique index and three others (6_000_000_000)
+            32003852030
         );
 
         let check_result = platform
@@ -1389,7 +1392,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            balance: 37_000_000_000, // 0.37 Dash
             revision: 0,
         }
         .into();
@@ -1486,9 +1489,10 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the two properties its contact request gains for a hybrid request, held
-            // together by `dependentRequired`: 227 more bytes as definitions
-            26006651760
+            // and the hybrid contact request it gains, the document type `contactRequestV2`:
+            // 917 more bytes as definitions, and the registration fee of one more document
+            // type with a unique index and three others (6_000_000_000)
+            32007704060
         );
 
         let check_result = platform
@@ -1573,8 +1577,9 @@ mod tests {
             // we have enough balance only for 1 insertion (this is where this test is different);
             // from protocol version 15 one insertion stores the contract compiled, about 1.8
             // times its bytes, and DashPay v3 adds its declarations and a document type, so it
-            // needs more
-            balance: 26_400_000_000,
+            // needs more; DashPay v4 adds another document type with four indexes, 0.06 Dash
+            // of registration fees
+            balance: 32_400_000_000,
             revision: 0,
         }
         .into();
@@ -1988,9 +1993,10 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the two properties its contact request gains for a hybrid request, held
-            // together by `dependentRequired`: 227 more bytes as definitions
-            26003325880
+            // and the hybrid contact request it gains, the document type `contactRequestV2`:
+            // 917 more bytes as definitions, and the registration fee of one more document
+            // type with a unique index and three others (6_000_000_000)
+            32003852030
         );
 
         platform
@@ -2102,9 +2108,10 @@ mod tests {
             // the DashPay v4 schema this copy holds adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions, read and stored
-            // and the two properties its contact request gains for a hybrid request, held
-            // together by `dependentRequired`: 227 more bytes as definitions, read and stored
-            31003347860
+            // and the hybrid contact request it gains, the document type `contactRequestV2`:
+            // 917 more bytes as definitions, read and stored, and the registration fee of
+            // one more document type with a unique index and three others (6_000_000_000)
+            37003748010
         );
 
         let check_result = platform
@@ -4642,7 +4649,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            balance: 37_000_000_000, // 0.37 Dash
             revision: 0,
         }
         .into();
@@ -4915,7 +4922,7 @@ mod tests {
         let identity: Identity = IdentityV0 {
             id: Identifier::new([7; 32]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            balance: 37_000_000_000, // 0.37 Dash
             revision: 0,
         }
         .into();
@@ -5043,7 +5050,7 @@ mod tests {
                     BasicError::SerializedObjectParsingError(_)
                 ))
             );
-            assert_eq!(balance, 27_000_000_000, "nothing is charged");
+            assert_eq!(balance, 37_000_000_000, "nothing is charged");
         }
     }
 
@@ -5065,7 +5072,7 @@ mod tests {
                 execution_result,
                 StateTransitionExecutionResult::SuccessfulExecution { .. }
             );
-            assert!(balance < 27_000_000_000, "the create is paid");
+            assert!(balance < 37_000_000_000, "the create is paid");
         }
     }
 }

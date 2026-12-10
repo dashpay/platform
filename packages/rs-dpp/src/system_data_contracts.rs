@@ -1795,7 +1795,7 @@ mod dashpay_tests {
     use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
     use crate::document::{Document, DocumentV0, DocumentV0Getters};
     use crate::util::ml_kem_768_ecdh_p384;
-    use platform_value::{platform_value, Identifier, Value};
+    use platform_value::{Identifier, Value};
     use std::collections::BTreeMap;
 
     /// The latest DashPay, v4, registered as the chain registers it, under full validation.
@@ -2008,20 +2008,20 @@ mod dashpay_tests {
     /// A contact request may carry the sender's shielded payment address for this
     /// contact: 43 bytes encrypted as `encryptedPublicKey` is, so an IV and three AES
     /// blocks (64 bytes), with the 80-byte length kept for a later encoding. The
-    /// property is optional and the last DashPay v3 has in position.
+    /// property is optional and the last in position.
     #[test]
     fn should_let_a_contact_request_carry_an_encrypted_shielded_address() {
         let contract = dashpay();
         let contact_request = document_type(&contract, "contactRequest");
 
-        let (name, property) = contact_request
+        let (last_name, last_property) = contact_request
             .properties()
-            .get_index(7)
-            .expect("contactRequest has a property at position 7");
-        assert_eq!(name, "encryptedShieldedAddress");
-        assert!(!property.required);
+            .last()
+            .expect("contactRequest has properties");
+        assert_eq!(last_name, "encryptedShieldedAddress");
+        assert!(!last_property.required);
         assert_eq!(
-            property.property_type,
+            last_property.property_type,
             DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
                 min_size: Some(64),
                 max_size: Some(80),
@@ -2113,25 +2113,41 @@ mod dashpay_tests {
         assert_eq!(read.properties(), &with_address.properties);
     }
 
-    /// A hybrid contact request carries two properties a classical one does not: the
-    /// ciphertext of the ML-KEM-768 and ECDH P-384 key encapsulation to the recipient's key,
-    /// 1,137 bytes, and the encapsulated secret encrypted to the sender, 60 bytes (a 12-byte
-    /// nonce, the 32-byte secret and a 16-byte tag). Both are optional, the last two in
-    /// position, and a request carries both or neither. Neither declares `encryptedFor`: the
-    /// first is a key encapsulation and the second is for the writer alone, under a secret
-    /// that is no identity key.
+    /// The hybrid contact request is a document type of its own, `contactRequestV2`:
+    /// `contactRequest`, property for property, and two more required properties in the last
+    /// two positions. They are the ciphertext of the ML-KEM-768 and ECDH P-384 key
+    /// encapsulation to the recipient's key, 1,137 bytes, and the encapsulated secret
+    /// encrypted to the sender, 60 bytes (a 12-byte nonce, the 32-byte secret and a 16-byte
+    /// tag). No property of the type declares `encryptedFor`: the keyword's one scheme is the
+    /// secp256k1 key exchange, which is not how a hybrid request is encrypted.
     #[test]
-    fn should_let_a_contact_request_carry_the_two_hybrid_properties_together() {
+    fn should_define_the_hybrid_contact_request_as_a_contact_request_with_two_more_required_properties(
+    ) {
         let contract = dashpay();
-        let contact_request = document_type(&contract, "contactRequest");
+        let classical = document_type(&contract, "contactRequest");
+        let hybrid = document_type(&contract, "contactRequestV2");
 
-        let names = contact_request
-            .properties()
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        assert_eq!(names.len(), 10);
-        assert_eq!(names[8..], ["kemCiphertext", "senderRecovery"]);
+        let classical_names = classical.properties().keys().collect::<Vec<_>>();
+        let hybrid_names = hybrid.properties().keys().collect::<Vec<_>>();
+        assert_eq!(classical_names.len(), 8);
+        assert_eq!(hybrid_names[..8], classical_names[..]);
+        assert_eq!(hybrid_names[8..], ["kemCiphertext", "senderRecovery"]);
+
+        for name in classical_names {
+            let in_classical = &classical.properties()[name];
+            let in_hybrid = &hybrid.properties()[name];
+            assert_eq!(
+                in_hybrid.property_type, in_classical.property_type,
+                "{name}"
+            );
+            assert_eq!(in_hybrid.required, in_classical.required, "{name}");
+            assert_eq!(in_hybrid.transient, in_classical.transient, "{name}");
+            assert_eq!(in_hybrid.encrypted_for, None, "{name}");
+        }
+        assert_eq!(
+            hybrid.properties()["toUserId"].distinct_from,
+            classical.properties()["toUserId"].distinct_from
+        );
 
         for (name, size) in [
             ("kemCiphertext", ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE),
@@ -2140,8 +2156,8 @@ mod dashpay_tests {
                 12 + ml_kem_768_ecdh_p384::SHARED_SECRET_SIZE + 16,
             ),
         ] {
-            let property = &contact_request.properties()[name];
-            assert!(!property.required, "{name} is optional");
+            let property = &hybrid.properties()[name];
+            assert!(property.required, "{name} is required");
             assert!(!property.transient, "{name} is stored");
             assert_eq!(property.encrypted_for, None, "{name}");
             let size = u16::try_from(size).expect("a size below 65,536");
@@ -2155,35 +2171,22 @@ mod dashpay_tests {
             );
         }
         assert_eq!(
-            contact_request.properties()["kemCiphertext"].property_type,
+            hybrid.properties()["kemCiphertext"].property_type,
             DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
                 min_size: Some(1137),
                 max_size: Some(1137),
             })
         );
         assert_eq!(
-            contact_request.properties()["senderRecovery"].property_type,
+            hybrid.properties()["senderRecovery"].property_type,
             DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
                 min_size: Some(60),
                 max_size: Some(60),
             })
         );
 
-        let dependent_required = contact_request
-            .schema()
-            .get("dependentRequired")
-            .expect("the schema is a map")
-            .expect("contactRequest declares dependentRequired");
-        assert_eq!(
-            dependent_required,
-            &platform_value!({
-                "kemCiphertext": ["senderRecovery"],
-                "senderRecovery": ["kemCiphertext"],
-            })
-        );
-
-        // The type requires what DashPay v3 requires, and no index names a hybrid property.
-        let mut required = contact_request
+        // What the classical type requires, and the two new properties.
+        let mut required = hybrid
             .required_fields()
             .iter()
             .map(String::as_str)
@@ -2196,43 +2199,66 @@ mod dashpay_tests {
                 "$createdAtCoreBlockHeight",
                 "accountReference",
                 "encryptedPublicKey",
+                "kemCiphertext",
                 "recipientKeyIndex",
                 "senderKeyIndex",
+                "senderRecovery",
                 "toUserId",
             ]
         );
-        assert!(contact_request.indexes().values().all(|index| index
-            .properties
+        let mut classical_required = classical
+            .required_fields()
             .iter()
-            .all(|property| !names[8..].contains(&property.name.as_str()))));
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        classical_required.sort_unstable();
+        required.retain(|name| !["kemCiphertext", "senderRecovery"].contains(name));
+        assert_eq!(required, classical_required);
 
-        // A private request is an entry of one fixed size, so it has neither.
-        for name in &names[8..] {
-            assert!(document_type(&contract, "privateContactRequest")
-                .flattened_properties()
-                .get(*name)
-                .is_none());
+        // The same indices, the same rules for a stored request and the same key bounds.
+        assert_eq!(hybrid.indexes(), classical.indexes());
+        assert_eq!(hybrid.indexes().len(), 4);
+        assert!(!hybrid.documents_mutable());
+        assert!(!hybrid.documents_can_be_deleted());
+        assert_eq!(
+            hybrid.creation_restriction_mode(),
+            classical.creation_restriction_mode()
+        );
+        assert_eq!(
+            hybrid.requires_identity_encryption_bounded_key(),
+            classical.requires_identity_encryption_bounded_key()
+        );
+        assert!(hybrid.requires_identity_encryption_bounded_key().is_some());
+        assert_eq!(
+            hybrid.requires_identity_decryption_bounded_key(),
+            classical.requires_identity_decryption_bounded_key()
+        );
+        assert!(hybrid.requires_identity_decryption_bounded_key().is_some());
+
+        // Neither other request type takes the two properties.
+        for name in ["kemCiphertext", "senderRecovery"] {
+            for other in ["contactRequest", "privateContactRequest"] {
+                assert!(document_type(&contract, other)
+                    .flattened_properties()
+                    .get(name)
+                    .is_none());
+            }
         }
     }
 
-    /// A contact request stored under DashPay v3 ends before the two properties v4 adds. Read
-    /// under v4 it is the same document, a classical request. A hybrid request stored under v4
-    /// is the same bytes followed by the two properties: nothing a classical request holds
-    /// moves.
+    /// Adding the hybrid type leaves `contactRequest` alone: a request stored under DashPay v3
+    /// is read under v4 as the same document, and v4 writes it as the same bytes. A hybrid
+    /// request with the same values is those bytes followed by the two new properties, with
+    /// nothing before them, since both are required and of one size.
     #[test]
-    fn should_read_a_contact_request_stored_before_the_hybrid_properties_existed() {
+    fn should_store_a_contact_request_as_before_and_a_hybrid_one_as_that_and_the_two_properties() {
         let v4 = dashpay();
         let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
         let v3 = load_system_data_contract(SystemDataContract::Dashpay, protocol_version_15)
             .expect("DashPay v3");
-        for name in ["kemCiphertext", "senderRecovery"] {
-            assert!(document_type(&v3, "contactRequest")
-                .flattened_properties()
-                .get(name)
-                .is_none());
-        }
+        assert!(v3.document_type_for_name("contactRequestV2").is_err());
 
-        let stored_under_v3 = DocumentV0 {
+        let classical = DocumentV0 {
             id: Identifier::from([4; 32]),
             owner_id: Identifier::from([5; 32]),
             properties: BTreeMap::from([
@@ -2255,7 +2281,7 @@ mod dashpay_tests {
             created_at_core_block_height: Some(2_000_000),
             ..Default::default()
         };
-        let under_v3 = stored_under_v3
+        let under_v3 = classical
             .serialize(
                 document_type(&v3, "contactRequest"),
                 &v3,
@@ -2269,16 +2295,24 @@ mod dashpay_tests {
             PlatformVersion::latest(),
         )
         .expect("a v3 contact request reads under v4");
-        assert_eq!(read.properties(), &stored_under_v3.properties);
-        assert_eq!(read.id(), stored_under_v3.id);
-        assert_eq!(read.owner_id(), stored_under_v3.owner_id);
-        assert_eq!(read.created_at(), stored_under_v3.created_at);
+        assert_eq!(read.properties(), &classical.properties);
+        assert_eq!(read.id(), classical.id);
+        assert_eq!(read.owner_id(), classical.owner_id);
+        assert_eq!(read.created_at(), classical.created_at);
         assert_eq!(
             read.created_at_core_block_height(),
-            stored_under_v3.created_at_core_block_height
+            classical.created_at_core_block_height
         );
+        let under_v4 = classical
+            .serialize(
+                document_type(&v4, "contactRequest"),
+                &v4,
+                PlatformVersion::latest(),
+            )
+            .expect("the contact request serializes under v4");
+        assert_eq!(under_v4, under_v3);
 
-        let mut hybrid = stored_under_v3.clone();
+        let mut hybrid = classical.clone();
         hybrid.properties.insert(
             "kemCiphertext".to_string(),
             Value::Bytes(vec![11; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]),
@@ -2286,43 +2320,47 @@ mod dashpay_tests {
         hybrid
             .properties
             .insert("senderRecovery".to_string(), Value::Bytes(vec![12; 60]));
-        let under_v4 = hybrid
+        let hybrid_bytes = hybrid
             .serialize(
-                document_type(&v4, "contactRequest"),
+                document_type(&v4, "contactRequestV2"),
                 &v4,
                 PlatformVersion::latest(),
             )
-            .expect("the hybrid contact request serializes under v4");
+            .expect("the hybrid contact request serializes");
         let read = Document::from_bytes(
-            &under_v4,
-            document_type(&v4, "contactRequest"),
+            &hybrid_bytes,
+            document_type(&v4, "contactRequestV2"),
             PlatformVersion::latest(),
         )
         .expect("a hybrid contact request reads back");
         assert_eq!(read.properties(), &hybrid.properties);
-
-        // The classical request under v4 is the v3 bytes and one absence byte for each of the
-        // two properties; the hybrid one is the v3 bytes and, for each, a presence byte and
-        // the property's fixed bytes.
-        let classical_under_v4 = stored_under_v3
-            .serialize(
-                document_type(&v4, "contactRequest"),
-                &v4,
-                PlatformVersion::latest(),
-            )
-            .expect("the classical contact request serializes under v4");
-        assert_eq!(classical_under_v4, [under_v3.as_slice(), &[0, 0]].concat());
         assert_eq!(
-            under_v4,
+            hybrid_bytes,
             [
                 under_v3.as_slice(),
-                &[1],
                 &[11; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE],
-                &[1],
                 &[12; 60],
             ]
             .concat()
         );
+        assert_eq!(hybrid_bytes.len(), under_v3.len() + 1197);
+
+        // A hybrid request without one of the two does not serialize: a required property is
+        // stored without a byte saying whether it is there.
+        for name in ["kemCiphertext", "senderRecovery"] {
+            let mut incomplete = hybrid.clone();
+            incomplete.properties.remove(name);
+            assert!(
+                incomplete
+                    .serialize(
+                        document_type(&v4, "contactRequestV2"),
+                        &v4,
+                        PlatformVersion::latest(),
+                    )
+                    .is_err(),
+                "{name}"
+            );
+        }
     }
 
     /// The profile's three rules. The Core address starts with its DIP-33 type byte, 0x00
