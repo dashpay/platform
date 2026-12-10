@@ -2141,10 +2141,13 @@ mod plan_withdrawal_seam_tests {
     /// `withdraw` itself reads 0 as the default rate before the SDK builds the
     /// transition: at 0 the structure check passes (the rate is 144) and the
     /// withdrawal goes on to the broadcast, while an unaccepted rate is
-    /// refused by the structure check, which this test can tell apart.
+    /// refused by the structure check before it gets there.
     #[tokio::test]
     async fn should_submit_a_rate_of_zero_at_the_default_rate() {
         const CORE_FEE_ERROR: &str = "InvalidCreditWithdrawalTransitionCoreFeeError";
+        // The mock SDK has no answer for a broadcast, so a transition that
+        // passes every check before it fails here and nowhere else.
+        const UNANSWERED_BROADCAST: &str = "BroadcastStateTransitionRequest";
 
         let unaccepted = withdrawal_failure_at(4).await;
         assert!(
@@ -2155,8 +2158,8 @@ mod plan_withdrawal_seam_tests {
         for rate in [0, 144] {
             let failure = withdrawal_failure_at(rate).await;
             assert!(
-                !failure.contains(CORE_FEE_ERROR),
-                "rate {rate} must be submitted as an accepted rate: {failure}"
+                failure.contains(UNANSWERED_BROADCAST),
+                "rate {rate} must pass the structure check and reach the broadcast: {failure}"
             );
         }
     }
