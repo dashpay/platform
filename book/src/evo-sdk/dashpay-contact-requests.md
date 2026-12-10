@@ -371,7 +371,50 @@ declares no `encryptedFor` (`EncryptedForError::NotDeclared`) before they use a
 key, and never run the secp256k1 key exchange on such a request.
 
 The JavaScript SDK does not write key exchanges or build and read
-`contactRequestV2` yet, and neither do the wallet library and the mobile SDKs.
+`contactRequestV2` yet.
+
+### In the wallet
+
+`platform-wallet` asks the SDK which kind of request the network takes
+(`Sdk::new_contact_request_kind`, read from the DashPay contract) and sends that
+kind. Below protocol version 16 nothing changes. From 16:
+
+- To send, the wallet reads the key exchanges between the two identities and
+  names the newest one it can open, whichever of the two wrote it. With none, it
+  writes one to the recipient's first enabled `ML_KEM_768_ECDH_P384` decryption
+  key bound to `keyExchange`, waits until it is stored, and then signs the
+  request. That is two state transitions, and the sender pays both.
+- A recipient that holds no such key and has written no exchange to the sender
+  is refused before anything is signed. The sender needs no key of its own.
+- A retry after an exchange write whose outcome is unknown finds the exchange
+  stored and names it. At worst a second exchange is written.
+- The sender recovery secret is the 32-byte private key at
+  `m/9'/coin'/5'/0'/0'/identity_index'/65538'`, the child after the two DIP-15
+  contactInfo children. It stays in the signer, which gives the wallet the
+  recovery key of one pair at a time. The request's account reference is masked
+  with the same secret in place of the sender's secp256k1 encryption key, and
+  its version follows the previous `contactRequestV2` to the contact, not a
+  classical one.
+- The extended public key the request carries is the pair's receiving key, as
+  in a classical request. A `contactRequestV2` to a contact that already holds a
+  classical one therefore repeats a key that request carried.
+- The sweep reads both document types in each direction from one `$createdAt`
+  cursor, which advances no further than both types were read. A
+  `contactRequestV2` from a contact supersedes the classical one it follows.
+- To read a received request the wallet fetches the exchange it names and opens
+  it in the signer: with the identity's own key where the contact wrote the
+  exchange (`ContactCryptoProvider::key_exchange_shared_secret`), with the
+  recovery key of the pair where the wallet did
+  (`key_exchange_sender_recovery_key`). An exchange that names a key of another
+  type, or a disabled one, is a permanent fault of the channel. An exchange that
+  cannot be read yet leaves the request queued.
+
+`ContactRequest` keeps `key_exchange_id`, which the SQLite store persists. A
+`contactRequestV2` has no key indexes, so the wallet records `0x7FFFFFFF` for
+both: a store that keeps the indexes and not the id still tells such a request
+from a classical one, and never runs the secp256k1 key exchange on it. The FFI
+persistence structs, and so the Swift and Kotlin stores, do not carry the id
+yet: on those hosts such a request is left queued after a restart.
 
 ## Derive the contact payment xpub
 

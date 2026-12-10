@@ -633,8 +633,7 @@ impl Sdk {
         key_exchange_id: Identifier,
     ) -> Result<Option<KeyExchange>, Error> {
         let contract = self.fetch_key_exchange_contract().await?;
-        let query = DocumentQuery::new(contract, KEY_EXCHANGE_DOCUMENT_TYPE_NAME)?
-            .with_document_id(&key_exchange_id);
+        let query = key_exchange_query(contract, key_exchange_id)?;
         Ok(Document::fetch(self, query)
             .await?
             .map(|document| KeyExchange::from_document(&document))
@@ -684,9 +683,22 @@ impl Sdk {
     }
 }
 
+/// The query for the key exchange with id `key_exchange_id`, which
+/// [`Sdk::fetch_key_exchange`] makes. `contract` is the key exchange contract.
+pub fn key_exchange_query(
+    contract: Arc<DataContract>,
+    key_exchange_id: Identifier,
+) -> Result<DocumentQuery, Error> {
+    Ok(
+        DocumentQuery::new(contract, KEY_EXCHANGE_DOCUMENT_TYPE_NAME)?
+            .with_document_id(&key_exchange_id),
+    )
+}
+
 /// The query for the key exchanges `owner_id` wrote to `to_user_id`, newest first, through
-/// the index over the writer, the other party and the time.
-fn key_exchanges_from_to_query(
+/// the index over the writer, the other party and the time, which
+/// [`Sdk::fetch_key_exchanges_from_to`] makes. `contract` is the key exchange contract.
+pub fn key_exchanges_from_to_query(
     contract: Arc<DataContract>,
     owner_id: Identifier,
     to_user_id: Identifier,

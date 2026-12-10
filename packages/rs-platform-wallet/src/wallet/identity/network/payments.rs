@@ -12282,42 +12282,114 @@ mod tests {
         );
     }
 
-    /// How the tracked hybrid request of [`drain_a_hybrid_request`] stands.
+    /// How the key exchange behind the tracked request of
+    /// [`drain_a_request_that_names_a_key_exchange`] stands.
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum HybridRequest {
-        /// As the contact wrote it.
-        Intact,
-        /// Tracked without its `kemCiphertext`, as a store that does not keep the field
-        /// restores it.
-        CiphertextNotKept,
-        /// Its ciphertext was made for another key than ours.
+    enum NamedKeyExchange {
+        /// The contact wrote it, to our key.
+        WrittenByTheContact,
+        /// We wrote it, to the contact's key, and the contact's request names it.
+        WrittenByUs,
+        /// The request is tracked without the exchange's id, as a store that does not
+        /// keep the field restores it.
+        IdNotKept,
+        /// The contact wrote it naming our key, with a ciphertext made for another key.
         ForAnotherKey,
+        /// The contact wrote it to a key of ours that is no `ML_KEM_768_ECDH_P384` key.
+        ToAKeyOfAnotherType,
     }
 
-    /// Drain the `RegisterExternal` entry of a hybrid contact request (a
-    /// `contactRequestV2` document) the contact wrote to our identity, which names our
-    /// `ML_KEM_768_ECDH_P384` key 4. Returns how many entries the drain cleared, whether the
-    /// channel is marked broken and whether the contact's external account exists.
+    /// A context provider that holds the key exchange contract and nothing else.
+    struct KeyExchangeContractProvider(Arc<dpp::data_contract::DataContract>);
+
+    impl dash_sdk::platform::ContextProvider for KeyExchangeContractProvider {
+        fn get_data_contract(
+            &self,
+            id: &Identifier,
+            _platform_version: &dpp::version::PlatformVersion,
+        ) -> Result<
+            Option<Arc<dpp::data_contract::DataContract>>,
+            dash_sdk::error::ContextProviderError,
+        > {
+            use dpp::data_contract::accessors::v0::DataContractV0Getters;
+            Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
+        }
+
+        fn get_token_configuration(
+            &self,
+            _token_id: &Identifier,
+        ) -> Result<
+            Option<dpp::data_contract::TokenConfiguration>,
+            dash_sdk::error::ContextProviderError,
+        > {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            _quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], dash_sdk::error::ContextProviderError> {
+            Err(dash_sdk::error::ContextProviderError::Config(
+                "no quorum keys in this test".into(),
+            ))
+        }
+
+        fn get_platform_activation_height(
+            &self,
+        ) -> Result<u32, dash_sdk::error::ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// Drain the `RegisterExternal` entry of a contact request that names a key exchange (a
+    /// `contactRequestV2` document) the contact wrote to our identity. Returns how many
+    /// entries the drain cleared, whether the channel is marked broken and whether the
+    /// contact's external account exists.
     ///
-    /// The contact's identity carries no key at all: a hybrid request's key comes from its
-    /// ciphertext and our key alone, so nothing of the sender's keys is looked at.
-    async fn drain_a_hybrid_request(request: HybridRequest) -> (usize, bool, bool) {
+    /// The request names no key. The drain reads the exchange it names from Platform and
+    /// opens it as the party our identity is of it: with our `ML_KEM_768_ECDH_P384` key 4
+    /// where the contact wrote it, with the recovery key of the pair where we did.
+    async fn drain_a_request_that_names_a_key_exchange(
+        key_exchange: NamedKeyExchange,
+    ) -> (usize, bool, bool) {
         use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
+        use crate::wallet::identity::network::contact_requests::{
+            sender_recovery_derivation_path, ContactCryptoProvider, SeedCryptoProvider,
+        };
+        use crate::wallet::identity::types::dashpay::contact_request::KEY_EXCHANGE_REQUEST_KEY_INDEX;
+        use dash_sdk::platform::dashpay::contact_request_v2_key_of;
+        use dash_sdk::platform::key_exchange::{
+            key_exchange_query, new_key_exchange, SenderRecovery, KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+        };
+        use dpp::dashcore::key::rand::{rngs::StdRng, SeedableRng};
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
+        use dpp::identity::contract_bounds::ContractBounds;
         use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
+        use dpp::platform_value::Value;
         use dpp::util::ml_kem_768_ecdh_p384;
+        use dpp::version::PlatformVersion;
         use key_wallet::account::account_collection::DashpayAccountKey;
 
-        const HYBRID_KEY_ID: u32 = 4;
+        const KEY_EXCHANGE_KEY_ID: u32 = 4;
         let owner = Identifier::from([0xAA; 32]);
         let contact = Identifier::from([0xBB; 32]);
         let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
             .expect("valid mnemonic")
             .to_seed("");
+        let contract = Arc::new(
+            dpp::system_data_contracts::load_system_data_contract(
+                dpp::data_contracts::SystemDataContract::KeyExchange,
+                PlatformVersion::latest(),
+            )
+            .expect("the bundled key exchange contract"),
+        );
 
-        // Our hybrid key, as the seed derives it at identity index 0.
+        // Our key for key exchanges, as the seed derives it at identity index 0.
         let encapsulation_key = |key_id: u32| {
             let private_key = derive_seed_tree_identity_private_key(
                 &seed,
@@ -12326,59 +12398,125 @@ mod tests {
                 0,
                 key_id,
             )
-            .expect("the hybrid key derives");
+            .expect("the ML-KEM key derives");
             let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = private_key
                 .as_slice()
                 .try_into()
-                .expect("a hybrid private key");
+                .expect("an ML-KEM private key");
             ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
-                .expect("the hybrid public key")
+                .expect("the encapsulation key")
         };
-        let our_identity = Identity::V0(IdentityV0 {
-            id: owner,
-            public_keys: [(
-                HYBRID_KEY_ID,
-                IdentityPublicKey::V0(IdentityPublicKeyV0 {
-                    id: HYBRID_KEY_ID,
-                    purpose: Purpose::DECRYPTION,
-                    security_level: SecurityLevel::MEDIUM,
-                    contract_bounds: None,
-                    key_type: KeyType::ML_KEM_768_ECDH_P384,
-                    read_only: false,
-                    data: encapsulation_key(HYBRID_KEY_ID).into(),
-                    disabled_at: None,
+        let key_exchange_key = |key_id: u32, key_type: KeyType, data: Vec<u8>| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: key_id,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                    id: contract.id(),
+                    document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
                 }),
-            )]
-            .into_iter()
-            .collect(),
-            balance: 0,
-            revision: 0,
-        });
-
-        // The contact's request: a ciphertext to our key (or to another one), and the
-        // contact's receiving key for the pair under the request's key.
-        let recipient_key = match request {
-            HybridRequest::ForAnotherKey => encapsulation_key(HYBRID_KEY_ID + 1),
-            HybridRequest::Intact | HybridRequest::CiphertextNotKept => {
-                encapsulation_key(HYBRID_KEY_ID)
-            }
+                key_type,
+                read_only: false,
+                data: data.into(),
+                disabled_at: None,
+            })
         };
-        let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
-            &recipient_key,
-            &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
-        )
-        .expect("the contact encapsulates");
-        let kem_ciphertext: [u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN] =
-            kem_ciphertext
-                .as_slice()
-                .try_into()
-                .expect("a ciphertext of 1137 bytes");
-        let request_key = platform_encryption::hybrid_contact_request_key(
-            &shared_secret,
-            &kem_ciphertext,
-            contact.as_bytes(),
-            owner.as_bytes(),
+        let identity_with = |id: Identifier, key: IdentityPublicKey| {
+            use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+            Identity::V0(IdentityV0 {
+                id,
+                public_keys: [(key.id(), key)].into_iter().collect(),
+                balance: 0,
+                revision: 0,
+            })
+        };
+        let our_identity = identity_with(
+            owner,
+            match key_exchange {
+                // Consensus does not hold the key an exchange names to a type.
+                NamedKeyExchange::ToAKeyOfAnotherType => {
+                    key_exchange_key(KEY_EXCHANGE_KEY_ID, KeyType::ECDSA_SECP256K1, vec![2; 33])
+                }
+                _ => key_exchange_key(
+                    KEY_EXCHANGE_KEY_ID,
+                    KeyType::ML_KEM_768_ECDH_P384,
+                    encapsulation_key(KEY_EXCHANGE_KEY_ID),
+                ),
+            },
         );
+        // The contact's key, which only an exchange we write is made for.
+        let contact_identity = identity_with(
+            contact,
+            key_exchange_key(
+                9,
+                KeyType::ML_KEM_768_ECDH_P384,
+                ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+                    &[7; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+                )
+                .expect("the contact's encapsulation key"),
+            ),
+        );
+        let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+
+        // The exchange, as Platform holds it, and its secret.
+        let (exchange, shared_secret) = if key_exchange == NamedKeyExchange::WrittenByUs {
+            let recovery_key = provider
+                .key_exchange_sender_recovery_key(
+                    &sender_recovery_derivation_path(Network::Testnet, 0)
+                        .expect("the recovery path"),
+                    &owner,
+                    &contact,
+                )
+                .await
+                .expect("our recovery key");
+            let built = new_key_exchange(
+                contract
+                    .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+                    .expect("keyExchange"),
+                owner,
+                &contact_identity,
+                9,
+                &SenderRecovery::Key(recovery_key),
+                &mut StdRng::seed_from_u64(1),
+            )
+            .expect("we write the exchange");
+            // As Platform holds it: with the time of the block that stored it.
+            let mut document = built.document;
+            document.set_created_at(Some(1_700_000_000_000));
+            (document, built.shared_secret)
+        } else {
+            let recipient_key = match key_exchange {
+                NamedKeyExchange::ForAnotherKey => encapsulation_key(KEY_EXCHANGE_KEY_ID + 1),
+                _ => encapsulation_key(KEY_EXCHANGE_KEY_ID),
+            };
+            let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+                &recipient_key,
+                &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+            )
+            .expect("the contact encapsulates");
+            let document = Document::V0(DocumentV0 {
+                id: Identifier::from([0xEE; 32]),
+                owner_id: contact,
+                properties: [
+                    ("toUserId".to_string(), Value::Identifier(owner.to_buffer())),
+                    (
+                        "recipientKeyIndex".to_string(),
+                        Value::U32(KEY_EXCHANGE_KEY_ID),
+                    ),
+                    ("kemCiphertext".to_string(), Value::Bytes(kem_ciphertext)),
+                    // Sealed to the contact, who alone opens it.
+                    ("senderRecovery".to_string(), Value::Bytes(vec![0x5c; 60])),
+                ]
+                .into_iter()
+                .collect(),
+                created_at: Some(1_700_000_000_000),
+                ..Default::default()
+            });
+            (document, shared_secret)
+        };
+        // The contact's request names the exchange, and carries the contact's receiving key
+        // for the pair under the key of the contact's use of it.
+        let request_key = contact_request_v2_key_of(&contact, &exchange.id(), &shared_secret);
         let compact = {
             let w = key_wallet::wallet::Wallet::from_seed_bytes(
                 *seed,
@@ -12400,11 +12538,25 @@ mod tests {
         let encrypted =
             platform_encryption::encrypt_extended_public_key(&request_key, &[0x11u8; 16], &compact);
 
-        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        // On the wallet's network: the sender recovery secret is derived at a path of it.
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .with_context_provider(KeyExchangeContractProvider(Arc::clone(&contract)))
+            .build()
+            .expect("mock sdk");
         sdk.mock()
             .expect_fetch::<Identity, Identifier>(contact, Some(bare_identity([0xBB; 32])))
             .await
             .expect("set the contact-identity fetch expectation");
+        sdk.mock()
+            .expect_fetch(
+                key_exchange_query(Arc::clone(&contract), exchange.id())
+                    .expect("the key exchange query"),
+                Some(exchange.clone()),
+            )
+            .await
+            .expect("set the key exchange fetch expectation");
         let persister = Arc::new(RecordingPersister::default());
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
@@ -12433,13 +12585,20 @@ mod tests {
                 .add_identity(our_identity, 0, wallet_id, &p)
                 .expect("add owner");
             let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 0, 0);
-            // The contact's own key id, 7, is theirs to be answered at; it takes no part
-            // in the request's key.
-            let mut incoming =
-                ContactRequest::new(contact, owner, 7, HYBRID_KEY_ID, 0, encrypted.clone(), 0, 0);
-            if request != HybridRequest::CiphertextNotKept {
-                incoming.kem_ciphertext = Some(kem_ciphertext.to_vec());
-                incoming.sender_recovery = Some(vec![0x5c; 60]);
+            // A request that names a key exchange has no key index: it is tracked, and
+            // queued, with the pair that marks it.
+            let mut incoming = ContactRequest::new(
+                contact,
+                owner,
+                KEY_EXCHANGE_REQUEST_KEY_INDEX,
+                KEY_EXCHANGE_REQUEST_KEY_INDEX,
+                0,
+                encrypted.clone(),
+                0,
+                0,
+            );
+            if key_exchange != NamedKeyExchange::IdNotKept {
+                incoming.key_exchange_id = Some(exchange.id());
             }
             let managed = info
                 .identity_manager
@@ -12453,14 +12612,13 @@ mod tests {
                     contact_id: contact,
                     op: PendingContactCryptoOp::RegisterExternal {
                         encrypted_public_key: encrypted,
-                        our_decryption_key_index: HYBRID_KEY_ID,
-                        contact_encryption_key_index: 7,
+                        our_decryption_key_index: KEY_EXCHANGE_REQUEST_KEY_INDEX,
+                        contact_encryption_key_index: KEY_EXCHANGE_REQUEST_KEY_INDEX,
                     },
                     enqueued_at_ms: 0,
                 });
         }
 
-        let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
         let drained = iw
             .dashpay()
             .drain_pending_contact_crypto_until(&provider, None)
@@ -12489,36 +12647,60 @@ mod tests {
         (drained, broken, has_external)
     }
 
-    /// The drain opens a hybrid contact request with our own `ML_KEM_768_ECDH_P384` key,
-    /// derives the request's key from its ciphertext and the two identities, and builds the
-    /// contact's external account from the extended public key that key decrypts.
+    /// The drain reads the key exchange a contact request names, opens it with our own
+    /// `ML_KEM_768_ECDH_P384` key where the contact wrote it, derives the request's key
+    /// from the exchange's secret, and builds the contact's external account from the
+    /// extended public key that key decrypts.
     #[tokio::test]
-    async fn drain_builds_the_external_account_from_a_hybrid_request() {
+    async fn drain_builds_the_external_account_from_a_request_naming_the_contacts_key_exchange() {
         assert_eq!(
-            drain_a_hybrid_request(HybridRequest::Intact).await,
+            drain_a_request_that_names_a_key_exchange(NamedKeyExchange::WrittenByTheContact).await,
             (1, false, true),
             "the entry is cleared, the channel is intact and the account is built"
         );
     }
 
-    /// A hybrid request tracked without its ciphertext cannot be opened, and that is not
-    /// the document's fault: a store that does not keep the field restored it so. The entry
-    /// stays queued and the channel intact, for the sweep that reads the request again.
+    /// The exchange a contact's request names may be one we wrote, when we were the first
+    /// of the two to send: the drain opens its recovery field with the recovery key of the
+    /// pair, and comes to the same request key.
     #[tokio::test]
-    async fn drain_leaves_a_hybrid_request_whose_ciphertext_is_not_kept() {
+    async fn drain_builds_the_external_account_from_a_request_naming_our_own_key_exchange() {
         assert_eq!(
-            drain_a_hybrid_request(HybridRequest::CiphertextNotKept).await,
+            drain_a_request_that_names_a_key_exchange(NamedKeyExchange::WrittenByUs).await,
+            (1, false, true)
+        );
+    }
+
+    /// A request tracked without the id of the exchange it names cannot be opened, and that
+    /// is not the document's fault: a store that does not keep the field restored it so. It
+    /// is never read as a classical request. The entry stays queued and the channel intact,
+    /// for the sweep that reads the request again.
+    #[tokio::test]
+    async fn drain_leaves_a_request_whose_key_exchange_is_not_kept() {
+        assert_eq!(
+            drain_a_request_that_names_a_key_exchange(NamedKeyExchange::IdNotKept).await,
             (0, false, false)
         );
     }
 
-    /// A ciphertext made for another key opens to a key that decrypts nothing. No retry
+    /// A ciphertext made for another key opens to a secret that keys nothing. No retry
     /// changes an immutable document, so the channel is marked broken, as for a classical
     /// request whose extended public key does not decrypt.
     #[tokio::test]
-    async fn drain_marks_broken_a_hybrid_request_made_for_another_key() {
+    async fn drain_marks_broken_a_request_whose_key_exchange_was_made_for_another_key() {
         assert_eq!(
-            drain_a_hybrid_request(HybridRequest::ForAnotherKey).await,
+            drain_a_request_that_names_a_key_exchange(NamedKeyExchange::ForAnotherKey).await,
+            (1, true, false)
+        );
+    }
+
+    /// Consensus does not hold the key an exchange is written to a type. An exchange that
+    /// names a key of ours of another type can never be opened: permanent, as a classical
+    /// request naming a key of the wrong type is.
+    #[tokio::test]
+    async fn drain_marks_broken_a_request_whose_key_exchange_names_a_key_of_another_type() {
+        assert_eq!(
+            drain_a_request_that_names_a_key_exchange(NamedKeyExchange::ToAKeyOfAnotherType).await,
             (1, true, false)
         );
     }

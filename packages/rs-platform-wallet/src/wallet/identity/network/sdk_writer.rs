@@ -28,8 +28,12 @@ use dpp::identity::{Identity, IdentityPublicKey};
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::dashpay::{
     ContactRequestInput, EcdhProvider, PreparedContactRequest, RecipientIdentity,
-    SendContactRequestInput, SenderRecovery, SignedContactRequest,
+    SendContactRequestInput, SignedContactRequest,
 };
+
+use dash_sdk::platform::key_exchange::{KeyExchangeInput, SenderRecovery, SentKeyExchange};
+use dpp::identity::KeyID;
+use dpp::prelude::Identifier;
 
 use crate::error::PlatformWalletError;
 
@@ -94,15 +98,33 @@ pub(crate) enum ContactRequestKeying {
         /// silently encrypting with the wrong secret.
         expected_recipient_pubkey: secp256k1::PublicKey,
     },
-    /// A hybrid request (a `contactRequestV2` document, protocol version
-    /// 16): the SDK encapsulates to the recipient's key itself, which needs
-    /// only public material, and seals the secret to the sender with this
-    /// recovery key of the pair
-    /// ([`dash_sdk::platform::dashpay::SenderRecovery::Key`]). The sender
-    /// recovery secret it comes from stays in the signer.
-    Encapsulation {
-        recovery_key: zeroize::Zeroizing<[u8; 32]>,
+    /// A request that names a key exchange (a `contactRequestV2` document,
+    /// protocol version 16): the stored `keyExchange` document between the
+    /// two identities, and its secret, which the signer opened. The SDK
+    /// derives the request key from them.
+    KeyExchange {
+        key_exchange_id: Identifier,
+        shared_secret: zeroize::Zeroizing<[u8; 32]>,
     },
+}
+
+/// Pre-derived inputs for writing a key exchange (a `keyExchange` document of the
+/// key exchange system contract, protocol version 16).
+pub(crate) struct SendKeyExchangeParams<'a> {
+    /// The writer, an identity of this wallet.
+    pub owner_id: Identifier,
+    /// The other identity, with its keys.
+    pub recipient: Identity,
+    /// The id of the other identity's key the SDK encapsulates to.
+    pub recipient_key_id: KeyID,
+    /// The recovery key of the pair, which the signer derived from the sender
+    /// recovery secret: it seals the exchange's `senderRecovery`. The secret
+    /// stays in the signer.
+    pub recovery_key: zeroize::Zeroizing<[u8; 32]>,
+    /// The writer's key that signs the document's create transition.
+    pub signing_public_key: IdentityPublicKey,
+    /// The signer of that key.
+    pub signer: &'a (dyn Signer<IdentityPublicKey> + Send + Sync),
 }
 
 /// Pre-derived inputs for a single contact-request broadcast.
@@ -111,7 +133,8 @@ pub(crate) enum ContactRequestKeying {
 /// called: key indices come from the sender / recipient identities,
 /// `keying` is what the signer derived to key the request (for a classical
 /// one the ECDH secret already derived against the recipient's encryption
-/// key, for a hybrid one the sender recovery key), `xpub_bytes` is the DashPay
+/// key, for one that names a key exchange that exchange's id and secret),
+/// `xpub_bytes` is the DashPay
 /// receiving-account xpub to share, and `signing_public_key` is the
 /// HIGH/CRITICAL authentication key the document state transition is
 /// signed with. The helper only assembles the SDK `EcdhProvider` + xpub
@@ -143,7 +166,7 @@ pub(crate) struct SendContactRequestParams<'a> {
     /// Optional unencrypted auto-accept proof.
     pub auto_accept_proof: Option<Vec<u8>>,
     /// What keys the request: the shared secret of a classical one, or the
-    /// sender recovery key of a hybrid one.
+    /// key exchange a `contactRequestV2` names.
     pub keying: ContactRequestKeying,
     /// DashPay receiving-account xpub to share with the recipient, in the
     /// **69-byte DIP-15 compact form** (`parentFingerprint ‖ chainCode ‖
@@ -203,6 +226,35 @@ impl SdkWriter {
     /// Wrap an SDK handle.
     pub(crate) fn new(sdk: Arc<dash_sdk::Sdk>) -> Self {
         Self { sdk }
+    }
+
+    /// Write a key exchange and wait until it is stored: the exchange as the
+    /// network holds it, and its secret. The SDK encapsulates to the other
+    /// identity's key, which takes public material only, and seals the secret
+    /// to the writer with the recovery key the signer derived.
+    pub(crate) async fn send_key_exchange(
+        &self,
+        params: SendKeyExchangeParams<'_>,
+    ) -> Result<SentKeyExchange, PlatformWalletError> {
+        let SendKeyExchangeParams {
+            owner_id,
+            recipient,
+            recipient_key_id,
+            recovery_key,
+            signing_public_key,
+            signer,
+        } = params;
+        self.sdk
+            .send_key_exchange(KeyExchangeInput {
+                owner_id,
+                recipient,
+                recipient_key_id,
+                sender_recovery: SenderRecovery::Key(recovery_key),
+                identity_public_key: signing_public_key,
+                signer: SignerRef(signer),
+            })
+            .await
+            .map_err(PlatformWalletError::Sdk)
     }
 
     /// Build the ECDH provider + xpub closure from the pre-derived
@@ -292,14 +344,16 @@ impl SdkWriter {
                     .await
             }
             // The SDK refuses a provider of another kind than the request was
-            // prepared as, and a recipient key that is not a hybrid one, before
-            // it asks for the extended public key.
-            ContactRequestKeying::Encapsulation { recovery_key } => {
+            // prepared as before it asks for the extended public key.
+            ContactRequestKeying::KeyExchange {
+                key_exchange_id,
+                shared_secret,
+            } => {
                 self.sdk
                     .sign_prepared_contact_request(
                         prepared,
                         send_input,
-                        EcdhProvider::key_encapsulation(SenderRecovery::Key(recovery_key)),
+                        EcdhProvider::key_exchange(key_exchange_id, shared_secret),
                         get_extended_public_key,
                     )
                     .await

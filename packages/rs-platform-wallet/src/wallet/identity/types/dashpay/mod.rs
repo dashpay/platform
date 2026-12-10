@@ -6,7 +6,7 @@ pub mod payment;
 pub mod payment_address;
 pub mod profile;
 
-pub use contact_request::ContactRequest;
+pub use contact_request::{ContactRequest, KEY_EXCHANGE_REQUEST_KEY_INDEX};
 pub use established_contact::EstablishedContact;
 pub use payment::{DashpayAddressMatch, PaymentDirection, PaymentEntry, PaymentStatus};
 pub use payment_address::{

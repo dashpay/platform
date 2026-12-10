@@ -202,65 +202,45 @@ pub fn validate_contact_request(
     validation
 }
 
-/// Validate the key a hybrid contact request (a `contactRequestV2` document, protocol
-/// version 16) names for `role`, "sender" or "recipient", on `identity`.
-///
-/// A hybrid request's key comes from a ciphertext made for the recipient's
-/// `ML_KEM_768_ECDH_P384` key, and its `senderKeyIndex` names the sender's own key of that
-/// type, the one an answer is encrypted to. So for either index:
+/// Validate the key of `identity` a key exchange was written to: the key its
+/// `recipientKeyIndex` names, which opens its ciphertext. What a wallet checks before it
+/// opens an exchange another identity wrote to it, as it does when it reads a contact request
+/// that names the exchange (a `contactRequestV2` document, protocol version 16).
 ///
 /// - the key exists on the identity (an absent key is retryable: identities gain keys),
-/// - its type is `ML_KEM_768_ECDH_P384` (a hard error: no other type opens the ciphertext),
+/// - its type is `ML_KEM_768_ECDH_P384` (a hard error: no other type opens the ciphertext,
+///   and consensus does not check the type),
 /// - it is not disabled (a hard error).
 ///
-/// Its purpose is not checked. Consensus gives a key of this type no purpose but
-/// `ENCRYPTION` and `DECRYPTION`, and the private key opens the ciphertext under either, so
-/// there is no cohort to turn away and nothing a purpose rule would protect.
-pub(crate) fn validate_hybrid_key(
+/// Its purpose and its bounds are not checked: consensus stores an exchange only to a
+/// DECRYPTION key bound to the `keyExchange` document type.
+pub(crate) fn validate_key_exchange_key(
     identity: &Identity,
     key_index: u32,
-    role: &str,
 ) -> ContactRequestValidation {
     let mut validation = ContactRequestValidation::new();
     match identity.get_public_key_by_id(key_index) {
         Some(key) => {
             if key.key_type() != KeyType::ML_KEM_768_ECDH_P384 {
                 validation.add_error(format!(
-                    "The {role} key {key_index} has type {:?}, but a hybrid contact request \
-                     names an ML_KEM_768_ECDH_P384 key",
+                    "Key {key_index} has type {:?}, but a key exchange is written to an \
+                     ML_KEM_768_ECDH_P384 key",
                     key.key_type(),
                 ));
             }
             if let Some(disabled_at) = key.disabled_at() {
                 validation.add_error(format!(
-                    "The {role} key {key_index} is disabled (at timestamp {disabled_at})",
+                    "Key {key_index} is disabled (at timestamp {disabled_at})",
                 ));
             }
         }
         None => {
             validation.add_absent_key_error(format!(
-                "The {role} key index {key_index} was not found on identity {}",
+                "Key index {key_index} was not found on identity {}",
                 identity.id(),
             ));
         }
     }
-    validation
-}
-
-/// [`validate_hybrid_key`] for both keys of a hybrid contact request: what a send checks
-/// before it encapsulates to the recipient's key.
-pub fn validate_hybrid_contact_request(
-    sender_identity: &Identity,
-    sender_key_index: u32,
-    recipient_identity: &Identity,
-    recipient_key_index: u32,
-) -> ContactRequestValidation {
-    let mut validation = validate_hybrid_key(sender_identity, sender_key_index, "sender");
-    validation.merge(validate_hybrid_key(
-        recipient_identity,
-        recipient_key_index,
-        "recipient",
-    ));
     validation
 }
 
@@ -501,26 +481,13 @@ mod tests {
         })
     }
 
-    /// The two keys a hybrid contact request names are `ML_KEM_768_ECDH_P384` keys, of
-    /// either purpose consensus gives the type.
+    /// The key a key exchange was written to is an `ML_KEM_768_ECDH_P384` key, whatever
+    /// its purpose: consensus holds the purpose, and the private key opens the ciphertext.
     #[test]
-    fn should_accept_enabled_hybrid_keys_for_a_hybrid_contact_request() {
-        for (sender_purpose, recipient_purpose) in [
-            (Purpose::DECRYPTION, Purpose::DECRYPTION),
-            (Purpose::ENCRYPTION, Purpose::DECRYPTION),
-            (Purpose::DECRYPTION, Purpose::ENCRYPTION),
-        ] {
-            let sender = make_identity(vec![make_key(
-                7,
-                KeyType::ML_KEM_768_ECDH_P384,
-                sender_purpose,
-            )]);
-            let recipient = make_identity(vec![make_key(
-                8,
-                KeyType::ML_KEM_768_ECDH_P384,
-                recipient_purpose,
-            )]);
-            let result = validate_hybrid_contact_request(&sender, 7, &recipient, 8);
+    fn should_accept_an_enabled_ml_kem_key_for_a_key_exchange() {
+        for purpose in [Purpose::DECRYPTION, Purpose::ENCRYPTION] {
+            let identity = make_identity(vec![make_key(8, KeyType::ML_KEM_768_ECDH_P384, purpose)]);
+            let result = validate_key_exchange_key(&identity, 8);
             assert!(result.is_valid, "errors: {:?}", result.errors);
         }
     }
@@ -529,33 +496,31 @@ mod tests {
     /// took out of use: both are permanent. A key the identity does not have yet is not,
     /// since identities gain keys.
     #[test]
-    fn should_refuse_a_hybrid_contact_request_naming_a_key_that_cannot_open_it() {
-        let hybrid = make_identity(vec![make_key(
-            8,
-            KeyType::ML_KEM_768_ECDH_P384,
-            Purpose::DECRYPTION,
-        )]);
-
+    fn should_refuse_a_key_exchange_written_to_a_key_that_cannot_open_it() {
         let classical = make_identity(vec![make_key(
             8,
             KeyType::ECDSA_SECP256K1,
             Purpose::DECRYPTION,
         )]);
-        let wrong_type = validate_hybrid_contact_request(&hybrid, 8, &classical, 8);
+        let wrong_type = validate_key_exchange_key(&classical, 8);
         assert!(!wrong_type.is_valid);
         assert!(wrong_type.is_permanent());
         assert!(!wrong_type.is_purpose_only());
-        assert!(validate_hybrid_key(&classical, 8, "sender").is_permanent());
 
         let mut disabled_key = make_key(8, KeyType::ML_KEM_768_ECDH_P384, Purpose::DECRYPTION);
         if let IdentityPublicKey::V0(key) = &mut disabled_key {
             key.disabled_at = Some(1_700_000_000_000);
         }
-        let disabled = validate_hybrid_key(&make_identity(vec![disabled_key]), 8, "recipient");
+        let disabled = validate_key_exchange_key(&make_identity(vec![disabled_key]), 8);
         assert!(!disabled.is_valid);
         assert!(disabled.is_permanent());
 
-        let absent = validate_hybrid_key(&hybrid, 9, "recipient");
+        let ml_kem = make_identity(vec![make_key(
+            8,
+            KeyType::ML_KEM_768_ECDH_P384,
+            Purpose::DECRYPTION,
+        )]);
+        let absent = validate_key_exchange_key(&ml_kem, 9);
         assert!(!absent.is_valid);
         assert!(
             !absent.is_permanent(),

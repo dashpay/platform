@@ -1623,6 +1623,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // those of a classical request.
         let PreparedContactRequest {
             sender_identity,
+            identity_index: _,
             sender_key_index,
             sender_enc_path,
             recipient_identity,
@@ -2833,6 +2834,7 @@ mod tests {
     };
     use crate::PlatformWalletManager;
     use dash_sdk::error::ContextProviderError;
+    use dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME;
     use dash_sdk::platform::private_document_entries::{
         PrivateDocumentEntriesQuery, PrivateDocumentEntry,
     };
@@ -2883,9 +2885,9 @@ mod tests {
     const SIGNING_KEY_ID: KeyID = 0;
     const ENCRYPTION_KEY_ID: KeyID = 1;
     const DECRYPTION_KEY_ID: KeyID = 2;
-    /// The identity's `ML_KEM_768_ECDH_P384` decryption key, which a hybrid contact
-    /// request names on either side.
-    const HYBRID_DECRYPTION_KEY_ID: KeyID = 4;
+    /// The identity's `ML_KEM_768_ECDH_P384` decryption key, bound to the `keyExchange`
+    /// document type, which a key exchange is written to.
+    const KEY_EXCHANGE_KEY_ID: KeyID = 4;
 
     #[derive(Default)]
     /// A backend that keeps nothing, declaring that it keeps the private
@@ -2925,7 +2927,7 @@ mod tests {
     impl PlatformEventHandler for NoopEventHandler {}
 
     /// A context provider holding the bundled DashPay contract.
-    struct DashpayContractProvider(Arc<DataContract>);
+    struct DashpayContractProvider(Arc<DataContract>, Option<Arc<DataContract>>);
 
     impl ContextProvider for DashpayContractProvider {
         fn get_data_contract(
@@ -2933,7 +2935,11 @@ mod tests {
             id: &Identifier,
             _platform_version: &PlatformVersion,
         ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-            Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
+            Ok([Some(&self.0), self.1.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|contract| contract.id() == *id)
+                .map(Arc::clone))
         }
 
         fn get_token_configuration(
@@ -2988,7 +2994,7 @@ mod tests {
 
     /// The `ML_KEM_768_ECDH_P384` public key the seed of `phrase` derives for key
     /// `key_id` of identity index 0, in the hardened tree.
-    fn hybrid_public_key(phrase: &str, key_id: KeyID) -> Vec<u8> {
+    fn ml_kem_public_key(phrase: &str, key_id: KeyID) -> Vec<u8> {
         use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
         use dpp::util::ml_kem_768_ecdh_p384;
 
@@ -2999,19 +3005,20 @@ mod tests {
             0,
             key_id,
         )
-        .expect("the hybrid key derives");
+        .expect("the ML-KEM key derives");
         let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = private_key
             .as_slice()
             .try_into()
-            .expect("a hybrid private key");
+            .expect("an ML-KEM private key");
         ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
-            .expect("the hybrid public key")
+            .expect("the encapsulation key")
             .to_vec()
     }
 
     /// The identity `id` whose keys are those of identity index 0 of
     /// `phrase`'s seed: its HIGH signing key 0, encryption key 1,
-    /// decryption key 2 and `ML_KEM_768_ECDH_P384` decryption key 4.
+    /// decryption key 2 and `ML_KEM_768_ECDH_P384` decryption key 4, bound to
+    /// the key exchange contract's `keyExchange` document type.
     fn identity(phrase: &str, id: [u8; 32]) -> Identity {
         let key = |key_id: KeyID, purpose: Purpose, security_level: SecurityLevel| {
             IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -3042,13 +3049,18 @@ mod tests {
                 SecurityLevel::MEDIUM,
             ),
             IdentityPublicKey::V0(IdentityPublicKeyV0 {
-                id: HYBRID_DECRYPTION_KEY_ID,
+                id: KEY_EXCHANGE_KEY_ID,
                 purpose: Purpose::DECRYPTION,
                 security_level: SecurityLevel::MEDIUM,
-                contract_bounds: None,
+                contract_bounds: Some(
+                    dpp::identity::contract_bounds::ContractBounds::SingleContractDocumentType {
+                        id: dpp::data_contracts::SystemDataContract::KeyExchange.id(),
+                        document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                    },
+                ),
                 key_type: KeyType::ML_KEM_768_ECDH_P384,
                 read_only: false,
-                data: BinaryData::new(hybrid_public_key(phrase, HYBRID_DECRYPTION_KEY_ID)),
+                data: BinaryData::new(ml_kem_public_key(phrase, KEY_EXCHANGE_KEY_ID)),
                 disabled_at: None,
             }),
         ];
@@ -3280,9 +3292,169 @@ mod tests {
         (manager, wallet)
     }
 
+    /// The key exchange contract as `platform_version` bundles it, from protocol
+    /// version 16.
+    fn key_exchange_contract(platform_version: &PlatformVersion) -> Option<Arc<DataContract>> {
+        (platform_version.protocol_version
+            >= dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION)
+            .then(|| {
+                Arc::new(
+                    dpp::system_data_contracts::load_system_data_contract(
+                        dpp::data_contracts::SystemDataContract::KeyExchange,
+                        platform_version,
+                    )
+                    .expect("the bundled key exchange contract"),
+                )
+            })
+    }
+
+    /// The phrase of the seed a test identity's keys come from.
+    fn phrase_of(identity: &Identity) -> &'static str {
+        match identity.id().to_buffer() {
+            ALICE => ALICE_PHRASE,
+            BOB => BOB_PHRASE,
+            CAROL => CAROL_PHRASE,
+            other => panic!("no test phrase for identity {other:?}"),
+        }
+    }
+
+    /// The key exchange `writer` wrote to `other`, as the network holds it, and its secret:
+    /// encapsulated to `other`'s key 4 and sealed with the recovery key `writer`'s seed
+    /// gives for the pair. `None` when `other` holds no key an exchange is written to. The
+    /// same two identities always give the same exchange.
+    async fn stored_key_exchange(
+        contract: &DataContract,
+        writer: &Identity,
+        other: &Identity,
+    ) -> Option<(Document, zeroize::Zeroizing<[u8; 32]>)> {
+        use crate::wallet::identity::network::contact_requests::sender_recovery_derivation_path;
+        use dash_sdk::platform::key_exchange::{new_key_exchange, SenderRecovery};
+        use dpp::dashcore::key::rand::{rngs::StdRng, SeedableRng};
+        use dpp::document::DocumentV0Setters;
+
+        let recovery_key = SeedCryptoProvider::from_seed(seed(phrase_of(writer)), Network::Testnet)
+            .key_exchange_sender_recovery_key(
+                &sender_recovery_derivation_path(Network::Testnet, 0).expect("the recovery path"),
+                &writer.id(),
+                &other.id(),
+            )
+            .await
+            .expect("the recovery key");
+        let mut built = new_key_exchange(
+            contract
+                .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+                .expect("keyExchange"),
+            writer.id(),
+            other,
+            KEY_EXCHANGE_KEY_ID,
+            &SenderRecovery::Key(recovery_key),
+            // Its randomness, and so its id, is the pair's own.
+            &mut StdRng::from_seed(other.id().to_buffer()),
+        )
+        .ok()?;
+        built.document.set_created_at(Some(BLOCK_TIME_MS));
+        Some((built.document, built.shared_secret))
+    }
+
+    /// Have `sdk` answer the read of the key exchanges `owner` wrote to `to` with
+    /// `documents`, in place of whatever it answered before.
+    async fn expect_key_exchanges_from_to(
+        sdk: &mut dash_sdk::Sdk,
+        contract: &Arc<DataContract>,
+        owner: &Identity,
+        to: &Identity,
+        documents: Vec<Document>,
+    ) {
+        use dash_sdk::platform::key_exchange::key_exchanges_from_to_query;
+        use dash_sdk::query_types::Documents;
+        use dpp::document::DocumentV0Getters;
+
+        let query = key_exchanges_from_to_query(Arc::clone(contract), owner.id(), to.id())
+            .expect("the key exchange query");
+        sdk.mock()
+            .remove_fetch_expectation::<Document, _>(query.clone())
+            .await;
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(
+                query,
+                Some(
+                    documents
+                        .into_iter()
+                        .map(|document| (document.id(), Some(document)))
+                        .collect(),
+                ),
+            )
+            .await
+            .expect("the key exchange read");
+    }
+
+    /// Have `sdk` hold one key exchange between every two of `known`, as a network holds
+    /// the one the first of the two to send wrote: written by the earlier of the pair in
+    /// `known` to the later, or the other way round when the later holds no key for one,
+    /// and none when neither does. It answers the read of the exchanges of a pair in each
+    /// direction, and the read of an exchange by its id.
+    async fn expect_stored_key_exchanges(
+        sdk: &mut dash_sdk::Sdk,
+        contract: &Arc<DataContract>,
+        known: &[&Identity],
+    ) {
+        use dash_sdk::platform::key_exchange::key_exchange_query;
+        use dpp::document::DocumentV0Getters;
+
+        for (position, one) in known.iter().enumerate() {
+            for other in &known[position + 1..] {
+                if one.id() == other.id() {
+                    continue;
+                }
+                let forward = stored_key_exchange(contract, one, other).await;
+                let backward = match forward {
+                    Some(_) => None,
+                    None => stored_key_exchange(contract, other, one).await,
+                };
+                for document in [&forward, &backward].into_iter().flatten() {
+                    // `known` may name an identity twice: the read is staged once.
+                    sdk.mock()
+                        .remove_fetch_expectation::<Document, _>(
+                            key_exchange_query(Arc::clone(contract), document.0.id())
+                                .expect("the key exchange query"),
+                        )
+                        .await;
+                    sdk.mock()
+                        .expect_fetch(
+                            key_exchange_query(Arc::clone(contract), document.0.id())
+                                .expect("the key exchange query"),
+                            Some(document.0.clone()),
+                        )
+                        .await
+                        .expect("the key exchange by id");
+                }
+                let documents =
+                    |stored: Option<(Document, _)>| stored.map(|(document, _)| document);
+                expect_key_exchanges_from_to(
+                    sdk,
+                    contract,
+                    one,
+                    other,
+                    documents(forward).into_iter().collect(),
+                )
+                .await;
+                expect_key_exchanges_from_to(
+                    sdk,
+                    contract,
+                    other,
+                    one,
+                    documents(backward).into_iter().collect(),
+                )
+                .await;
+            }
+        }
+    }
+
     /// The mock SDK of [`wallet_at`]: pinned to `platform_version`, holding
-    /// DashPay as that version bundles it, answering fetches of `known` and
-    /// of the private store's first page, holding `entries`.
+    /// DashPay as that version bundles it, and from protocol version 16 the key
+    /// exchange contract and one key exchange between every two of `known`,
+    /// answering fetches of `known` and of the private store's first page,
+    /// holding `entries`.
     async fn dashpay_sdk(
         known: &[&Identity],
         entries: Vec<Vec<u8>>,
@@ -3296,12 +3468,19 @@ mod tests {
             )
             .expect("bundled DashPay"),
         );
+        let key_exchange_contract = key_exchange_contract(platform_version);
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
             .with_version(platform_version)
-            .with_context_provider(DashpayContractProvider(Arc::clone(&contract)))
+            .with_context_provider(DashpayContractProvider(
+                Arc::clone(&contract),
+                key_exchange_contract.clone(),
+            ))
             .build()
             .expect("mock sdk");
+        if let Some(key_exchange_contract) = &key_exchange_contract {
+            expect_stored_key_exchanges(&mut sdk, key_exchange_contract, known).await;
+        }
         if let Some(verified) = verified_network {
             sdk.mock_verified_protocol_version(verified)
                 .expect("a mock SDK");
@@ -15910,25 +16089,16 @@ mod tests {
         (document.document_type_name().clone(), create.data().clone())
     }
 
-    /// On a network whose DashPay takes no new `contactRequest` (protocol version 16), a
-    /// public contact request is a hybrid one: a `contactRequestV2` document that names the
-    /// `ML_KEM_768_ECDH_P384` decryption key of each side and carries the two more
-    /// properties. Its recipient opens it with that key alone and finds the sender's
-    /// receiving key for the pair; the sender reads it again with the recovery key its
-    /// signer gives for the pair; and its account reference is masked with the sender
-    /// recovery secret, at version 0 whatever the pair exchanged before.
-    #[tokio::test]
-    async fn should_send_a_hybrid_contact_request_where_the_network_takes_no_classical_one() {
-        use crate::wallet::identity::network::contact_requests::sender_recovery_derivation_path;
-
-        let alice = identity(ALICE_PHRASE, ALICE);
-        let bob = identity(BOB_PHRASE, BOB);
+    /// Send a public contact request from Alice to Bob on `alice_wallet` and return the
+    /// request it holds as sent and not confirmed: the mock network takes no broadcast.
+    async fn held_public_request(
+        alice_wallet: &PlatformWallet,
+        alice: &Identity,
+        bob: &Identity,
+    ) -> (StateTransition, u32) {
         let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-        let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
-        let alice_signer = signer(ALICE_PHRASE, &alice);
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
-
+        let alice_signer = signer(ALICE_PHRASE, alice);
+        expect_dashpay_nonce(alice_wallet, alice, 3).await;
         let sent = alice_wallet
             .identity()
             .dashpay()
@@ -15946,170 +16116,237 @@ mod tests {
                 if error.is_state_transition_result_unconfirmed()),
             "{sent:?}"
         );
-        let (transition, account_reference) = unconfirmed_to(&alice_wallet, ALICE, &bob)
+        unconfirmed_to(alice_wallet, ALICE, bob)
             .await
-            .expect("the request is held");
-
-        let (document_type, properties) = created_contact_request(&transition);
-        assert_eq!(document_type, "contactRequestV2");
-        let bytes = |name: &str| {
-            properties
-                .get(name)
-                .unwrap_or_else(|| panic!("the request carries {name}"))
-                .to_binary_bytes()
-                .expect("bytes")
-        };
-        let key_index = |name: &str| properties[name].to_integer::<u32>().expect("a key index");
-        assert_eq!(key_index("senderKeyIndex"), HYBRID_DECRYPTION_KEY_ID);
-        assert_eq!(key_index("recipientKeyIndex"), HYBRID_DECRYPTION_KEY_ID);
-        assert_eq!(
-            key_index("accountReference"),
-            account_reference,
-            "the held reference is the request's"
-        );
-        let kem_ciphertext: [u8; platform_encryption::CONTACT_REQUEST_KEM_CIPHERTEXT_LEN] =
-            bytes("kemCiphertext")
-                .try_into()
-                .expect("a ciphertext of 1137 bytes");
-        let sender_recovery = bytes("senderRecovery");
-        assert_eq!(
-            sender_recovery.len(),
-            platform_encryption::CONTACT_REQUEST_SENDER_RECOVERY_LEN
-        );
-
-        // Bob opens the request with his own key, and with nothing of Alice's.
-        let shared_secret = bob_crypto
-            .contact_request_shared_secret(0, HYBRID_DECRYPTION_KEY_ID, &kem_ciphertext)
-            .await
-            .expect("Bob decapsulates");
-        let request_key = platform_encryption::hybrid_contact_request_key(
-            &shared_secret,
-            &kem_ciphertext,
-            alice.id().as_bytes(),
-            bob.id().as_bytes(),
-        );
-        let compact_xpub = platform_encryption::decrypt_extended_public_key(
-            &request_key,
-            &bytes("encryptedPublicKey"),
-        )
-        .expect("the extended public key decrypts under the request's key");
-        let receiving = alice_crypto
-            .receiving_xpub(
-                &key_wallet::account::AccountType::DashpayReceivingFunds {
-                    index: ChildIndex::ZERO,
-                    user_identity_id: alice.id().to_buffer(),
-                    friend_identity_id: bob.id().to_buffer(),
-                }
-                .derivation_path(Network::Testnet),
-            )
-            .await
-            .expect("Alice's receiving key for the pair");
-        assert_eq!(
-            compact_xpub,
-            platform_encryption::CompactXpub {
-                parent_fingerprint: receiving.parent_fingerprint.to_bytes(),
-                chain_code: receiving.chain_code.to_bytes(),
-                public_key: receiving.public_key.to_compressed(),
-            }
-            .to_bytes()
-            .to_vec()
-        );
-
-        // Alice reads her own request again: the recovery key of the pair opens the
-        // recovery field to the secret Bob decapsulated.
-        let recovery_path =
-            sender_recovery_derivation_path(Network::Testnet, 0).expect("the recovery path");
-        let recovery_key = alice_crypto
-            .contact_request_sender_recovery_key(&recovery_path, &alice.id(), &bob.id())
-            .await
-            .expect("the recovery key");
-        assert_eq!(
-            platform_encryption::open_contact_request_sender_recovery(
-                &recovery_key,
-                &sender_recovery,
-                &kem_ciphertext,
-            )
-            .expect("the recovery field opens"),
-            *shared_secret
-        );
-        // And not with the key of another pair.
-        let other_pair = alice_crypto
-            .contact_request_sender_recovery_key(&recovery_path, &alice.id(), &alice.id())
-            .await
-            .expect("another pair's recovery key");
-        assert!(platform_encryption::open_contact_request_sender_recovery(
-            &other_pair,
-            &sender_recovery,
-            &kem_ciphertext,
-        )
-        .is_err());
-
-        // The reference is masked with the sender recovery secret.
-        assert_eq!(
-            alice_crypto
-                .unmask_account_reference(&recovery_path, &compact_xpub, account_reference)
-                .await
-                .expect("the reference un-masks"),
-            (0, 0),
-            "version 0 of account 0"
-        );
+            .expect("the request is held")
     }
 
-    /// A hybrid request names an enabled `ML_KEM_768_ECDH_P384` decryption key on each side.
-    /// A sender that has none, or a recipient that has none, is refused before anything is
-    /// signed or sent: nothing is held as unconfirmed and the pair is free afterwards. The
-    /// refusal names the key type, since the identity gets the key with an identity update.
+    /// On a network whose DashPay takes no new `contactRequest` (protocol version 16), a
+    /// public contact request is a `contactRequestV2` document that names the key exchange
+    /// between the two identities and no key of either. The wallet uses the exchange that
+    /// is stored, whichever of the two wrote it: one Bob wrote to Alice, which her signer
+    /// decapsulates, or one Alice wrote to Bob, which her signer opens again with the
+    /// recovery key of the pair. Either way the other side comes to the same request key
+    /// and finds the sender's receiving key for the pair; and the account reference is
+    /// masked with the sender recovery secret, at version 0 whatever the pair exchanged
+    /// before.
     #[tokio::test]
-    async fn should_refuse_a_hybrid_contact_request_from_or_to_an_identity_without_the_key() {
-        for sender_lacks_it in [true, false] {
-            let with_key = identity(ALICE_PHRASE, ALICE);
-            let (alice, bob) = if sender_lacks_it {
-                (
-                    without_key(&with_key, HYBRID_DECRYPTION_KEY_ID),
-                    identity(BOB_PHRASE, BOB),
-                )
+    async fn should_send_a_contact_request_that_names_the_stored_key_exchange_of_the_pair() {
+        use crate::wallet::identity::network::contact_requests::sender_recovery_derivation_path;
+        use dash_sdk::platform::dashpay::contact_request_v2_key_of;
+        use dash_sdk::platform::key_exchange::KeyExchange;
+        use dpp::document::DocumentV0Getters;
+
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+
+        for alice_wrote_it in [true, false] {
+            // The network holds the exchange the first of `known` wrote to the second.
+            let (writer, other) = if alice_wrote_it {
+                (&alice, &bob)
             } else {
-                (
-                    with_key,
-                    without_key(&identity(BOB_PHRASE, BOB), HYBRID_DECRYPTION_KEY_ID),
-                )
+                (&bob, &alice)
             };
-            let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-            let alice_signer = signer(ALICE_PHRASE, &alice);
             let (_manager, alice_wallet) =
-                wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+                wallet(ALICE_PHRASE, &alice, &[writer, other], vec![]).await;
+            let (exchange_document, shared_secret) = stored_key_exchange(&contract, writer, other)
+                .await
+                .expect("the stored exchange");
 
-            let sent = alice_wallet
-                .identity()
-                .dashpay()
-                .send_contact_request_with_external_signer(
-                    &alice.id(),
-                    &bob.id(),
-                    None,
-                    AutoAcceptProofSource::None,
-                    &alice_signer,
-                    &alice_crypto,
-                )
-                .await;
+            let (transition, account_reference) =
+                held_public_request(&alice_wallet, &alice, &bob).await;
 
-            let lacking = if sender_lacks_it {
-                alice.id()
-            } else {
-                bob.id()
-            };
-            assert!(
-                matches!(source_of(&sent), Err(PlatformWalletError::InvalidIdentityData(message))
-                    if message.contains("ML_KEM_768_ECDH_P384")
-                        && message.contains(&format!("{lacking}"))),
-                "sender lacks it: {sender_lacks_it}: {sent:?}"
+            let (document_type, properties) = created_contact_request(&transition);
+            assert_eq!(document_type, "contactRequestV2");
+            assert_eq!(
+                properties["keyExchangeId"]
+                    .to_identifier()
+                    .expect("an identifier"),
+                exchange_document.id(),
+                "alice wrote it: {alice_wrote_it}"
             );
-            assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
-            managed(&alice_wallet, ALICE, |managed| {
-                assert!(managed.dashpay().outgoing_request(&bob.id()).is_none());
-                assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
-            })
-            .await;
+            assert!(!properties.contains_key("senderKeyIndex"));
+            assert!(!properties.contains_key("recipientKeyIndex"));
+            assert_eq!(
+                properties["accountReference"]
+                    .to_integer::<u32>()
+                    .expect("a reference"),
+                account_reference,
+                "the held reference is the request's"
+            );
+
+            // Bob comes to the secret his own way: by decapsulating what Alice wrote to
+            // his key, or by opening the recovery field of what he wrote.
+            let exchange = KeyExchange::from_document(&exchange_document).expect("an exchange");
+            let bobs_secret = if alice_wrote_it {
+                bob_crypto
+                    .key_exchange_shared_secret(0, KEY_EXCHANGE_KEY_ID, &exchange.kem_ciphertext)
+                    .await
+                    .expect("Bob decapsulates")
+            } else {
+                let recovery_path = sender_recovery_derivation_path(Network::Testnet, 0)
+                    .expect("the recovery path");
+                let recovery_key = bob_crypto
+                    .key_exchange_sender_recovery_key(&recovery_path, &bob.id(), &alice.id())
+                    .await
+                    .expect("Bob's recovery key");
+                exchange
+                    .shared_secret_for_writer(
+                        &dash_sdk::platform::key_exchange::SenderRecovery::Key(recovery_key),
+                    )
+                    .expect("Bob opens his own exchange")
+            };
+            assert_eq!(*bobs_secret, *shared_secret);
+
+            // The request key is the one of Alice's use of the exchange, and decrypts her
+            // receiving key for the pair.
+            let request_key = contact_request_v2_key_of(&alice.id(), &exchange.id, &bobs_secret);
+            let compact_xpub = platform_encryption::decrypt_extended_public_key(
+                &request_key,
+                &properties["encryptedPublicKey"]
+                    .to_binary_bytes()
+                    .expect("bytes"),
+            )
+            .expect("the extended public key decrypts under the request's key");
+            let receiving = alice_crypto
+                .receiving_xpub(
+                    &key_wallet::account::AccountType::DashpayReceivingFunds {
+                        index: ChildIndex::ZERO,
+                        user_identity_id: alice.id().to_buffer(),
+                        friend_identity_id: bob.id().to_buffer(),
+                    }
+                    .derivation_path(Network::Testnet),
+                )
+                .await
+                .expect("Alice's receiving key for the pair");
+            assert_eq!(
+                compact_xpub,
+                platform_encryption::CompactXpub {
+                    parent_fingerprint: receiving.parent_fingerprint.to_bytes(),
+                    chain_code: receiving.chain_code.to_bytes(),
+                    public_key: receiving.public_key.to_compressed(),
+                }
+                .to_bytes()
+                .to_vec()
+            );
+            // Not the key of the request Bob writes back over the same exchange.
+            let answer_key = contact_request_v2_key_of(&bob.id(), &exchange.id, &bobs_secret);
+            assert_ne!(*answer_key, *request_key);
+
+            // The reference is masked with the sender recovery secret.
+            let recovery_path =
+                sender_recovery_derivation_path(Network::Testnet, 0).expect("the recovery path");
+            assert_eq!(
+                alice_crypto
+                    .unmask_account_reference(&recovery_path, &compact_xpub, account_reference)
+                    .await
+                    .expect("the reference un-masks"),
+                (0, 0),
+                "version 0 of account 0"
+            );
         }
+    }
+
+    /// With no key exchange stored between the two, the sender writes one first, to a key of
+    /// the recipient. A recipient that holds no such key, and has written no exchange to the
+    /// sender, cannot be reached: the send is refused before anything is signed or sent,
+    /// nothing is held as unconfirmed and the pair is free afterwards. The refusal names the
+    /// key type, since an identity gets the key with an identity update. The sender needs no
+    /// such key of its own.
+    #[tokio::test]
+    async fn should_refuse_a_contact_request_to_an_identity_no_key_exchange_reaches() {
+        let alice = without_key(&identity(ALICE_PHRASE, ALICE), KEY_EXCHANGE_KEY_ID);
+        let bob = without_key(&identity(BOB_PHRASE, BOB), KEY_EXCHANGE_KEY_ID);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = signer(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(
+            matches!(source_of(&sent), Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("ML_KEM_768_ECDH_P384")
+                    && message.contains(&format!("{}", bob.id()))),
+            "{sent:?}"
+        );
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+        managed(&alice_wallet, ALICE, |managed| {
+            assert!(managed.dashpay().outgoing_request(&bob.id()).is_none());
+            assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
+        })
+        .await;
+    }
+
+    /// A sender that holds no key for a key exchange still sends: the stored exchange is the
+    /// one it wrote to the recipient's key, which it opens with its recovery key, and a
+    /// writer needs no key of its own.
+    #[tokio::test]
+    async fn should_send_a_contact_request_from_an_identity_without_a_key_exchange_key() {
+        let alice = without_key(&identity(ALICE_PHRASE, ALICE), KEY_EXCHANGE_KEY_ID);
+        let bob = identity(BOB_PHRASE, BOB);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+
+        let (transition, _) = held_public_request(&alice_wallet, &alice, &bob).await;
+        let (document_type, properties) = created_contact_request(&transition);
+        assert_eq!(document_type, "contactRequestV2");
+        assert!(properties.contains_key("keyExchangeId"));
+    }
+
+    /// With no key exchange stored between the two and a recipient that holds a key for
+    /// one, the sender writes the exchange first, as a state transition of its own. Where
+    /// that write does not go through (the mock network takes no broadcast), the request is
+    /// not signed: nothing is held as unconfirmed and the pair is free for the retry, which
+    /// looks for the exchange again.
+    #[tokio::test]
+    async fn should_write_the_key_exchange_before_the_request_when_none_is_stored() {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = signer(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        expect_key_exchanges_from_to(&mut sdk, &contract, &alice, &bob, vec![]).await;
+        expect_key_exchanges_from_to(&mut sdk, &contract, &bob, &alice, vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(sent.is_err(), "the exchange was not stored: {sent:?}");
+        assert!(
+            unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none(),
+            "no request is signed before its exchange is stored: {sent:?}"
+        );
+        managed(&alice_wallet, ALICE, |managed| {
+            assert!(managed.dashpay().outgoing_request(&bob.id()).is_none());
+            assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
+        })
+        .await;
     }
 
     /// A private contact request whose first signing key the host reports unavailable when
