@@ -1661,3 +1661,208 @@ pub(crate) mod tracing_capture {
         }
     }
 }
+
+/// Blocks processed again for addresses a later transaction derives, the way
+/// dash-spv's filter sync delivers them, for a wallet whose events the test
+/// reads from the manager's persistence channel.
+#[cfg(test)]
+pub(crate) mod block_rescan {
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use std::sync::Arc;
+
+    use dashcore::{Address, Block, Network, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
+    use dashcore::{InstantLock, Witness};
+    use key_wallet::account::AccountType;
+    use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::ManagedWalletInfo;
+    use key_wallet::Wallet;
+    use key_wallet_manager::{WalletEvent, WalletInterface, WalletManager};
+    use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::sync::RwLock;
+
+    use crate::wallet::core::WalletGeneration;
+    use crate::wallet::identity::IdentityManager;
+    use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+
+    /// A new testnet wallet with the default accounts.
+    pub(crate) fn new_wallet() -> Wallet {
+        Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default)
+            .expect("a random wallet")
+    }
+
+    /// A testnet wallet manager holding `wallet` with fresh managed state,
+    /// and the receiver of the manager's persistence channel, which the event
+    /// adapter drains in production.
+    pub(crate) fn wallet_manager_with_events(
+        wallet: Wallet,
+    ) -> (
+        Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+        WalletId,
+        UnboundedReceiver<WalletEvent>,
+    ) {
+        let info = PlatformWalletInfo {
+            observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
+            core_wallet: ManagedWalletInfo::from_wallet(&wallet, 0),
+            generation: Arc::new(WalletGeneration::new()),
+            identity_manager: IdentityManager::new(),
+            tracked_asset_locks: BTreeMap::new(),
+            dpns_name_states: BTreeMap::new(),
+            dashpay_backfill: Default::default(),
+            rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
+        };
+        let mut manager = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+        let wallet_id = manager.insert_wallet(wallet, info).expect("insert wallet");
+        let receiver = manager
+            .take_persistence_receiver()
+            .expect("a new manager's persistence receiver is untaken");
+        (Arc::new(RwLock::new(manager)), wallet_id, receiver)
+    }
+
+    /// The gap limit of the external pool of `wallet`'s funds account
+    /// `account`.
+    pub(crate) fn external_gap_limit(wallet: &Wallet, account: AccountType) -> u32 {
+        external_pool(wallet, account).gap_limit()
+    }
+
+    /// The addresses at indexes `0..count` of the external pool of `wallet`'s
+    /// funds account `account`, derived from the account's key.
+    pub(crate) fn external_addresses(
+        wallet: &Wallet,
+        account: AccountType,
+        count: u32,
+    ) -> Vec<Address> {
+        let mut pool = external_pool(wallet, account);
+        let have = pool.highest_generated().map_or(0, |highest| highest + 1);
+        pool.generate_addresses(
+            count.saturating_sub(have),
+            &wallet.key_source_for_account(account),
+        )
+        .expect("derive the pool's addresses");
+        (0..count)
+            .map(|index| pool.address_at_index(index).expect("a derived address"))
+            .collect()
+    }
+
+    fn external_pool(wallet: &Wallet, account: AccountType) -> AddressPool {
+        ManagedWalletInfo::from_wallet(wallet, 0)
+            .accounts
+            .funds_account(&account)
+            .expect("the wallet has the account")
+            .managed_account_type()
+            .address_pools()
+            .into_iter()
+            .find(|pool| pool.pool_type() == AddressPoolType::External)
+            .expect("an external pool")
+            .clone()
+    }
+
+    /// A transaction paying `value` to each of `addresses`, spending an
+    /// outpoint no wallet holds (one per `input_vout`).
+    pub(crate) fn transaction_paying(
+        addresses: &[Address],
+        value: u64,
+        input_vout: u32,
+    ) -> Transaction {
+        transaction_spending(
+            OutPoint {
+                txid: Txid::from_byte_array([0xF0; 32]),
+                vout: input_vout,
+            },
+            addresses,
+            value,
+        )
+    }
+
+    /// A transaction spending `input` and paying `value` to each of
+    /// `addresses`.
+    pub(crate) fn transaction_spending(
+        input: OutPoint,
+        addresses: &[Address],
+        value: u64,
+    ) -> Transaction {
+        Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![TxIn {
+                previous_output: input,
+                script_sig: ScriptBuf::new(),
+                sequence: u32::MAX,
+                witness: Witness::new(),
+            }],
+            output: addresses
+                .iter()
+                .map(|address| TxOut {
+                    value,
+                    script_pubkey: address.script_pubkey(),
+                })
+                .collect(),
+            special_transaction_payload: None,
+        }
+    }
+
+    /// Processes `block` for `wallet_id` once, without the re-scans its
+    /// derivations ask for.
+    pub(crate) async fn process_block_once(
+        manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+        wallet_id: WalletId,
+        block: &Block,
+        height: u32,
+    ) -> Vec<ScriptBuf> {
+        manager
+            .write()
+            .await
+            .process_block_for_wallets(
+                block,
+                block.block_hash(),
+                height,
+                &BTreeSet::from([wallet_id]),
+            )
+            .await
+            .new_scripts
+            .remove(&wallet_id)
+            .unwrap_or_default()
+    }
+
+    /// Processes `block` for `wallet_id` the way dash-spv's filter sync does:
+    /// once, then again while a pass derives scripts the block pays (the
+    /// rescan for new scripts fetches a block whose filter matches them).
+    /// Returns how many passes ran.
+    pub(crate) async fn process_block_with_rescans(
+        manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+        wallet_id: WalletId,
+        block: &Block,
+        height: u32,
+    ) -> usize {
+        let paid: HashSet<&ScriptBuf> = block
+            .txdata
+            .iter()
+            .flat_map(|transaction| transaction.output.iter().map(|out| &out.script_pubkey))
+            .collect();
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            let derived = process_block_once(manager, wallet_id, block, height).await;
+            if !derived.iter().any(|script| paid.contains(script)) {
+                return passes;
+            }
+        }
+    }
+
+    /// Hands `transaction` to the manager as a mempool sighting with no
+    /// InstantSend lock.
+    pub(crate) async fn see_in_mempool(
+        manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+        transaction: &Transaction,
+    ) {
+        manager
+            .write()
+            .await
+            .process_mempool_transaction(transaction, None::<InstantLock>)
+            .await;
+    }
+}
