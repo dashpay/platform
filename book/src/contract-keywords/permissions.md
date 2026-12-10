@@ -227,7 +227,7 @@ Moderation is a separate system, with its own transition, reasons, records and e
 
 ### Bans and suspensions
 
-`contract_moderation_gate` runs before the rules. A banned or suspended identity is refused as on any moderated contract, except for deletes and, on a `retractedWhen` type, retractions of documents it owns: on a type with permissions that exemption holds only when it is the stored owner. The bar follows the actor, not the document: an identity the rules name may still replace, transfer, reprice or delete the documents of a banned owner.
+A ban or a suspension follows the identity that acts, not the documents it owns. `contract_moderation_gate` runs before the rules: a barred identity cannot act on the contract's documents, and is refused as on any moderated contract, except for deletes and, on a `retractedWhen` type, retractions of documents it owns; on a type with permissions that exemption holds only when it is the stored owner. A ban on a document's owner does not freeze the document: a grantee acting on it, a replace, transfer, price update or delete by an identity the rules name, is judged by the rules as usual.
 
 ## Granting asset actions to others
 
