@@ -16056,6 +16056,63 @@ mod tests {
         );
     }
 
+    /// A hybrid request names an enabled `ML_KEM_768_ECDH_P384` decryption key on each side.
+    /// A sender that has none, or a recipient that has none, is refused before anything is
+    /// signed or sent: nothing is held as unconfirmed and the pair is free afterwards. The
+    /// refusal names the key type, since the identity gets the key with an identity update.
+    #[tokio::test]
+    async fn should_refuse_a_hybrid_contact_request_from_or_to_an_identity_without_the_key() {
+        for sender_lacks_it in [true, false] {
+            let with_key = identity(ALICE_PHRASE, ALICE);
+            let (alice, bob) = if sender_lacks_it {
+                (
+                    without_key(&with_key, HYBRID_DECRYPTION_KEY_ID),
+                    identity(BOB_PHRASE, BOB),
+                )
+            } else {
+                (
+                    with_key,
+                    without_key(&identity(BOB_PHRASE, BOB), HYBRID_DECRYPTION_KEY_ID),
+                )
+            };
+            let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+            let alice_signer = signer(ALICE_PHRASE, &alice);
+            let (_manager, alice_wallet) =
+                wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+
+            let sent = alice_wallet
+                .identity()
+                .dashpay()
+                .send_contact_request_with_external_signer(
+                    &alice.id(),
+                    &bob.id(),
+                    None,
+                    AutoAcceptProofSource::None,
+                    &alice_signer,
+                    &alice_crypto,
+                )
+                .await;
+
+            let lacking = if sender_lacks_it {
+                alice.id()
+            } else {
+                bob.id()
+            };
+            assert!(
+                matches!(source_of(&sent), Err(PlatformWalletError::InvalidIdentityData(message))
+                    if message.contains("ML_KEM_768_ECDH_P384")
+                        && message.contains(&format!("{lacking}"))),
+                "sender lacks it: {sender_lacks_it}: {sent:?}"
+            );
+            assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+            managed(&alice_wallet, ALICE, |managed| {
+                assert!(managed.dashpay().outgoing_request(&bob.id()).is_none());
+                assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
+            })
+            .await;
+        }
+    }
+
     /// A private contact request whose first signing key the host reports unavailable when
     /// asked to sign is signed with the next eligible key (#6588): one entry is sealed and
     /// paid for, and its recipient reads it, the signature checked against the sender's second
