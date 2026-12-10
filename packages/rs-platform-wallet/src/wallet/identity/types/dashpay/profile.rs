@@ -139,16 +139,15 @@ pub(crate) fn platform_address_updates(
 ///
 /// `profile` distinguishes three states:
 /// - `Some(p)` — fetched and present;
-/// - `None` — **confirmed absent** (the contact published no profile). This is
-///   the negative cache that, together with `checked_at_ms`, stops the sweep
-///   from re-querying a profile-less contact every tick forever.
+/// - `None` — **confirmed absent** (the contact published no profile). The
+///   sweep re-checks it every tick, like a present profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ContactProfileEntry {
     /// The fetched profile, or `None` for a confirmed-absent profile.
     pub profile: Option<DashPayProfile>,
-    /// Wall-clock ms of the last fetch attempt — drives the self-heal backoff
-    /// for absent profiles. (Gates re-query cost only, never correctness.)
+    /// Wall-clock ms of the last fetch. Informational: no sweep skips a fetch
+    /// by it, and it is stored only together with a profile change.
     pub checked_at_ms: u64,
 }
 
