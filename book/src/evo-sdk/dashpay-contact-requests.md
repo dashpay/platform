@@ -6,8 +6,8 @@ sender's DIP-15 contact payment public key encrypted for the recipient.
 
 From protocol version 16 a new contact request is a `contactRequestV2` document
 instead, and `contactRequest` takes no new document: see
-[Hybrid contact requests](#hybrid-contact-requests). The requests already stored
-stay as this page describes them.
+[Contact requests from protocol version 16](#contact-requests-from-protocol-version-16).
+The requests already stored stay as this page describes them.
 
 The Evo SDK exposes the DIP-15 derivation primitive through
 `wallet.deriveDashpayContactKey`. Applications still need to encrypt the
@@ -83,37 +83,44 @@ that the two key indexes name keys the identities hold, the purpose of those
 keys, or that the bytes decrypt. Wallets and SDKs can read the encryption
 recipe from the contract (`encrypted_properties()` in Rust).
 
-## Hybrid contact requests
+## Contact requests from protocol version 16
 
 The key exchange above rests on secp256k1 alone: whoever can recover a secp256k1
 private key from its public key can read every contact request ever stored. From
-protocol version 16 the DashPay contract (v4) has a second document type,
-`contactRequestV2`, the hybrid contact request, and a new contact request has to
-be one: `contactRequest` takes no new document. Its key comes from a key
-encapsulation that combines ML-KEM-768 with ECDH on P-384.
+protocol version 16 the key of a contact request comes from a key exchange that
+combines ML-KEM-768 with ECDH on P-384, and the exchange is a document of its
+own, in its own system contract:
 
-`contactRequestV2` has every property of `contactRequest`, with the same sizes,
-the same four indices and the same rules for a stored request (it is never
-changed or deleted), and two more properties, both required:
+- A **key exchange** is a `keyExchange` document of the key exchange contract
+  (`8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu`). One identity writes it to
+  another. It carries `kemCiphertext` (1137 bytes, a ciphertext to the other
+  identity's `ML_KEM_768_ECDH_P384` key, which `recipientKeyIndex` names) and
+  `senderRecovery` (60 bytes, the secret sealed to its writer). It establishes one
+  secret between the two and says nothing about its use.
+- A **contact request** is a `contactRequestV2` document of DashPay (v4). It
+  names the exchange and is encrypted under a key derived from the exchange's
+  secret. `contactRequest` takes no new document.
 
-| Property | Size | Holds |
+A first contact is therefore two documents and two state transitions, the
+exchange and then the request: a batch holds one document transition. The answer
+needs no second exchange. The other identity opens the ciphertext with its key,
+which gives it the same secret, and names the same exchange in its own request.
+
+`contactRequestV2` has these properties:
+
+| Property | Required | Holds |
 | --- | --- | --- |
-| `kemCiphertext` | exactly 1137 bytes | The ciphertext of the encapsulation to the recipient's key: the 1088-byte ML-KEM-768 ciphertext, then the 49-byte compressed ephemeral P-384 point |
-| `senderRecovery` | exactly 60 bytes | The encapsulated secret, encrypted to the sender: a 12-byte nonce, the 32-byte secret and a 16-byte tag. A wallet restored from its seed reads the requests it sent with it |
+| `toUserId` | yes | The recipient, as in `contactRequest` |
+| `encryptedPublicKey` | yes | 96 bytes, as in `contactRequest`, under the request key |
+| `accountReference` | yes | As in `contactRequest` |
+| `encryptedAccountLabel` | no | 48 to 80 bytes, under the request key |
+| `autoAcceptProof` | no | As in `contactRequest` |
+| `encryptedShieldedAddress` | no | 64 to 80 bytes, under the request key |
+| `keyExchangeId` | yes | The id of the key exchange between the two identities |
 
-A `contactRequestV2` without either of them, or with either at another size, is
-refused by the schema (`JsonSchemaError`, 10101, and the fee charged).
-
-In a hybrid request:
-
-- `recipientKeyIndex` is the id of the recipient's `ML_KEM_768_ECDH_P384` key,
-  the key the ciphertext is for.
-- `senderKeyIndex` is the id of the sender's own `ML_KEM_768_ECDH_P384`
-  decryption key, the key the recipient encrypts its answer to. It takes no part
-  in the request's key.
-- `encryptedPublicKey`, `encryptedAccountLabel` and `encryptedShieldedAddress`
-  have the format and sizes they have in `contactRequest`: a 16-byte IV and
-  AES-256-CBC blocks. Only their key differs.
+It has no `senderKeyIndex` and no `recipientKeyIndex`: the exchange names the
+key, and whoever writes an exchange needs no key of its own. The type has the
+four indices of `contactRequest` and its documents are never changed or deleted.
 
 `contactRequest` stays in the contract, closed to new documents: its
 `creationRestrictionMode` is 2 in DashPay v4, so from protocol version 16 a
@@ -130,33 +137,31 @@ What consensus checks for a `contactRequestV2`:
 | --- | --- | --- |
 | `toUserId` is not the sender | `distinctFrom: "$ownerId"` on `toUserId` | `DocumentPropertyNotDistinctError` (10419) |
 | The recipient identity exists | `refersTo` of type `identity` on `toUserId` | `ReferencedEntityNotFoundError` (40120) |
-| `kemCiphertext` is 1137 bytes and `senderRecovery` is 60 bytes, and both are present | `required`, `minItems` and `maxItems` | `JsonSchemaError` (10101) |
+| `keyExchangeId` is present, and the type takes no key index | `required`, `additionalProperties` | `JsonSchemaError` (10101) |
+| The exchange exists | `refersTo` of type `permanentDocument` on `keyExchangeId` | `ReferencedEntityNotFoundError` (40120) |
+| The exchange is between the request's writer and its recipient, written by either | `where` on each of the reference's two operands | `ReferencedDocumentPropertyMismatchError` (40127) |
 | The three encrypted properties are within their sizes | `minItems` and `maxItems` | `JsonSchemaError` (10101) |
 
+The reference is what keeps a request from borrowing an exchange: a request to
+Bob cannot name an exchange Alice made with Carol, nor one two other identities
+made. Each refusal is paid for.
+
 The three encrypted properties declare no `encryptedFor` in this type. The
-keyword knows one scheme, `ecdh-secp256k1-aes256-cbc`, which is not how a hybrid
-request is encrypted, so nothing in the contract claims it is. One check goes
-with the declaration: consensus does not hold these properties to an IV plus
-whole blocks, only to their sizes. A value of another length within the sizes is
+keyword knows one scheme, `ecdh-secp256k1-aes256-cbc`, which is not how these
+bytes are made, so nothing in the contract claims it is. One check goes with the
+declaration: consensus does not hold these properties to an IV plus whole
+blocks, only to their sizes. A value of another length within the sizes is
 stored, and a reader fails on it as on any bytes that are no ciphertext.
 
-Like every ciphertext, consensus does not check that `kemCiphertext` is a
-ciphertext for the key `recipientKeyIndex` names, nor the type of the keys the
-two indexes name.
-
-An identity binds an `ML_KEM_768_ECDH_P384` encryption or decryption key to
-`contactRequestV2` the way it binds a secp256k1 one to `contactRequest`. Keys
-are bound per document type, so a lookup of an identity's keys for
-`contactRequestV2` gives the keys it chose for hybrid requests. The bound-key
-rules read a key's purpose and never its type.
+Like every ciphertext, consensus does not check that an exchange's
+`kemCiphertext` is a ciphertext for the key it names. It does check that the key
+exists, is a DECRYPTION key and is bound to the `keyExchange` document type; it
+does not check the key's type.
 
 The unique index over the sender, the recipient and the account reference is
-each type's own. A hybrid request to a contact does not collide with a
+each type's own. A `contactRequestV2` to a contact does not collide with a
 `contactRequest` stored to the same contact, which is how an existing contact is
 requested again under the new encryption.
-
-A hybrid request stores 1197 bytes more than a `contactRequest` with the same
-optional properties, the two new ones, and pays for them at the storage rates.
 
 ## Derive the contact payment xpub
 
