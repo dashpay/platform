@@ -298,6 +298,38 @@ declaration. The hybrid type declares none, so they report that the property
 declares no `encryptedFor` (`EncryptedForError::NotDeclared`) before they use a
 key, and never run the secp256k1 key exchange on a hybrid request.
 
+### In the wallet
+
+`platform-wallet` asks the SDK which kind of request the network takes
+(`Sdk::new_contact_request_kind`, read from the DashPay contract) and sends that
+kind. Below protocol version 16 nothing changes. From 16:
+
+- A request names the first enabled `ML_KEM_768_ECDH_P384` decryption key of
+  each identity. A sender or a recipient without one is refused before anything
+  is signed.
+- The sender recovery secret is the 32-byte private key at
+  `m/9'/coin'/5'/0'/0'/identity_index'/65538'`, the child after the two DIP-15
+  contactInfo children. It stays in the signer, which gives the wallet the
+  recovery key of one pair at a time. The request's account reference is masked
+  with the same secret in place of the sender's secp256k1 encryption key, and
+  its version follows the previous hybrid request to the contact, not a
+  classical one.
+- The extended public key the request carries is the pair's receiving key, as
+  in a classical request. A hybrid request to a contact that already holds a
+  classical one therefore repeats a key that request carried.
+- The sweep reads both document types in each direction from one `$createdAt`
+  cursor, which advances no further than both types were read. A hybrid request
+  from a contact supersedes the classical one it follows.
+- A received hybrid request is opened in the signer with the identity's own key
+  alone (`ContactCryptoProvider::contact_request_shared_secret`). A request
+  whose ciphertext the wallet no longer holds is left for a later sweep and its
+  channel is not marked broken.
+
+`ContactRequest` keeps `kem_ciphertext` and `sender_recovery`, which the SQLite
+store persists. The FFI persistence structs, and so the Swift and Kotlin
+stores, do not carry them yet: on those hosts a hybrid request does not survive
+a restart.
+
 The JavaScript SDK does not build or read hybrid requests yet, and neither do
 the wallet library and the mobile SDKs.
 

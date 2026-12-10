@@ -1000,8 +1000,6 @@ fn private_pair_refusal(
 /// `contactRequest` document or sealed privately: see
 /// `DashPayView::prepare_contact_request`.
 pub(super) struct PreparedContactRequest {
-    /// The kind of request the keys were chosen for.
-    pub(super) kind: ContactRequestKind,
     pub(super) sender_identity: Identity,
     pub(super) sender_key_index: u32,
     /// The path of the scalar that masks the account reference in the signer.
@@ -1348,7 +1346,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // 1-4c. The keys, the receiving xpub, the masked account reference and
         //       the auto-accept proof, as a private request is built from them too.
         let PreparedContactRequest {
-            kind: _,
             sender_identity,
             sender_key_index,
             sender_enc_path,
@@ -2450,7 +2447,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
         };
         Ok(PreparedContactRequest {
-            kind,
             sender_identity,
             sender_key_index,
             sender_enc_path,

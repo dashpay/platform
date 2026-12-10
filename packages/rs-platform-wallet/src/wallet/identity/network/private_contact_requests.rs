@@ -1622,7 +1622,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // A private request is keyed by the secp256k1 key exchange: its keys are
         // those of a classical request.
         let PreparedContactRequest {
-            kind: _,
             sender_identity,
             sender_key_index,
             sender_enc_path,
