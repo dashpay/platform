@@ -760,9 +760,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       one happens in clients, outside consensus.
 ///     - It is not a key type of platform addresses (note 12): it signs nothing.
 ///
-/// 24. **DashPay has a hybrid contact request, `contactRequestV2`**: DashPay contract v4
+/// 24. **A DashPay contact request is a hybrid one, `contactRequestV2`**: DashPay contract v4
 ///     (note 22) also adds a document type, a contact request encrypted under a key from the
-///     key encapsulation of note 23 in place of the secp256k1 key exchange of DIP-15.
+///     key encapsulation of note 23 in place of the secp256k1 key exchange of DIP-15, and
+///     closes `contactRequest` to new documents.
 ///     - `contactRequestV2` has every property of `contactRequest`, at the same position and
 ///       size and as required or optional as there, the same four indices and the same key
 ///       bounds, and two more required properties, the last two in position: `kemCiphertext`
@@ -770,10 +771,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       and `senderRecovery` (exactly 60 bytes, the encapsulated secret encrypted to the
 ///       sender). A request without either, or with either at another size, is refused by
 ///       the schema (`JsonSchemaError`, 10101), paid.
-///     - `contactRequest` does not change: a request stored before this version reads back as
-///       it was written, nothing stored is rewritten, one can still be created, and it takes
-///       neither new property. Before this version the new type does not exist, and a create
-///       of it is refused unpaid, as a create of any type a contract does not have
+///     - `contactRequest` stays in the contract and takes no new document: its
+///       `creationRestrictionMode` is 2, so a create of one is refused, paid
+///       (`DocumentCreationNotAllowedError`, 10416). Nothing else of the type changes: a
+///       request stored before this version reads back as it was written, nothing stored is
+///       rewritten, and the stored requests stay queryable through the same indices. They
+///       were already neither replaceable nor deletable. Before this version a
+///       `contactRequest` is created as before, the new type does not exist, and a create of
+///       it is refused unpaid, as a create of any type a contract does not have
 ///       (`InvalidDocumentTypeError`, 10406).
 ///     - `encryptedPublicKey`, `encryptedAccountLabel` and `encryptedShieldedAddress` are
 ///       AES-256-CBC ciphertext as in `contactRequest`, under another key. In the new type
@@ -789,7 +794,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       kind of key.
 ///     - The unique index over the sender, the recipient and the account reference is the
 ///       type's own: a `contactRequestV2` to a contact does not collide with a
-///       `contactRequest` to the same contact.
+///       `contactRequest` stored to the same contact, which is how an existing contact is
+///       requested again under the new encryption.
 ///     - No fee number changes. A `contactRequestV2` stores 1,197 bytes more than a
 ///       `contactRequest` with the same optional properties, the two new ones, and pays for
 ///       them at the storage rates.
@@ -811,7 +817,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22) and which adds the hybrid contact request `contactRequestV2` (note 24)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22) and which adds the hybrid contact request `contactRequestV2` and takes no new `contactRequest` (note 24)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
     ..PLATFORM_V15
 };

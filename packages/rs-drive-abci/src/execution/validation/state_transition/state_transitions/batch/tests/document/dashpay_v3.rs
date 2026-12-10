@@ -16,10 +16,11 @@
 //! - A profile without either payment address or both, on create and on replace:
 //!   accepted by the trigger and by the rules alike.
 //!
-//! The contact request checks are judged at the latest protocol version, whose
-//! DashPay keeps them. The profile checks are judged at protocol version 15, the
-//! last whose DashPay is v3: from 16, DashPay v4 gives a profile a post-quantum
-//! Platform address and takes no new one of the two earlier types (`dashpay_v4`).
+//! All of them are judged at protocol version 15, the last whose DashPay is v3. From
+//! 16, DashPay v4 takes no new `contactRequest` and holds its hybrid contact
+//! request, `contactRequestV2`, to the same checks but the IV plus whole blocks,
+//! and it gives a profile a post-quantum Platform address and takes no new one of
+//! the two earlier types (`dashpay_v4`).
 
 use super::*;
 
@@ -307,7 +308,7 @@ pub(super) mod dashpay_v3_tests {
 
     #[tokio::test]
     async fn should_create_a_contact_request_to_another_identity() {
-        for fixture in [Fixture::with_triggers(), Fixture::latest()] {
+        for fixture in [Fixture::with_triggers(), Fixture::with_dashpay_v3()] {
             let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
 
             assert_matches!(
@@ -327,7 +328,7 @@ pub(super) mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(fixture.sender.id(), 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -349,7 +350,7 @@ pub(super) mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(missing, 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -371,7 +372,7 @@ pub(super) mod dashpay_v3_tests {
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 50);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -385,7 +386,7 @@ pub(super) mod dashpay_v3_tests {
     #[tokio::test]
     async fn should_create_a_contact_request_carrying_an_encrypted_shielded_address() {
         for length in [64, 80] {
-            let fixture = Fixture::latest();
+            let fixture = Fixture::with_dashpay_v3();
             let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
             document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; length]));
 
@@ -401,7 +402,7 @@ pub(super) mod dashpay_v3_tests {
     /// bytes only an IV plus whole AES blocks is accepted.
     #[tokio::test]
     async fn should_refuse_a_shielded_address_that_is_not_an_iv_plus_whole_blocks() {
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
         document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 70]));
 

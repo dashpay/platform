@@ -941,9 +941,12 @@ mod deletion_tests {
             .expect("expected the dashpay system contract");
         let dashpay_contract = dashpay.clone();
 
+        // DashPay v4's contact request, which the random fill gives its two more required
+        // properties: `contactRequest`, as immutable and as undeletable, takes no new
+        // document from protocol version 16.
         let contact_request_document_type = dashpay_contract
-            .document_type_for_name("contactRequest")
-            .expect("expected a profile document type");
+            .document_type_for_name("contactRequestV2")
+            .expect("expected the contact request document type");
 
         assert!(!contact_request_document_type.documents_mutable());
 
@@ -977,8 +980,7 @@ mod deletion_tests {
         document.set("recipientKeyIndex", Value::U32(1));
         document.set("senderKeyIndex", Value::U32(1));
         document.set("accountReference", Value::U32(0));
-        // an IV plus whole AES blocks, as the label's `encryptedFor` requires from protocol
-        // version 15, and so for the shielded address DashPay v3 adds
+        // an IV plus whole AES blocks, the shape of the label and of the shielded address
         document.set("encryptedAccountLabel", Value::Bytes(vec![0u8; 48]));
         document.set("encryptedShieldedAddress", Value::Bytes(vec![0u8; 64]));
 

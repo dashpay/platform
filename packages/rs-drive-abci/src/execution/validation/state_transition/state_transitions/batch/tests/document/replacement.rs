@@ -1288,9 +1288,16 @@ mod replacement_tests {
             .expect("expected the dashpay system contract");
         let dashpay_contract = dashpay.clone();
 
+        // From protocol version 16 DashPay v4 takes no new `contactRequest`: its contact
+        // request is `contactRequestV2`, as immutable, which the random fill gives its two
+        // more required properties.
         let contact_request_document_type = dashpay_contract
-            .document_type_for_name("contactRequest")
-            .expect("expected a profile document type");
+            .document_type_for_name(if protocol_version >= 16 {
+                "contactRequestV2"
+            } else {
+                "contactRequest"
+            })
+            .expect("expected a contact request document type");
 
         assert!(!contact_request_document_type.documents_mutable());
 
@@ -1322,9 +1329,9 @@ mod replacement_tests {
         document.set("recipientKeyIndex", Value::U32(1));
         document.set("senderKeyIndex", Value::U32(1));
         document.set("accountReference", Value::U32(0));
-        // an IV plus whole AES blocks, as the label's `encryptedFor` requires from protocol
-        // version 15, and so for the shielded address DashPay v3 adds; earlier versions keep
-        // the generated label their fee pins were taken with
+        // an IV plus whole AES blocks, as the label's `encryptedFor` requires of a
+        // `contactRequest` from protocol version 15, and so for the shielded address DashPay
+        // v3 adds; earlier versions keep the generated label their fee pins were taken with
         if protocol_version >= 15 {
             document.set("encryptedAccountLabel", Value::Bytes(vec![0u8; 48]));
             document.set("encryptedShieldedAddress", Value::Bytes(vec![0u8; 64]));
@@ -1440,8 +1447,9 @@ mod replacement_tests {
     async fn test_document_replace_on_document_type_that_is_not_mutable() {
         run_document_replace_on_document_type_that_is_not_mutable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            462060, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
-                    // and the 64-byte shielded address DashPay v3 adds
+            486000, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
+                    // and the 64-byte shielded address DashPay v3 adds; from v16 the request is a
+                    // contactRequestV2, 1,197 bytes longer
         )
         .await;
     }
