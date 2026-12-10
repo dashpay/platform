@@ -6,6 +6,7 @@ use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use platform_version::version::feature_initial_protocol_versions::{
     APP_CONNECT_CONTRACT_INITIAL_PROTOCOL_VERSION,
     DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION,
+    KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
     MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION,
     TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
 };
@@ -203,6 +204,15 @@ impl SystemDataContracts {
         self.load(SystemDataContract::TokenMarket, platform_version)
     }
 
+    /// Returns the key exchange contract materialized for `platform_version`: one secret
+    /// shared by two identities (protocol version 16).
+    pub fn load_key_exchange(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Arc<DataContract>, Error> {
+        self.load(SystemDataContract::KeyExchange, platform_version)
+    }
+
     /// Returns the system contract whose deterministic identifier matches `id`, materialized
     /// for `platform_version`.
     ///
@@ -253,6 +263,8 @@ impl SystemDataContracts {
             }
             // Written to state by the transition to protocol version 17.
             SystemDataContract::TokenMarket => TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+            // Written to state by the transition to protocol version 16.
+            SystemDataContract::KeyExchange => KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
             // Never served from this cache: `WalletUtils` is only ever read from grovedb, and
             // the reserved `FeatureFlags` slot has no implementation.
             SystemDataContract::WalletUtils | SystemDataContract::FeatureFlags => return Ok(None),

@@ -398,6 +398,7 @@ jobs:
               - packages/moderation-charters-contract/**
               - packages/decision-proposals-contract/**
               - packages/token-market-contract/**
+              - packages/key-exchange-contract/**
               - packages/dapi-grpc/**
               - packages/dashpay-contract/**
               - packages/data-contracts/**

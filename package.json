@@ -19,6 +19,7 @@
     "test:moderation-charters-contract": "ultra -r --filter \"packages/@(moderation-charters-contract|js-dash-sdk|js-drive|js-dapi-client|wasm-dpp|wallet-lib|dapi|platform-test-suite)\" test",
     "test:decision-proposals-contract": "ultra -r --filter \"packages/@(decision-proposals-contract|js-dash-sdk|js-drive|js-dapi-client|wasm-dpp|wallet-lib|dapi|platform-test-suite)\" test",
     "test:token-market-contract": "ultra -r --filter \"packages/@(token-market-contract|js-dash-sdk|js-drive|js-dapi-client|wasm-dpp|wallet-lib|dapi|platform-test-suite)\" test",
+    "test:key-exchange-contract": "ultra -r --filter \"packages/@(key-exchange-contract|js-dash-sdk|js-drive|js-dapi-client|wasm-dpp|wallet-lib|dapi|platform-test-suite)\" test",
     "test:dapi-client": "ultra -r --filter \"packages/@(js-dapi-client|wallet-lib|js-dash-sdk|platform-test-suite)\" test",
     "test:sdk": "ultra -r --filter \"packages/@(js-dash-sdk|platform-test-suite)\" test",
     "test:spv": "ultra -r --filter \"packages/@(dash-spv|js-dapi-client)\" test",
@@ -85,6 +86,7 @@
     "packages/moderation-charters-contract",
     "packages/decision-proposals-contract",
     "packages/token-market-contract",
+    "packages/key-exchange-contract",
     "packages/wasm-drive-verify",
     "packages/wasm-sdk",
     "packages/js-evo-sdk"

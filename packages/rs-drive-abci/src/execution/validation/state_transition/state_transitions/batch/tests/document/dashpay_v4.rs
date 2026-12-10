@@ -1,6 +1,7 @@
 //! What DashPay v4 changes, from protocol version 16: the Platform address a profile
 //! publishes, where no state transition credits a `P2pkh` or a `P2sh` Platform address
-//! any more, and the hybrid contact request, the document type `contactRequestV2`.
+//! any more, and the contact request that names a key exchange, the document type
+//! `contactRequestV2`.
 //!
 //! - `postQuantumPlatformPaymentAddress` is 33 bytes, a post-quantum address in
 //!   storage form: type byte 0x02 (`P2pqkh`) or 0x03 (`P2pqsh`), then the 32-byte
@@ -14,12 +15,14 @@
 //!   create that carries one, and a replace that adds or changes one, is refused
 //!   (10422). The upgrade test of the first block of protocol version 16 covers a
 //!   profile that holds one: this module's profiles are created at 16 and cannot.
-//! - `contactRequestV2` is `contactRequest` with two more required properties,
-//!   `kemCiphertext` (1,137 bytes) and `senderRecovery` (60 bytes). A request of the
-//!   type without either, or with either at another size, is refused by the schema
-//!   (10101). The type is held to what `contactRequest` is held to, apart from the
-//!   shape of its three encrypted properties, which declare no `encryptedFor`. Its
-//!   unique index is its own. DashPay v3 does not have the type.
+//! - `contactRequestV2` is `contactRequest` without its two key indexes and with one more
+//!   required property, `keyExchangeId`: the id of a `keyExchange` document of the key
+//!   exchange system contract between the request's writer and its recipient, written by
+//!   either of them. A request without it is refused by the schema (10101); one that names
+//!   no document, or an exchange of other identities, is refused by the reference. The
+//!   type is held to what `contactRequest` is held to, apart from the shape of its three
+//!   encrypted properties, which declare no `encryptedFor`. Its unique index is its own.
+//!   DashPay v3 does not have the type.
 //! - `contactRequest` takes no new document (`creationRestrictionMode` 2): a create
 //!   of one is refused (10416), paid. The upgrade test of the first block of
 //!   protocol version 16 covers the requests stored before it.
@@ -35,44 +38,28 @@ mod dashpay_v4_tests {
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
     use dpp::document::{Document, DocumentV0Setters};
+    use dpp::prelude::IdentityNonce;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-    use dpp::util::ml_kem_768_ecdh_p384;
 
     const POST_QUANTUM_ADDRESS: &str = "postQuantumPlatformPaymentAddress";
     const EARLIER_ADDRESS: &str = "platformPaymentAddress";
     const CONTACT_REQUEST: &str = "contactRequest";
-    const HYBRID_CONTACT_REQUEST: &str = "contactRequestV2";
-    const KEM_CIPHERTEXT: &str = "kemCiphertext";
-    const SENDER_RECOVERY: &str = "senderRecovery";
+    const CONTACT_REQUEST_V2: &str = "contactRequestV2";
+    const KEY_EXCHANGE_ID: &str = "keyExchangeId";
 
-    /// The size of a `kemCiphertext`: the ciphertext of an ML-KEM-768 and ECDH P-384 key
-    /// encapsulation.
-    const KEM_CIPHERTEXT_SIZE: usize = ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE;
-
-    /// The size of a `senderRecovery`: a 12-byte nonce, the 32-byte secret and a 16-byte tag.
-    const SENDER_RECOVERY_SIZE: usize = 60;
-
-    /// A hybrid contact request from the fixture's sender to its recipient, to be created
-    /// under nonce 2, and the entropy of its id. Its two hybrid properties are
-    /// `kem_ciphertext_size` and `sender_recovery_size` bytes, each left out when `None`.
-    fn hybrid_contact_request(
+    /// A `contactRequestV2` from the fixture's sender to its recipient that names the
+    /// exchange `key_exchange_id`, to be created under `nonce`, and the entropy of its id.
+    fn contact_request_v2(
         fixture: &Fixture,
-        kem_ciphertext_size: Option<usize>,
-        sender_recovery_size: Option<usize>,
+        key_exchange_id: Identifier,
+        nonce: IdentityNonce,
     ) -> (Document, Bytes32) {
         let (mut document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, fixture.recipient_id(), 48, 2);
-        for (name, size, byte) in [
-            (KEM_CIPHERTEXT, kem_ciphertext_size, 0x4b),
-            (SENDER_RECOVERY, sender_recovery_size, 0x5c),
-        ] {
-            match size {
-                Some(size) => document.set(name, Value::Bytes(vec![byte; size])),
-                None => {
-                    document.remove(name);
-                }
-            }
-        }
+            fixture.contact_request_of(CONTACT_REQUEST_V2, fixture.recipient_id(), 48, nonce);
+        document.set(
+            KEY_EXCHANGE_ID,
+            Value::Identifier(key_exchange_id.to_buffer()),
+        );
         (document, entropy)
     }
 
@@ -309,100 +296,133 @@ mod dashpay_v4_tests {
         );
     }
 
-    /// A hybrid contact request carries both hybrid properties at their sizes. Consensus
-    /// takes any bytes of those sizes: like every ciphertext, whether they are a ciphertext
-    /// for the key `recipientKeyIndex` names cannot be checked on chain.
+    /// A contact request names a key exchange between its writer and its recipient. Either
+    /// of the two may have written the exchange: the one who makes first contact writes it,
+    /// and the answer names the same document.
     #[tokio::test]
-    async fn should_create_a_hybrid_contact_request() {
-        let fixture = Fixture::latest();
-        assert!(fixture.platform_version.protocol_version >= 16);
-        assert_eq!(KEM_CIPHERTEXT_SIZE, 1137);
+    async fn should_create_a_contact_request_that_names_a_key_exchange_in_either_direction() {
+        for written_by_the_sender in [true, false] {
+            let fixture = Fixture::latest();
+            assert!(fixture.platform_version.protocol_version >= 16);
+            let (owner, to_user_id) = if written_by_the_sender {
+                (fixture.sender_id(), fixture.recipient_id())
+            } else {
+                (fixture.recipient_id(), fixture.sender_id())
+            };
+            let exchange = fixture.store_key_exchange(owner, to_user_id, 0x4b);
 
-        let (mut document, entropy) = hybrid_contact_request(
-            &fixture,
-            Some(KEM_CIPHERTEXT_SIZE),
-            Some(SENDER_RECOVERY_SIZE),
+            let (mut document, entropy) = contact_request_v2(&fixture, exchange, 2);
+            document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 64]));
+            assert_matches!(
+                fixture
+                    .create(CONTACT_REQUEST_V2, document, entropy, 2)
+                    .await,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "exchange written by the sender: {written_by_the_sender}"
+            );
+        }
+    }
+
+    /// The exchange is required, and the type has no key indexes: the exchange names the
+    /// key. A request without `keyExchangeId`, and one with a key index, is refused by the
+    /// schema.
+    #[tokio::test]
+    async fn should_refuse_a_contact_request_v2_without_an_exchange_or_with_a_key_index() {
+        let fixture = Fixture::latest();
+        let exchange =
+            fixture.store_key_exchange(fixture.sender_id(), fixture.recipient_id(), 0x4b);
+
+        let (mut document, entropy) = contact_request_v2(&fixture, exchange, 2);
+        document.remove(KEY_EXCHANGE_ID);
+        assert_matches!(
+            paid_error(
+                fixture
+                    .create(CONTACT_REQUEST_V2, document, entropy, 2)
+                    .await
+            ),
+            ConsensusError::BasicError(BasicError::JsonSchemaError(_))
         );
-        document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 64]));
+
+        for (nonce, key_index) in [(3, "senderKeyIndex"), (4, "recipientKeyIndex")] {
+            let (mut document, entropy) = contact_request_v2(&fixture, exchange, nonce);
+            document.set(key_index, Value::U32(1));
+            assert_matches!(
+                paid_error(
+                    fixture
+                        .create(CONTACT_REQUEST_V2, document, entropy, nonce)
+                        .await
+                ),
+                ConsensusError::BasicError(BasicError::JsonSchemaError(_)),
+                "{key_index}"
+            );
+        }
+    }
+
+    /// The exchange a request names must be in state and be between the request's writer
+    /// and its recipient. An id that names no exchange, and an exchange one of the two made
+    /// with a third identity, or two other identities made, is refused, paid: a request
+    /// cannot borrow someone else's exchange.
+    #[tokio::test]
+    async fn should_refuse_a_contact_request_naming_no_exchange_or_one_of_other_identities() {
+        let third = Identifier::from([0x77; 32]);
+        let fourth = Identifier::from([0x78; 32]);
+
+        let fixture = Fixture::latest();
+        let (document, entropy) = contact_request_v2(&fixture, Identifier::from([0x99; 32]), 2);
+        assert_matches!(
+            paid_error(
+                fixture
+                    .create(CONTACT_REQUEST_V2, document, entropy, 2)
+                    .await
+            ),
+            ConsensusError::StateError(StateError::ReferencedEntityNotFoundError(_)),
+            "an id that names no document"
+        );
+
+        let fixture = Fixture::latest();
+        for (nonce, seed, owner, to_user_id) in [
+            (2, 0x51, fixture.sender_id(), third),
+            (3, 0x52, third, fixture.recipient_id()),
+            (4, 0x53, third, fixture.sender_id()),
+            (5, 0x54, fixture.recipient_id(), third),
+            (6, 0x55, third, fourth),
+        ] {
+            let exchange = fixture.store_key_exchange(owner, to_user_id, seed);
+            let (document, entropy) = contact_request_v2(&fixture, exchange, nonce);
+            assert_matches!(
+                paid_error(
+                    fixture
+                        .create(CONTACT_REQUEST_V2, document, entropy, nonce)
+                        .await
+                ),
+                ConsensusError::StateError(StateError::ReferencedDocumentPropertyMismatchError(_)),
+                "an exchange {owner} wrote to {to_user_id}"
+            );
+        }
+
+        // The pair's own exchange is then taken.
+        let exchange =
+            fixture.store_key_exchange(fixture.recipient_id(), fixture.sender_id(), 0x56);
+        let (document, entropy) = contact_request_v2(&fixture, exchange, 7);
         assert_matches!(
             fixture
-                .create(HYBRID_CONTACT_REQUEST, document, entropy, 2)
+                .create(CONTACT_REQUEST_V2, document, entropy, 7)
                 .await,
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
     }
 
-    /// Both hybrid properties are required: the ciphertext alone would be a request its
-    /// sender cannot read again, the recovery field alone a secret that encapsulates
-    /// nothing, and a request with neither is not a hybrid request.
+    /// The type is held to the recipient checks of `contactRequest`: a request goes to an
+    /// identity that exists and is not its writer.
     #[tokio::test]
-    async fn should_refuse_a_hybrid_contact_request_without_a_hybrid_property() {
-        for (kem_ciphertext_size, sender_recovery_size) in [
-            (Some(KEM_CIPHERTEXT_SIZE), None),
-            (None, Some(SENDER_RECOVERY_SIZE)),
-            (None, None),
-        ] {
-            let fixture = Fixture::latest();
-            let (document, entropy) =
-                hybrid_contact_request(&fixture, kem_ciphertext_size, sender_recovery_size);
-            assert_matches!(
-                paid_error(
-                    fixture
-                        .create(HYBRID_CONTACT_REQUEST, document, entropy, 2)
-                        .await
-                ),
-                ConsensusError::BasicError(BasicError::JsonSchemaError(_)),
-                "kemCiphertext {kem_ciphertext_size:?}, senderRecovery {sender_recovery_size:?}"
-            );
-        }
-    }
-
-    /// Each hybrid property has one size. A byte short and a byte long are refused, and so
-    /// are an ML-KEM-768 ciphertext without its P-384 point, an ML-KEM-1024 ciphertext, and
-    /// a recovery field without its tag.
-    #[tokio::test]
-    async fn should_refuse_a_hybrid_property_of_another_size() {
-        for (kem_ciphertext_size, sender_recovery_size) in [
-            (KEM_CIPHERTEXT_SIZE - 1, SENDER_RECOVERY_SIZE),
-            (KEM_CIPHERTEXT_SIZE + 1, SENDER_RECOVERY_SIZE),
-            (1088, SENDER_RECOVERY_SIZE),
-            (1568, SENDER_RECOVERY_SIZE),
-            (0, SENDER_RECOVERY_SIZE),
-            (KEM_CIPHERTEXT_SIZE, SENDER_RECOVERY_SIZE - 1),
-            (KEM_CIPHERTEXT_SIZE, SENDER_RECOVERY_SIZE + 1),
-            (KEM_CIPHERTEXT_SIZE, 44),
-            (KEM_CIPHERTEXT_SIZE, 0),
-        ] {
-            let fixture = Fixture::latest();
-            let (document, entropy) = hybrid_contact_request(
-                &fixture,
-                Some(kem_ciphertext_size),
-                Some(sender_recovery_size),
-            );
-            assert_matches!(
-                paid_error(
-                    fixture
-                        .create(HYBRID_CONTACT_REQUEST, document, entropy, 2)
-                        .await
-                ),
-                ConsensusError::BasicError(BasicError::JsonSchemaError(_)),
-                "kemCiphertext of {kem_ciphertext_size} bytes, senderRecovery of \
-                 {sender_recovery_size} bytes"
-            );
-        }
-    }
-
-    /// The hybrid type is held to the recipient checks of `contactRequest`: a request goes to
-    /// an identity that exists and is not its writer.
-    #[tokio::test]
-    async fn should_refuse_a_hybrid_contact_request_to_oneself_or_to_nobody() {
+    async fn should_refuse_a_contact_request_v2_to_oneself_or_to_nobody() {
         let fixture = Fixture::latest();
         let (document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, fixture.sender_id(), 48, 2);
+            fixture.contact_request_of(CONTACT_REQUEST_V2, fixture.sender_id(), 48, 2);
         assert_matches!(
             paid_error(
                 fixture
-                    .create(HYBRID_CONTACT_REQUEST, document, entropy, 2)
+                    .create(CONTACT_REQUEST_V2, document, entropy, 2)
                     .await
             ),
             ConsensusError::BasicError(BasicError::DocumentPropertyNotDistinctError(e))
@@ -410,25 +430,27 @@ mod dashpay_v4_tests {
         );
 
         let fixture = Fixture::latest();
-        let (document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, Identifier::from([0x77; 32]), 48, 2);
+        let nobody = Identifier::from([0x77; 32]);
+        let exchange = fixture.store_key_exchange(fixture.sender_id(), nobody, 0x4b);
+        let (mut document, entropy) = fixture.contact_request_of(CONTACT_REQUEST_V2, nobody, 48, 2);
+        document.set(KEY_EXCHANGE_ID, Value::Identifier(exchange.to_buffer()));
         assert_matches!(
             paid_error(
                 fixture
-                    .create(HYBRID_CONTACT_REQUEST, document, entropy, 2)
+                    .create(CONTACT_REQUEST_V2, document, entropy, 2)
                     .await
             ),
             ConsensusError::StateError(StateError::ReferencedEntityNotFoundError(_))
         );
     }
 
-    /// The encrypted properties of a hybrid request declare no `encryptedFor`, whose one
+    /// The encrypted properties of a `contactRequestV2` declare no `encryptedFor`, whose one
     /// scheme is the secp256k1 key exchange. Consensus therefore holds them to their sizes
     /// and not to an IV and whole AES blocks: a 50-byte account label, which the
     /// `contactRequest` of DashPay v3 refuses, is stored. A reader fails on it as on any
     /// other bytes that are no ciphertext.
     #[tokio::test]
-    async fn should_hold_the_encrypted_properties_of_a_hybrid_request_to_their_sizes_alone() {
+    async fn should_hold_the_encrypted_properties_of_a_contact_request_v2_to_their_sizes_alone() {
         let before = Fixture::with_dashpay_v3();
         let (document, entropy) = before.contact_request(before.recipient_id(), 50);
         assert_matches!(
@@ -438,22 +460,24 @@ mod dashpay_v4_tests {
         );
 
         let fixture = Fixture::latest();
-        let (document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, fixture.recipient_id(), 50, 2);
+        let exchange =
+            fixture.store_key_exchange(fixture.sender_id(), fixture.recipient_id(), 0x4b);
+        let (mut document, entropy) = contact_request_v2(&fixture, exchange, 2);
+        document.set("encryptedAccountLabel", Value::Bytes(vec![8u8; 50]));
         assert_matches!(
             fixture
-                .create(HYBRID_CONTACT_REQUEST, document, entropy, 2)
+                .create(CONTACT_REQUEST_V2, document, entropy, 2)
                 .await,
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
 
         // Outside the sizes the schema refuses it.
-        let (document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, fixture.recipient_id(), 81, 3);
+        let (mut document, entropy) = contact_request_v2(&fixture, exchange, 3);
+        document.set("encryptedAccountLabel", Value::Bytes(vec![8u8; 81]));
         assert_matches!(
             paid_error(
                 fixture
-                    .create(HYBRID_CONTACT_REQUEST, document, entropy, 3)
+                    .create(CONTACT_REQUEST_V2, document, entropy, 3)
                     .await
             ),
             ConsensusError::BasicError(BasicError::JsonSchemaError(_))
@@ -461,37 +485,38 @@ mod dashpay_v4_tests {
     }
 
     /// The unique index over the sender, the recipient and the account reference is the
-    /// type's own: a second hybrid request to a contact under the same account reference is
-    /// refused. That a hybrid request does not collide with a `contactRequest` stored to the
-    /// same contact before protocol version 16 is in the upgrade test of its first block.
+    /// type's own: a second request to a contact under the same account reference is
+    /// refused, though it names the same exchange. That a `contactRequestV2` does not collide
+    /// with a `contactRequest` stored to the same contact before protocol version 16 is in
+    /// the upgrade test of its first block.
     #[tokio::test]
-    async fn should_hold_a_hybrid_contact_request_to_a_unique_index_of_its_own() {
+    async fn should_hold_a_contact_request_v2_to_a_unique_index_of_its_own() {
         let fixture = Fixture::latest();
+        let exchange =
+            fixture.store_key_exchange(fixture.sender_id(), fixture.recipient_id(), 0x4b);
 
-        let (document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, fixture.recipient_id(), 48, 2);
+        let (document, entropy) = contact_request_v2(&fixture, exchange, 2);
         assert_matches!(
             fixture
-                .create(HYBRID_CONTACT_REQUEST, document, entropy, 2)
+                .create(CONTACT_REQUEST_V2, document, entropy, 2)
                 .await,
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
 
-        let (document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, fixture.recipient_id(), 48, 3);
+        let (document, entropy) = contact_request_v2(&fixture, exchange, 3);
         assert_matches!(
             paid_error(
                 fixture
-                    .create(HYBRID_CONTACT_REQUEST, document, entropy, 3)
+                    .create(CONTACT_REQUEST_V2, document, entropy, 3)
                     .await
             ),
             ConsensusError::StateError(StateError::DuplicateUniqueIndexError(_))
         );
     }
 
-    /// From protocol version 16 a contact request is a hybrid one: `contactRequest` stays in
-    /// the contract and takes no new document. The refusal is paid for and uses the nonce,
-    /// and the same sender then writes a hybrid request to the same contact.
+    /// From protocol version 16 a contact request is a `contactRequestV2`: `contactRequest`
+    /// stays in the contract and takes no new document. The refusal is paid for and uses the
+    /// nonce, and the same sender then writes a `contactRequestV2` to the same contact.
     #[tokio::test]
     async fn should_refuse_a_new_contact_request_of_the_earlier_type() {
         let fixture = Fixture::latest();
@@ -504,49 +529,43 @@ mod dashpay_v4_tests {
                         == CreationRestrictionMode::NoCreationAllowed
         );
 
-        let (document, entropy) =
-            fixture.contact_request_of(HYBRID_CONTACT_REQUEST, fixture.recipient_id(), 48, 3);
+        let exchange =
+            fixture.store_key_exchange(fixture.sender_id(), fixture.recipient_id(), 0x4b);
+        let (document, entropy) = contact_request_v2(&fixture, exchange, 3);
         assert_matches!(
             fixture
-                .create(HYBRID_CONTACT_REQUEST, document, entropy, 3)
+                .create(CONTACT_REQUEST_V2, document, entropy, 3)
                 .await,
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
     }
 
-    /// At protocol version 15 DashPay is v3, which does not have the hybrid type. A create
-    /// of it, built against DashPay v4, names a type the contract does not have, which is
-    /// refused unpaid like any other.
+    /// At protocol version 15 DashPay is v3, which does not have the type. A create of it,
+    /// built against DashPay v4, names a type the contract does not have, which is refused
+    /// unpaid like any other.
     #[tokio::test]
-    async fn should_refuse_a_hybrid_contact_request_before_dashpay_v4() {
+    async fn should_refuse_a_contact_request_v2_before_dashpay_v4() {
         let fixture = Fixture::with_dashpay_v3();
         let dashpay_v4 =
             load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest())
                 .expect("DashPay v4");
-        let hybrid_type = dashpay_v4
-            .document_type_for_name(HYBRID_CONTACT_REQUEST)
-            .expect("DashPay v4 has the hybrid type");
+        let v2_type = dashpay_v4
+            .document_type_for_name(CONTACT_REQUEST_V2)
+            .expect("DashPay v4 has the type");
 
         let (mut document, entropy) = fixture.contact_request(fixture.recipient_id(), 48);
-        document.set(
-            KEM_CIPHERTEXT,
-            Value::Bytes(vec![0x4b; KEM_CIPHERTEXT_SIZE]),
-        );
-        document.set(
-            SENDER_RECOVERY,
-            Value::Bytes(vec![0x5c; SENDER_RECOVERY_SIZE]),
-        );
+        document.remove("senderKeyIndex");
+        document.remove("recipientKeyIndex");
+        document.set(KEY_EXCHANGE_ID, Value::Identifier([0x4b; 32]));
         document
-            .set_id_for_creation(hybrid_type, &entropy.0, 2, fixture.platform_version)
+            .set_id_for_creation(v2_type, &entropy.0, 2, fixture.platform_version)
             .expect("expected to set the document id");
 
         assert_matches!(
-            fixture
-                .create_of_type(hybrid_type, document, entropy, 2)
-                .await,
+            fixture.create_of_type(v2_type, document, entropy, 2).await,
             StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
                 BasicError::InvalidDocumentTypeError(e)
-            )) if e.document_type() == HYBRID_CONTACT_REQUEST
+            )) if e.document_type() == CONTACT_REQUEST_V2
         );
     }
 }

@@ -31,26 +31,28 @@ use serde_json::Value;
 //
 // `contactRequestV2`:
 //
-// - It has every property of `contactRequest`, with the same name, position, size
-//   and whether it is required, the same four indices and the same key bounds, and
-//   two more required properties, the last two in position: `kemCiphertext`, of
-//   exactly 1,137 bytes, and `senderRecovery`, of exactly 60.
-// - `kemCiphertext` is the ciphertext of the key encapsulation to the recipient's
-//   `ML_KEM_768_ECDH_P384` key (the ML-KEM-768 ciphertext, then the compressed
-//   ephemeral P-384 point). `senderRecovery` is the encapsulated secret encrypted to
-//   the sender (a 12-byte nonce, the 32-byte secret, a 16-byte tag), so a wallet
-//   restored from its seed reads the requests it sent.
+// - It is a contact request whose key comes from a key exchange between the two
+//   identities: a `keyExchange` document of the key exchange system contract, which
+//   one of them wrote to the other. It has `toUserId`, `encryptedPublicKey`,
+//   `accountReference`, `encryptedAccountLabel`, `autoAcceptProof` and
+//   `encryptedShieldedAddress` as `contactRequest` has them, with the same sizes and
+//   the same four indices, and one more required property, `keyExchangeId`.
+// - `keyExchangeId` is the id of the exchange. Consensus checks it (`refersTo`, two
+//   operands): the document exists, and its `$ownerId` and `toUserId` are the
+//   request's `$ownerId` and `toUserId`, or the reverse. So either of the two may
+//   have written the exchange, the first contact and its answer name the same one,
+//   and a request cannot name an exchange of other identities.
+// - It has no `senderKeyIndex` and no `recipientKeyIndex`: the exchange names the
+//   key its ciphertext is for, and its writer needs none. The type requires no
+//   bounded key; an identity binds its `ML_KEM_768_ECDH_P384` key to the exchange's
+//   document type.
 // - The three encrypted properties hold AES-256-CBC ciphertext as in
-//   `contactRequest`, a 16-byte IV and whole blocks, under the request key. They
-//   declare no `encryptedFor`: the keyword's one scheme is the secp256k1 exchange,
-//   which is not how these bytes were made. Consensus therefore checks their sizes
-//   and not that a size is an IV and whole blocks.
-// - `senderKeyIndex` and `recipientKeyIndex` name `ML_KEM_768_ECDH_P384` keys. An
-//   identity binds such a key to this document type, as it binds a secp256k1 key to
-//   `contactRequest`.
-// - Consensus checks the sizes and that both new properties are present, and
-//   nothing else: like every ciphertext, whether the bytes are a ciphertext for the
-//   key `recipientKeyIndex` names is not verifiable on chain.
+//   `contactRequest`, a 16-byte IV and whole blocks, under the request key, which
+//   clients derive from the exchange's secret for this contract, this document type
+//   and the request's writer. They declare no `encryptedFor`: the keyword's one
+//   scheme is the secp256k1 exchange, which is not how these bytes were made.
+//   Consensus therefore checks their sizes and not that a size is an IV and whole
+//   blocks.
 // - The unique index is this type's own, so a request of this type to a contact
 //   does not collide with a `contactRequest` to the same contact.
 //

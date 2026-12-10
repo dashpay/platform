@@ -114,6 +114,12 @@ impl ConfigurationForSystemContract for SystemDataContract {
                 config.set_sized_integer_types_enabled(false);
                 Ok(config)
             }
+            // `recipientKeyIndex` is stored as the four bytes of a key id.
+            SystemDataContract::KeyExchange => {
+                let mut config = DataContractConfig::default_for_version(platform_version)?;
+                config.set_sized_integer_types_enabled(true);
+                Ok(config)
+            }
         }
     }
 }
@@ -271,6 +277,7 @@ mod tests {
                         contract_versions.decision_proposals == 0
                     }
                     SystemDataContract::TokenMarket => contract_versions.token_market == 0,
+                    SystemDataContract::KeyExchange => contract_versions.key_exchange == 0,
                     SystemDataContract::Withdrawals
                     | SystemDataContract::MasternodeRewards
                     | SystemDataContract::DPNS
@@ -1788,6 +1795,7 @@ mod dashpay_tests {
         AffixPosition, BytesOperand, ConstraintExpression, PropertyConstraint,
     };
     use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
+    use crate::data_contract::document_type::PropertyReference;
     use crate::data_contract::document_type::{
         ByteArrayPropertySizes, DistinctFrom, DocumentPropertyReferenceTarget,
         DocumentPropertyType, DocumentTypeRef, EncryptedFor, EncryptedForRecipient,
@@ -1795,7 +1803,6 @@ mod dashpay_tests {
     };
     use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
     use crate::document::{Document, DocumentV0, DocumentV0Getters};
-    use crate::util::ml_kem_768_ecdh_p384;
     use platform_value::{Identifier, Value};
     use std::collections::BTreeMap;
 
@@ -2114,80 +2121,101 @@ mod dashpay_tests {
         assert_eq!(read.properties(), &with_address.properties);
     }
 
-    /// The hybrid contact request is a document type of its own, `contactRequestV2`:
-    /// `contactRequest`, property for property, and two more required properties in the last
-    /// two positions. They are the ciphertext of the ML-KEM-768 and ECDH P-384 key
-    /// encapsulation to the recipient's key, 1,137 bytes, and the encapsulated secret
-    /// encrypted to the sender, 60 bytes (a 12-byte nonce, the 32-byte secret and a 16-byte
-    /// tag). No property of the type declares `encryptedFor`: the keyword's one scheme is the
-    /// secp256k1 key exchange, which is not how a hybrid request is encrypted.
+    /// From protocol version 16 a contact request is a document of its own type,
+    /// `contactRequestV2`, whose key comes from a key exchange between the two identities
+    /// (the `keyExchange` type of the key exchange system contract). It has the properties of
+    /// `contactRequest` but the two key indexes, which the exchange names, and one more
+    /// required property, `keyExchangeId`: the exchange, which must be between the request's
+    /// writer and its recipient, written by either. No property of the type declares
+    /// `encryptedFor`, whose one scheme is the secp256k1 key exchange, and the type requires no
+    /// bounded key: the key is bound to the exchange's document type.
     #[test]
-    fn should_define_the_hybrid_contact_request_as_a_contact_request_with_two_more_required_properties(
-    ) {
+    fn should_define_contact_request_v2_as_a_contact_request_that_names_a_key_exchange() {
         let contract = dashpay();
         let classical = document_type(&contract, "contactRequest");
-        let hybrid = document_type(&contract, "contactRequestV2");
+        let v2 = document_type(&contract, "contactRequestV2");
 
-        let classical_names = classical.properties().keys().collect::<Vec<_>>();
-        let hybrid_names = hybrid.properties().keys().collect::<Vec<_>>();
-        assert_eq!(classical_names.len(), 8);
-        assert_eq!(hybrid_names[..8], classical_names[..]);
-        assert_eq!(hybrid_names[8..], ["kemCiphertext", "senderRecovery"]);
-
-        for name in classical_names {
+        let shared = [
+            "toUserId",
+            "encryptedPublicKey",
+            "accountReference",
+            "encryptedAccountLabel",
+            "autoAcceptProof",
+            "encryptedShieldedAddress",
+        ];
+        let names = v2
+            .properties()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(names[..6], shared, "in position order");
+        assert_eq!(names[6..], ["keyExchangeId"]);
+        for name in shared {
             let in_classical = &classical.properties()[name];
-            let in_hybrid = &hybrid.properties()[name];
-            assert_eq!(
-                in_hybrid.property_type, in_classical.property_type,
-                "{name}"
-            );
-            assert_eq!(in_hybrid.required, in_classical.required, "{name}");
-            assert_eq!(in_hybrid.transient, in_classical.transient, "{name}");
-            assert_eq!(in_hybrid.encrypted_for, None, "{name}");
+            let in_v2 = &v2.properties()[name];
+            assert_eq!(in_v2.property_type, in_classical.property_type, "{name}");
+            assert_eq!(in_v2.required, in_classical.required, "{name}");
+            assert_eq!(in_v2.transient, in_classical.transient, "{name}");
+            assert_eq!(in_v2.encrypted_for, None, "{name}");
         }
         assert_eq!(
-            hybrid.properties()["toUserId"].distinct_from,
+            v2.properties()["toUserId"].distinct_from,
             classical.properties()["toUserId"].distinct_from
         );
-
-        for (name, size) in [
-            ("kemCiphertext", ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE),
-            (
-                "senderRecovery",
-                12 + ml_kem_768_ecdh_p384::SHARED_SECRET_SIZE + 16,
-            ),
-        ] {
-            let property = &hybrid.properties()[name];
-            assert!(property.required, "{name} is required");
-            assert!(!property.transient, "{name} is stored");
-            assert_eq!(property.encrypted_for, None, "{name}");
-            let size = u16::try_from(size).expect("a size below 65,536");
-            assert_eq!(
-                property.property_type,
-                DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
-                    min_size: Some(size),
-                    max_size: Some(size),
-                }),
-                "{name}"
-            );
+        for key_index in ["senderKeyIndex", "recipientKeyIndex"] {
+            assert!(classical.properties().contains_key(key_index));
+            assert!(!v2.properties().contains_key(key_index), "{key_index}");
         }
-        assert_eq!(
-            hybrid.properties()["kemCiphertext"].property_type,
-            DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
-                min_size: Some(1137),
-                max_size: Some(1137),
+
+        // The exchange: a document of the key exchange contract's one type, whose writer and
+        // recipient are this request's writer and recipient, or the reverse.
+        let key_exchange_id = &v2.properties()["keyExchangeId"];
+        assert!(key_exchange_id.required);
+        assert_eq!(key_exchange_id.encrypted_for, None);
+        let Some(PropertyReference::Value(DocumentPropertyReferenceTarget::AnyOf(operands))) =
+            key_exchange_id.property_type.reference()
+        else {
+            panic!(
+                "keyExchangeId refers to any of two exchanges: {:?}",
+                key_exchange_id.property_type
+            );
+        };
+        let directions = operands
+            .operands()
+            .iter()
+            .map(|operand| match operand {
+                DocumentPropertyReferenceTarget::PermanentDocument {
+                    contract_id,
+                    document_type_name,
+                    property_agreement,
+                    ..
+                } => {
+                    assert_eq!(*contract_id, Some(SystemDataContract::KeyExchange.id()));
+                    assert_eq!(
+                        document_type_name,
+                        key_exchange_contract::v1::document_types::key_exchange::NAME
+                    );
+                    // The referring property, then the exchange's property it must equal.
+                    property_agreement
+                        .iter()
+                        .map(|(referring, referenced)| (referring.as_str(), referenced.as_str()))
+                        .collect::<Vec<_>>()
+                }
+                other => panic!("an exchange document: {other:?}"),
             })
-        );
+            .collect::<Vec<_>>();
         assert_eq!(
-            hybrid.properties()["senderRecovery"].property_type,
-            DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
-                min_size: Some(60),
-                max_size: Some(60),
-            })
+            directions,
+            [
+                // Written by the request's writer to its recipient.
+                vec![("$ownerId", "$ownerId"), ("toUserId", "toUserId")],
+                // Written by the request's recipient to its writer.
+                vec![("$ownerId", "toUserId"), ("toUserId", "$ownerId")],
+            ]
         );
 
-        // What the classical type requires, and the two new properties.
-        let mut required = hybrid
+        // What the classical type requires but the two key indexes, and the exchange.
+        let mut required = v2
             .required_fields()
             .iter()
             .map(String::as_str)
@@ -2200,46 +2228,35 @@ mod dashpay_tests {
                 "$createdAtCoreBlockHeight",
                 "accountReference",
                 "encryptedPublicKey",
-                "kemCiphertext",
-                "recipientKeyIndex",
-                "senderKeyIndex",
-                "senderRecovery",
+                "keyExchangeId",
                 "toUserId",
             ]
         );
-        let mut classical_required = classical
-            .required_fields()
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        classical_required.sort_unstable();
-        required.retain(|name| !["kemCiphertext", "senderRecovery"].contains(name));
-        assert_eq!(required, classical_required);
 
-        // The same indices, the same rules for a stored request and the same key bounds.
-        assert_eq!(hybrid.indexes(), classical.indexes());
-        assert_eq!(hybrid.indexes().len(), 4);
-        assert!(!hybrid.documents_mutable());
-        assert!(!hybrid.documents_can_be_deleted());
+        // The same indices and the same rules for a stored request. No bounded key: the key
+        // a request is encapsulated to is bound to the exchange's document type.
+        assert_eq!(v2.indexes(), classical.indexes());
+        assert_eq!(v2.indexes().len(), 4);
+        assert!(!v2.documents_mutable());
+        assert!(!v2.documents_can_be_deleted());
         assert_eq!(
-            hybrid.creation_restriction_mode(),
+            v2.creation_restriction_mode(),
             CreationRestrictionMode::NoRestrictions
         );
-        assert_eq!(
-            hybrid.requires_identity_encryption_bounded_key(),
-            classical.requires_identity_encryption_bounded_key()
-        );
-        assert!(hybrid.requires_identity_encryption_bounded_key().is_some());
-        assert_eq!(
-            hybrid.requires_identity_decryption_bounded_key(),
-            classical.requires_identity_decryption_bounded_key()
-        );
-        assert!(hybrid.requires_identity_decryption_bounded_key().is_some());
+        assert!(classical
+            .requires_identity_encryption_bounded_key()
+            .is_some());
+        assert!(v2.requires_identity_encryption_bounded_key().is_none());
+        assert!(v2.requires_identity_decryption_bounded_key().is_none());
 
-        // Neither other request type takes the two properties.
+        // No DashPay type carries the exchange's own properties.
         for name in ["kemCiphertext", "senderRecovery"] {
-            for other in ["contactRequest", "privateContactRequest"] {
-                assert!(document_type(&contract, other)
+            for document_type_name in [
+                "contactRequest",
+                "contactRequestV2",
+                "privateContactRequest",
+            ] {
+                assert!(document_type(&contract, document_type_name)
                     .flattened_properties()
                     .get(name)
                     .is_none());
@@ -2306,10 +2323,10 @@ mod dashpay_tests {
 
     /// Closing `contactRequest` to new documents leaves its stored form alone: a request stored
     /// under DashPay v3 is read under v4 as the same document, and v4 writes it as the same
-    /// bytes. A hybrid request with the same values is those bytes followed by the two new
-    /// properties, with nothing before them, since both are required and of one size.
+    /// bytes. A `contactRequestV2` with the same values, the exchange it names in place of the
+    /// two key indexes, reads back as it was written.
     #[test]
-    fn should_store_a_contact_request_as_before_and_a_hybrid_one_as_that_and_the_two_properties() {
+    fn should_store_a_contact_request_as_before_and_read_a_contact_request_v2_back() {
         let v4 = dashpay();
         let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
         let v3 = load_system_data_contract(SystemDataContract::Dashpay, protocol_version_15)
@@ -2370,55 +2387,39 @@ mod dashpay_tests {
             .expect("the contact request serializes under v4");
         assert_eq!(under_v4, under_v3);
 
-        let mut hybrid = classical.clone();
-        hybrid.properties.insert(
-            "kemCiphertext".to_string(),
-            Value::Bytes(vec![11; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]),
-        );
-        hybrid
-            .properties
-            .insert("senderRecovery".to_string(), Value::Bytes(vec![12; 60]));
-        let hybrid_bytes = hybrid
+        // The same request as a `contactRequestV2`: without the two key indexes, with the
+        // exchange it names. It reads back as it was written.
+        let mut v2 = classical.clone();
+        v2.properties.remove("senderKeyIndex");
+        v2.properties.remove("recipientKeyIndex");
+        v2.properties
+            .insert("keyExchangeId".to_string(), Value::Identifier([11; 32]));
+        let v2_bytes = v2
             .serialize(
                 document_type(&v4, "contactRequestV2"),
                 &v4,
                 PlatformVersion::latest(),
             )
-            .expect("the hybrid contact request serializes");
+            .expect("the contact request serializes as a contactRequestV2");
         let read = Document::from_bytes(
-            &hybrid_bytes,
+            &v2_bytes,
             document_type(&v4, "contactRequestV2"),
             PlatformVersion::latest(),
         )
-        .expect("a hybrid contact request reads back");
-        assert_eq!(read.properties(), &hybrid.properties);
-        assert_eq!(
-            hybrid_bytes,
-            [
-                under_v3.as_slice(),
-                &[11; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE],
-                &[12; 60],
-            ]
-            .concat()
-        );
-        assert_eq!(hybrid_bytes.len(), under_v3.len() + 1197);
+        .expect("a contactRequestV2 reads back");
+        assert_eq!(read.properties(), &v2.properties);
 
-        // A hybrid request without one of the two does not serialize: a required property is
-        // stored without a byte saying whether it is there.
-        for name in ["kemCiphertext", "senderRecovery"] {
-            let mut incomplete = hybrid.clone();
-            incomplete.properties.remove(name);
-            assert!(
-                incomplete
-                    .serialize(
-                        document_type(&v4, "contactRequestV2"),
-                        &v4,
-                        PlatformVersion::latest(),
-                    )
-                    .is_err(),
-                "{name}"
-            );
-        }
+        // Without the exchange it does not serialize: a required property is stored without
+        // a byte saying whether it is there.
+        let mut without_exchange = v2.clone();
+        without_exchange.properties.remove("keyExchangeId");
+        assert!(without_exchange
+            .serialize(
+                document_type(&v4, "contactRequestV2"),
+                &v4,
+                PlatformVersion::latest(),
+            )
+            .is_err());
     }
 
     /// The profile's three rules. The Core address starts with its DIP-33 type byte, 0x00
