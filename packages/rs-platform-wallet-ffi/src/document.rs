@@ -196,7 +196,9 @@ pub(crate) fn confirmed_document_to_json(
 ///
 /// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
 /// identity of the wallet the type's rules may grant the action on a document it does not
-/// own: the write is then signed as that identity, and Platform judges the rules.
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
 ///
 /// On success the confirmed document's 32-byte id is written to
 /// `out_document_id`, and a NUL-terminated, owned canonical-document
@@ -582,7 +584,9 @@ pub unsafe extern "C" fn platform_wallet_document_erase_and_observe(
 ///
 /// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
 /// identity of the wallet the type's rules may grant the action on a document it does not
-/// own: the write is then signed as that identity, and Platform judges the rules.
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
 ///
 /// Goes through `IdentityWallet::transfer_document_with_signer`. On
 /// success the confirmed document's 32-byte id is written to
@@ -666,7 +670,9 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
 ///
 /// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
 /// identity of the wallet the type's rules may grant the action on a document it does not
-/// own: the write is then signed as that identity, and Platform judges the rules.
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
 ///
 /// Goes through `IdentityWallet::set_document_price_with_signer`. On
 /// success the confirmed document's 32-byte id is written to

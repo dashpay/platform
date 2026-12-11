@@ -602,8 +602,6 @@ impl IdentityWallet {
         Ok(key)
     }
 
-    /// Refuse, before anything is signed, a document that `owner_identity_id`
-    /// does not own: Platform would refuse the transition.
     /// The creation options a write of `document` by `identity_id` is signed with: the
     /// default ones when `identity_id` owns it; ones naming `identity_id` as the signer when
     /// it does not and `document_type` declares permissions (protocol version 16), whose
@@ -645,7 +643,9 @@ impl IdentityWallet {
     /// hold is refused before anything is signed. On a document type with permissions (protocol version 16)
     /// `owner_identity_id` may be another identity of the wallet the type's rules may grant
     /// the action: the write is signed as it, with its own key and contract nonce, and
-    /// Platform judges the rules.
+    /// Platform judges the rules. On such a type the returned document is the state the
+    /// write was proved to leave, not proof that this submission executed: another
+    /// identity's write may leave the same document.
     pub async fn replace_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -995,7 +995,9 @@ impl IdentityWallet {
     /// signed. On a document type with permissions (protocol version 16)
     /// `owner_identity_id` may be another identity of the wallet the type's rules may grant
     /// the action: the write is signed as it, with its own key and contract nonce, and
-    /// Platform judges the rules.
+    /// Platform judges the rules. On such a type the returned document is the state the
+    /// write was proved to leave, not proof that this submission executed: another
+    /// identity's write may leave the same document.
     pub async fn transfer_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -1111,7 +1113,9 @@ impl IdentityWallet {
     /// not hold is refused before anything is signed. On a document type with permissions (protocol version 16)
     /// `owner_identity_id` may be another identity of the wallet the type's rules may grant
     /// the action: the write is signed as it, with its own key and contract nonce, and
-    /// Platform judges the rules.
+    /// Platform judges the rules. On such a type the returned document is the state the
+    /// write was proved to leave, not proof that this submission executed: another
+    /// identity's write may leave the same document.
     pub async fn set_document_price_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,

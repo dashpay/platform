@@ -1042,7 +1042,8 @@ extension SDK {
             "$createdAt": documentInfo.created_at,
             "$updatedAt": documentInfo.updated_at
         ]
-        // Present only on a revision another identity wrote: absent, the owner wrote it
+        // The revision's stored `$editorId`, when it holds one (see the FFI field's docs:
+        // after a transfer the owner is the recipient, whoever signed)
         if let editorId = documentInfo.editor_id {
             json["$editorId"] = String(cString: editorId)
         }
