@@ -221,7 +221,8 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_OUTPOINT_LOCKS: u64 = 1 << 16;
 /// the stored addresses back, the callbacks that store a new wallet with
 /// its first addresses in one round (`on_changeset_begin_fn` +
 /// `on_changeset_end_fn`, `on_persist_wallet_metadata_fn`,
-/// `on_persist_account_registrations_fn`), and the host declaring the bit.
+/// `on_persist_account_registrations_fn`), and the host declaring the bit
+/// together with `ATOMIC_CHANGESETS`.
 /// A host that declares it without all of these fails its wallet load.
 ///
 /// A platform address reset reaches no callback (dashpay/platform#6640).
@@ -2334,8 +2335,13 @@ impl FFIPersister {
         // the registration's round: the round has to write the wallet too,
         // and to commit or roll back whole, or a restart could bring back
         // the wallet without the addresses, or the addresses of no wallet.
+        // The begin/end pair alone does not say the host commits a round
+        // whole, so the host has to declare that too.
         if wallet_restore
             && capabilities.contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+            && self
+                .declared_capabilities
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
             && self.callbacks.on_persist_wallet_metadata_fn.is_some()
             && self.callbacks.on_persist_account_registrations_fn.is_some()
             && self.persist_p2pqkh_addresses_callback.is_some()
@@ -16013,6 +16019,11 @@ mod p2pqkh_address_tests {
     ) {
     }
 
+    /// What a host that stores these addresses declares: the bit, and that
+    /// its rounds commit or roll back whole.
+    const DECLARED: PersistenceCapabilities = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+        .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
+
     fn trio() -> PersistenceExtensionCallbacks {
         PersistenceExtensionCallbacks {
             persist_p2pqkh_addresses: Some(record_addresses),
@@ -16072,7 +16083,7 @@ mod p2pqkh_address_tests {
     fn attesting_persister(sink: &Sink) -> FFIPersister {
         FFIPersister::new_with_persistence_capabilities_and_extensions(
             with_wallet_list(sink),
-            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+            DECLARED,
             trio(),
         )
     }
@@ -16224,7 +16235,7 @@ mod p2pqkh_address_tests {
         let sink = Sink::default();
         let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
             with_wallet_list(&sink),
-            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+            DECLARED,
             PersistenceExtensionCallbacks {
                 load_wallet_p2pqkh_addresses: Some(load_a_count_with_no_buffer),
                 ..trio()
@@ -16285,7 +16296,7 @@ mod p2pqkh_address_tests {
             stored: vec![P2pqkhAddressEntryFFI::from(&entry(0, None, false))],
             ..Sink::default()
         };
-        let declared = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES;
+        let declared = DECLARED;
         let load = |callbacks, declared, extensions| {
             FFIPersister::new_with_persistence_capabilities_and_extensions(
                 callbacks, declared, extensions,
@@ -16306,6 +16317,12 @@ mod p2pqkh_address_tests {
         for callbacks in incomplete_vtables(&sink) {
             assert!(load(callbacks, declared, trio()).is_err());
         }
+        assert!(load(
+            with_wallet_list(&sink),
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+            trio()
+        )
+        .is_err());
         assert_eq!(
             *sink.loads.lock().unwrap(),
             0,
@@ -16333,7 +16350,7 @@ mod p2pqkh_address_tests {
         }
         let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
             with_wallet_list(&sink),
-            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+            DECLARED,
             PersistenceExtensionCallbacks {
                 load_wallet_p2pqkh_addresses: Some(load_nothing),
                 ..trio()
@@ -16390,7 +16407,7 @@ mod p2pqkh_address_tests {
             .persistence_capabilities()
             .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
         };
-        let declared = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES;
+        let declared = DECLARED;
 
         assert!(attests(with_wallet_list(&sink), declared, trio()));
         assert!(
@@ -16400,6 +16417,14 @@ mod p2pqkh_address_tests {
                 trio()
             ),
             "the host must declare the bit"
+        );
+        assert!(
+            !attests(
+                with_wallet_list(&sink),
+                PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+                trio()
+            ),
+            "the host must declare that its rounds are atomic"
         );
         for partial in partial_trios() {
             assert!(
