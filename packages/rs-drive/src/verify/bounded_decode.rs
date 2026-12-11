@@ -4,6 +4,7 @@ use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use dpp::bincode;
+use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::serialized_version::{
     DataContractInSerializationFormat, UnauthenticatedContractError,
 };
@@ -155,6 +156,20 @@ pub(super) fn decode_proof_data_contract(
                 .to_string(),
         )
         .into());
+    }
+
+    // A contract in format version 0 or 1 was stored before protocol version 15, when no
+    // config of version 3 was admitted, so none in state holds one. An item that does is no
+    // contract a node stored, and is refused before any document type is built from it,
+    // which would read the shared roles the config declares
+    if decoded_stored_tag.is_none()
+        && matches!(serialized_format.config(), DataContractConfig::V3(_))
+    {
+        return Err(Error::Proof(ProofError::CorruptedProof(
+            "proof data contract in format version 0 or 1 holds a config of version 3, which \
+             no node stores"
+                .to_string(),
+        )));
     }
 
     // Contract semantics were validated before insertion into authenticated Platform state;
@@ -410,6 +425,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A contract in format version 0 or 1 was stored before protocol version 15, when no
+    /// config of version 3 was admitted, so none in state holds one: an item that does is no
+    /// contract a node stored, and is refused before a document type is built from it. A
+    /// contract in that format with a config of an earlier version decodes.
+    #[test]
+    fn should_refuse_a_proof_contract_in_format_1_holding_a_config_of_version_3() {
+        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+        use dpp::version::TryIntoPlatformVersioned;
+
+        let platform_version = PlatformVersion::latest();
+        let value = dpp::platform_value::to_value(forum()).expect("the forum converts");
+        let contract = DataContract::from_value(value, true, platform_version)
+            .expect("the forum parses at the latest protocol version");
+        let in_format_1: DataContractInSerializationFormat = contract
+            .clone()
+            .try_into_platform_versioned(platform_version)
+            .expect("the contract converts");
+        let DataContractInSerializationFormat::V1(in_format_1) = in_format_1 else {
+            panic!("the latest version writes the value form of a contract in format 1");
+        };
+        assert!(in_format_1.config.roles().is_some());
+        let bytes = |format: DataContractInSerializationFormat| {
+            bincode::encode_to_vec(format, PLATFORM_BINCODE_CONFIG).expect("the contract encodes")
+        };
+
+        let refusal = decode_proof_data_contract(
+            &bytes(DataContractInSerializationFormat::V1(in_format_1)),
+            platform_version,
+        )
+        .expect_err("a format 1 contract holding a config of version 3 is refused");
+        assert!(
+            matches!(refusal, Error::Proof(ProofError::CorruptedProof(_))),
+            "{refusal:?}"
+        );
+
+        // A contract in format 1 with a config of an earlier version decodes as before
+        let without_roles: DataContractInSerializationFormat =
+            get_data_contract_fixture(None, 0, platform_version.protocol_version)
+                .data_contract_owned()
+                .try_into_platform_versioned(platform_version)
+                .expect("the fixture converts");
+        assert!(matches!(
+            &without_roles,
+            DataContractInSerializationFormat::V1(format) if format.config.roles().is_none()
+        ));
+        assert!(decode_proof_data_contract(&bytes(without_roles), platform_version).is_ok());
     }
 
     /// A compiled contract's bytes: its format version, then `len` more bytes
