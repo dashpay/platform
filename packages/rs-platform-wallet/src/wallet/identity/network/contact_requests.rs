@@ -52,6 +52,7 @@ use dash_sdk::platform::dashpay::{
     CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
 };
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::identity_keys::sender_recovery_path;
 use dash_sdk::platform::key_exchange::{
     key_exchange_recipient_keys_in, KeyExchange, SenderRecovery, KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
 };
@@ -306,7 +307,11 @@ pub trait ContactCryptoProvider {
     /// anything is decapsulated: a ciphertext opened with another key gives a secret that is
     /// nobody's and no error. A key the seed does not derive there (an identity whose key
     /// came from another source) is a key this wallet does not hold,
-    /// [`PlatformWalletError::KeyDerivation`], not a fault of what names the exchange.
+    /// [`PlatformWalletError::KeyDerivation`], not a fault of what names the exchange. A
+    /// ciphertext the key does not decapsulate is
+    /// [`PlatformWalletError::KeyExchangeUnopenable`]: the exchange never opens. Any other
+    /// error is taken as local and passing (a signer or keystore that could not be reached):
+    /// the exchange is tried again later, and a sender does not write another in its place.
     ///
     /// Defaulted to an "unsupported" error so adding this method is not a source-breaking
     /// change: a provider that cannot open a key exchange leaves what names it undecrypted,
@@ -365,23 +370,23 @@ fn key_exchanges_unsupported() -> PlatformWalletError {
     )
 }
 
-pub use platform_encryption::KEY_EXCHANGE_SENDER_RECOVERY_CHILD;
+pub use dash_sdk::platform::identity_keys::KEY_EXCHANGE_SENDER_RECOVERY_SUBFEATURE;
 
 /// The derivation path of the sender recovery secret of the identity at `identity_index`:
-/// the 32-byte private key at `m/9'/coin'/5'/0'/0'/identity_index'/65538'`
-/// ([`KEY_EXCHANGE_SENDER_RECOVERY_CHILD`]). Every level is hardened and no public key of the path
-/// is published, so the secret follows from the seed alone and from no key an attacker can
-/// see. It seals the `senderRecovery` of the key exchanges the identity writes and masks the
-/// account reference of the contact requests that name a key exchange.
+/// the 32-byte private key at `m/9'/coin'/5'/65538'/identity_index'`, a DIP-9 sub-feature of
+/// its own ([`KEY_EXCHANGE_SENDER_RECOVERY_SUBFEATURE`]), so that no identity key, nor a child
+/// of one, is the secret. The path is the SDK's (`dash_sdk::platform::identity_keys::
+/// sender_recovery_path`), which a signer holding the mnemonic answers for too. Every level is
+/// hardened and no public key of the path is published, so the secret follows from the seed
+/// alone and from no key an attacker can see. It seals the `senderRecovery` of the key
+/// exchanges the identity writes and masks the account reference of the contact requests that
+/// name a key exchange.
 pub fn sender_recovery_derivation_path(
     network: key_wallet::Network,
     identity_index: u32,
 ) -> Result<key_wallet::bip32::DerivationPath, PlatformWalletError> {
-    super::identity_handle::identity_auth_derivation_path(
-        network,
-        identity_index,
-        KEY_EXCHANGE_SENDER_RECOVERY_CHILD,
-    )
+    sender_recovery_path(network, identity_index)
+        .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
 }
 
 fn private_documents_unsupported() -> PlatformWalletError {
@@ -698,7 +703,7 @@ impl ContactCryptoProvider for SeedCryptoProvider {
             .try_into()
             .map_err(|_| PlatformWalletError::KeyDerivation("test ML-KEM key size".to_string()))?;
         ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key)
-            .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))
+            .map_err(|e| PlatformWalletError::KeyExchangeUnopenable(e.to_string()))
     }
 
     async fn key_exchange_sender_recovery_key(
@@ -920,10 +925,37 @@ pub(super) enum KeyExchangeUnopened {
     /// The key the exchange names on this wallet's identity cannot open it, or is not on
     /// the identity yet: judged as a key a classical request names is.
     KeyInvalid(ContactRequestValidation),
-    /// Anything else: the exchange could not be read, the signer refused, the recovery
-    /// field does not open with this wallet's secret, or the exchange is not one of the
-    /// two identities.
-    Failed(PlatformWalletError),
+    /// The exchange never opens for this wallet: it is not one of the two identities, its
+    /// recovery field does not open with this wallet's sender recovery secret, or its
+    /// ciphertext is not one the key decapsulates. Immutable, so a sender passes it over
+    /// and a reader stops trying it.
+    Unopenable(PlatformWalletError),
+    /// This wallet does not hold the key the exchange names on its identity
+    /// ([`PlatformWalletError::KeyDerivation`]: the seed derives another key at that slot).
+    /// A sender passes it over and writes an exchange of its own; a reader leaves the work
+    /// queued, as the key may yet reach the wallet.
+    NotHeld(PlatformWalletError),
+    /// Nothing is known about the exchange: it could not be read, or the signer or keystore
+    /// could not be reached. Tried again later, and never a reason for a sender to write
+    /// another exchange in its place, which is paid for.
+    Unavailable(PlatformWalletError),
+}
+
+impl KeyExchangeUnopened {
+    /// The error inside, for a caller that reports any failure alike.
+    fn into_error(self) -> PlatformWalletError {
+        match self {
+            KeyExchangeUnopened::KeyInvalid(validation) => {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "Contact request failed key-index validation: {:?}",
+                    validation.errors
+                ))
+            }
+            KeyExchangeUnopened::Unopenable(error)
+            | KeyExchangeUnopened::NotHeld(error)
+            | KeyExchangeUnopened::Unavailable(error) => error,
+        }
+    }
 }
 
 /// `error` under the SDK's unconfirmed-outcome envelope
@@ -1505,6 +1537,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         // Only reads: nothing is signed or sent before the key is chosen.
         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        // The proof that confirms the request is verified with the SDK's context provider,
+        // which must resolve the prepared type, `contactRequestV2` included: the wallet signs
+        // and broadcasts the request itself, so the SDK's own submission check does not run.
+        // A request it could not confirm would still be paid for, and for a first contact so
+        // would the exchange written before it, so this is asked before either paid write.
+        self.sdk
+            .require_confirmable_document_type(
+                prepared.dashpay_contract_id(),
+                prepared.contact_request_document_type().name(),
+            )
+            .await
+            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
         // A key the signer reports unavailable when asked to sign is passed
         // over and the next eligible key signs (`SigningAttempts`, the
         // innermost signer, below), chosen from the identity as the wallet
@@ -4582,7 +4626,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                                 }
                                 continue;
                             }
-                            Err(KeyExchangeUnopened::Failed(e)) => {
+                            // Immutable: no later drain opens it. The channel is broken,
+                            // as for a key that cannot open it, and the work cleared.
+                            Err(KeyExchangeUnopened::Unopenable(e)) => {
+                                tracing::warn!(
+                                    owner = %entry.owner_identity_id, contact = %entry.contact_id,
+                                    error = %e,
+                                    "drain: the key exchange never opens; marking channel broken"
+                                );
+                                self.mark_contact_channel_broken(
+                                    &entry.owner_identity_id,
+                                    &entry.contact_id,
+                                )
+                                .await;
+                                cleared.push(entry.key());
+                                continue;
+                            }
+                            Err(
+                                KeyExchangeUnopened::NotHeld(e)
+                                | KeyExchangeUnopened::Unavailable(e),
+                            ) => {
                                 tracing::warn!(
                                     owner = %entry.owner_identity_id, contact = %entry.contact_id,
                                     error = %e,
@@ -6167,7 +6230,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let our_id = our_identity.id();
         if key_exchange.owner_id == our_id {
             let path = sender_recovery_derivation_path(self.sdk.network, identity_index)
-                .map_err(KeyExchangeUnopened::Failed)?;
+                .map_err(KeyExchangeUnopened::Unavailable)?;
+            // The signer derives the recovery key from the secret it holds: a failure there
+            // is local, and says nothing about the exchange
             let recovery_key = crypto
                 .key_exchange_sender_recovery_key(
                     &path,
@@ -6175,19 +6240,24 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     &key_exchange.to_user_id,
                 )
                 .await
-                .map_err(KeyExchangeUnopened::Failed)?;
+                .map_err(KeyExchangeUnopened::Unavailable)?;
             key_exchange
                 .shared_secret_for_writer(&SenderRecovery::Key(recovery_key))
                 .map_err(|e| {
-                    KeyExchangeUnopened::Failed(PlatformWalletError::InvalidIdentityData(format!(
-                        "the key exchange {} this identity wrote does not open with this \
+                    KeyExchangeUnopened::Unopenable(PlatformWalletError::InvalidIdentityData(
+                        format!(
+                            "the key exchange {} this identity wrote does not open with this \
                          wallet's sender recovery secret: {e}",
-                        key_exchange.id
-                    )))
+                            key_exchange.id
+                        ),
+                    ))
                 })
         } else if key_exchange.to_user_id == our_id {
-            let validation =
-                validate_key_exchange_key(our_identity, key_exchange.recipient_key_index);
+            let validation = validate_key_exchange_key(
+                our_identity,
+                key_exchange.recipient_key_index,
+                key_exchange.created_at,
+            );
             if !validation.is_valid {
                 return Err(KeyExchangeUnopened::KeyInvalid(validation));
             }
@@ -6195,10 +6265,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .public_keys()
                 .get(&key_exchange.recipient_key_index)
                 .ok_or_else(|| {
-                    KeyExchangeUnopened::Failed(PlatformWalletError::InvalidIdentityData(format!(
-                        "identity {our_id} has no key {}",
-                        key_exchange.recipient_key_index
-                    )))
+                    KeyExchangeUnopened::Unavailable(PlatformWalletError::InvalidIdentityData(
+                        format!(
+                            "identity {our_id} has no key {}",
+                            key_exchange.recipient_key_index
+                        ),
+                    ))
                 })?;
             // The signer checks that the key it derives is this registered one before it
             // decapsulates; one it does not hold leaves the exchange unopened, a local
@@ -6211,9 +6283,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     &key_exchange.kem_ciphertext,
                 )
                 .await
-                .map_err(KeyExchangeUnopened::Failed)
+                .map_err(|error| match error {
+                    PlatformWalletError::KeyExchangeUnopenable(_) => {
+                        KeyExchangeUnopened::Unopenable(error)
+                    }
+                    PlatformWalletError::KeyDerivation(_) => KeyExchangeUnopened::NotHeld(error),
+                    error => KeyExchangeUnopened::Unavailable(error),
+                })
         } else {
-            Err(KeyExchangeUnopened::Failed(
+            Err(KeyExchangeUnopened::Unopenable(
                 PlatformWalletError::InvalidIdentityData(format!(
                     "the key exchange {} is not one of identity {our_id}",
                     key_exchange.id
@@ -6244,15 +6322,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .sdk
             .fetch_key_exchange(*key_exchange_id)
             .await
-            .map_err(|e| KeyExchangeUnopened::Failed(PlatformWalletError::Sdk(e)))?
+            .map_err(|e| KeyExchangeUnopened::Unavailable(PlatformWalletError::Sdk(e)))?
             .ok_or_else(|| {
-                KeyExchangeUnopened::Failed(PlatformWalletError::InvalidIdentityData(format!(
+                KeyExchangeUnopened::Unavailable(PlatformWalletError::InvalidIdentityData(format!(
                     "the key exchange {key_exchange_id} a contact request from {sender} names \
                      was not found"
                 )))
             })?;
         if !key_exchange.is_between(sender, &our_identity.id()) {
-            return Err(KeyExchangeUnopened::Failed(
+            return Err(KeyExchangeUnopened::Unopenable(
                 PlatformWalletError::InvalidIdentityData(format!(
                     "the key exchange {key_exchange_id} is not between {sender} and {}",
                     our_identity.id()
@@ -6349,11 +6427,19 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     "A stored key exchange names a key of this identity that cannot open it; \
                      passing it over"
                 ),
-                Err(KeyExchangeUnopened::Failed(error)) => tracing::warn!(
+                Err(
+                    KeyExchangeUnopened::Unopenable(error) | KeyExchangeUnopened::NotHeld(error),
+                ) => tracing::warn!(
                     sender = %sender, recipient = %recipient, key_exchange = %key_exchange.id,
                     error = %error,
-                    "A stored key exchange could not be opened; passing it over"
+                    "A stored key exchange never opens for this wallet; passing it over"
                 ),
+                // A signer or keystore that could not answer says nothing about the
+                // exchange: writing another in its place would be paid for, so the send
+                // stops here and is tried again
+                Err(KeyExchangeUnopened::Unavailable(error)) => {
+                    return Err(error.before_dispatch());
+                }
             }
         }
 
@@ -6537,13 +6623,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .await
                 {
                     Ok(key) => key,
-                    Err(KeyExchangeUnopened::KeyInvalid(validation)) => {
-                        return Err(PlatformWalletError::InvalidIdentityData(format!(
-                            "Contact request failed key-index validation: {:?}",
-                            validation.errors
-                        )));
-                    }
-                    Err(KeyExchangeUnopened::Failed(error)) => return Err(error),
+                    Err(unopened) => return Err(unopened.into_error()),
                 }
             }
             None => {

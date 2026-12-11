@@ -1153,6 +1153,13 @@ pub enum PlatformWalletError {
     #[error("Key derivation failed: {0}")]
     KeyDerivation(String),
 
+    /// A key exchange can never give this wallet its secret: its ciphertext is not one the
+    /// key it names decapsulates. The exchange is an immutable document, so nothing read
+    /// again or retried later opens it. A key this wallet does not hold, or a signer it
+    /// could not reach, is [`Self::KeyDerivation`] or the signer's own error instead.
+    #[error("Key exchange cannot be opened: {0}")]
+    KeyExchangeUnopenable(String),
+
     #[error("Wallet is locked — unlock it before performing this operation")]
     WalletLocked,
 
@@ -2084,7 +2091,9 @@ impl PlatformWalletError {
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
             | Self::ShieldedKeyDerivation(_)
-            | Self::ShieldedNotBound => NotSent,
+            | Self::ShieldedNotBound
+            // Raised while reading what a key exchange opens to, before any write
+            | Self::KeyExchangeUnopenable(_) => NotSent,
             // Sync, which moves no money.
             Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             // The contact-request gates refuse before anything is sealed,
@@ -2485,6 +2494,8 @@ impl PlatformWalletError {
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
+                // Immutable: running again meets the same exchange
+                | Self::KeyExchangeUnopenable(_)
                 | Self::ShieldedSyncFailed(_)
                 | Self::ShieldedTreeUpdateFailed(_)
                 | Self::PrivateContactRequestNeedsPrivateReply(_)
@@ -3752,6 +3763,7 @@ mod payment_delivery_tests {
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
             E::CoreFundsAwaitingFinality { .. } => 140,
+            E::KeyExchangeUnopenable(_) => 141,
         }
     }
 
@@ -3782,6 +3794,7 @@ mod payment_delivery_tests {
             ),
             (E::WalletRemovedBeforeSend(s()), NotSent),
             (E::WalletRemovedBeforeKeysStored(s()), NotSent),
+            (E::KeyExchangeUnopenable(s()), NotSent),
             (
                 E::IdentityKeysNeedNewerSdkVersion {
                     sdk_version: 15,

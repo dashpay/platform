@@ -9,6 +9,7 @@ use dash_sdk::platform::dashpay::{
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, KeyType};
+use dpp::prelude::TimestampMillis;
 
 /// Result of validating a contact request before it is sent.
 #[derive(Debug, Clone)]
@@ -206,17 +207,26 @@ pub fn validate_contact_request(
 /// `recipientKeyIndex` names, which opens its ciphertext. What a wallet checks before it
 /// opens an exchange another identity wrote to it, as it does when it reads a contact request
 /// that names the exchange (a `contactRequestV2` document, protocol version 16).
+/// `written_at` is the exchange's `$createdAt`.
 ///
 /// - the key exists on the identity (an absent key is retryable: identities gain keys),
 /// - its type is `ML_KEM_768_ECDH_P384` (a hard error: no other type opens the ciphertext,
 ///   and consensus does not check the type),
-/// - it is not disabled (a hard error).
+/// - it was not disabled when the exchange was written (a hard error).
+///
+/// A key disabled after the exchange was written still opens it, and what the exchange
+/// keyed stays readable: a wallet restored after its owner rotated the key reads the requests
+/// confirmed before. Only a new write avoids such an exchange
+/// (`KeyExchange::is_usable_for_new_documents_in`). Consensus refuses an exchange to a key
+/// already disabled, so that error is a defense against a document that should not exist; an
+/// exchange without a `$createdAt` is read as written before the key was disabled.
 ///
 /// Its purpose and its bounds are not checked: consensus stores an exchange only to a
 /// DECRYPTION key bound to the `keyExchange` document type.
 pub(crate) fn validate_key_exchange_key(
     identity: &Identity,
     key_index: u32,
+    written_at: Option<TimestampMillis>,
 ) -> ContactRequestValidation {
     let mut validation = ContactRequestValidation::new();
     match identity.get_public_key_by_id(key_index) {
@@ -229,9 +239,18 @@ pub(crate) fn validate_key_exchange_key(
                 ));
             }
             if let Some(disabled_at) = key.disabled_at() {
-                validation.add_error(format!(
-                    "Key {key_index} is disabled (at timestamp {disabled_at})",
-                ));
+                match written_at {
+                    Some(written_at) if disabled_at <= written_at => {
+                        validation.add_error(format!(
+                            "Key {key_index} was disabled (at timestamp {disabled_at}) before \
+                             the key exchange was written (at {written_at})",
+                        ));
+                    }
+                    _ => validation.add_warning(format!(
+                        "Key {key_index} has been disabled (at timestamp {disabled_at}) since \
+                         the key exchange was written: read as history",
+                    )),
+                }
             }
         }
         None => {
@@ -487,7 +506,7 @@ mod tests {
     fn should_accept_an_enabled_ml_kem_key_for_a_key_exchange() {
         for purpose in [Purpose::DECRYPTION, Purpose::ENCRYPTION] {
             let identity = make_identity(vec![make_key(8, KeyType::ML_KEM_768_ECDH_P384, purpose)]);
-            let result = validate_key_exchange_key(&identity, 8);
+            let result = validate_key_exchange_key(&identity, 8, Some(1_700_000_000_000));
             assert!(result.is_valid, "errors: {:?}", result.errors);
         }
     }
@@ -502,7 +521,7 @@ mod tests {
             KeyType::ECDSA_SECP256K1,
             Purpose::DECRYPTION,
         )]);
-        let wrong_type = validate_key_exchange_key(&classical, 8);
+        let wrong_type = validate_key_exchange_key(&classical, 8, None);
         assert!(!wrong_type.is_valid);
         assert!(wrong_type.is_permanent());
         assert!(!wrong_type.is_purpose_only());
@@ -511,21 +530,40 @@ mod tests {
         if let IdentityPublicKey::V0(key) = &mut disabled_key {
             key.disabled_at = Some(1_700_000_000_000);
         }
-        let disabled = validate_key_exchange_key(&make_identity(vec![disabled_key]), 8);
-        assert!(!disabled.is_valid);
-        assert!(disabled.is_permanent());
+        let disabled_identity = make_identity(vec![disabled_key]);
+        let disabled_before =
+            validate_key_exchange_key(&disabled_identity, 8, Some(1_700_000_000_001));
+        assert!(!disabled_before.is_valid);
+        assert!(disabled_before.is_permanent());
 
         let ml_kem = make_identity(vec![make_key(
             8,
             KeyType::ML_KEM_768_ECDH_P384,
             Purpose::DECRYPTION,
         )]);
-        let absent = validate_key_exchange_key(&ml_kem, 9);
+        let absent = validate_key_exchange_key(&ml_kem, 9, None);
         assert!(!absent.is_valid);
         assert!(
             !absent.is_permanent(),
             "a key the identity may still gain is retried"
         );
+    }
+
+    /// A key disabled after the exchange was written still opens it: a wallet restored after
+    /// its owner rotated the key reads the requests confirmed before, with a warning. An
+    /// exchange without a `$createdAt` is read the same way.
+    #[test]
+    fn should_read_a_key_exchange_whose_key_was_disabled_after_it_was_written() {
+        let mut disabled_key = make_key(8, KeyType::ML_KEM_768_ECDH_P384, Purpose::DECRYPTION);
+        if let IdentityPublicKey::V0(key) = &mut disabled_key {
+            key.disabled_at = Some(1_700_000_000_000);
+        }
+        let identity = make_identity(vec![disabled_key]);
+        for written_at in [Some(1_699_999_999_999), None] {
+            let result = validate_key_exchange_key(&identity, 8, written_at);
+            assert!(result.is_valid, "{written_at:?}: {:?}", result.errors);
+            assert_eq!(result.warnings.len(), 1, "{written_at:?}");
+        }
     }
 
     #[test]
