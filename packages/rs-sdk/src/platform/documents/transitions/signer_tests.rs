@@ -75,10 +75,11 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
         signer_identity_id: Some(EDITOR),
         ..Default::default()
     };
-    let settings = Some(PutSettings {
+    let put_settings = PutSettings {
         state_transition_creation_options: Some(options),
         ..Default::default()
-    });
+    };
+    let settings = Some(put_settings);
     let name = || DOCUMENT_TYPE.to_string();
 
     let signed = [
@@ -124,6 +125,40 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
             "set price builder",
             DocumentSetPriceTransitionBuilder::new(contract.clone(), name(), document.clone(), 100)
                 .with_state_transition_creation_options(options)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        // The signer handed over in the put settings alone is the one each builder signs as
+        (
+            "replace builder with settings",
+            DocumentReplaceTransitionBuilder::new(contract.clone(), name(), document.clone())
+                .with_settings(put_settings)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "delete builder with settings",
+            DocumentDeleteTransitionBuilder::from_document(contract.clone(), name(), &document)
+                .with_settings(put_settings)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "transfer builder with settings",
+            DocumentTransferTransitionBuilder::new(
+                contract.clone(),
+                name(),
+                document.clone(),
+                RECIPIENT,
+            )
+            .with_settings(put_settings)
+            .sign(&sdk, &key, &signer, version)
+            .await,
+        ),
+        (
+            "set price builder with settings",
+            DocumentSetPriceTransitionBuilder::new(contract.clone(), name(), document.clone(), 100)
+                .with_settings(put_settings)
                 .sign(&sdk, &key, &signer, version)
                 .await,
         ),
