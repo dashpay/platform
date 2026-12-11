@@ -14,7 +14,7 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::property::DocumentProperty;
 use crate::data_contract::document_type::{
-    property_names, DecodedValueBudget, DocumentPropertyType, DocumentTypeRef,
+    property_names, DecodedValueBudget, DocumentPropertyType, DocumentType, DocumentTypeRef,
 };
 use crate::data_contract::errors::DataContractError;
 use crate::document::DocumentV0;
@@ -138,6 +138,37 @@ impl PrivateDocumentConfig {
         }
         Ok(())
     }
+}
+
+/// Refuses private document types that hold more stores together than a contract's private
+/// types may (`max_private_document_stores_per_contract`), with the error registration refuses
+/// the contract with. Every bucket is a store the contract's registration or update creates
+/// and its fee estimate builds. Nothing where the limit is not set, before protocol version
+/// 16, when no private type has more than one bucket.
+pub(crate) fn ensure_private_document_stores_within_limit<'a>(
+    document_types: impl IntoIterator<Item = &'a DocumentType>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let Some(max_stores) = platform_version
+        .system_limits
+        .max_private_document_stores_per_contract
+    else {
+        return Ok(());
+    };
+    let stores: u64 = document_types
+        .into_iter()
+        .filter_map(|document_type| document_type.private_document())
+        .map(|private_document| u64::from(private_document.buckets()))
+        .sum();
+    if stores > u64::from(max_stores) {
+        return Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "the private document types of the contract hold {stores} stores together, \
+                 above the most a contract's private types may hold, {max_stores}"
+            )),
+        ));
+    }
+    Ok(())
 }
 
 /// The doctype-level keywords a private document type may declare. Each other keyword is a

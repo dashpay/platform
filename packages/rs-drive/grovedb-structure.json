@@ -3350,10 +3350,9 @@
                           "ProvableBigSumTree",
                           "ProvableCountProvableBigSumTree",
                           "ProvableBigSumIndexedTree",
-                          "ProvableCountProvableBigSumIndexedTree",
-                          "PrivateDocumentStore"
+                          "ProvableCountProvableBigSumIndexedTree"
                         ],
-                        "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs. A private document store for a bucket from 3 of a private type that declares buckets (protocol version 16), at the one-byte key of the bucket's number; see private_document_store.rs.",
+                        "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs.",
                         "flags": [
                           "EpochOwned",
                           "None"
@@ -3512,6 +3511,33 @@
                             ]
                           }
                         ]
+                      },
+                      {
+                        "id": "contracts.contract.documents.document_type.private_bucket",
+                        "key": {
+                          "type": "dynamic",
+                          "name": "bucket",
+                          "matcher": {
+                            "type": "len",
+                            "len": 1
+                          },
+                          "encoding": "u8",
+                          "description": "The bucket's number, from 3 to 255; buckets 0, 1 and 2 are at the primary key, lifecycle and history keys"
+                        },
+                        "kinds": [
+                          "PrivateDocumentStore"
+                        ],
+                        "flags": [
+                          "EpochOwned",
+                          "None"
+                        ],
+                        "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/document/private_document_store/mod.rs",
+                        "description": "The store of one bucket of a private type that declares buckets, created with the type, of the same entry size and chunk power as the store of bucket 0. Such a type has no index levels, so no index property shares this layer.",
+                        "opaque": "Fixed-size encrypted entries in append order, each behind a 16-byte header of the block height and time, in a bulk append tree.",
+                        "children": []
                       }
                     ]
                   }

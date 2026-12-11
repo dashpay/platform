@@ -55,38 +55,6 @@ const INDEX_PROPERTY_NOTE: &str = "A plain tree unless the index is range \
                                    to an earlier level; see \
                                    ranked_index_tree_type.rs.";
 
-/// What a document type's tree holds beside its fixed keys: an index's first level, or, for
-/// a private type of more than three buckets (protocol version 16), the store of a bucket from
-/// 3, at the one-byte key of its number.
-const TYPE_LEVEL_TREES: [ElementKind; 15] = [
-    ElementKind::Tree,
-    ElementKind::CountTree,
-    ElementKind::ProvableCountTree,
-    ElementKind::SumTree,
-    ElementKind::ProvableSumTree,
-    ElementKind::CountSumTree,
-    ElementKind::ProvableCountProvableSumTree,
-    ElementKind::ProvableCountIndexedTree,
-    ElementKind::ProvableSumIndexedTree,
-    ElementKind::ProvableCountProvableSumIndexedTree,
-    // A type that keeps its sums in 128 bits (protocol version 15)
-    ElementKind::ProvableBigSumTree,
-    ElementKind::ProvableCountProvableBigSumTree,
-    ElementKind::ProvableBigSumIndexedTree,
-    ElementKind::ProvableCountProvableBigSumIndexedTree,
-    // A bucket of a private type (protocol version 16)
-    ElementKind::PrivateDocumentStore,
-];
-const TYPE_LEVEL_NOTE: &str = "A plain tree unless the index is range \
-                               countable, range summable or ranked, or the \
-                               level carries a ranking's counts or sums up \
-                               to an earlier level; see \
-                               ranked_index_tree_type.rs. A private document \
-                               store for a bucket from 3 of a private type \
-                               that declares buckets (protocol version 16), \
-                               at the one-byte key of the bucket's number; \
-                               see private_document_store.rs.";
-
 /// One document type of a contract: its documents and its indexes
 pub(crate) fn document_type() -> StructureNode {
     StructureNode::dynamic(
@@ -250,7 +218,7 @@ pub(crate) fn document_type() -> StructureNode {
                                     or integer range property appends its grid as \
                                     #range#step",
         )
-        .kinds(&TYPE_LEVEL_TREES, TYPE_LEVEL_NOTE)
+        .kinds(&INDEX_PROPERTY_TREES, INDEX_PROPERTY_NOTE)
         .flags(&[FlagsKind::EpochOwned, FlagsKind::None], LEVEL_FLAGS)
         .source("packages/rs-drive/src/drive/document/index_level_tree_types.rs")
         .book("drive/indexes.md")
@@ -259,6 +227,27 @@ pub(crate) fn document_type() -> StructureNode {
                            prefix share these levels.",
         )
         .child(index_value()),
+        StructureNode::dynamic(
+            "private_bucket",
+            "bucket",
+            KeyMatcher::Len(1),
+            KeyEncoding::U8,
+            "The bucket's number, from 3 to 255; buckets 0, 1 and 2 are at the \
+             primary key, lifecycle and history keys",
+        )
+        .kind(ElementKind::PrivateDocumentStore)
+        .opaque(
+            "Fixed-size encrypted entries in append order, each behind a 16-byte header \
+             of the block height and time, in a bulk append tree.",
+        )
+        .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
+        .since(16)
+        .source("packages/rs-drive/src/drive/document/private_document_store/mod.rs")
+        .describe(
+            "The store of one bucket of a private type that declares buckets, created with \
+             the type, of the same entry size and chunk power as the store of bucket 0. \
+             Such a type has no index levels, so no index property shares this layer.",
+        ),
     ])
 }
 

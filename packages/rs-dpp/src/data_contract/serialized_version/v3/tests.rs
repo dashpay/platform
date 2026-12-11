@@ -870,6 +870,65 @@ fn note() -> Value {
     })
 }
 
+/// A private type of `entrySize` 585 spread over `buckets` buckets.
+fn private_of_buckets(buckets: u16) -> Value {
+    platform_value!({
+        "type": "object",
+        "private": { "entrySize": 585, "buckets": buckets },
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
+        "additionalProperties": false
+    })
+}
+
+/// A build with full validation holds a contract's private types to the stores they may hold
+/// together (`max_private_document_stores_per_contract`), as registration does, so a client
+/// building the contract is refused there and not first at submission. A build without it, as
+/// check tx's parse, builds the contract, and `ensure_private_document_limits` refuses it.
+#[test]
+fn should_refuse_private_types_of_more_stores_than_a_contract_may_hold_in_a_validated_build() {
+    let platform_version = PlatformVersion::latest();
+    assert_eq!(
+        platform_version
+            .system_limits
+            .max_private_document_stores_per_contract,
+        Some(1024)
+    );
+    let of_types = |names: &[&'static str]| {
+        definitions_of(&contract_of(
+            names
+                .iter()
+                .map(|name| (*name, private_of_buckets(256)))
+                .collect(),
+            None,
+        ))
+    };
+
+    let (at_the_limit, _) = built(of_types(&["a", "b", "c", "d"]), true);
+    at_the_limit.expect("expected four types of 256 buckets, 1024 stores, to build");
+
+    let over = of_types(&["a", "b", "c", "d", "e"]);
+    let (refused, _) = built(over.clone(), true);
+    let refusal = refused.expect_err("expected 1280 stores to be refused");
+    assert!(
+        refusal.to_string().contains(
+            "hold 1280 stores together, above the most a contract's private types may hold, 1024"
+        ),
+        "{refusal}"
+    );
+
+    let (unvalidated, _) = built(over, false);
+    let contract = unvalidated.expect("expected a build without full validation to skip the total");
+    let refusal = contract
+        .ensure_private_document_limits(platform_version)
+        .expect_err("expected registration's check to refuse 1280 stores");
+    assert!(
+        refusal.to_string().contains("hold 1280 stores together"),
+        "{refusal}"
+    );
+}
+
 /// Registration refuses from definitions what it refuses from schemas, with the same refusal,
 /// at each step `create_document_types_from_document_schemas_v1` takes: no document type, the
 /// pattern bound before any parse, a document type's own parse and schema check, and the checks
