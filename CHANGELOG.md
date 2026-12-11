@@ -179,7 +179,10 @@
   error when the network's version could not be asked. `refresh_p2pqkh_addresses`
   and a transfer that names a `P2pqkh` address, as an input the caller chose or
   as an output, are refused the same way, before anything is sent.
-  `p2pqkh_addresses_active` tells a host whether they are in use.
+  `p2pqkh_addresses_active` tells a host whether a receive address, a refresh
+  and a transfer are available. It is not the check for `sync_balances`, which
+  goes by the network's version alone and covers the addresses also with an
+  SDK pinned below it.
 
 - **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
   updated to `546138ac`, where the Core RPC client gives a masternode payout as

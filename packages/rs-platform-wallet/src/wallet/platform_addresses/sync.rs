@@ -123,9 +123,12 @@ impl PlatformAddressWallet {
     /// account on the wallet in a single trunk/branch/compact scan.
     ///
     /// The pass covers the wallet's `P2pqkh` addresses too: the ones it
-    /// holds when the pass begins, on a network that has the address type
-    /// ([`p2pqkh_addresses_active`](Self::p2pqkh_addresses_active)). On one
-    /// that does not have it yet they are dormant: the pass leaves them
+    /// holds when the pass begins, on a network that has the address type.
+    /// The network's protocol version alone decides that, not
+    /// [`p2pqkh_addresses_active`](Self::p2pqkh_addresses_active), which is
+    /// `false` for an SDK pinned below the version: such a wallet has its
+    /// addresses covered all the same. On a network
+    /// that does not have the type yet they are dormant: the pass leaves them
     /// out and is the pass of a wallet without them, and the first pass
     /// after the network has the type scans the tree for them. A wallet
     /// that holds such addresses asks the network's protocol version
