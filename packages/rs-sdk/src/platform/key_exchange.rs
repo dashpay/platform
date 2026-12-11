@@ -33,32 +33,35 @@
 //! is a standard one; the use key and the recovery field around it are new compositions that
 //! have not been reviewed by a cryptographer.
 
+use crate::platform::encrypted_for::{key_requirements_naming, why_unfit};
 use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use crate::platform::transition::put_document::prepare_document_state_transition;
 use crate::platform::transition::waitable::{single_document_id, Waitable};
 use crate::platform::{DataContract, Document, DocumentQuery, Fetch, FetchMany};
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::rngs::StdRng;
-use dpp::dashcore::key::rand::{Rng, RngCore, SeedableRng};
+use dpp::dashcore::key::rand::{CryptoRng, Rng, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::{DocumentTypeRef, IdentityKeyReferenceRequirements};
 use dpp::document::{DocumentV0, DocumentV0Getters};
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::{platform_value, Bytes32, Value};
 use dpp::prelude::{Identifier, TimestampMillis};
 use dpp::state_transition::StateTransition;
-use dpp::system_data_contracts::key_exchange_contract;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange::{
     self, indexes, properties,
 };
+use dpp::system_data_contracts::{
+    key_exchange_contract, load_system_data_contract, SystemDataContract,
+};
 use dpp::util::ml_kem_768_ecdh_p384::{self, MlKem768EcdhP384Error};
 use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
+use dpp::version::PlatformVersion;
 use drive::query::{OrderClause, WhereClause, WhereOperator};
 use platform_encryption::{
     key_exchange_sender_recovery_key, open_key_exchange_sender_recovery,
@@ -68,7 +71,7 @@ use platform_encryption::{
 };
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use zeroize::Zeroizing;
 
 /// The document type of a key exchange, in the key exchange contract.
@@ -251,6 +254,21 @@ impl KeyExchange {
             || (self.owner_id == *other && self.to_user_id == *one)
     }
 
+    /// Whether a new document may be keyed by this exchange: `to_identity`, the other party
+    /// as it is now, still holds the key the exchange was written to as one an exchange can
+    /// be written to ([`key_exchange_recipient_key`]). Whoever wrote the exchange, this is
+    /// asked of its recipient's key.
+    ///
+    /// Consensus checks only that a document names an exchange between its two identities,
+    /// not that the key is still enabled. An identity disables a key it fears is exposed;
+    /// whoever holds that private key opens every exchange written to it. The documents
+    /// already keyed by such an exchange stay readable. A new one names another exchange,
+    /// or a new one.
+    pub fn is_usable_for_new_documents(&self, to_identity: &Identity) -> bool {
+        to_identity.id() == self.to_user_id
+            && key_exchange_recipient_key(to_identity, self.recipient_key_index).is_ok()
+    }
+
     /// The secret of the exchange, for the other party (`to_user_id`).
     ///
     /// `recipient_private_key` is the private key of the party's `ML_KEM_768_ECDH_P384` key
@@ -315,12 +333,12 @@ pub fn key_exchange_use_key(
 }
 
 /// The key of `recipient` a key exchange is written to: its key `key_id`, an enabled
-/// `ML_KEM_768_ECDH_P384` decryption key bound to the `keyExchange` document type.
+/// `ML_KEM_768_ECDH_P384` key that meets the `keyRequirements` the `keyExchange` type declares
+/// on it (a decryption key bound to that document type).
 ///
-/// This is what the SDK is willing to write. Consensus refuses an exchange to a key of
-/// another purpose or bound to something else, after the fee is charged, and takes one to a
-/// key of another type or a disabled key, which nothing can then read: a document is
-/// immutable.
+/// This is what the SDK is willing to write. Consensus refuses an exchange to a disabled key,
+/// or to one that does not meet the requirements, after the fee is charged, and takes one to
+/// a key of another type, which nothing can then read: a document is immutable.
 pub fn key_exchange_recipient_key(
     recipient: &Identity,
     key_id: KeyID,
@@ -331,33 +349,63 @@ pub fn key_exchange_recipient_key(
             recipient.id()
         ))
     })?;
-    let refusal = if key.key_type() != KeyType::ML_KEM_768_ECDH_P384 {
-        format!("is an {} key", key.key_type())
-    } else if key.purpose() != Purpose::DECRYPTION {
-        format!("has purpose {}", key.purpose().wire_name())
-    } else if key.disabled_at().is_some() {
-        "is disabled".to_string()
-    } else if !is_bound_to_key_exchange(key) {
-        "is not bound to the keyExchange document type of the key exchange contract".to_string()
-    } else {
-        return Ok(key);
-    };
-    Err(Error::Generic(format!(
-        "a key exchange is written to an enabled ML_KEM_768_ECDH_P384 decryption key bound to \
-         the {KEY_EXCHANGE_DOCUMENT_TYPE_NAME} document type, and key {key_id} of {} {refusal}",
-        recipient.id()
-    )))
+    match why_not_key_exchange_key(key) {
+        None => Ok(key),
+        Some(refusal) => Err(Error::Generic(format!(
+            "a key exchange is written to an enabled ML_KEM_768_ECDH_P384 decryption key bound \
+             to the {KEY_EXCHANGE_DOCUMENT_TYPE_NAME} document type, and key {key_id} of {} \
+             {refusal}",
+            recipient.id()
+        ))),
+    }
 }
 
-/// Whether the contract bounds of `key` are the `keyExchange` document type of the key
-/// exchange contract, as the type requires of the key an exchange is written to.
-fn is_bound_to_key_exchange(key: &IdentityPublicKey) -> bool {
-    matches!(
-        key.contract_bounds(),
-        Some(ContractBounds::SingleContractDocumentType { id, document_type_name })
-            if *id == key_exchange_contract::ID
-                && document_type_name == KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+/// Why `key` cannot be the key a key exchange is written to, `None` when it can.
+///
+/// Its type is the SDK's own requirement: consensus does not hold the key to one, and the
+/// SDK encapsulates to this one. The rest is what consensus checks, with the same predicate
+/// over the declaration the contract makes ([`IdentityKeyReferenceRequirements`]): not
+/// disabled, and meeting the `keyRequirements` of the reference to `recipientKeyIndex`.
+fn why_not_key_exchange_key(key: &IdentityPublicKey) -> Option<String> {
+    if key.key_type() != KeyType::ML_KEM_768_ECDH_P384 {
+        return Some(format!("is an {} key", key.key_type()));
+    }
+    let Some(requirements) = key_exchange_key_requirements() else {
+        return Some(
+            "cannot be checked: the key exchange contract this SDK bundles declares no \
+             keyRequirements on recipientKeyIndex"
+                .to_string(),
+        );
+    };
+    why_unfit(
+        key,
+        requirements,
+        &[],
+        key_exchange_contract::ID,
+        KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
     )
+}
+
+/// The `keyRequirements` the `keyExchange` type declares on the key `recipientKeyIndex`
+/// names, read once from the key exchange contract this SDK bundles. `None` when it declares
+/// none or cannot be read: then no key is taken, rather than any.
+fn key_exchange_key_requirements() -> Option<&'static [IdentityKeyReferenceRequirements]> {
+    static REQUIREMENTS: OnceLock<Option<Vec<IdentityKeyReferenceRequirements>>> = OnceLock::new();
+    REQUIREMENTS
+        .get_or_init(|| {
+            let contract = load_system_data_contract(
+                SystemDataContract::KeyExchange,
+                PlatformVersion::latest(),
+            )
+            .ok()?;
+            let document_type = contract
+                .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+                .ok()?;
+            let requirements =
+                key_requirements_naming(document_type, properties::RECIPIENT_KEY_INDEX);
+            (!requirements.is_empty()).then_some(requirements)
+        })
+        .as_deref()
 }
 
 /// The keys of `identity` a key exchange can be written to
@@ -366,12 +414,10 @@ fn is_bound_to_key_exchange(key: &IdentityPublicKey) -> bool {
 pub fn key_exchange_recipient_keys(
     identity: &Identity,
 ) -> impl Iterator<Item = &IdentityPublicKey> + '_ {
-    identity.public_keys().values().filter(|key| {
-        key.key_type() == KeyType::ML_KEM_768_ECDH_P384
-            && key.purpose() == Purpose::DECRYPTION
-            && key.disabled_at().is_none()
-            && is_bound_to_key_exchange(key)
-    })
+    identity
+        .public_keys()
+        .values()
+        .filter(|key| why_not_key_exchange_key(key).is_none())
 }
 
 /// A key exchange document that is not stored yet, and its secret.
@@ -391,14 +437,16 @@ pub struct NewKeyExchange {
 ///
 /// The key must be one [`key_exchange_recipient_key`] gives. The randomness of the
 /// encapsulation, the nonce of the recovery field and the document's entropy are drawn from
-/// `rng`, fresh on every call, a retry included.
+/// `rng`, fresh on every call, a retry included. They decide the secret, so `rng` must be a
+/// cryptographic generator seeded from the operating system (as [`Sdk::sign_key_exchange`]
+/// seeds one); a seeded one is for tests.
 pub fn new_key_exchange(
     key_exchange_document_type: DocumentTypeRef,
     owner_id: Identifier,
     recipient: &Identity,
     recipient_key_id: KeyID,
     sender_recovery: &SenderRecovery,
-    rng: &mut impl RngCore,
+    rng: &mut impl CryptoRng,
 ) -> Result<NewKeyExchange, Error> {
     let to_user_id = recipient.id();
     if to_user_id == owner_id {
@@ -606,10 +654,21 @@ impl Sdk {
     /// A document keyed by the exchange names it by id and is refused until the exchange is
     /// stored, and one state transition carries one document, so the exchange is written
     /// first and the document after it.
+    ///
+    /// Refuses before anything is signed, or a nonce taken, if this SDK's context provider
+    /// cannot resolve the `keyExchange` type to verify the proof that confirms the exchange:
+    /// the exchange would be stored and paid for, and the call could give neither its id nor
+    /// its secret, so that calling again would write a second one.
     pub async fn send_key_exchange<S: Signer<IdentityPublicKey>>(
         &self,
         input: KeyExchangeInput<S>,
     ) -> Result<SentKeyExchange, Error> {
+        self.fetch_key_exchange_contract().await?;
+        self.require_confirmable_document_type(
+            key_exchange_contract::ID,
+            KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+        )
+        .await?;
         let SignedKeyExchange {
             state_transition,
             shared_secret,
@@ -729,7 +788,9 @@ pub fn key_exchanges_from_to_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::identity::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::Purpose;
     use dpp::identity::{IdentityV0, SecurityLevel};
     use dpp::platform_value::BinaryData;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -808,7 +869,7 @@ mod tests {
         SenderRecovery::Secret(Zeroizing::new(RECOVERY_SECRET))
     }
 
-    fn built(rng: &mut impl RngCore) -> NewKeyExchange {
+    fn built(rng: &mut impl CryptoRng) -> NewKeyExchange {
         let contract = contract();
         new_key_exchange(
             contract
@@ -1051,20 +1112,21 @@ mod tests {
         assert!(refusal(secp256k1).contains("is an ECDSA_SECP256K1 key"));
         assert!(
             refusal(kem_key(Purpose::ENCRYPTION, bound_to_key_exchange()))
-                .contains("has purpose encryption")
+                .contains("keyRequirements purpose decryption: it has encryption")
         );
-        assert!(refusal(kem_key(Purpose::DECRYPTION, None)).contains("is not bound to"));
+        assert!(refusal(kem_key(Purpose::DECRYPTION, None))
+            .contains("keyRequirements boundTo keyExchange: it has no contract bounds"));
         let bound_to_another_type = Some(ContractBounds::SingleContractDocumentType {
             id: key_exchange_contract::ID,
             document_type_name: "other".to_string(),
         });
         assert!(refusal(kem_key(Purpose::DECRYPTION, bound_to_another_type))
-            .contains("is not bound to"));
+            .contains("keyRequirements boundTo keyExchange"));
         let bound_to_the_contract = Some(ContractBounds::SingleContract {
             id: key_exchange_contract::ID,
         });
         assert!(refusal(kem_key(Purpose::DECRYPTION, bound_to_the_contract))
-            .contains("is not bound to"));
+            .contains("keyRequirements boundTo keyExchange"));
         let mut disabled = kem_key(Purpose::DECRYPTION, bound_to_key_exchange());
         let IdentityPublicKey::V0(v0) = &mut disabled else {
             panic!("a v0 key");
@@ -1159,6 +1221,37 @@ mod tests {
         assert!(!key_exchange.is_between(&alice, &carol));
         assert!(!key_exchange.is_between(&carol, &bob));
         assert!(!key_exchange.is_between(&alice, &alice));
+    }
+
+    /// An exchange keys a new document only while the recipient still holds the key it was
+    /// written to as one an exchange is written to: not once that key is disabled, even with
+    /// a new key beside it, and not for another identity.
+    #[test]
+    fn should_key_new_documents_only_while_the_recipient_key_is_enabled() {
+        let key_exchange =
+            KeyExchange::from_document(&built(&mut StdRng::seed_from_u64(1)).document)
+                .expect("it reads");
+        assert!(key_exchange.is_usable_for_new_documents(&recipient()));
+
+        let kem_key = |id| {
+            key(
+                id,
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::DECRYPTION,
+                bound_to_key_exchange(),
+                encapsulation_key(),
+            )
+        };
+        let mut disabled = kem_key(RECIPIENT_KEY_ID);
+        let IdentityPublicKey::V0(v0) = &mut disabled else {
+            panic!("a v0 key");
+        };
+        v0.disabled_at = Some(1);
+        let rotated = identity([2; 32], vec![disabled, kem_key(RECIPIENT_KEY_ID + 1)]);
+        assert!(!key_exchange.is_usable_for_new_documents(&rotated));
+
+        let someone_else = identity([3; 32], vec![kem_key(RECIPIENT_KEY_ID)]);
+        assert!(!key_exchange.is_usable_for_new_documents(&someone_else));
     }
 
     /// The query for the exchanges of a pair names the writer and the other party and goes

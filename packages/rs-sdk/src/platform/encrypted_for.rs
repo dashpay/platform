@@ -593,7 +593,7 @@ fn owner_may_have_changed(document_type: DocumentTypeRef<'_>, document: &Documen
 
 /// Every `keyRequirements` the schema declares on a reference to the key `key_path` names: on
 /// the key id property itself, and on each identifier property whose `keyIdProperty` it is.
-fn key_requirements_naming(
+pub(crate) fn key_requirements_naming(
     document_type: DocumentTypeRef<'_>,
     key_path: &str,
 ) -> Vec<IdentityKeyReferenceRequirements> {
@@ -619,7 +619,7 @@ fn key_requirements_naming(
 /// `document_type_name` of the contract `declaring_contract_id`, `None` when it can. With no
 /// purpose among the requirements, the key's purpose must be one of `default_purposes`; with no
 /// `boundTo`, a contract-bound key must be bound to this contract or this document type of it.
-fn why_unfit(
+pub(crate) fn why_unfit(
     key: &IdentityPublicKey,
     requirements: &[IdentityKeyReferenceRequirements],
     default_purposes: &[Purpose],
