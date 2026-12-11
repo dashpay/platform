@@ -455,11 +455,15 @@ fn is_valid_avatar_url(url: &str) -> bool {
 
 /// Whether a contact id should be (re)fetched this sweep: never-checked ids
 /// always, otherwise only past the refresh window, for present and
-/// confirmed-absent entries alike.
+/// confirmed-absent entries alike. A check stamped in the future (the clock
+/// moved back since) is due too, or the contact would freeze until the clock
+/// caught up with it.
 fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> bool {
     match entry {
         None => true,
-        Some(e) => now_ms.saturating_sub(e.checked_at_ms) >= CONTACT_PROFILE_REFRESH_MS,
+        Some(e) => {
+            e.checked_at_ms > now_ms || now_ms - e.checked_at_ms >= CONTACT_PROFILE_REFRESH_MS
+        }
     }
 }
 
@@ -1141,6 +1145,14 @@ mod tests {
             assert!(
                 should_fetch_profile(Some(&stale), now),
                 "a window ago => re-fetch"
+            );
+            let future = ContactProfileEntry {
+                profile: stale.profile.clone(),
+                checked_at_ms: now + 1,
+            };
+            assert!(
+                should_fetch_profile(Some(&future), now),
+                "stamped in the future => re-fetch"
             );
         }
     }
