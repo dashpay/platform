@@ -1161,11 +1161,10 @@ pub enum PlatformWalletError {
     KeyExchangeUnopenable(String),
 
     /// An identity update would add a key the identity, as the network holds it, cannot
-    /// take: a key id it already holds, or a key whose hash one of its keys already has. check_tx
-    /// does not catch it, so the network finds it only in a block: from protocol version 16 it
-    /// is refused there after the fee is charged; at protocol version 15 an update re-adding a
-    /// held non-unique key is kept out of the block by a write error instead, and one re-adding
-    /// a unique key is refused paid. Either way it is refused here before it is signed. A retry of the same update meets the
+    /// take: a key id it already holds, or a key whose hash one of its keys already has.
+    /// check_tx does not catch it, so Platform finds it only in a block, in validation or when
+    /// the write fails, depending on the keys and the protocol version. The managed wallet
+    /// refuses it here, before anything is signed, and sends nothing. A retry of the same update meets the
     /// same refusal: the host plans the addition again from the identity as it is now, which
     /// for the key a key exchange is written to is
     /// `IdentityWallet::key_exchange_key_slot` again.

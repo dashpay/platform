@@ -159,10 +159,9 @@ impl IdentityWallet {
         // The added keys are checked against the identity as the network holds it now,
         // refreshed above: a plan made from an older view (another device added a key since,
         // or an earlier update that landed without its confirmation already added this one)
-        // is refused before anything is signed. check_tx does not read the identity's keys,
-        // so the network finds it only in a block: from protocol version 16 a refusal there is
-        // paid for; at 15 an update that re-adds a held non-unique key is kept out of the
-        // block by a write error, and one that re-adds a unique key is refused paid.
+        // is refused before anything is signed, and nothing is sent. check_tx does not read
+        // the identity's keys, so Platform would find it only in a block, in validation or
+        // when the write fails, depending on the keys and the protocol version.
         refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
 
         // Increment revision for the update transition.
