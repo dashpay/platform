@@ -75,11 +75,12 @@ struct ReleasedFundingAddress {
 ///   in-memory listings can show it just before the callback runs, and its
 ///   row is queued best-effort afterwards. The callback does not run when
 ///   the wallet is gone at tracking. A lock whose broadcast then fails is
-///   removed again after a definite rejection, durably: if the removal
-///   cannot be made durable the row may come back after a restart, so the
-///   inputs stay reserved and the call fails with
-///   [`PlatformWalletError::TransactionBroadcastUnconfirmed`] rather than
-///   as a definite rejection. Otherwise the lock stays tracked and can be
+///   removed again after a definite rejection. Only an unbound identity
+///   top-up recording the identity it pays (below) has that removal made
+///   durable; every other lock's removal is queued best-effort and the call
+///   fails with [`PlatformWalletError::TransactionBroadcast`], so a lost
+///   removal can let its row come back after a restart (#6308). Otherwise
+///   the lock stays tracked and can be
 ///   resumed by its outpoint (a resume may then find it already consumed).
 ///   A failed best-effort row store can leave no row for a broadcast lock
 ///   after a restart.
@@ -2192,11 +2193,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // Rejected, and its row durably gone: nothing can send the
                     // lock, so its funding index goes back too. Only after a
                     // durable removal (a drain or a recorded-identity
-                    // top-up): every other type's removal is only queued, as
-                    // on `v5.2-dev`, so its row may come back after a restart,
-                    // and a handed-back index would let the next lock share
-                    // its funding address. Those keep the index used, as on
-                    // `v5.2-dev`.
+                    // top-up): every other type's removal is only queued
+                    // (#6308), so its row may come back after a restart, and
+                    // a handed-back index would let the next lock share its
+                    // funding address. Those keep the index used.
                     //
                     // Under the build→persist gate, as on the pre-broadcast
                     // exits: a build that ran while this lock was out
@@ -5504,7 +5504,7 @@ mod tests {
 
     /// Only a drain or a lock recording the identity it pays is removed
     /// durably on a rejection. Every other funding type keeps its
-    /// best-effort removal and the retry-safe rejection, as on `v5.2-dev`,
+    /// best-effort removal and the retry-safe rejection,
     /// even when the removal cannot be flushed: its row, if it came back,
     /// pays the wallet's own identity or address (the lost-removal case is
     /// tracked under #6308).
@@ -5558,7 +5558,7 @@ mod tests {
                 );
                 assert_eq!(broadcaster.calls(), 1, "{funding_type:?}: sent once");
                 // Its removal is only queued, so the row may come back after
-                // a restart: the funding index stays used, as on `v5.2-dev`,
+                // a restart: the funding index stays used,
                 // and the next lock cannot share its funding address.
                 assert!(
                     persistence.released.lock().unwrap().is_empty(),
@@ -5621,7 +5621,7 @@ mod tests {
 
             assert!(
                 matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
-                "{funding_type:?}: retry-safe, as on v5.2-dev: {result:?}"
+                "{funding_type:?}: retry-safe: {result:?}"
             );
             assert_eq!(
                 persistence.removed_outpoints().len(),
